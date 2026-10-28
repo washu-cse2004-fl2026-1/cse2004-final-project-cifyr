@@ -37,4 +37,3 @@ struct RootView: View {
         }
     }
 }
-

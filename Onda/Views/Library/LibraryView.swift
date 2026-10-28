@@ -400,4 +400,3 @@ private struct NameEntrySheet: View {
         .presentationDetents([.height(220)])
     }
 }
-

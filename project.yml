@@ -41,4 +41,3 @@ targets:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.cadenwarren.onda.tests
         GENERATE_INFOPLIST_FILE: YES
-

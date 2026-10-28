@@ -55,4 +55,3 @@ struct OndaIconButtonStyle: ButtonStyle {
             .animation(.snappy(duration: 0.18), value: configuration.isPressed)
     }
 }
-

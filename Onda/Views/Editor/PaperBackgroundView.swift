@@ -100,4 +100,3 @@ final class PaperBackgroundView: UIView {
         setNeedsDisplay()
     }
 }
-

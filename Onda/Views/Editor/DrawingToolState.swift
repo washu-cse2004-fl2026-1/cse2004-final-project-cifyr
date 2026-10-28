@@ -50,4 +50,3 @@ struct DrawingToolConfiguration: Equatable {
     var width: CGFloat
     var fingerDrawing: Bool
 }
-

@@ -46,4 +46,3 @@ struct AppStoreTests {
         #expect(notebook.pages.allSatisfy { $0.backgroundAsset?.kind == .pdf })
     }
 }
-
