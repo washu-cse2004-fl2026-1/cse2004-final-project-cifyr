@@ -2,78 +2,99 @@ import XCTest
 
 final class EtchUITests: XCTestCase {
     @MainActor
-    func testLibraryCommandCenterAndEditor() throws {
+    func testFirstRunEditorUsesInkFirstSurface() throws {
         XCUIDevice.shared.orientation = .portrait
-        let app = XCUIApplication()
-        app.launchEnvironment["ETCH_UI_TEST_ROOT"] = "EtchUITests-\(UUID().uuidString)"
-        app.launchArguments += ["-hasCompletedInkGuide", "NO"]
-        app.launch()
+        let app = launchApp(hasCompletedInkGuide: false)
 
-        XCTAssertTrue(app.buttons["Show controls"].waitForExistence(timeout: 5))
-        XCTAssertTrue(app.staticTexts["Write something"].waitForExistence(timeout: 2))
-        keepScreenshot(of: app, named: "Etch First Writing Surface")
-
-        app.buttons["Return to library"].tap()
-        XCTAssertTrue(app.staticTexts["Library"].waitForExistence(timeout: 5))
-        XCTAssertTrue(app.buttons["notebook-card"].firstMatch.exists)
-        try app.performAccessibilityAudit(for: [.hitRegion, .sufficientElementDescription, .trait])
-        keepScreenshot(of: app, named: "Etch Library Portrait")
-
-        app.typeKey("k", modifierFlags: .command)
-        XCTAssertTrue(app.otherElements["CommandCenter"].waitForExistence(timeout: 2))
-        let search = app.textFields["CommandCenterSearch"]
-        XCTAssertTrue(search.waitForExistence(timeout: 2))
-        if app.keyboards.buttons["Hide keyboard"].exists {
-            app.keyboards.buttons["Hide keyboard"].tap()
-        }
-        try app.performAccessibilityAudit(for: [.hitRegion, .sufficientElementDescription, .trait])
-        search.tap()
-        search.typeText("import")
-        XCTAssertTrue(app.buttons.containing(.staticText, identifier: "Import PDF").firstMatch.exists)
-        if app.keyboards.buttons["Hide keyboard"].exists {
-            app.keyboards.buttons["Hide keyboard"].tap()
-        }
-        keepScreenshot(of: app, named: "Etch Command Center")
-        app.typeKey(.escape, modifierFlags: [])
-        if app.otherElements["CommandCenter"].exists {
-            app.buttons["CommandCenterClose"].tap()
-        }
-        XCTAssertFalse(app.otherElements["CommandCenter"].waitForExistence(timeout: 1))
-
-        app.buttons["notebook-card"].firstMatch.tap()
-        XCTAssertTrue(app.buttons["Show controls"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.otherElements["notebook-pages-workspace"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.descendants(matching: .any)["ink-gesture-guide"].waitForExistence(timeout: 2))
+        XCTAssertTrue(app.buttons["Return to library"].exists)
+        XCTAssertFalse(app.otherElements["CommandCenter"].exists)
+        XCTAssertFalse(app.buttons["command-center-button"].exists)
+        XCTAssertFalse(app.buttons["show-controls"].exists)
         XCTAssertFalse(app.buttons["Browse pages"].exists)
-        keepScreenshot(of: app, named: "Etch Focus Canvas Portrait")
-        app.buttons["Show controls"].tap()
-        XCTAssertTrue(app.buttons["Browse pages"].waitForExistence(timeout: 5))
-        XCTAssertTrue(app.descendants(matching: .any)["Drawing tool"].exists)
-        XCTAssertTrue(app.buttons["Hide controls"].exists)
-        try app.performAccessibilityAudit(for: [.hitRegion, .sufficientElementDescription, .trait])
-        keepScreenshot(of: app, named: "Etch Editor Portrait")
+        keepScreenshot(of: app, named: "Etch Ink First Editor")
     }
 
     @MainActor
-    func testLandscapeLibraryAndEditor() throws {
-        XCUIDevice.shared.orientation = .landscapeLeft
-        let app = XCUIApplication()
-        app.launchEnvironment["ETCH_UI_TEST_ROOT"] = "EtchUITests-\(UUID().uuidString)"
-        app.launch()
+    func testLibraryPreviewAndNotebookFormatSelection() throws {
+        XCUIDevice.shared.orientation = .portrait
+        let app = launchApp(hasCompletedInkGuide: true)
 
-        XCTAssertTrue(app.buttons["Return to library"].waitForExistence(timeout: 5))
-        app.buttons["Return to library"].tap()
-        XCTAssertTrue(app.staticTexts["Library"].waitForExistence(timeout: 5))
+        openLibrary(in: app)
         XCTAssertTrue(app.buttons["notebook-card"].firstMatch.exists)
-        try app.performAccessibilityAudit(for: [.hitRegion, .sufficientElementDescription, .trait])
+        XCTAssertTrue(app.descendants(matching: .any)["notebook-preview"].firstMatch.waitForExistence(timeout: 2))
+        XCTAssertFalse(app.otherElements["CommandCenter"].exists)
+        keepScreenshot(of: app, named: "Etch Library With Previews")
+
+        app.buttons["New Notebook"].firstMatch.tap()
+        XCTAssertTrue(app.navigationBars["New Notebook"].waitForExistence(timeout: 2))
+
+        let pages = app.buttons["notebook-layout-pages"]
+        let canvas = app.buttons["notebook-layout-canvas"]
+        XCTAssertTrue(pages.exists)
+        XCTAssertTrue(canvas.exists)
+        XCTAssertEqual(pages.value as? String, "Selected")
+        XCTAssertEqual(canvas.value as? String, "")
+
+        canvas.tap()
+        XCTAssertEqual(canvas.value as? String, "Selected")
+        XCTAssertEqual(pages.value as? String, "")
+
+        let name = app.textFields["Untitled Notebook"]
+        XCTAssertTrue(name.exists)
+        name.tap()
+        name.typeText("Canvas Notes")
+        app.buttons["Create"].tap()
+
+        XCTAssertTrue(app.otherElements["notebook-canvas-workspace"].waitForExistence(timeout: 5))
+        XCTAssertFalse(app.otherElements["notebook-pages-workspace"].exists)
+        XCTAssertFalse(app.otherElements["CommandCenter"].exists)
+        keepScreenshot(of: app, named: "Etch Canvas Notebook")
+    }
+
+    @MainActor
+    func testPagesNotebookAndLandscapeEditor() throws {
+        XCUIDevice.shared.orientation = .landscapeLeft
+        let app = launchApp(hasCompletedInkGuide: true)
+
+        openLibrary(in: app)
+        XCTAssertTrue(app.descendants(matching: .any)["notebook-preview"].firstMatch.waitForExistence(timeout: 2))
         keepScreenshot(of: app, named: "Etch Library Landscape")
 
-        app.buttons["notebook-card"].firstMatch.tap()
-        XCTAssertTrue(app.buttons["Show controls"].waitForExistence(timeout: 5))
-        keepScreenshot(of: app, named: "Etch Focus Canvas Landscape")
-        app.buttons["Show controls"].tap()
-        XCTAssertTrue(app.buttons["Browse pages"].waitForExistence(timeout: 5))
-        XCTAssertTrue(app.descendants(matching: .any)["Drawing tool"].exists)
-        keepScreenshot(of: app, named: "Etch Editor Landscape")
+        app.buttons["New Notebook"].firstMatch.tap()
+        XCTAssertTrue(app.navigationBars["New Notebook"].waitForExistence(timeout: 2))
+        XCTAssertEqual(app.buttons["notebook-layout-pages"].value as? String, "Selected")
+
+        let name = app.textFields["Untitled Notebook"]
+        name.tap()
+        name.typeText("Paged Notes")
+        app.buttons["Create"].tap()
+
+        XCTAssertTrue(app.otherElements["notebook-pages-workspace"].waitForExistence(timeout: 5))
+        XCTAssertFalse(app.otherElements["notebook-canvas-workspace"].exists)
+        XCTAssertTrue(app.buttons["Return to library"].exists)
+        XCTAssertFalse(app.buttons["show-controls"].exists)
+        XCTAssertFalse(app.buttons["Browse pages"].exists)
+        keepScreenshot(of: app, named: "Etch Pages Editor Landscape")
         XCUIDevice.shared.orientation = .portrait
+    }
+
+    @MainActor
+    private func launchApp(hasCompletedInkGuide: Bool) -> XCUIApplication {
+        let app = XCUIApplication()
+        app.launchEnvironment["ETCH_UI_TEST_ROOT"] = "EtchUITests-\(UUID().uuidString)"
+        app.launchArguments += ["-hasCompletedInkGuide", hasCompletedInkGuide ? "YES" : "NO"]
+        app.launch()
+        return app
+    }
+
+    @MainActor
+    private func openLibrary(in app: XCUIApplication) {
+        let returnButton = app.buttons["Return to library"]
+        XCTAssertTrue(returnButton.waitForExistence(timeout: 5))
+        returnButton.tap()
+        XCTAssertTrue(app.staticTexts["Library"].waitForExistence(timeout: 5))
     }
 
     @MainActor

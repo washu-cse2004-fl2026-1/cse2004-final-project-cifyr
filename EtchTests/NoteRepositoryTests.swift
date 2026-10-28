@@ -20,6 +20,37 @@ struct NoteRepositoryTests {
         #expect(loaded.notebooks.first?.pages.first?.paper == .grid)
     }
 
+    @Test func notebookWithoutLayoutModeMigratesToPages() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        let notebook = Notebook.make(name: "Legacy", paper: .ruled, now: Date(timeIntervalSince1970: 1_700_000_000))
+        let encoder = JSONEncoder()
+        encoder.dateEncodingStrategy = .iso8601
+        let encoded = try encoder.encode(LibrarySnapshot(notebooks: [notebook]))
+        var json = try #require(JSONSerialization.jsonObject(with: encoded) as? [String: Any])
+        var notebooks = try #require(json["notebooks"] as? [[String: Any]])
+        notebooks[0].removeValue(forKey: "layoutMode")
+        json["notebooks"] = notebooks
+        try JSONSerialization.data(withJSONObject: json).write(to: root.appendingPathComponent("library.json"))
+
+        let loaded = try await NoteRepository(rootURL: root).loadLibrary()
+
+        #expect(loaded.notebooks.first?.layoutMode == .pages)
+    }
+
+    @Test func previewCacheCanBeInvalidated() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        let repository = NoteRepository(rootURL: root)
+        let notebookID = UUID()
+        let expected = Data([1, 2, 3, 4])
+
+        try await repository.saveFirstPagePreview(expected, notebookID: notebookID)
+        #expect(try await repository.loadFirstPagePreview(notebookID: notebookID) == expected)
+
+        try await repository.invalidateFirstPagePreview(notebookID: notebookID)
+        #expect(try await repository.loadFirstPagePreview(notebookID: notebookID) == nil)
+    }
+
     @Test func drawingRoundTripIsIndependentFromLibraryMetadata() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
         let repository = NoteRepository(rootURL: root)

@@ -1,5 +1,6 @@
 import Foundation
 import PDFKit
+import PencilKit
 import Testing
 import UIKit
 @testable import Etch
@@ -30,6 +31,49 @@ struct AppStoreTests {
 
         #expect(reloaded.notebooks.first(where: { $0.id == notebookID })?.folderID == folderID)
         #expect(reloaded.notebooks.first(where: { $0.id == notebookID })?.pages.count == 1)
+    }
+
+    @Test func createsCanvasNotebookWithSelectedPaper() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        let repository = NoteRepository(rootURL: root)
+        let store = AppStore(repository: repository)
+        await store.load()
+
+        let notebookID = try #require(await store.createNotebook(
+            name: "Ideas",
+            paper: .dotted,
+            layoutMode: .canvas
+        ))
+        let reloaded = try await repository.loadLibrary()
+        let notebook = try #require(reloaded.notebooks.first(where: { $0.id == notebookID }))
+
+        #expect(notebook.layoutMode == .canvas)
+        #expect(notebook.pages.first?.paper == .dotted)
+        #expect(store.notebookPreviews[notebookID] != nil)
+    }
+
+    @Test func firstPageSaveRebuildsCachedPreview() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        let repository = NoteRepository(rootURL: root)
+        let store = AppStore(repository: repository)
+        await store.load()
+        let notebookID = try #require(await store.createNotebook(name: "Preview Test", paper: .ruled))
+        let pageID = try #require(store.library.notebooks.first(where: { $0.id == notebookID })?.pages.first?.id)
+        let before = try #require(await repository.loadFirstPagePreview(notebookID: notebookID))
+        let points = [
+            PKStrokePoint(location: CGPoint(x: 80, y: 120), timeOffset: 0, size: CGSize(width: 12, height: 12), opacity: 1, force: 1, azimuth: 0, altitude: .pi / 2),
+            PKStrokePoint(location: CGPoint(x: 900, y: 740), timeOffset: 0.2, size: CGSize(width: 12, height: 12), opacity: 1, force: 1, azimuth: 0, altitude: .pi / 2)
+        ]
+        let drawing = PKDrawing(strokes: [PKStroke(
+            ink: PKInk(.pen, color: .red),
+            path: PKStrokePath(controlPoints: points, creationDate: .now)
+        )])
+
+        await store.saveDrawingImmediately(notebookID: notebookID, pageID: pageID, drawing: drawing)
+        let after = try #require(await repository.loadFirstPagePreview(notebookID: notebookID))
+
+        #expect(after != before)
+        #expect(UIImage(data: after) != nil)
     }
 
     @Test func importsMultipagePDFAndExportsEveryPage() async throws {

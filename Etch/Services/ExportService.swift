@@ -18,6 +18,32 @@ enum ExportError: LocalizedError {
 
 @MainActor
 enum ExportService {
+    static func firstPagePreview(
+        page: NotePage,
+        drawing: PKDrawing,
+        assetURL: URL?,
+        pixelWidth: CGFloat = 480
+    ) throws -> Data {
+        let sourceBounds = CGRect(origin: .zero, size: page.size.cgSize)
+        let scale = pixelWidth / max(sourceBounds.width, 1)
+        let targetBounds = CGRect(
+            origin: .zero,
+            size: CGSize(width: pixelWidth, height: max(sourceBounds.height * scale, 1))
+        )
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        format.opaque = true
+        let image = UIGraphicsImageRenderer(bounds: targetBounds, format: format).image { rendererContext in
+            rendererContext.cgContext.saveGState()
+            rendererContext.cgContext.scaleBy(x: scale, y: scale)
+            renderBackground(page: page, assetURL: assetURL, in: rendererContext.cgContext, bounds: sourceBounds)
+            drawing.image(from: sourceBounds, scale: scale).draw(in: sourceBounds)
+            rendererContext.cgContext.restoreGState()
+        }
+        guard let data = image.pngData() else { throw ExportError.couldNotCreatePNG }
+        return data
+    }
+
     static func notebookPDF(notebook: Notebook, store: AppStore) async throws -> URL {
         let safeName = sanitized(notebook.name)
         let outputURL = try await store.repositoryExportURL(filename: "\(safeName).pdf")

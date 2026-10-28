@@ -2,7 +2,7 @@ name: Etch
 options:
   bundleIdPrefix: com.cadenwarren
   deploymentTarget:
-    iOS: "17.0"
+    iOS: "27.0"
   xcodeVersion: "27.1"
 settings:
   base:
@@ -10,7 +10,7 @@ settings:
     TARGETED_DEVICE_FAMILY: "2"
     SUPPORTS_MACCATALYST: NO
     CODE_SIGN_STYLE: Automatic
-    DEVELOPMENT_TEAM: U46R6L69U8
+    DEVELOPMENT_TEAM: ZRUFVD5GDT
 targets:
   Etch:
     type: application

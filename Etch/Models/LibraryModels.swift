@@ -20,12 +20,72 @@ struct Notebook: Identifiable, Codable, Equatable, Sendable {
     var folderID: UUID?
     var kind: NotebookKind
     var cover: CoverStyle
+    var layoutMode: NotebookLayoutMode
     var pages: [NotePage]
     var sourcePDFFile: String?
     var isQuickNote: Bool
     let createdAt: Date
     var updatedAt: Date
     var lastOpenedAt: Date?
+
+    private enum CodingKeys: String, CodingKey {
+        case id
+        case name
+        case folderID
+        case kind
+        case cover
+        case layoutMode
+        case pages
+        case sourcePDFFile
+        case isQuickNote
+        case createdAt
+        case updatedAt
+        case lastOpenedAt
+    }
+
+    init(
+        id: UUID,
+        name: String,
+        folderID: UUID?,
+        kind: NotebookKind,
+        cover: CoverStyle,
+        layoutMode: NotebookLayoutMode,
+        pages: [NotePage],
+        sourcePDFFile: String?,
+        isQuickNote: Bool,
+        createdAt: Date,
+        updatedAt: Date,
+        lastOpenedAt: Date?
+    ) {
+        self.id = id
+        self.name = name
+        self.folderID = folderID
+        self.kind = kind
+        self.cover = cover
+        self.layoutMode = layoutMode
+        self.pages = pages
+        self.sourcePDFFile = sourcePDFFile
+        self.isQuickNote = isQuickNote
+        self.createdAt = createdAt
+        self.updatedAt = updatedAt
+        self.lastOpenedAt = lastOpenedAt
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        id = try container.decode(UUID.self, forKey: .id)
+        name = try container.decode(String.self, forKey: .name)
+        folderID = try container.decodeIfPresent(UUID.self, forKey: .folderID)
+        kind = try container.decode(NotebookKind.self, forKey: .kind)
+        cover = try container.decode(CoverStyle.self, forKey: .cover)
+        layoutMode = try container.decodeIfPresent(NotebookLayoutMode.self, forKey: .layoutMode) ?? .pages
+        pages = try container.decode([NotePage].self, forKey: .pages)
+        sourcePDFFile = try container.decodeIfPresent(String.self, forKey: .sourcePDFFile)
+        isQuickNote = try container.decode(Bool.self, forKey: .isQuickNote)
+        createdAt = try container.decode(Date.self, forKey: .createdAt)
+        updatedAt = try container.decode(Date.self, forKey: .updatedAt)
+        lastOpenedAt = try container.decodeIfPresent(Date.self, forKey: .lastOpenedAt)
+    }
 }
 
 struct NotePage: Identifiable, Codable, Equatable, Sendable {
@@ -63,6 +123,34 @@ enum AssetKind: String, Codable, CaseIterable, Sendable {
 enum NotebookKind: String, Codable, CaseIterable, Sendable {
     case notebook
     case pdf
+}
+
+enum NotebookLayoutMode: String, Codable, CaseIterable, Identifiable, Sendable {
+    case canvas
+    case pages
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .canvas: "Canvas"
+        case .pages: "Pages"
+        }
+    }
+
+    var detail: String {
+        switch self {
+        case .canvas: "A borderless workspace that grows with your ideas."
+        case .pages: "Portrait sheets that continue as you scroll."
+        }
+    }
+
+    var symbol: String {
+        switch self {
+        case .canvas: "rectangle.expand.vertical"
+        case .pages: "rectangle.stack"
+        }
+    }
 }
 
 enum PaperStyle: String, Codable, CaseIterable, Identifiable, Sendable {
@@ -108,6 +196,7 @@ extension Notebook {
         folderID: UUID? = nil,
         paper: PaperStyle = .blank,
         cover: CoverStyle = .clay,
+        layoutMode: NotebookLayoutMode = .pages,
         isQuickNote: Bool = false,
         now: Date = .now
     ) -> Notebook {
@@ -117,6 +206,7 @@ extension Notebook {
             folderID: folderID,
             kind: .notebook,
             cover: cover,
+            layoutMode: layoutMode,
             pages: [.make(order: 0, paper: paper, now: now)],
             sourcePDFFile: nil,
             isQuickNote: isQuickNote,

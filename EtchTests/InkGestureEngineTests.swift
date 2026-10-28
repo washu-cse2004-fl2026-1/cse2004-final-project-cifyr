@@ -1,0 +1,206 @@
+import CoreGraphics
+import Foundation
+import Testing
+@testable import Etch
+
+struct InkGestureEngineTests {
+    @Test func acceptsIrregularAlmostClosedLoopAndSelectsContainedSamples() {
+        let loop = stroke([
+            (20, 30), (30, 8), (80, 2), (125, 18), (138, 55),
+            (120, 94), (70, 108), (25, 91), (8, 58), (16, 39)
+        ])
+        let inside = stroke([(45, 45), (70, 52), (100, 49)])
+        let mostlyOutside = stroke([(105, 52), (145, 53), (175, 55)])
+
+        let match = InkGestureEnclosureRecognizer.match(
+            enclosure: loop,
+            content: [inside, mostlyOutside]
+        )
+
+        #expect(match?.selectedStrokeIDs == Set([inside.id]))
+        #expect(match?.closureGap ?? 100 < 24)
+    }
+
+    @Test func acceptsFreeformConcaveEnclosure() {
+        let loop = stroke([
+            (10, 35), (35, 8), (70, 18), (105, 4), (132, 42),
+            (112, 78), (72, 68), (38, 92), (4, 65), (12, 42)
+        ])
+        let inside = stroke([(43, 42), (61, 50), (83, 43)])
+
+        #expect(InkGestureEnclosureRecognizer.match(
+            enclosure: loop,
+            content: [inside]
+        )?.selectedStrokeIDs == Set([inside.id]))
+    }
+
+    @Test func rejectsOpenArcAndThinScribble() {
+        let openArc = stroke([(0, 50), (15, 15), (50, 0), (90, 12), (110, 45), (100, 80)])
+        let thinScribble = stroke([
+            (0, 0), (20, 3), (40, 0), (60, 3), (80, 0), (100, 3), (120, 0), (140, 3)
+        ])
+        let content = stroke([(40, 40), (55, 45)])
+
+        #expect(InkGestureEnclosureRecognizer.match(enclosure: openArc, content: [content]) == nil)
+        #expect(InkGestureEnclosureRecognizer.match(enclosure: thinScribble, content: [content]) == nil)
+    }
+
+    @Test func doesNotSelectStrokeWhoseBoundsOverlapButSamplesStayOutside() {
+        let loop = rectangleLoop(x: 20, y: 20, width: 100, height: 80, gap: 8)
+        let crossingOutside = stroke([(0, 10), (140, 10), (140, 55), (130, 55)])
+
+        #expect(InkGestureEnclosureRecognizer.match(
+            enclosure: loop,
+            content: [crossingOutside]
+        ) == nil)
+    }
+
+    @Test(arguments: [
+        (" red ", InkGestureSemanticAction.color(.red)),
+        ("BLUE", InkGestureSemanticAction.color(.blue)),
+        ("eraser", InkGestureSemanticAction.tool(.eraser)),
+        ("highlighter", InkGestureSemanticAction.tool(.marker)),
+        ("12 point", InkGestureSemanticAction.width(12)),
+        ("3.5 pt", InkGestureSemanticAction.width(3.5)),
+        ("graph", InkGestureSemanticAction.paper(.grid)),
+        ("dots", InkGestureSemanticAction.paper(.dotted)),
+        ("line", InkGestureSemanticAction.paper(.ruled))
+    ])
+    func parsesStrictSemanticTokens(_ input: String, _ expected: InkGestureSemanticAction) {
+        #expect(InkGestureSemanticParser.parse(input) == expected)
+    }
+
+    @Test func favoriteColorCycleHasTheProductOrder() {
+        #expect(InkGestureColor.allCases == [.black, .red, .blue])
+        #expect(InkGestureSemanticParser.parse("40 pt") == .width(40))
+    }
+
+    @Test(arguments: [
+        "red pen", "redder", "12", "12 points", "0 pt", "41 pt",
+        "12 point font", "graph paper please", "pencil", "undo"
+    ])
+    func rejectsSemanticCollisions(_ input: String) {
+        #expect(InkGestureSemanticParser.parse(input) == nil)
+    }
+
+    @Test func recognizesTwoQuickNearbyTipTaps() {
+        let taps = [
+            InkGestureTapRecord(location: CGPoint(x: 100, y: 120), timestamp: 4),
+            InkGestureTapRecord(location: CGPoint(x: 112, y: 126), timestamp: 4.27)
+        ]
+        #expect(InkGestureClassifier.isQuickDoubleTap(taps))
+    }
+
+    @Test func rejectsSlowDistantOrExtraTipTaps() {
+        let slow = [
+            InkGestureTapRecord(location: .zero, timestamp: 1),
+            InkGestureTapRecord(location: .zero, timestamp: 1.5)
+        ]
+        let distant = [
+            InkGestureTapRecord(location: .zero, timestamp: 1),
+            InkGestureTapRecord(location: CGPoint(x: 60, y: 0), timestamp: 1.2)
+        ]
+        #expect(!InkGestureClassifier.isQuickDoubleTap(slow))
+        #expect(!InkGestureClassifier.isQuickDoubleTap(distant))
+        #expect(!InkGestureClassifier.isQuickDoubleTap(slow + distant.prefix(1)))
+    }
+
+    @Test func recognizesPairedVerticalColorMark() {
+        let first = stroke([(20, 10), (21, 45), (20, 82)], beganAt: 1, endedAt: 1.16)
+        let second = stroke([(42, 12), (43, 48), (42, 80)], beganAt: 1.3, endedAt: 1.47)
+        #expect(InkGestureClassifier.isColorCycleMark([first, second]))
+
+        let rightFirst = stroke([(42, 12), (43, 48), (42, 80)], beganAt: 2, endedAt: 2.16)
+        let leftSecond = stroke([(20, 10), (21, 45), (20, 82)], beganAt: 2.3, endedAt: 2.47)
+        #expect(InkGestureClassifier.isColorCycleMark([rightFirst, leftSecond]))
+    }
+
+    @Test func rejectsElevenTextAndWidelySpacedVerticalLines() {
+        let shortFirst = stroke([(20, 10), (20, 29)], beganAt: 1, endedAt: 1.1)
+        let shortSecond = stroke([(29, 10), (29, 29)], beganAt: 1.2, endedAt: 1.3)
+        let longFirst = stroke([(20, 10), (20, 80)], beganAt: 2, endedAt: 2.2)
+        let distant = stroke([(105, 10), (105, 80)], beganAt: 2.3, endedAt: 2.5)
+
+        #expect(!InkGestureClassifier.isColorCycleMark([shortFirst, shortSecond]))
+        #expect(!InkGestureClassifier.isColorCycleMark([longFirst, distant]))
+    }
+
+    @Test func recognizesLeftAndRightUndoArrows() {
+        let right = stroke([
+            (5, 50), (45, 50), (95, 50), (72, 28), (95, 50), (72, 74)
+        ])
+        let left = stroke([
+            (100, 50), (60, 50), (10, 50), (34, 27), (10, 50), (34, 73)
+        ])
+
+        #expect(InkGestureClassifier.arrowDirection(right) == .right)
+        #expect(InkGestureClassifier.arrowDirection(left) == .left)
+    }
+
+    @Test func rejectsHorizontalLineChevronAndLetterZAsArrows() {
+        let line = stroke([(0, 30), (35, 30), (70, 30), (105, 30), (140, 30)])
+        let chevron = stroke([(10, 10), (55, 45), (10, 80), (55, 45), (10, 10)])
+        let z = stroke([(0, 0), (90, 0), (0, 60), (90, 60), (0, 60)])
+
+        #expect(InkGestureClassifier.arrowDirection(line) == nil)
+        #expect(InkGestureClassifier.arrowDirection(chevron) == nil)
+        #expect(InkGestureClassifier.arrowDirection(z) == nil)
+    }
+
+    @Test func proposalCarriesStableConfirmationData() {
+        let trigger = UUID()
+        let proposal = InkGestureProposal(
+            kind: .semantic(.color(.red)),
+            bounds: CGRect(x: 20, y: 30, width: 80, height: 50),
+            triggerStrokeIDs: [trigger],
+            generation: 7,
+            createdAt: 12.5
+        )
+        let state = InkGestureTransientState.proposed(proposal)
+
+        #expect(state.generation == 7)
+        #expect(proposal.triggerStrokeIDs == Set([trigger]))
+        #expect(proposal.glow == .action)
+        #expect(proposal.acceptsFingerTap(at: CGPoint(x: 18, y: 52)))
+        #expect(!proposal.acceptsFingerTap(at: CGPoint(x: 0, y: 0)))
+    }
+
+    @Test func staleRecognitionGenerationIsRejected() {
+        var generations = InkGestureRecognitionGeneration()
+        let first = generations.next()
+        let second = generations.next()
+
+        #expect(!generations.isCurrent(first))
+        #expect(generations.isCurrent(second))
+
+        generations.invalidate()
+        #expect(!generations.isCurrent(second))
+    }
+
+    private func stroke(
+        _ coordinates: [(CGFloat, CGFloat)],
+        beganAt: TimeInterval = 0,
+        endedAt: TimeInterval = 0.2
+    ) -> InkGestureStrokeRecord {
+        InkGestureStrokeRecord(
+            points: coordinates.map { CGPoint(x: $0.0, y: $0.1) },
+            beganAt: beganAt,
+            endedAt: endedAt
+        )
+    }
+
+    private func rectangleLoop(
+        x: CGFloat,
+        y: CGFloat,
+        width: CGFloat,
+        height: CGFloat,
+        gap: CGFloat
+    ) -> InkGestureStrokeRecord {
+        stroke([
+            (x + gap, y), (x + width / 2, y), (x + width, y),
+            (x + width, y + height / 2), (x + width, y + height),
+            (x + width / 2, y + height), (x, y + height),
+            (x, y + height / 2), (x, y + gap)
+        ])
+    }
+}

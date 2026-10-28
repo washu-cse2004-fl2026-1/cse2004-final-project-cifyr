@@ -8,241 +8,81 @@ struct NotebookEditorView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let notebookID: UUID
 
-    @StateObject private var canvasHandle = CanvasHandle()
-    @State private var pageID: UUID?
-    @State private var drawing = PKDrawing()
-    @State private var assetURL: URL?
+    @StateObject private var canvasController = NotebookCanvasController()
+    @StateObject private var history = EditorHistoryController()
+    @State private var drawings: [UUID: PKDrawing] = [:]
+    @State private var assetURLs: [UUID: URL] = [:]
+    @State private var activePageID: UUID?
     @State private var tool = DrawingToolKind.pen
-    @State private var previousTool = DrawingToolKind.highlighter
-    @State private var toolbarOffset = CGSize.zero
-    @State private var showingPages = false
-    @State private var showingChrome = false
-    @State private var inkSelection: InkCommandSelection?
-    @State private var inkMutationUndo: InkMutationUndo?
-    @State private var inkGuideStep: InkGuideStep?
-    @State private var toolHUD: DrawingToolKind?
-    @State private var statusMessage: String?
+    @State private var previousTool = DrawingToolKind.pen
+    @State private var proposal: EditorInkProposal?
+    @State private var selectionActionsVisible = false
+    @State private var deferredInteraction: DeferredInkInteraction?
+    @State private var deferredFlushTask: Task<Void, Never>?
+    @State private var recognitionTask: Task<Void, Never>?
+    @State private var gestureGeneration: UInt64 = 0
+    @State private var showingControls = false
     @State private var importingImage = false
     @State private var shareURL: URL?
     @State private var isExporting = false
     @State private var exportError: AppError?
+    @State private var isAddingPage = false
+    @State private var statusMessage: String?
+    @State private var textRecognizer = InkGestureTextRecognizer()
     @AppStorage("favoriteColorIndex") private var colorIndex = 0
     @AppStorage("penWidth") private var penWidth = 7.0
-    @AppStorage("fingerDrawing") private var fingerDrawing = false
     @AppStorage("hasCompletedInkGuide") private var hasCompletedInkGuide = false
 
     private let favoriteColors: [UIColor] = [
         UIColor(red: 0.10, green: 0.10, blue: 0.095, alpha: 1),
-        UIColor(red: 0.69, green: 0.31, blue: 0.27, alpha: 1),
-        UIColor(red: 0.12, green: 0.33, blue: 0.62, alpha: 1),
-        UIColor(red: 0.19, green: 0.42, blue: 0.31, alpha: 1)
+        UIColor(red: 0.76, green: 0.18, blue: 0.16, alpha: 1),
+        UIColor(red: 0.12, green: 0.33, blue: 0.72, alpha: 1)
     ]
 
     var body: some View {
         ZStack {
-            if let page = selectedPage {
-                PencilCanvasView(
-                    page: page,
-                    assetURL: assetURL,
-                    drawing: drawing,
-                    configuration: DrawingToolConfiguration(
-                        kind: tool,
-                        color: favoriteColors[colorIndex % favoriteColors.count],
-                        width: penWidth,
-                        fingerDrawing: fingerDrawing
-                    ),
-                    handle: canvasHandle,
-                    onDrawingChanged: { updatedDrawing in
-                        if let selection = inkSelection {
-                            let restored = updatedDrawing.appending(PKDrawing(strokes: [selection.commandStroke]))
-                            inkSelection = nil
-                            drawing = restored
-                            store.scheduleDrawingSave(notebookID: notebookID, pageID: page.id, drawing: restored)
-                            advanceInkGuide(after: restored)
-                            return
-                        }
-                        if updatedDrawing != drawing { inkMutationUndo = nil }
-                        drawing = updatedDrawing
-                        store.scheduleDrawingSave(notebookID: notebookID, pageID: page.id, drawing: updatedDrawing)
-                        advanceInkGuide(after: updatedDrawing)
-                        updatePredictionContext()
-                    },
-                    onInkCommand: { selection in
-                        withAnimation(reduceMotion ? nil : .snappy(duration: 0.18)) {
-                            showingChrome = false
-                            drawing = selection.commandlessDrawing
-                            inkSelection = selection
-                            completeInkGuide()
-                        }
-                    },
-                    onPencilAction: { action in
-                        handlePencilAction(action)
+            PagedNotebookCanvasView(
+                pages: canvasPages,
+                mode: canvasMode,
+                configuration: drawingConfiguration,
+                controller: canvasController,
+                onDrawingChanged: drawingChanged,
+                onStrokeCommitted: strokeCommitted,
+                onRequestNextPage: requestNextPage,
+                onActivePageChanged: setActivePage,
+                onPencilAction: handlePencilAction,
+                onFingerTap: handleFingerTap
+            )
+            .ignoresSafeArea()
+            .accessibilityIdentifier(
+                canvasMode == .canvas ? "notebook-canvas-workspace" : "notebook-pages-workspace"
+            )
+
+            proposalOverlay
+            minimalChrome
+
+            if !hasCompletedInkGuide {
+                InkGestureGuide {
+                    withAnimation(reduceMotion ? nil : .easeOut(duration: 0.16)) {
+                        hasCompletedInkGuide = true
                     }
-                )
-                .ignoresSafeArea()
-            } else {
-                ProgressView("Opening page")
-            }
-
-            if showingChrome {
-                editorHeader
-                    .frame(maxHeight: .infinity, alignment: .top)
-                    .transition(.move(edge: .top).combined(with: .opacity))
-
-                DrawingToolbar(
-                    tool: $tool,
-                    colorIndex: $colorIndex,
-                    width: $penWidth,
-                    fingerDrawing: $fingerDrawing,
-                    favoriteColors: favoriteColors,
-                    canvasHandle: canvasHandle
-                )
-                .offset(toolbarOffset)
-                .gesture(
-                    DragGesture()
-                        .onChanged { toolbarOffset = $0.translation }
-                        .onEnded { _ in
-                            withAnimation(.snappy) {
-                                toolbarOffset.width = min(max(toolbarOffset.width, -280), 280)
-                                toolbarOffset.height = min(max(toolbarOffset.height, -220), 220)
-                            }
-                        }
-                )
-                .frame(maxHeight: .infinity, alignment: .bottom)
-                .padding(.bottom, 25)
-                .transition(.move(edge: .bottom).combined(with: .opacity))
-
-                if let suggestion = ambientSuggestion {
-                    SuggestedActionPill(suggestion: suggestion) {
-                        Task { await store.performIntent(suggestion.intent) }
-                    }
-                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomTrailing)
-                    .padding(.trailing, 22)
-                    .padding(.bottom, 92)
                 }
-            } else {
-                HStack(spacing: 4) {
-                    Button {
-                        Task {
-                            restorePendingCircle()
-                            await flushCurrentPage()
-                            store.closeNotebook()
-                        }
-                    } label: {
-                        Image(systemName: "sidebar.left")
-                    }
-                    .accessibilityLabel("Return to library")
-
-                    Button {
-                        withAnimation(reduceMotion ? nil : .snappy) {
-                            showingChrome = true
-                        }
-                    } label: {
-                        Image(systemName: tool.symbol)
-                    }
-                    .accessibilityLabel("Show controls")
-                    .accessibilityHint("Reveals navigation and drawing tools")
-                    .accessibilityIdentifier("show-controls")
-                }
-                .buttonStyle(EtchIconButtonStyle())
-                .padding(4)
-                .background(.thinMaterial, in: RoundedRectangle(cornerRadius: 15, style: .continuous))
-                .opacity(0.82)
-                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
-                .padding(18)
-            }
-
-            if let selection = inkSelection {
-                GeometryReader { proxy in
-                    Color.black.opacity(0.001)
-                        .ignoresSafeArea()
-                        .contentShape(Rectangle())
-                        .onTapGesture { restorePendingCircle() }
-
-                    if let selectionRect = canvasHandle.viewRect(for: selection.drawingBounds) {
-                        Ellipse()
-                            .fill(EtchTheme.accent.opacity(0.08))
-                            .overlay {
-                                Ellipse()
-                                    .stroke(EtchTheme.accent.opacity(0.72), style: StrokeStyle(lineWidth: 2, dash: [7, 5]))
-                            }
-                            .frame(width: selectionRect.width, height: selectionRect.height)
-                            .position(x: selectionRect.midX, y: selectionRect.midY)
-                            .allowsHitTesting(false)
-                            .accessibilityHidden(true)
-                    }
-
-                    InkActionPalette(
-                        selectedCount: selection.strokeIndexes.count,
-                        onDuplicate: { duplicateInk(selection) },
-                        onCopy: { copyInkAsImage(selection) },
-                        onDelete: { deleteInk(selection) },
-                        onNewPage: {
-                            commitPendingCircleAsCommand()
-                            inkSelection = nil
-                            Task { await handle(.addPage, record: true) }
-                        },
-                        onKeepCircle: { keepCommandCircle(selection) },
-                        onCommandCenter: {
-                            commitPendingCircleAsCommand()
-                            store.isCommandCenterPresented = true
-                        }
-                    )
-                    .position(inkPalettePosition(for: selection, in: proxy.size))
-                    .transition(.scale(scale: 0.96).combined(with: .opacity))
-                }
-            }
-
-            if let inkMutationUndo {
-                HStack(spacing: 12) {
-                    Text(inkMutationUndo.message)
-                        .font(.subheadline.weight(.medium))
-                    Button("Undo") { undoInkMutation(inkMutationUndo) }
-                        .font(.subheadline.weight(.bold))
-                }
-                .foregroundStyle(EtchTheme.onAccent)
-                .padding(.horizontal, 17)
-                .frame(height: 48)
-                .background(EtchTheme.ink, in: Capsule())
-                .shadow(color: .black.opacity(0.14), radius: 14, y: 5)
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
                 .padding(.bottom, 24)
                 .transition(.move(edge: .bottom).combined(with: .opacity))
-            }
-
-            if let inkGuideStep {
-                InkGuideCard(
-                    step: inkGuideStep,
-                    fingerDrawing: fingerDrawing,
-                    onEnableFingerDrawing: { fingerDrawing = true },
-                    onSkip: { completeInkGuide() }
-                )
-                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
-                    .padding(.bottom, 28)
-                    .transition(.opacity)
-            }
-
-            if let toolHUD {
-                Label(toolHUD.title, systemImage: toolHUD.symbol)
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(EtchTheme.ink)
-                    .padding(.horizontal, 16)
-                    .frame(height: 46)
-                    .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 13, style: .continuous))
-                    .shadow(color: .black.opacity(0.1), radius: 12, y: 4)
-                    .transition(.opacity)
-                    .accessibilityAddTraits(.updatesFrequently)
+                .accessibilityIdentifier("ink-gesture-guide")
             }
 
             if let statusMessage {
                 Text(statusMessage)
                     .font(.subheadline.weight(.semibold))
                     .foregroundStyle(EtchTheme.onAccent)
-                    .padding(.horizontal, 16)
+                    .padding(.horizontal, 17)
                     .frame(height: 46)
                     .background(EtchTheme.ink, in: Capsule())
+                    .shadow(color: .black.opacity(0.12), radius: 14, y: 5)
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
-                    .padding(.bottom, 26)
+                    .padding(.bottom, hasCompletedInkGuide ? 24 : 112)
                     .transition(.move(edge: .bottom).combined(with: .opacity))
             }
 
@@ -250,24 +90,51 @@ struct NotebookEditorView: View {
                 ProgressView("Preparing export")
                     .padding(.horizontal, 24)
                     .frame(height: 58)
-                    .background(.ultraThinMaterial, in: Capsule())
+                    .background(.regularMaterial, in: Capsule())
             }
         }
-        .task {
-            await prepareInitialPage()
-            if !hasCompletedInkGuide { inkGuideStep = .write }
+        .task(id: pageLoadKey) { await loadNotebookPages() }
+        .sheet(isPresented: $showingControls) {
+            EditorControlsSheet(
+                notebookName: notebook?.name ?? "Notebook",
+                pages: orderedPages,
+                activePageID: activePageID,
+                layoutMode: notebook?.layoutMode ?? .pages,
+                tool: $tool,
+                colorIndex: $colorIndex,
+                penWidth: $penWidth,
+                canUndo: history.canUndo,
+                canRedo: history.canRedo,
+                onSelectPage: { pageID in
+                    activePageID = pageID
+                    store.setLastPageID(pageID, for: notebookID)
+                    canvasController.scrollToPage(id: pageID)
+                    showingControls = false
+                },
+                onAddPage: { Task { await addPage(scrollToNewPage: true) } },
+                onPaper: applyPaper,
+                onUndo: { history.undo() },
+                onRedo: { history.redo() },
+                onImportImage: { importingImage = true },
+                onExportPNG: { Task { await exportPagePNG() } },
+                onExportPDF: { Task { await exportNotebookPDF() } },
+                onShowGuide: {
+                    hasCompletedInkGuide = false
+                    showingControls = false
+                }
+            )
         }
-        .task(id: pageID) { await loadSelectedPage() }
-        .sheet(isPresented: $showingPages) {
-            PageOrganizerSheet(notebookID: notebookID, selectedPageID: $pageID, currentDrawing: drawing)
+        .sheet(isPresented: shareSheetBinding) {
+            if let shareURL { ShareSheet(items: [shareURL]) }
         }
-        .sheet(item: $shareURL) { url in ShareSheet(items: [url]) }
         .fileImporter(isPresented: $importingImage, allowedContentTypes: [.image]) { result in
             Task {
                 switch result {
                 case .success(let url):
-                    if let newPage = await store.importImage(from: url, into: notebookID) {
-                        await switchPage(to: newPage)
+                    if let pageID = await store.importImage(from: url, into: notebookID) {
+                        await loadNotebookPages()
+                        activePageID = pageID
+                        canvasController.scrollToPage(id: pageID)
                     }
                 case .failure(let error):
                     exportError = AppError(title: "Image import failed", message: error.localizedDescription)
@@ -279,395 +146,615 @@ struct NotebookEditorView: View {
         }
         .onChange(of: scenePhase) { _, phase in
             guard phase != .active else { return }
-            restorePendingCircle()
-            Task { await flushCurrentPage() }
+            commitDeferredInteraction()
+            commitProposalAsInk()
+            Task { await flushAllDrawings() }
         }
-        .onChange(of: tool) { oldTool, newTool in
-            if oldTool != newTool { previousTool = oldTool }
-            updatePredictionContext()
+        .onDisappear {
+            deferredFlushTask?.cancel()
+            recognitionTask?.cancel()
+            Task { await flushAllDrawings() }
         }
-        .onChange(of: showingChrome) { _, _ in updatePredictionContext() }
-        .onChange(of: store.pendingEditorIntent) { _, intent in
-            guard let intent else { return }
-            Task { await handle(intent) }
-        }
-        .onKeyPress(.escape) {
-            guard inkSelection != nil else { return .ignored }
-            restorePendingCircle()
-            return .handled
-        }
-    }
-
-    private var editorHeader: some View {
-        HStack(spacing: 12) {
-            Button {
-                Task {
-                    restorePendingCircle()
-                    await flushCurrentPage()
-                    store.closeNotebook()
-                }
-            } label: { Image(systemName: "sidebar.left") }
-                .buttonStyle(EtchIconButtonStyle())
-                .accessibilityLabel("Return to library")
-
-            if previousPageID != nil {
-                Button { Task { await handle(.previousPage, record: true) } } label: {
-                    Image(systemName: "chevron.backward")
-                }
-                .buttonStyle(EtchIconButtonStyle())
-                .accessibilityLabel("Previous page")
-            }
-
-            Button { showingPages = true } label: {
-                HStack(spacing: 9) {
-                    Image(systemName: "rectangle.stack")
-                    VStack(alignment: .leading, spacing: 1) {
-                        Text(notebook?.name ?? "Notebook")
-                            .font(.subheadline.weight(.semibold))
-                        if let page = selectedPage {
-                            Text("Page \(page.order + 1) of \(notebook?.pages.count ?? 0)")
-                                .font(.caption2)
-                                .foregroundStyle(EtchTheme.muted)
-                        }
-                    }
-                }
-                .foregroundStyle(EtchTheme.ink)
-                .padding(.horizontal, 16)
-                .frame(height: 46)
-                .background(Color.white.opacity(0.84), in: Capsule())
-                .overlay { Capsule().stroke(EtchTheme.line) }
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel("Browse pages")
-            .accessibilityValue(selectedPage.map { "Page \($0.order + 1) of \(notebook?.pages.count ?? 0)" } ?? "No page selected")
-
-            if nextPageID != nil {
-                Button { Task { await handle(.nextPage, record: true) } } label: {
-                    Image(systemName: "chevron.forward")
-                }
-                .buttonStyle(EtchIconButtonStyle())
-                .accessibilityLabel("Next page")
-            }
-
-            Spacer()
-
-            Button { store.isCommandCenterPresented = true } label: { Image(systemName: "command") }
-                .buttonStyle(EtchIconButtonStyle())
-                .accessibilityLabel("Open Command Center")
-                .accessibilityIdentifier("command-center-button")
-
-            Button { canvasHandle.resetZoom() } label: { Image(systemName: "arrow.up.left.and.arrow.down.right") }
-                .buttonStyle(EtchIconButtonStyle())
-                .accessibilityLabel("Fit page")
-
-            Menu {
-                Toggle("Draw with Finger", isOn: $fingerDrawing)
-                Menu("Paper") {
-                    ForEach(PaperStyle.allCases) { paper in
-                        Button {
-                            guard let pageID else { return }
-                            Task { await store.updatePagePaper(notebookID: notebookID, pageID: pageID, paper: paper) }
-                        } label: { Label(paper.title, systemImage: paper.symbol) }
-                    }
-                }
-                Button { importingImage = true } label: { Label("Add Image as Page", systemImage: "photo") }
-                Button {
-                    hasCompletedInkGuide = false
-                    inkGuideStep = drawing.strokes.isEmpty ? .write : .circle
-                } label: { Label("Show Ink Guide", systemImage: "questionmark.circle") }
-                Divider()
-                Button { Task { await exportPagePNG() } } label: { Label("Export Page as PNG", systemImage: "photo.badge.arrow.down") }
-                Button { Task { await exportNotebookPDF() } } label: { Label("Export Notebook as PDF", systemImage: "doc.badge.arrow.up") }
-            } label: { Image(systemName: "ellipsis") }
-                .buttonStyle(EtchIconButtonStyle())
-                .accessibilityLabel("More notebook options")
-
-            Button {
-                withAnimation(reduceMotion ? nil : .snappy) { showingChrome = false }
-            } label: { Image(systemName: "eye.slash") }
-                .buttonStyle(EtchIconButtonStyle())
-                .accessibilityLabel("Hide controls")
-        }
-        .padding(.horizontal, 18)
-        .padding(.top, 12)
     }
 
     private var notebook: Notebook? {
         store.library.notebooks.first { $0.id == notebookID }
     }
 
-    private var selectedPage: NotePage? {
-        guard let pageID else { return nil }
-        return notebook?.pages.first { $0.id == pageID }
-    }
-
     private var orderedPages: [NotePage] {
-        notebook?.pages.sorted(by: { $0.order < $1.order }) ?? []
+        notebook?.pages.sorted { $0.order < $1.order } ?? []
     }
 
-    private var selectedPageIndex: Int? {
-        guard let pageID else { return nil }
-        return orderedPages.firstIndex(where: { $0.id == pageID })
-    }
-
-    private var previousPageID: UUID? {
-        guard let selectedPageIndex, selectedPageIndex > 0 else { return nil }
-        return orderedPages[selectedPageIndex - 1].id
-    }
-
-    private var nextPageID: UUID? {
-        guard let selectedPageIndex, selectedPageIndex < orderedPages.count - 1 else { return nil }
-        return orderedPages[selectedPageIndex + 1].id
-    }
-
-    private var ambientSuggestion: EtchSuggestion? {
-        store.suggestions(limit: 3).first { $0.score >= 70 }
-    }
-
-    private func prepareInitialPage() async {
-        if pageID == nil {
-            pageID = store.lastPageID(for: notebookID).flatMap { savedID in
-                orderedPages.contains(where: { $0.id == savedID }) ? savedID : nil
-            } ?? orderedPages.first?.id
+    private var canvasPages: [NotebookCanvasPage] {
+        let pages = canvasMode == .canvas ? Array(orderedPages.prefix(1)) : orderedPages
+        return pages.map { page in
+            NotebookCanvasPage(page: page, drawing: drawings[page.id] ?? PKDrawing(), assetURL: assetURLs[page.id])
         }
     }
 
-    private func loadSelectedPage() async {
-        guard let page = selectedPage else { return }
-        drawing = await store.loadDrawing(notebookID: notebookID, pageID: page.id)
-        if let asset = page.backgroundAsset {
-            assetURL = await store.assetURL(notebookID: notebookID, asset: asset)
+    private var canvasMode: NotebookCanvasMode {
+        notebook?.layoutMode == .canvas ? .canvas : .pages
+    }
+
+    private var drawingConfiguration: DrawingToolConfiguration {
+        DrawingToolConfiguration(
+            kind: tool,
+            color: favoriteColors[colorIndex % favoriteColors.count],
+            width: penWidth,
+            fingerDrawing: false
+        )
+    }
+
+    private var pageLoadKey: String {
+        orderedPages.map { "\($0.id.uuidString)-\($0.paper.rawValue)" }.joined(separator: "|")
+    }
+
+    private var shareSheetBinding: Binding<Bool> {
+        Binding(get: { shareURL != nil }, set: { if !$0 { shareURL = nil } })
+    }
+
+    private var minimalChrome: some View {
+        HStack(spacing: 8) {
+            Button {
+                commitDeferredInteraction()
+                commitProposalAsInk()
+                Task {
+                    await flushAllDrawings()
+                    store.closeNotebook()
+                }
+            } label: {
+                Image(systemName: "sidebar.left")
+            }
+            .buttonStyle(EtchIconButtonStyle())
+            .accessibilityLabel("Return to library")
+
+            Spacer()
+
+            Button {
+                showingControls = true
+            } label: {
+                ZStack(alignment: .bottomTrailing) {
+                    Image(systemName: tool.symbol)
+                    Circle()
+                        .fill(Color(uiColor: favoriteColors[colorIndex % favoriteColors.count]))
+                        .frame(width: 11, height: 11)
+                        .overlay { Circle().stroke(Color.white, lineWidth: 1.5) }
+                        .offset(x: 3, y: 3)
+                }
+            }
+            .buttonStyle(EtchIconButtonStyle())
+            .accessibilityLabel("Writing controls")
+            .accessibilityValue("\(tool.title), \(colorName), \(Int(penWidth)) point")
+        }
+        .padding(.horizontal, 18)
+        .padding(.top, 12)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+    }
+
+    @ViewBuilder
+    private var proposalOverlay: some View {
+        if let proposal, let viewRect = canvasController.viewRect(for: proposal.proposal.bounds, on: proposal.pageID) {
+            ZStack {
+                RoundedRectangle(cornerRadius: max(14, min(viewRect.width, viewRect.height) * 0.18), style: .continuous)
+                    .fill(glowColor(for: proposal.proposal.glow).opacity(0.10))
+                    .overlay {
+                        RoundedRectangle(cornerRadius: max(14, min(viewRect.width, viewRect.height) * 0.18), style: .continuous)
+                            .stroke(
+                                glowColor(for: proposal.proposal.glow).opacity(0.86),
+                                style: StrokeStyle(lineWidth: 3, dash: [8, 6])
+                            )
+                    }
+                    .shadow(color: glowColor(for: proposal.proposal.glow).opacity(0.32), radius: 16)
+                    .frame(width: max(44, viewRect.width), height: max(44, viewRect.height))
+                    .position(x: viewRect.midX, y: viewRect.midY)
+                    .allowsHitTesting(false)
+
+                if selectionActionsVisible {
+                    SelectionActionPalette(
+                        onCopy: copySelection,
+                        onDuplicate: duplicateSelection,
+                        onDelete: deleteSelection,
+                        onCancel: commitProposalAsInk
+                    )
+                    .position(x: paletteX(for: viewRect), y: max(62, viewRect.minY - 38))
+                } else {
+                    Text(proposal.label)
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(EtchTheme.ink)
+                        .padding(.horizontal, 12)
+                        .frame(height: 34)
+                        .background(.regularMaterial, in: Capsule())
+                        .overlay { Capsule().stroke(glowColor(for: proposal.proposal.glow).opacity(0.5)) }
+                        .position(x: paletteX(for: viewRect), y: max(44, viewRect.minY - 25))
+                        .allowsHitTesting(false)
+                }
+            }
+            .transition(.opacity.combined(with: .scale(scale: 0.98)))
+        }
+    }
+
+    private var colorName: String {
+        ["Black", "Red", "Blue"][colorIndex % 3]
+    }
+
+    private func drawingChanged(pageID: UUID, drawing: PKDrawing) {
+        drawings[pageID] = drawing
+        store.scheduleDrawingSave(notebookID: notebookID, pageID: pageID, drawing: drawing)
+    }
+
+    private func strokeCommitted(pageID: UUID, before: PKDrawing, after: PKDrawing) {
+        guard !history.isReplaying else { return }
+        if proposal != nil { commitProposalAsInk() }
+
+        let commit = NotebookStrokeCommit(pageID: pageID, before: before, after: after)
+        guard !commit.addedStrokes.isEmpty || !commit.removedStrokeIDs.isEmpty else { return }
+
+        if let deferredInteraction {
+            deferredFlushTask?.cancel()
+            self.deferredInteraction = nil
+            if recognizeTwoStrokeGesture(previous: deferredInteraction, current: commit) { return }
+            recordDrawingChange(
+                pageID: deferredInteraction.pageID,
+                before: deferredInteraction.before,
+                after: deferredInteraction.after,
+                name: "Write"
+            )
+        }
+        processSingleInteraction(commit)
+    }
+
+    private func processSingleInteraction(_ commit: NotebookStrokeCommit) {
+        let timestamp = ProcessInfo.processInfo.systemUptime
+        let records = commit.addedStrokes.map { strokeRecord(for: $0, at: timestamp) }
+
+        if commit.addedStrokes.count == 1, let record = records.first {
+            if let enclosure = InkGestureEnclosureRecognizer.match(
+                enclosure: record,
+                content: commit.before.strokes.map { strokeRecord(for: $0, at: timestamp - 1) }
+            ) {
+                proposeEnclosure(commit: commit, match: enclosure)
+                return
+            }
+            if let direction = InkGestureClassifier.arrowDirection(record) {
+                setProposal(
+                    kind: direction == .left ? .undo : .redo,
+                    label: direction == .left ? "Tap to undo" : "Tap to redo",
+                    bounds: record.bounds,
+                    triggerStrokeIDs: Set(commit.addedStrokeIDs),
+                    selectedStrokeIDs: [],
+                    pageID: commit.pageID,
+                    before: commit.before,
+                    after: commit.after
+                )
+                return
+            }
+        }
+
+        if commit.addedStrokes.count == 1, let record = records.first, isDeferredCandidate(record) {
+            deferInteraction(commit, record: record)
+            return
+        }
+        recordDrawingChange(pageID: commit.pageID, before: commit.before, after: commit.after, name: "Write")
+    }
+
+    private func recognizeTwoStrokeGesture(previous: DeferredInkInteraction, current: NotebookStrokeCommit) -> Bool {
+        guard previous.pageID == current.pageID,
+              current.addedStrokes.count == 1,
+              let currentStroke = current.addedStrokes.first else { return false }
+
+        let currentRecord = strokeRecord(for: currentStroke, at: ProcessInfo.processInfo.systemUptime)
+        let records = [previous.record, currentRecord]
+        let triggerIDs = Set(records.map(\.id))
+        let taps = records.map {
+            InkGestureTapRecord(location: CGPoint(x: $0.bounds.midX, y: $0.bounds.midY), timestamp: $0.endedAt)
+        }
+
+        if records.allSatisfy(isTapMark), InkGestureClassifier.isQuickDoubleTap(taps) {
+            applyDrawing(removingStrokeIDs(triggerIDs, from: current.after), to: current.pageID)
+            togglePenEraser(recordHistory: true)
+            showStatus(tool == .eraser ? "Eraser" : "Pen")
+            return true
+        }
+
+        if InkGestureClassifier.isColorCycleMark(records) {
+            let bounds = records.reduce(into: CGRect.null) { $0 = $0.union($1.bounds) }
+            setProposal(
+                kind: .cycleColor,
+                label: "Tap to use the next color",
+                bounds: bounds,
+                triggerStrokeIDs: triggerIDs,
+                selectedStrokeIDs: [],
+                pageID: current.pageID,
+                before: previous.before,
+                after: current.after
+            )
+            return true
+        }
+        return false
+    }
+
+    private func proposeEnclosure(commit: NotebookStrokeCommit, match: InkGestureEnclosureMatch) {
+        setProposal(
+            kind: .selection(match.selectedStrokeIDs),
+            label: "Tap for actions",
+            bounds: match.bounds,
+            triggerStrokeIDs: Set(commit.addedStrokeIDs),
+            selectedStrokeIDs: match.selectedStrokeIDs,
+            pageID: commit.pageID,
+            before: commit.before,
+            after: commit.after
+        )
+
+        guard let proposalID = proposal?.proposal.id else { return }
+        recognitionTask?.cancel()
+        recognitionTask = Task {
+            guard let result = await textRecognizer.recognize(
+                drawing: commit.after,
+                strokeIDs: match.selectedStrokeIDs
+            ), let action = result.action, !Task.isCancelled,
+                  proposal?.proposal.id == proposalID else { return }
+            proposal?.proposal = InkGestureProposal(
+                id: proposalID,
+                kind: .semantic(action),
+                bounds: match.bounds,
+                triggerStrokeIDs: Set(commit.addedStrokeIDs),
+                generation: proposal?.proposal.generation ?? 0,
+                createdAt: ProcessInfo.processInfo.systemUptime,
+                glow: .action
+            )
+            proposal?.label = semanticLabel(action)
+        }
+    }
+
+    private func setProposal(
+        kind: InkGestureProposalKind,
+        label: String,
+        bounds: CGRect,
+        triggerStrokeIDs: Set<UUID>,
+        selectedStrokeIDs: Set<UUID>,
+        pageID: UUID,
+        before: PKDrawing,
+        after: PKDrawing
+    ) {
+        gestureGeneration &+= 1
+        let glow: InkGestureGlow = if case .selection = kind { .selection } else { .action }
+        withAnimation(reduceMotion ? nil : .easeOut(duration: 0.16)) {
+            proposal = EditorInkProposal(
+                proposal: InkGestureProposal(
+                    kind: kind,
+                    bounds: bounds,
+                    triggerStrokeIDs: triggerStrokeIDs,
+                    generation: gestureGeneration,
+                    createdAt: ProcessInfo.processInfo.systemUptime,
+                    glow: glow
+                ),
+                pageID: pageID,
+                selectedStrokeIDs: selectedStrokeIDs,
+                beforeGesture: before,
+                drawingWithGesture: after,
+                label: label
+            )
+            selectionActionsVisible = false
+        }
+        UIImpactFeedbackGenerator(style: .soft).impactOccurred()
+    }
+
+    private func handleFingerTap(pageID: UUID?, point: CGPoint) {
+        commitDeferredInteraction()
+        guard let proposal else { return }
+        guard pageID == proposal.pageID, proposal.proposal.acceptsFingerTap(at: point) else {
+            commitProposalAsInk()
+            return
+        }
+
+        switch proposal.proposal.kind {
+        case .semantic(let action):
+            confirmSemantic(action, proposal: proposal)
+        case .selection:
+            withAnimation(reduceMotion ? nil : .snappy(duration: 0.18)) { selectionActionsVisible = true }
+        case .cycleColor:
+            let cleaned = removingStrokeIDs(proposal.proposal.triggerStrokeIDs, from: proposal.drawingWithGesture)
+            applyDrawing(cleaned, to: proposal.pageID)
+            let oldIndex = colorIndex
+            let newIndex = (colorIndex + 1) % favoriteColors.count
+            colorIndex = newIndex
+            history.record(name: "Change color") { colorIndex = oldIndex } redo: { colorIndex = newIndex }
+            clearProposal()
+            showStatus(colorName)
+        case .undo:
+            applyDrawing(proposal.beforeGesture, to: proposal.pageID)
+            clearProposal()
+            history.undo()
+            showStatus("Undone")
+        case .redo:
+            applyDrawing(proposal.beforeGesture, to: proposal.pageID)
+            clearProposal()
+            history.redo()
+            showStatus("Redone")
+        case .togglePenEraser:
+            applyDrawing(proposal.beforeGesture, to: proposal.pageID)
+            clearProposal()
+            togglePenEraser(recordHistory: true)
+        }
+    }
+
+    private func confirmSemantic(_ action: InkGestureSemanticAction, proposal: EditorInkProposal) {
+        let removedIDs = proposal.proposal.triggerStrokeIDs.union(proposal.selectedStrokeIDs)
+        let cleaned = removingStrokeIDs(removedIDs, from: proposal.drawingWithGesture)
+        applyDrawing(cleaned, to: proposal.pageID)
+
+        switch action {
+        case .color(let color):
+            let newIndex = InkGestureColor.allCases.firstIndex(of: color) ?? 0
+            let oldIndex = colorIndex
+            colorIndex = newIndex
+            history.record(name: "Set color") {
+                colorIndex = oldIndex
+                applyDrawing(proposal.beforeGesture, to: proposal.pageID)
+            } redo: {
+                colorIndex = newIndex
+                applyDrawing(cleaned, to: proposal.pageID)
+            }
+            showStatus(color.rawValue.capitalized)
+        case .tool(let gestureTool):
+            let newTool: DrawingToolKind = switch gestureTool {
+            case .pen: .pen
+            case .eraser: .eraser
+            case .marker: .highlighter
+            }
+            let oldTool = tool
+            tool = newTool
+            history.record(name: "Set tool") {
+                tool = oldTool
+                applyDrawing(proposal.beforeGesture, to: proposal.pageID)
+            } redo: {
+                tool = newTool
+                applyDrawing(cleaned, to: proposal.pageID)
+            }
+            showStatus(newTool.title)
+        case .width(let width):
+            let oldWidth = penWidth
+            penWidth = width
+            history.record(name: "Set width") {
+                penWidth = oldWidth
+                applyDrawing(proposal.beforeGesture, to: proposal.pageID)
+            } redo: {
+                penWidth = width
+                applyDrawing(cleaned, to: proposal.pageID)
+            }
+            showStatus("\(Int(width)) point")
+        case .paper(let gesturePaper):
+            let newPaper: PaperStyle = switch gesturePaper {
+            case .blank: .blank
+            case .ruled: .ruled
+            case .grid: .grid
+            case .dotted: .dotted
+            }
+            let oldPaper = orderedPages.first(where: { $0.id == proposal.pageID })?.paper ?? .blank
+            Task { await store.updatePagePaper(notebookID: notebookID, pageID: proposal.pageID, paper: newPaper) }
+            history.record(name: "Set paper") {
+                applyDrawing(proposal.beforeGesture, to: proposal.pageID)
+                Task { await store.updatePagePaper(notebookID: notebookID, pageID: proposal.pageID, paper: oldPaper) }
+            } redo: {
+                applyDrawing(cleaned, to: proposal.pageID)
+                Task { await store.updatePagePaper(notebookID: notebookID, pageID: proposal.pageID, paper: newPaper) }
+            }
+            showStatus(newPaper.title)
+        }
+        clearProposal()
+    }
+
+    private func copySelection() {
+        guard let proposal else { return }
+        let selected = proposal.drawingWithGesture.strokes.filter { proposal.selectedStrokeIDs.contains($0.id) }
+        guard !selected.isEmpty else { return }
+        let drawing = PKDrawing(strokes: selected)
+        UIPasteboard.general.image = drawing.image(from: drawing.bounds.insetBy(dx: -12, dy: -12), scale: 2)
+        let cleaned = removingStrokeIDs(proposal.proposal.triggerStrokeIDs, from: proposal.drawingWithGesture)
+        applyDrawing(cleaned, to: proposal.pageID)
+        recordDrawingChange(pageID: proposal.pageID, before: proposal.beforeGesture, after: cleaned, name: "Select ink")
+        clearProposal()
+        showStatus("Copied as image")
+    }
+
+    private func duplicateSelection() {
+        guard let proposal else { return }
+        let selected = proposal.drawingWithGesture.strokes.filter { proposal.selectedStrokeIDs.contains($0.id) }
+        guard !selected.isEmpty else { return }
+        let base = removingStrokeIDs(proposal.proposal.triggerStrokeIDs, from: proposal.drawingWithGesture)
+        let duplicate = PKDrawing(strokes: selected).transformed(using: CGAffineTransform(translationX: 32, y: 32))
+        let updated = base.appending(duplicate)
+        applyDrawing(updated, to: proposal.pageID)
+        recordDrawingChange(pageID: proposal.pageID, before: proposal.beforeGesture, after: updated, name: "Duplicate ink")
+        clearProposal()
+        showStatus("Duplicated")
+    }
+
+    private func deleteSelection() {
+        guard let proposal else { return }
+        let removed = proposal.selectedStrokeIDs.union(proposal.proposal.triggerStrokeIDs)
+        let updated = removingStrokeIDs(removed, from: proposal.drawingWithGesture)
+        applyDrawing(updated, to: proposal.pageID)
+        recordDrawingChange(pageID: proposal.pageID, before: proposal.beforeGesture, after: updated, name: "Delete ink")
+        clearProposal()
+        showStatus("Deleted")
+    }
+
+    private func commitProposalAsInk() {
+        guard let proposal else { return }
+        recordDrawingChange(
+            pageID: proposal.pageID,
+            before: proposal.beforeGesture,
+            after: proposal.drawingWithGesture,
+            name: "Write"
+        )
+        clearProposal()
+    }
+
+    private func clearProposal() {
+        recognitionTask?.cancel()
+        Task { await textRecognizer.invalidate() }
+        withAnimation(reduceMotion ? nil : .easeOut(duration: 0.12)) {
+            proposal = nil
+            selectionActionsVisible = false
+        }
+    }
+
+    private func deferInteraction(_ commit: NotebookStrokeCommit, record: InkGestureStrokeRecord) {
+        let interaction = DeferredInkInteraction(
+            id: UUID(),
+            pageID: commit.pageID,
+            before: commit.before,
+            after: commit.after,
+            record: record
+        )
+        deferredInteraction = interaction
+        deferredFlushTask?.cancel()
+        deferredFlushTask = Task {
+            try? await Task.sleep(for: .milliseconds(720))
+            guard !Task.isCancelled, deferredInteraction?.id == interaction.id else { return }
+            commitDeferredInteraction()
+        }
+    }
+
+    private func commitDeferredInteraction() {
+        deferredFlushTask?.cancel()
+        guard let deferredInteraction else { return }
+        self.deferredInteraction = nil
+        recordDrawingChange(
+            pageID: deferredInteraction.pageID,
+            before: deferredInteraction.before,
+            after: deferredInteraction.after,
+            name: "Write"
+        )
+    }
+
+    private func recordDrawingChange(pageID: UUID, before: PKDrawing, after: PKDrawing, name: String) {
+        guard before != after else { return }
+        history.record(name: name) { applyDrawing(before, to: pageID) } redo: { applyDrawing(after, to: pageID) }
+    }
+
+    private func applyDrawing(_ drawing: PKDrawing, to pageID: UUID) {
+        drawings[pageID] = drawing
+        canvasController.applyDrawing(drawing, to: pageID)
+        store.scheduleDrawingSave(notebookID: notebookID, pageID: pageID, drawing: drawing)
+    }
+
+    private func setActivePage(_ pageID: UUID) {
+        activePageID = pageID
+        store.setLastPageID(pageID, for: notebookID)
+    }
+
+    private func requestNextPage(_ terminalPageID: UUID) {
+        guard notebook?.layoutMode == .pages,
+              orderedPages.last?.id == terminalPageID,
+              !isAddingPage else { return }
+        Task { await addPage(scrollToNewPage: false) }
+    }
+
+    private func addPage(scrollToNewPage: Bool) async {
+        guard !isAddingPage else { return }
+        isAddingPage = true
+        defer { isAddingPage = false }
+        commitDeferredInteraction()
+        commitProposalAsInk()
+        guard let newPageID = await store.addPage(to: notebookID) else { return }
+        drawings[newPageID] = PKDrawing()
+        activePageID = newPageID
+        store.setLastPageID(newPageID, for: notebookID)
+        if scrollToNewPage {
+            try? await Task.sleep(for: .milliseconds(80))
+            canvasController.scrollToPage(id: newPageID)
+        }
+        showStatus("New page")
+    }
+
+    private func applyPaper(_ paper: PaperStyle) {
+        guard let pageID = activePageID ?? orderedPages.first?.id else { return }
+        let oldPaper = orderedPages.first(where: { $0.id == pageID })?.paper ?? .blank
+        guard oldPaper != paper else { return }
+        Task { await store.updatePagePaper(notebookID: notebookID, pageID: pageID, paper: paper) }
+        history.record(name: "Change paper") {
+            Task { await store.updatePagePaper(notebookID: notebookID, pageID: pageID, paper: oldPaper) }
+        } redo: {
+            Task { await store.updatePagePaper(notebookID: notebookID, pageID: pageID, paper: paper) }
+        }
+        showStatus(paper.title)
+    }
+
+    private func togglePenEraser(recordHistory: Bool) {
+        let oldTool = tool
+        let newTool: DrawingToolKind
+        if tool == .eraser {
+            newTool = previousTool == .eraser ? .pen : previousTool
         } else {
-            assetURL = nil
+            previousTool = tool
+            newTool = .eraser
         }
-        store.setLastPageID(page.id, for: notebookID)
-        inkSelection = nil
-        inkMutationUndo = nil
-        updatePredictionContext()
-    }
-
-    private func switchPage(to newPageID: UUID) async {
-        restorePendingCircle()
-        await flushCurrentPage()
-        pageID = newPageID
-    }
-
-    @MainActor
-    private func handle(_ intent: EtchIntent, record: Bool = false) async {
-        if store.pendingEditorIntent == intent { store.pendingEditorIntent = nil }
-        if record { store.recordIntent(intent) }
-
-        if inkSelection != nil { restorePendingCircle() }
-
-        switch intent {
-        case .addPage:
-            await flushCurrentPage()
-            if let newPageID = await store.addPage(to: notebookID) { await switchPage(to: newPageID) }
-        case .nextPage:
-            if let nextPageID { await switchPage(to: nextPageID) }
-        case .previousPage:
-            if let previousPageID { await switchPage(to: previousPageID) }
-        case .showPages:
-            showingPages = true
-        case .toggleFocus:
-            withAnimation(reduceMotion ? nil : .snappy) { showingChrome.toggle() }
-        case .fitPage:
-            canvasHandle.resetZoom()
-        case .pen:
-            tool = .pen
-        case .highlighter:
-            tool = .highlighter
-        case .eraser:
-            tool = .eraser
-        case .lasso:
-            tool = .lasso
-        case .toggleFingerDrawing:
-            fingerDrawing.toggle()
-        case .exportPDF:
-            await exportNotebookPDF()
-        case .exportPNG:
-            await exportPagePNG()
-        case .returnToLibrary:
-            await flushCurrentPage()
-            store.closeNotebook()
-        case .importPDF:
-            await flushCurrentPage()
-            store.closeNotebook()
-            store.pendingLibraryIntent = .importPDF
-        default:
-            break
+        tool = newTool
+        if recordHistory {
+            history.record(name: "Toggle eraser") { tool = oldTool } redo: { tool = newTool }
         }
-        updatePredictionContext()
-    }
-
-    private func updatePredictionContext() {
-        guard let page = selectedPage, let selectedPageIndex else { return }
-        let hasContent = !drawing.strokes.isEmpty
-        store.updateEditorPredictionContext(PredictionContext(
-            scope: .editor,
-            pageIndex: selectedPageIndex,
-            pageCount: orderedPages.count,
-            drawingHasContent: hasContent,
-            drawingNearPageEnd: hasContent && drawing.bounds.maxY >= page.size.height * 0.78,
-            isPDF: notebook?.kind == .pdf,
-            chromeVisible: showingChrome,
-            currentTool: tool.rawValue
-        ))
+        UIImpactFeedbackGenerator(style: .soft).impactOccurred()
     }
 
     private func handlePencilAction(_ action: UIPencilPreferredAction) {
         switch action {
-        case .switchEraser:
-            tool = tool == .eraser ? previousTool : .eraser
         case .switchPrevious:
-            let nextTool = previousTool
-            previousTool = tool
-            tool = nextTool
+            let oldTool = tool
+            tool = previousTool
+            previousTool = oldTool
+            showStatus(tool.title)
         case .showColorPalette, .showInkAttributes, .showContextualPalette:
-            withAnimation(reduceMotion ? nil : .snappy) {
-                showingChrome = true
-            }
+            showingControls = true
         case .ignore, .runSystemShortcut:
             break
+        case .switchEraser:
+            togglePenEraser(recordHistory: true)
+            showStatus(tool.title)
         @unknown default:
             break
         }
-        showToolHUD()
     }
 
-    private func duplicateInk(_ selection: InkCommandSelection) {
-        let strokes = selectedStrokes(for: selection)
-        guard !strokes.isEmpty else { return }
-        let duplicate = PKDrawing(strokes: strokes).transformed(
-            using: CGAffineTransform(translationX: 28, y: 28)
-        )
-        applyInkMutation(drawing.appending(duplicate), message: "Duplicated \(strokes.count) marks")
-    }
-
-    private func copyInkAsImage(_ selection: InkCommandSelection) {
-        let strokes = selectedStrokes(for: selection)
-        guard !strokes.isEmpty else { return }
-        let selectedDrawing = PKDrawing(strokes: strokes)
-        UIPasteboard.general.image = selectedDrawing.image(
-            from: selectedDrawing.bounds.insetBy(dx: -12, dy: -12),
-            scale: 2
-        )
-        commitPendingCircleAsCommand()
-        showStatus("Copied as image")
-    }
-
-    private func deleteInk(_ selection: InkCommandSelection) {
-        let selectedIndexes = Set(selection.strokeIndexes)
-        let remaining = drawing.strokes.enumerated().compactMap { index, stroke in
-            selectedIndexes.contains(index) ? nil : stroke
+    private func loadNotebookPages() async {
+        let pages = canvasMode == .canvas ? Array(orderedPages.prefix(1)) : orderedPages
+        for page in pages {
+            if drawings[page.id] == nil {
+                drawings[page.id] = await store.loadDrawing(notebookID: notebookID, pageID: page.id)
+            }
+            if let asset = page.backgroundAsset, assetURLs[page.id] == nil {
+                assetURLs[page.id] = await store.assetURL(notebookID: notebookID, asset: asset)
+            }
         }
-        guard remaining.count != drawing.strokes.count else { return }
-        applyInkMutation(PKDrawing(strokes: remaining), message: "Removed \(selectedIndexes.count) marks")
-    }
-
-    private func keepCommandCircle(_ selection: InkCommandSelection) {
-        restorePendingCircle()
-    }
-
-    private func selectedStrokes(for selection: InkCommandSelection) -> [PKStroke] {
-        selection.strokeIndexes.compactMap { index in
-            drawing.strokes.indices.contains(index) ? drawing.strokes[index] : nil
+        if activePageID == nil {
+            let saved = store.lastPageID(for: notebookID)
+            activePageID = pages.contains(where: { $0.id == saved }) ? saved : pages.first?.id
         }
+        if let activePageID { store.setLastPageID(activePageID, for: notebookID) }
     }
 
-    private func applyInkMutation(_ updatedDrawing: PKDrawing, message: String) {
-        let undo = InkMutationUndo(drawing: drawing, message: message)
-        withAnimation(reduceMotion ? nil : .snappy(duration: 0.18)) {
-            inkSelection = nil
-            inkMutationUndo = undo
+    private func flushAllDrawings() async {
+        for (pageID, drawing) in drawings {
+            await store.saveDrawingImmediately(notebookID: notebookID, pageID: pageID, drawing: drawing)
         }
-        drawing = updatedDrawing
-        canvasHandle.applyDrawing(updatedDrawing, actionName: message)
-        Task {
-            try? await Task.sleep(for: .seconds(5))
-            guard inkMutationUndo?.id == undo.id else { return }
-            withAnimation(reduceMotion ? nil : .easeOut(duration: 0.14)) { inkMutationUndo = nil }
-        }
-    }
-
-    private func undoInkMutation(_ undo: InkMutationUndo) {
-        canvasHandle.undo()
-        withAnimation(reduceMotion ? nil : .easeOut(duration: 0.14)) { inkMutationUndo = nil }
-    }
-
-    private func inkPalettePosition(for selection: InkCommandSelection, in size: CGSize) -> CGPoint {
-        let selectionRect = canvasHandle.viewRect(for: selection.drawingBounds)
-            ?? CGRect(x: size.width / 2, y: size.height / 2, width: 1, height: 1)
-        let endpoint = canvasHandle.viewRect(for: CGRect(origin: selection.strokeEndPoint, size: .zero))?.origin
-            ?? CGPoint(x: selectionRect.midX, y: selectionRect.maxY)
-        let paletteWidth: CGFloat = min(360, max(300, size.width - 32))
-        let horizontalOffset: CGFloat = endpoint.x >= selectionRect.midX ? -28 : 28
-        let x = min(max(selectionRect.midX + horizontalOffset, paletteWidth / 2 + 16), size.width - paletteWidth / 2 - 16)
-        let placeAbove = endpoint.y >= selectionRect.midY
-        let y = placeAbove ? selectionRect.minY - 40 : selectionRect.maxY + 40
-        return CGPoint(x: x, y: min(max(y, 58), size.height - 58))
-    }
-
-    private func restorePendingCircle() {
-        guard let selection = inkSelection else { return }
-        drawing = selection.originalDrawing
-        if let pageID {
-            store.scheduleDrawingSave(notebookID: notebookID, pageID: pageID, drawing: selection.originalDrawing)
-        }
-        withAnimation(reduceMotion ? nil : .easeOut(duration: 0.14)) { inkSelection = nil }
-    }
-
-    private func commitPendingCircleAsCommand() {
-        guard let selection = inkSelection else { return }
-        drawing = selection.commandlessDrawing
-        if let pageID {
-            store.scheduleDrawingSave(notebookID: notebookID, pageID: pageID, drawing: selection.commandlessDrawing)
-        }
-        withAnimation(reduceMotion ? nil : .easeOut(duration: 0.14)) { inkSelection = nil }
-    }
-
-    private func advanceInkGuide(after updatedDrawing: PKDrawing) {
-        guard !hasCompletedInkGuide, inkGuideStep == .write, !updatedDrawing.strokes.isEmpty else { return }
-        withAnimation(reduceMotion ? nil : .easeOut(duration: 0.16)) { inkGuideStep = .circle }
-    }
-
-    private func completeInkGuide() {
-        hasCompletedInkGuide = true
-        withAnimation(reduceMotion ? nil : .easeOut(duration: 0.16)) { inkGuideStep = nil }
-    }
-
-    private func showToolHUD() {
-        let shownTool = tool
-        withAnimation(reduceMotion ? nil : .easeOut(duration: 0.12)) { toolHUD = shownTool }
-        Task {
-            try? await Task.sleep(for: .seconds(1.1))
-            guard toolHUD == shownTool else { return }
-            withAnimation(reduceMotion ? nil : .easeOut(duration: 0.12)) { toolHUD = nil }
-        }
-    }
-
-    private func showStatus(_ message: String) {
-        withAnimation(reduceMotion ? nil : .snappy(duration: 0.16)) { statusMessage = message }
-        Task {
-            try? await Task.sleep(for: .seconds(2))
-            guard statusMessage == message else { return }
-            withAnimation(reduceMotion ? nil : .easeOut(duration: 0.12)) { statusMessage = nil }
-        }
-    }
-
-    private func flushCurrentPage() async {
-        guard let pageID else { return }
-        let drawingToSave = inkSelection?.originalDrawing ?? drawing
-        await store.saveDrawingImmediately(notebookID: notebookID, pageID: pageID, drawing: drawingToSave)
     }
 
     private func exportPagePNG() async {
-        guard let notebook, let page = selectedPage else { return }
+        guard let notebook,
+              let pageID = activePageID ?? orderedPages.first?.id,
+              let page = orderedPages.first(where: { $0.id == pageID }) else { return }
         isExporting = true
+        showingControls = false
         defer { isExporting = false }
         do {
-            await flushCurrentPage()
-            shareURL = try await ExportService.pagePNG(notebook: notebook, page: page, drawing: drawing, store: store)
+            await flushAllDrawings()
+            shareURL = try await ExportService.pagePNG(
+                notebook: notebook,
+                page: page,
+                drawing: drawings[pageID] ?? PKDrawing(),
+                store: store
+            )
         } catch {
             exportError = AppError(title: "PNG export failed", message: error.localizedDescription)
         }
@@ -676,347 +763,88 @@ struct NotebookEditorView: View {
     private func exportNotebookPDF() async {
         guard let notebook else { return }
         isExporting = true
+        showingControls = false
         defer { isExporting = false }
         do {
-            await flushCurrentPage()
+            await flushAllDrawings()
             shareURL = try await ExportService.notebookPDF(notebook: notebook, store: store)
         } catch {
             exportError = AppError(title: "PDF export failed", message: error.localizedDescription)
         }
     }
-}
 
-private enum InkGuideStep {
-    case write
-    case circle
+    private func strokeRecord(for stroke: PKStroke, at timestamp: TimeInterval) -> InkGestureStrokeRecord {
+        let points = stroke.path.interpolatedPoints(by: .distance(8)).map { $0.location.applying(stroke.transform) }
+        let duration = max(stroke.path.last?.timeOffset ?? 0, 0.01)
+        return InkGestureStrokeRecord(
+            id: stroke.id,
+            points: points,
+            beganAt: timestamp - duration,
+            endedAt: timestamp
+        )
+    }
 
-    var title: String {
-        switch self {
-        case .write: "Write something"
-        case .circle: "Circle your ink"
+    private func isDeferredCandidate(_ record: InkGestureStrokeRecord) -> Bool {
+        isTapMark(record) || (
+            record.bounds.height >= 28 &&
+            record.bounds.width <= max(10, record.bounds.height * 0.28) &&
+            record.pathLength <= record.bounds.height * 1.35
+        )
+    }
+
+    private func isTapMark(_ record: InkGestureStrokeRecord) -> Bool {
+        max(record.bounds.width, record.bounds.height) <= 20 && record.pathLength <= 30
+    }
+
+    private func removingStrokeIDs(_ ids: Set<UUID>, from drawing: PKDrawing) -> PKDrawing {
+        PKDrawing(strokes: drawing.strokes.filter { !ids.contains($0.id) })
+    }
+
+    private func semanticLabel(_ action: InkGestureSemanticAction) -> String {
+        switch action {
+        case .color(let color): "Tap to use \(color.rawValue)"
+        case .tool(let tool): "Tap to use \(tool.rawValue)"
+        case .width(let width): "Tap for \(Int(width)) point"
+        case .paper(let paper): "Tap for \(paper.rawValue) paper"
         }
     }
 
-    var detail: String {
-        switch self {
-        case .write: "Use Apple Pencil, or turn on finger drawing."
-        case .circle: "Draw one closed circle around it to reveal actions."
+    private func glowColor(for glow: InkGestureGlow) -> Color {
+        switch glow {
+        case .action: EtchTheme.accent
+        case .selection: Color(red: 0.20, green: 0.50, blue: 0.58)
+        case .destructive: EtchTheme.destructive
         }
     }
 
-    var symbol: String {
-        switch self {
-        case .write: "pencil.tip"
-        case .circle: "circle.dashed"
-        }
+    private func paletteX(for rect: CGRect) -> CGFloat {
+        let width = max(canvasController.viewportSize.width, 320)
+        return min(max(rect.midX, 160), width - 160)
     }
-}
 
-private struct InkGuideCard: View {
-    let step: InkGuideStep
-    let fingerDrawing: Bool
-    let onEnableFingerDrawing: () -> Void
-    let onSkip: () -> Void
-
-    var body: some View {
-        HStack(spacing: 13) {
-            Image(systemName: step.symbol)
-                .font(.system(size: 17, weight: .semibold))
-                .foregroundStyle(EtchTheme.accent)
-                .frame(width: 38, height: 38)
-                .background(EtchTheme.accent.opacity(0.1), in: RoundedRectangle(cornerRadius: 11))
-
-            VStack(alignment: .leading, spacing: 2) {
-                Text(step.title).font(.subheadline.weight(.semibold))
-                Text(step.detail)
-                    .font(.caption)
-                    .foregroundStyle(EtchTheme.muted)
-            }
-
-            if step == .write, !fingerDrawing {
-                Button("Use finger", action: onEnableFingerDrawing)
-                    .font(.caption.weight(.semibold))
-                    .buttonStyle(.bordered)
-            }
-
-            Button(action: onSkip) {
-                Image(systemName: "xmark")
-                    .frame(width: 44, height: 44)
-                    .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel("Skip ink guide")
+    private func showStatus(_ message: String) {
+        withAnimation(reduceMotion ? nil : .snappy(duration: 0.16)) { statusMessage = message }
+        Task {
+            try? await Task.sleep(for: .seconds(1.6))
+            guard statusMessage == message else { return }
+            withAnimation(reduceMotion ? nil : .easeOut(duration: 0.12)) { statusMessage = nil }
         }
-        .foregroundStyle(EtchTheme.ink)
-        .padding(10)
-        .padding(.leading, 2)
-        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-        .overlay { RoundedRectangle(cornerRadius: 16, style: .continuous).stroke(EtchTheme.line) }
-        .shadow(color: .black.opacity(0.1), radius: 16, y: 6)
-        .padding(.horizontal, 20)
-        .frame(maxWidth: 560)
     }
 }
 
-private struct InkMutationUndo: Identifiable {
-    let id = UUID()
-    let drawing: PKDrawing
-    let message: String
+private struct EditorInkProposal {
+    var proposal: InkGestureProposal
+    let pageID: UUID
+    let selectedStrokeIDs: Set<UUID>
+    let beforeGesture: PKDrawing
+    let drawingWithGesture: PKDrawing
+    var label: String
 }
 
-private struct InkActionPalette: View {
-    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
-    let selectedCount: Int
-    let onDuplicate: () -> Void
-    let onCopy: () -> Void
-    let onDelete: () -> Void
-    let onNewPage: () -> Void
-    let onKeepCircle: () -> Void
-    let onCommandCenter: () -> Void
-
-    var body: some View {
-        Group {
-            if dynamicTypeSize.isAccessibilitySize {
-                VStack(alignment: .leading, spacing: 4) {
-                    Text("Selected \(selectedCount) \(selectedCount == 1 ? "mark" : "marks")")
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(EtchTheme.muted)
-                        .padding(.horizontal, 10)
-                    labeledButton("Duplicate", symbol: "plus.square.on.square", primary: true, action: onDuplicate)
-                    labeledButton("Copy image", symbol: "doc.on.doc", action: onCopy)
-                    labeledButton("Remove", symbol: "trash", destructive: true, action: onDelete)
-                    labeledButton("Keep circle as ink", symbol: "pencil.line", action: onKeepCircle)
-                }
-            } else {
-                HStack(spacing: 5) {
-                    Text("\(selectedCount) \(selectedCount == 1 ? "mark" : "marks")")
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(EtchTheme.muted)
-                        .padding(.horizontal, 7)
-
-                    labeledButton("Duplicate", symbol: "plus.square.on.square", primary: true, action: onDuplicate)
-                    paletteButton("Copy image", symbol: "doc.on.doc", action: onCopy)
-                    paletteButton("Remove", symbol: "trash", destructive: true, action: onDelete)
-                    paletteButton("Keep circle as ink", symbol: "pencil.line", action: onKeepCircle)
-
-                    Menu {
-                        Button(action: onNewPage) { Label("New page", systemImage: "plus.rectangle.on.rectangle") }
-                        Divider()
-                        Button(action: onCommandCenter) { Label("Open Command Center", systemImage: "command") }
-                    } label: {
-                        Image(systemName: "ellipsis")
-                            .frame(width: 48, height: 48)
-                            .contentShape(Rectangle())
-                    }
-                    .accessibilityLabel("More circle actions")
-                }
-            }
-        }
-        .padding(7)
-        .foregroundStyle(EtchTheme.ink)
-        .background(EtchTheme.panel.opacity(0.97), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-        .overlay { RoundedRectangle(cornerRadius: 16, style: .continuous).stroke(Color.white.opacity(0.72)) }
-        .shadow(color: .black.opacity(0.15), radius: 24, y: 9)
-        .accessibilityElement(children: .contain)
-        .accessibilityLabel("Actions for circled ink")
-    }
-
-    private func paletteButton(
-        _ label: String,
-        symbol: String,
-        primary: Bool = false,
-        destructive: Bool = false,
-        action: @escaping () -> Void
-    ) -> some View {
-        Button(action: action) {
-            Image(systemName: symbol)
-                .frame(width: 48, height: 48)
-                .background(primary ? EtchTheme.accentFill : Color.clear, in: RoundedRectangle(cornerRadius: 11))
-                .foregroundStyle(primary ? EtchTheme.onAccent : destructive ? EtchTheme.destructive : EtchTheme.ink)
-                .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .accessibilityLabel(label)
-    }
-
-    private func labeledButton(
-        _ label: String,
-        symbol: String,
-        primary: Bool = false,
-        destructive: Bool = false,
-        action: @escaping () -> Void
-    ) -> some View {
-        Button(action: action) {
-            Label(label, systemImage: symbol)
-                .font(.subheadline.weight(.semibold))
-                .padding(.horizontal, 12)
-                .frame(minHeight: 48)
-                .frame(maxWidth: dynamicTypeSize.isAccessibilitySize ? .infinity : nil, alignment: .leading)
-                .background(primary ? EtchTheme.accentFill : Color.clear, in: RoundedRectangle(cornerRadius: 11))
-                .foregroundStyle(primary ? EtchTheme.onAccent : destructive ? EtchTheme.destructive : EtchTheme.ink)
-                .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .accessibilityLabel(label)
-    }
-}
-
-private struct DrawingToolbar: View {
-    @Binding var tool: DrawingToolKind
-    @Binding var colorIndex: Int
-    @Binding var width: Double
-    @Binding var fingerDrawing: Bool
-    let favoriteColors: [UIColor]
-    @ObservedObject var canvasHandle: CanvasHandle
-
-    private let colorNames = ["Ink", "Clay", "Blue", "Forest"]
-
-    var body: some View {
-        HStack(spacing: 7) {
-            Menu {
-                ForEach(DrawingToolKind.allCases) { item in
-                    Button { tool = item } label: {
-                        Label(item.title, systemImage: tool == item ? "checkmark" : item.symbol)
-                    }
-                }
-            } label: {
-                Label(tool.title, systemImage: tool.symbol)
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(Color.white)
-                    .padding(.horizontal, 14)
-                    .frame(height: 48)
-                    .background(EtchTheme.ink, in: RoundedRectangle(cornerRadius: 12))
-            }
-            .accessibilityLabel("Drawing tool")
-            .accessibilityValue(tool.title)
-
-            Menu {
-                Picker("Ink color", selection: $colorIndex) {
-                    ForEach(favoriteColors.indices, id: \.self) { index in
-                        Text(colorNames[index]).tag(index)
-                    }
-                }
-                Picker("Stroke width", selection: $width) {
-                    Text("Fine").tag(3.0)
-                    Text("Regular").tag(7.0)
-                    Text("Bold").tag(13.0)
-                }
-                Toggle("Draw with Finger", isOn: $fingerDrawing)
-            } label: {
-                Circle()
-                    .fill(Color(uiColor: favoriteColors[colorIndex % favoriteColors.count]))
-                    .frame(width: min(width + 8, 24), height: min(width + 8, 24))
-                    .overlay { Circle().stroke(Color.white, lineWidth: 2) }
-                    .frame(width: 48, height: 48)
-                    .background(Color.white.opacity(0.86), in: RoundedRectangle(cornerRadius: 12))
-                    .overlay { RoundedRectangle(cornerRadius: 12).stroke(EtchTheme.line) }
-            }
-            .accessibilityLabel("Ink settings")
-            .accessibilityValue("\(colorNames[colorIndex % colorNames.count]), width \(Int(width))")
-
-        Button { canvasHandle.undo() } label: { Image(systemName: "arrow.uturn.backward") }
-            .buttonStyle(EtchIconButtonStyle())
-            .accessibilityLabel("Undo")
-
-            Menu {
-                Button { canvasHandle.redo() } label: { Label("Redo", systemImage: "arrow.uturn.forward") }
-                Toggle("Draw with Finger", isOn: $fingerDrawing)
-            } label: {
-                Image(systemName: "ellipsis")
-                    .frame(width: 48, height: 48)
-            }
-            .accessibilityLabel("More drawing options")
-        }
-        .padding(7)
-        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 17, style: .continuous))
-        .overlay { RoundedRectangle(cornerRadius: 17, style: .continuous).stroke(Color.white.opacity(0.7)) }
-        .shadow(color: .black.opacity(0.14), radius: 18, y: 7)
-    }
-}
-
-private struct PageOrganizerSheet: View {
-    @Environment(\.dismiss) private var dismiss
-    @EnvironmentObject private var store: AppStore
-    let notebookID: UUID
-    @Binding var selectedPageID: UUID?
-    let currentDrawing: PKDrawing
-
-    private var notebook: Notebook? { store.library.notebooks.first { $0.id == notebookID } }
-
-    var body: some View {
-        NavigationStack {
-            List {
-                ForEach(notebook?.pages.sorted(by: { $0.order < $1.order }) ?? []) { page in
-                    Button {
-                        Task {
-                            if let selectedPageID {
-                                await store.saveDrawingImmediately(notebookID: notebookID, pageID: selectedPageID, drawing: currentDrawing)
-                            }
-                            self.selectedPageID = page.id
-                            dismiss()
-                        }
-                    } label: {
-                        HStack(spacing: 14) {
-                            PageMiniature(paper: page.paper, selected: page.id == selectedPageID)
-                            VStack(alignment: .leading, spacing: 3) {
-                                Text(page.title).font(.headline)
-                                Text(page.updatedAt, format: .relative(presentation: .named))
-                                    .font(.caption).foregroundStyle(.secondary)
-                            }
-                            Spacer()
-                            if page.id == selectedPageID { Image(systemName: "checkmark.circle.fill").foregroundStyle(EtchTheme.accent) }
-                        }
-                    }
-                    .buttonStyle(.plain)
-                }
-                .onMove { source, destination in
-                    Task { await store.reorderPages(notebookID: notebookID, from: source, to: destination) }
-                }
-            }
-            .navigationTitle("Pages")
-            .toolbar {
-                ToolbarItem(placement: .topBarLeading) { EditButton() }
-                ToolbarItemGroup(placement: .topBarTrailing) {
-                    Button {
-                        Task {
-                            if let selectedPageID {
-                                await store.saveDrawingImmediately(
-                                    notebookID: notebookID,
-                                    pageID: selectedPageID,
-                                    drawing: currentDrawing
-                                )
-                            }
-                            if let newPage = await store.addPage(to: notebookID) {
-                                selectedPageID = newPage
-                                dismiss()
-                            }
-                        }
-                    } label: { Label("New Page", systemImage: "plus") }
-                    Button("Done") { dismiss() }
-                }
-            }
-        }
-        .presentationDetents([.medium, .large])
-    }
-}
-
-private struct PageMiniature: View {
-    let paper: PaperStyle
-    let selected: Bool
-
-    var body: some View {
-        ZStack {
-            Color(red: 0.992, green: 0.978, blue: 0.941)
-            Image(systemName: paper.symbol)
-                .font(.title3)
-                .foregroundStyle(EtchTheme.muted.opacity(0.55))
-        }
-        .frame(width: 48, height: 62)
-        .clipShape(RoundedRectangle(cornerRadius: 5))
-        .overlay { RoundedRectangle(cornerRadius: 5).stroke(selected ? EtchTheme.accent : EtchTheme.line, lineWidth: selected ? 2 : 1) }
-    }
-}
-
-extension URL: @retroactive Identifiable {
-    public var id: String { absoluteString }
+private struct DeferredInkInteraction {
+    let id: UUID
+    let pageID: UUID
+    let before: PKDrawing
+    let after: PKDrawing
+    let record: InkGestureStrokeRecord
 }

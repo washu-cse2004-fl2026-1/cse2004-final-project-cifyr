@@ -8,18 +8,13 @@ import UniformTypeIdentifiers
 @MainActor
 final class AppStore: ObservableObject {
     private static let lastNotebookKey = "Etch.LastOpenedNotebookID"
-    private static let actionHistoryKey = "Etch.ActionHistory"
     private static let lastPageKeyPrefix = "Etch.LastPage."
     @Published private(set) var library = LibrarySnapshot()
-    @Published private(set) var actionHistory: [EtchIntent: IntentUsage] = [:]
+    @Published private(set) var notebookPreviews: [UUID: UIImage] = [:]
     @Published var selectedFolderID: UUID?
     @Published var selectedNotebookID: UUID?
     @Published var presentedError: AppError?
     @Published var isLoaded = false
-    @Published var isCommandCenterPresented = false
-    @Published var pendingEditorIntent: EtchIntent?
-    @Published var pendingLibraryIntent: EtchIntent?
-    @Published private(set) var editorPredictionContext: PredictionContext?
 
     private let repository: NoteRepository
     private let logger = Logger(subsystem: "com.cadenwarren.etch", category: "app-store")
@@ -27,7 +22,6 @@ final class AppStore: ObservableObject {
 
     init(repository: NoteRepository = NoteRepository()) {
         self.repository = repository
-        actionHistory = Self.loadActionHistory()
     }
 
     var notebooks: [Notebook] {
@@ -70,6 +64,7 @@ final class AppStore: ObservableObject {
                 selectedNotebookID = starterNotebookID
                 UserDefaults.standard.set(starterNotebookID.uuidString, forKey: Self.lastNotebookKey)
             }
+            await loadLibraryPreviews()
             logger.info("Library ready with \(self.library.notebooks.count) notebooks")
         } catch {
             report("Could not open your library", error)
@@ -82,6 +77,7 @@ final class AppStore: ObservableObject {
         folderID: UUID? = nil,
         paper: PaperStyle = .blank,
         cover: CoverStyle = .clay,
+        layoutMode: NotebookLayoutMode = .pages,
         isQuickNote: Bool = false
     ) async -> UUID? {
         let cleanName = name.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -91,11 +87,13 @@ final class AppStore: ObservableObject {
             folderID: folderID,
             paper: paper,
             cover: cover,
+            layoutMode: layoutMode,
             isQuickNote: isQuickNote
         )
         library.notebooks.append(notebook)
         logger.info("Creating notebook \(cleanName, privacy: .public) with id \(notebook.id.uuidString, privacy: .public)")
         await persistLibrary(operation: "create notebook \(cleanName)")
+        await refreshNotebookPreview(id: notebook.id)
         return notebook.id
     }
 
@@ -124,6 +122,7 @@ final class AppStore: ObservableObject {
 
     func deleteNotebook(id: UUID) async {
         library.notebooks.removeAll { $0.id == id }
+        notebookPreviews[id] = nil
         UserDefaults.standard.removeObject(forKey: Self.lastPageKeyPrefix + id.uuidString)
         if selectedNotebookID == id { closeNotebook() }
         await persistLibrary(operation: "delete notebook \(id.uuidString)")
@@ -139,12 +138,7 @@ final class AppStore: ObservableObject {
 
     func closeNotebook() {
         selectedNotebookID = nil
-        editorPredictionContext = nil
         UserDefaults.standard.removeObject(forKey: Self.lastNotebookKey)
-    }
-
-    func updateEditorPredictionContext(_ context: PredictionContext) {
-        editorPredictionContext = context
     }
 
     func lastPageID(for notebookID: UUID) -> UUID? {
@@ -155,52 +149,6 @@ final class AppStore: ObservableObject {
         UserDefaults.standard.set(pageID.uuidString, forKey: Self.lastPageKeyPrefix + notebookID.uuidString)
     }
 
-    var currentPredictionContext: PredictionContext {
-        if selectedNotebook != nil, let editorPredictionContext {
-            return editorPredictionContext
-        }
-        return PredictionContext(
-            scope: .library,
-            hasRecentNotebook: !recentNotebooks.isEmpty,
-            notebookCount: library.notebooks.filter { !$0.isQuickNote }.count
-        )
-    }
-
-    func suggestions(limit: Int = 3) -> [EtchSuggestion] {
-        Array(PredictionEngine.rankedSuggestions(
-            for: currentPredictionContext,
-            history: actionHistory
-        ).prefix(limit))
-    }
-
-    func recordIntent(_ intent: EtchIntent, at date: Date = .now) {
-        let previous = actionHistory[intent]
-        actionHistory[intent] = IntentUsage(count: (previous?.count ?? 0) + 1, lastUsedAt: date)
-        persistActionHistory()
-    }
-
-    func performIntent(_ intent: EtchIntent) async {
-        recordIntent(intent)
-        switch intent {
-        case .resumeLatest:
-            if let notebook = recentNotebooks.first { await openNotebook(id: notebook.id) }
-        case .newNotebook:
-            if let id = await createNotebook(name: nextUntitledNotebookName()) { await openNotebook(id: id) }
-        case .quickNote:
-            await openQuickNote()
-        case .importPDF:
-            if selectedNotebook != nil {
-                pendingEditorIntent = .importPDF
-            } else {
-                pendingLibraryIntent = .importPDF
-            }
-        case .returnToLibrary:
-            if selectedNotebook != nil { pendingEditorIntent = .returnToLibrary }
-        default:
-            guard selectedNotebook != nil else { return }
-            pendingEditorIntent = intent
-        }
-    }
 
     func openQuickNote() async {
         if let quickNote = library.notebooks.first(where: \.isQuickNote) {
@@ -238,6 +186,7 @@ final class AppStore: ObservableObject {
         library.notebooks[notebookIndex].pages[pageIndex].paper = paper
         library.notebooks[notebookIndex].pages[pageIndex].updatedAt = .now
         await persistLibrary(operation: "change paper for \(pageID.uuidString)")
+        if pageIndex == 0 { await refreshNotebookPreview(id: notebookID) }
     }
 
     func loadDrawing(notebookID: UUID, pageID: UUID) async -> PKDrawing {
@@ -314,6 +263,7 @@ final class AppStore: ObservableObject {
                 folderID: selectedFolderID,
                 kind: .pdf,
                 cover: .sand,
+                layoutMode: .pages,
                 pages: pages,
                 sourcePDFFile: filename,
                 isQuickNote: false,
@@ -324,6 +274,7 @@ final class AppStore: ObservableObject {
             library.notebooks.append(notebook)
             logger.info("Imported PDF \(url.lastPathComponent, privacy: .public) with \(pages.count) pages")
             await persistLibrary(operation: "import PDF \(url.lastPathComponent)")
+            await refreshNotebookPreview(id: notebookID)
             return notebookID
         } catch {
             report("Could not import \(url.lastPathComponent)", error)
@@ -365,6 +316,9 @@ final class AppStore: ObservableObject {
                 library.notebooks[notebookIndex].pages[pageIndex].updatedAt = .now
                 library.notebooks[notebookIndex].updatedAt = .now
                 try await repository.saveLibrary(library)
+                if pageIndex == 0 {
+                    await refreshNotebookPreview(id: notebookID, drawingData: data)
+                }
             }
         } catch {
             report("Could not save page \(pageID.uuidString)", error)
@@ -379,40 +333,52 @@ final class AppStore: ObservableObject {
         }
     }
 
-    private func nextUntitledNotebookName() -> String {
-        let base = "Untitled Notebook"
-        let existing = Set(library.notebooks.map(\.name))
-        guard existing.contains(base) else { return base }
-        var suffix = 2
-        while existing.contains("\(base) \(suffix)") { suffix += 1 }
-        return "\(base) \(suffix)"
-    }
-
-    private func persistActionHistory() {
-        let entries = actionHistory.map { ActionHistoryEntry(intent: $0.key, usage: $0.value) }
-        do {
-            let data = try JSONEncoder().encode(entries)
-            UserDefaults.standard.set(data, forKey: Self.actionHistoryKey)
-        } catch {
-            logger.error("Could not save action history: \(String(reflecting: error), privacy: .public)")
+    private func loadLibraryPreviews() async {
+        for notebook in library.notebooks where !notebook.isQuickNote {
+            do {
+                if let data = try await repository.loadFirstPagePreview(notebookID: notebook.id),
+                   let image = UIImage(data: data) {
+                    notebookPreviews[notebook.id] = image
+                } else {
+                    await refreshNotebookPreview(id: notebook.id)
+                }
+            } catch {
+                logger.error("Could not load preview for notebook \(notebook.id.uuidString, privacy: .public): \(String(reflecting: error), privacy: .public)")
+            }
         }
     }
 
-    private static func loadActionHistory() -> [EtchIntent: IntentUsage] {
-        guard let data = UserDefaults.standard.data(forKey: actionHistoryKey),
-              let entries = try? JSONDecoder().decode([ActionHistoryEntry].self, from: data) else { return [:] }
-        return Dictionary(uniqueKeysWithValues: entries.map { ($0.intent, $0.usage) })
+    private func refreshNotebookPreview(id notebookID: UUID, drawingData: Data? = nil) async {
+        guard let notebook = library.notebooks.first(where: { $0.id == notebookID }),
+              let page = notebook.pages.sorted(by: { $0.order < $1.order }).first else {
+            notebookPreviews[notebookID] = nil
+            return
+        }
+        do {
+            let storedDrawingData: Data?
+            if let drawingData {
+                storedDrawingData = drawingData
+            } else {
+                storedDrawingData = try await repository.loadDrawing(notebookID: notebookID, pageID: page.id)
+            }
+            let drawing = try storedDrawingData.map { try PKDrawing(data: $0) } ?? PKDrawing()
+            let assetURL: URL? = if let asset = page.backgroundAsset {
+                try await repository.assetURL(notebookID: notebookID, filename: asset.filename)
+            } else {
+                nil
+            }
+            let previewData = try ExportService.firstPagePreview(page: page, drawing: drawing, assetURL: assetURL)
+            try await repository.saveFirstPagePreview(previewData, notebookID: notebookID)
+            notebookPreviews[notebookID] = UIImage(data: previewData)
+        } catch {
+            logger.error("Could not render preview for notebook \(notebookID.uuidString, privacy: .public): \(String(reflecting: error), privacy: .public)")
+        }
     }
 
     private func report(_ title: String, _ error: Error) {
         logger.error("\(title, privacy: .public): \(String(reflecting: error), privacy: .public)")
         presentedError = AppError(title: title, message: error.localizedDescription)
     }
-}
-
-private struct ActionHistoryEntry: Codable {
-    let intent: EtchIntent
-    let usage: IntentUsage
 }
 
 struct AppError: Identifiable {
