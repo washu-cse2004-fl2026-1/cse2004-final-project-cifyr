@@ -27,25 +27,33 @@ struct RootView: View {
 
     var body: some View {
         ZStack {
-            EtchTheme.shell.ignoresSafeArea()
-            if let notebook = store.selectedNotebook {
-                NotebookEditorView(notebookID: notebook.id)
-                    .transition(.opacity.combined(with: .scale(scale: 0.985)))
-            } else if store.isLoaded {
-                LibraryView()
-                    .transition(.opacity)
-            } else {
-                ProgressView("Opening your library")
-                    .tint(EtchTheme.accent)
+            ZStack {
+                EtchTheme.shell.ignoresSafeArea()
+                if let notebook = store.selectedNotebook {
+                    NotebookEditorView(notebookID: notebook.id)
+                        .transition(.opacity.combined(with: .scale(scale: 0.985)))
+                } else if store.isLoaded {
+                    LibraryView()
+                        .transition(.opacity)
+                } else {
+                    ProgressView("Opening your library")
+                        .tint(EtchTheme.accent)
+                }
+            }
+            .disabled(store.isCommandCenterPresented)
+            .accessibilityHidden(store.isCommandCenterPresented)
+
+            if store.isCommandCenterPresented {
+                EtchCommandCenterView()
+                    .environmentObject(store)
+                    .transition(reduceMotion ? .opacity : .opacity.combined(with: .scale(scale: 0.975)))
+                    .zIndex(10)
             }
         }
         .animation(reduceMotion ? nil : .easeOut(duration: 0.2), value: store.selectedNotebookID)
+        .animation(reduceMotion ? nil : .snappy(duration: 0.24), value: store.isCommandCenterPresented)
         .alert(item: $store.presentedError) { error in
             Alert(title: Text(error.title), message: Text(error.message), dismissButton: .default(Text("OK")))
-        }
-        .sheet(isPresented: $store.isCommandCenterPresented) {
-            EtchCommandCenterView()
-                .environmentObject(store)
         }
     }
 }

@@ -14,13 +14,14 @@ struct NotebookEditorView: View {
     @State private var assetURL: URL?
     @State private var tool = DrawingToolKind.pen
     @State private var previousTool = DrawingToolKind.highlighter
-    @State private var toolbarCollapsed = false
     @State private var toolbarOffset = CGSize.zero
     @State private var showingPages = false
     @State private var showingChrome = false
     @State private var inkSelection: InkCommandSelection?
     @State private var inkMutationUndo: InkMutationUndo?
-    @State private var showingInkHint = false
+    @State private var inkGuideStep: InkGuideStep?
+    @State private var toolHUD: DrawingToolKind?
+    @State private var statusMessage: String?
     @State private var importingImage = false
     @State private var shareURL: URL?
     @State private var isExporting = false
@@ -28,7 +29,7 @@ struct NotebookEditorView: View {
     @AppStorage("favoriteColorIndex") private var colorIndex = 0
     @AppStorage("penWidth") private var penWidth = 7.0
     @AppStorage("fingerDrawing") private var fingerDrawing = false
-    @AppStorage("hasSeenInkCommandHint") private var hasSeenInkCommandHint = false
+    @AppStorage("hasCompletedInkGuide") private var hasCompletedInkGuide = false
 
     private let favoriteColors: [UIColor] = [
         UIColor(red: 0.10, green: 0.10, blue: 0.095, alpha: 1),
@@ -52,15 +53,26 @@ struct NotebookEditorView: View {
                     ),
                     handle: canvasHandle,
                     onDrawingChanged: { updatedDrawing in
+                        if let selection = inkSelection {
+                            let restored = updatedDrawing.appending(PKDrawing(strokes: [selection.commandStroke]))
+                            inkSelection = nil
+                            drawing = restored
+                            store.scheduleDrawingSave(notebookID: notebookID, pageID: page.id, drawing: restored)
+                            advanceInkGuide(after: restored)
+                            return
+                        }
                         if updatedDrawing != drawing { inkMutationUndo = nil }
                         drawing = updatedDrawing
                         store.scheduleDrawingSave(notebookID: notebookID, pageID: page.id, drawing: updatedDrawing)
+                        advanceInkGuide(after: updatedDrawing)
                         updatePredictionContext()
                     },
                     onInkCommand: { selection in
                         withAnimation(reduceMotion ? nil : .snappy(duration: 0.18)) {
                             showingChrome = false
+                            drawing = selection.commandlessDrawing
                             inkSelection = selection
+                            completeInkGuide()
                         }
                     },
                     onPencilAction: { action in
@@ -82,7 +94,6 @@ struct NotebookEditorView: View {
                     colorIndex: $colorIndex,
                     width: $penWidth,
                     fingerDrawing: $fingerDrawing,
-                    collapsed: $toolbarCollapsed,
                     favoriteColors: favoriteColors,
                     canvasHandle: canvasHandle
                 )
@@ -107,39 +118,73 @@ struct NotebookEditorView: View {
                     }
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomTrailing)
                     .padding(.trailing, 22)
-                    .padding(.bottom, toolbarCollapsed ? 92 : 104)
+                    .padding(.bottom, 92)
                 }
             } else {
-                Button {
-                    withAnimation(reduceMotion ? nil : .snappy) {
-                        showingChrome = true
-                        showingInkHint = false
+                HStack(spacing: 4) {
+                    Button {
+                        Task {
+                            restorePendingCircle()
+                            await flushCurrentPage()
+                            store.closeNotebook()
+                        }
+                    } label: {
+                        Image(systemName: "sidebar.left")
                     }
-                } label: {
-                    Image(systemName: "eye")
+                    .accessibilityLabel("Return to library")
+
+                    Button {
+                        withAnimation(reduceMotion ? nil : .snappy) {
+                            showingChrome = true
+                        }
+                    } label: {
+                        Image(systemName: tool.symbol)
+                    }
+                    .accessibilityLabel("Show controls")
+                    .accessibilityHint("Reveals navigation and drawing tools")
+                    .accessibilityIdentifier("show-controls")
                 }
                 .buttonStyle(EtchIconButtonStyle())
-                .accessibilityLabel("Show controls")
-                .accessibilityHint("Reveals navigation and drawing tools")
-                .accessibilityIdentifier("show-controls")
+                .padding(4)
+                .background(.thinMaterial, in: RoundedRectangle(cornerRadius: 15, style: .continuous))
+                .opacity(0.82)
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
                 .padding(18)
             }
 
             if let selection = inkSelection {
                 GeometryReader { proxy in
+                    Color.black.opacity(0.001)
+                        .ignoresSafeArea()
+                        .contentShape(Rectangle())
+                        .onTapGesture { restorePendingCircle() }
+
+                    if let selectionRect = canvasHandle.viewRect(for: selection.drawingBounds) {
+                        Ellipse()
+                            .fill(EtchTheme.accent.opacity(0.08))
+                            .overlay {
+                                Ellipse()
+                                    .stroke(EtchTheme.accent.opacity(0.72), style: StrokeStyle(lineWidth: 2, dash: [7, 5]))
+                            }
+                            .frame(width: selectionRect.width, height: selectionRect.height)
+                            .position(x: selectionRect.midX, y: selectionRect.midY)
+                            .allowsHitTesting(false)
+                            .accessibilityHidden(true)
+                    }
+
                     InkActionPalette(
                         selectedCount: selection.strokeIndexes.count,
                         onDuplicate: { duplicateInk(selection) },
                         onCopy: { copyInkAsImage(selection) },
                         onDelete: { deleteInk(selection) },
                         onNewPage: {
+                            commitPendingCircleAsCommand()
                             inkSelection = nil
                             Task { await handle(.addPage, record: true) }
                         },
                         onKeepCircle: { keepCommandCircle(selection) },
                         onCommandCenter: {
-                            inkSelection = nil
+                            commitPendingCircleAsCommand()
                             store.isCommandCenterPresented = true
                         }
                     )
@@ -155,7 +200,7 @@ struct NotebookEditorView: View {
                     Button("Undo") { undoInkMutation(inkMutationUndo) }
                         .font(.subheadline.weight(.bold))
                 }
-                .foregroundStyle(Color.white)
+                .foregroundStyle(EtchTheme.onAccent)
                 .padding(.horizontal, 17)
                 .frame(height: 48)
                 .background(EtchTheme.ink, in: Capsule())
@@ -165,19 +210,40 @@ struct NotebookEditorView: View {
                 .transition(.move(edge: .bottom).combined(with: .opacity))
             }
 
-            if showingInkHint {
-                Text("Write, then circle ink to act. Command-K opens anything.")
-                    .font(.subheadline.weight(.medium))
-                    .foregroundStyle(EtchTheme.ink)
-                    .padding(.horizontal, 17)
-                    .frame(height: 46)
-                    .background(EtchTheme.panel.opacity(0.95), in: Capsule())
-                    .overlay { Capsule().stroke(EtchTheme.line) }
-                    .shadow(color: .black.opacity(0.08), radius: 12, y: 4)
+            if let inkGuideStep {
+                InkGuideCard(
+                    step: inkGuideStep,
+                    fingerDrawing: fingerDrawing,
+                    onEnableFingerDrawing: { fingerDrawing = true },
+                    onSkip: { completeInkGuide() }
+                )
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
-                    .padding(.bottom, 24)
+                    .padding(.bottom, 28)
                     .transition(.opacity)
-                    .accessibilityLabel("Tip. Write, then circle ink to act. Command K opens anything.")
+            }
+
+            if let toolHUD {
+                Label(toolHUD.title, systemImage: toolHUD.symbol)
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(EtchTheme.ink)
+                    .padding(.horizontal, 16)
+                    .frame(height: 46)
+                    .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 13, style: .continuous))
+                    .shadow(color: .black.opacity(0.1), radius: 12, y: 4)
+                    .transition(.opacity)
+                    .accessibilityAddTraits(.updatesFrequently)
+            }
+
+            if let statusMessage {
+                Text(statusMessage)
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(EtchTheme.onAccent)
+                    .padding(.horizontal, 16)
+                    .frame(height: 46)
+                    .background(EtchTheme.ink, in: Capsule())
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
+                    .padding(.bottom, 26)
+                    .transition(.move(edge: .bottom).combined(with: .opacity))
             }
 
             if isExporting {
@@ -189,7 +255,7 @@ struct NotebookEditorView: View {
         }
         .task {
             await prepareInitialPage()
-            await showInkHintIfNeeded()
+            if !hasCompletedInkGuide { inkGuideStep = .write }
         }
         .task(id: pageID) { await loadSelectedPage() }
         .sheet(isPresented: $showingPages) {
@@ -213,6 +279,7 @@ struct NotebookEditorView: View {
         }
         .onChange(of: scenePhase) { _, phase in
             guard phase != .active else { return }
+            restorePendingCircle()
             Task { await flushCurrentPage() }
         }
         .onChange(of: tool) { oldTool, newTool in
@@ -224,25 +291,32 @@ struct NotebookEditorView: View {
             guard let intent else { return }
             Task { await handle(intent) }
         }
+        .onKeyPress(.escape) {
+            guard inkSelection != nil else { return .ignored }
+            restorePendingCircle()
+            return .handled
+        }
     }
 
     private var editorHeader: some View {
         HStack(spacing: 12) {
             Button {
                 Task {
+                    restorePendingCircle()
                     await flushCurrentPage()
                     store.closeNotebook()
                 }
-            } label: { Image(systemName: "chevron.left") }
+            } label: { Image(systemName: "sidebar.left") }
                 .buttonStyle(EtchIconButtonStyle())
                 .accessibilityLabel("Return to library")
 
-            Button { Task { await handle(.previousPage, record: true) } } label: {
-                Image(systemName: "chevron.backward")
+            if previousPageID != nil {
+                Button { Task { await handle(.previousPage, record: true) } } label: {
+                    Image(systemName: "chevron.backward")
+                }
+                .buttonStyle(EtchIconButtonStyle())
+                .accessibilityLabel("Previous page")
             }
-            .buttonStyle(EtchIconButtonStyle())
-            .accessibilityLabel("Previous page")
-            .disabled(previousPageID == nil)
 
             Button { showingPages = true } label: {
                 HStack(spacing: 9) {
@@ -267,12 +341,13 @@ struct NotebookEditorView: View {
             .accessibilityLabel("Browse pages")
             .accessibilityValue(selectedPage.map { "Page \($0.order + 1) of \(notebook?.pages.count ?? 0)" } ?? "No page selected")
 
-            Button { Task { await handle(.nextPage, record: true) } } label: {
-                Image(systemName: "chevron.forward")
+            if nextPageID != nil {
+                Button { Task { await handle(.nextPage, record: true) } } label: {
+                    Image(systemName: "chevron.forward")
+                }
+                .buttonStyle(EtchIconButtonStyle())
+                .accessibilityLabel("Next page")
             }
-            .buttonStyle(EtchIconButtonStyle())
-            .accessibilityLabel("Next page")
-            .disabled(nextPageID == nil)
 
             Spacer()
 
@@ -296,11 +371,16 @@ struct NotebookEditorView: View {
                     }
                 }
                 Button { importingImage = true } label: { Label("Add Image as Page", systemImage: "photo") }
+                Button {
+                    hasCompletedInkGuide = false
+                    inkGuideStep = drawing.strokes.isEmpty ? .write : .circle
+                } label: { Label("Show Ink Guide", systemImage: "questionmark.circle") }
                 Divider()
                 Button { Task { await exportPagePNG() } } label: { Label("Export Page as PNG", systemImage: "photo.badge.arrow.down") }
                 Button { Task { await exportNotebookPDF() } } label: { Label("Export Notebook as PDF", systemImage: "doc.badge.arrow.up") }
             } label: { Image(systemName: "ellipsis") }
                 .buttonStyle(EtchIconButtonStyle())
+                .accessibilityLabel("More notebook options")
 
             Button {
                 withAnimation(reduceMotion ? nil : .snappy) { showingChrome = false }
@@ -367,6 +447,7 @@ struct NotebookEditorView: View {
     }
 
     private func switchPage(to newPageID: UUID) async {
+        restorePendingCircle()
         await flushCurrentPage()
         pageID = newPageID
     }
@@ -375,6 +456,8 @@ struct NotebookEditorView: View {
     private func handle(_ intent: EtchIntent, record: Bool = false) async {
         if store.pendingEditorIntent == intent { store.pendingEditorIntent = nil }
         if record { store.recordIntent(intent) }
+
+        if inkSelection != nil { restorePendingCircle() }
 
         switch intent {
         case .addPage:
@@ -443,13 +526,13 @@ struct NotebookEditorView: View {
         case .showColorPalette, .showInkAttributes, .showContextualPalette:
             withAnimation(reduceMotion ? nil : .snappy) {
                 showingChrome = true
-                toolbarCollapsed = false
             }
         case .ignore, .runSystemShortcut:
             break
         @unknown default:
             break
         }
+        showToolHUD()
     }
 
     private func duplicateInk(_ selection: InkCommandSelection) {
@@ -458,7 +541,7 @@ struct NotebookEditorView: View {
         let duplicate = PKDrawing(strokes: strokes).transformed(
             using: CGAffineTransform(translationX: 28, y: 28)
         )
-        applyInkMutation(drawing.appending(duplicate), message: "Duplicated (strokes.count) marks")
+        applyInkMutation(drawing.appending(duplicate), message: "Duplicated \(strokes.count) marks")
     }
 
     private func copyInkAsImage(_ selection: InkCommandSelection) {
@@ -469,7 +552,8 @@ struct NotebookEditorView: View {
             from: selectedDrawing.bounds.insetBy(dx: -12, dy: -12),
             scale: 2
         )
-        withAnimation(reduceMotion ? nil : .easeOut(duration: 0.14)) { inkSelection = nil }
+        commitPendingCircleAsCommand()
+        showStatus("Copied as image")
     }
 
     private func deleteInk(_ selection: InkCommandSelection) {
@@ -478,16 +562,11 @@ struct NotebookEditorView: View {
             selectedIndexes.contains(index) ? nil : stroke
         }
         guard remaining.count != drawing.strokes.count else { return }
-        applyInkMutation(PKDrawing(strokes: remaining), message: "Removed (selectedIndexes.count) marks")
+        applyInkMutation(PKDrawing(strokes: remaining), message: "Removed \(selectedIndexes.count) marks")
     }
 
     private func keepCommandCircle(_ selection: InkCommandSelection) {
-        let restored = drawing.appending(PKDrawing(strokes: [selection.commandStroke]))
-        drawing = restored
-        if let pageID {
-            store.scheduleDrawingSave(notebookID: notebookID, pageID: pageID, drawing: restored)
-        }
-        withAnimation(reduceMotion ? nil : .easeOut(duration: 0.14)) { inkSelection = nil }
+        restorePendingCircle()
     }
 
     private func selectedStrokes(for selection: InkCommandSelection) -> [PKStroke] {
@@ -498,14 +577,12 @@ struct NotebookEditorView: View {
 
     private func applyInkMutation(_ updatedDrawing: PKDrawing, message: String) {
         let undo = InkMutationUndo(drawing: drawing, message: message)
-        drawing = updatedDrawing
-        if let pageID {
-            store.scheduleDrawingSave(notebookID: notebookID, pageID: pageID, drawing: updatedDrawing)
-        }
         withAnimation(reduceMotion ? nil : .snappy(duration: 0.18)) {
             inkSelection = nil
             inkMutationUndo = undo
         }
+        drawing = updatedDrawing
+        canvasHandle.applyDrawing(updatedDrawing, actionName: message)
         Task {
             try? await Task.sleep(for: .seconds(5))
             guard inkMutationUndo?.id == undo.id else { return }
@@ -514,34 +591,74 @@ struct NotebookEditorView: View {
     }
 
     private func undoInkMutation(_ undo: InkMutationUndo) {
-        drawing = undo.drawing
-        if let pageID {
-            store.scheduleDrawingSave(notebookID: notebookID, pageID: pageID, drawing: undo.drawing)
-        }
+        canvasHandle.undo()
         withAnimation(reduceMotion ? nil : .easeOut(duration: 0.14)) { inkMutationUndo = nil }
     }
 
     private func inkPalettePosition(for selection: InkCommandSelection, in size: CGSize) -> CGPoint {
-        let anchor = canvasHandle.viewPoint(for: selection.drawingBounds)
-            ?? CGPoint(x: size.width / 2, y: size.height / 2)
-        let paletteWidth: CGFloat = min(390, max(300, size.width - 32))
-        let x = min(max(anchor.x, paletteWidth / 2 + 16), size.width - paletteWidth / 2 - 16)
-        let proposedBelow = anchor.y + 58
-        let y = proposedBelow > size.height - 58 ? anchor.y - 58 : proposedBelow
+        let selectionRect = canvasHandle.viewRect(for: selection.drawingBounds)
+            ?? CGRect(x: size.width / 2, y: size.height / 2, width: 1, height: 1)
+        let endpoint = canvasHandle.viewRect(for: CGRect(origin: selection.strokeEndPoint, size: .zero))?.origin
+            ?? CGPoint(x: selectionRect.midX, y: selectionRect.maxY)
+        let paletteWidth: CGFloat = min(360, max(300, size.width - 32))
+        let horizontalOffset: CGFloat = endpoint.x >= selectionRect.midX ? -28 : 28
+        let x = min(max(selectionRect.midX + horizontalOffset, paletteWidth / 2 + 16), size.width - paletteWidth / 2 - 16)
+        let placeAbove = endpoint.y >= selectionRect.midY
+        let y = placeAbove ? selectionRect.minY - 40 : selectionRect.maxY + 40
         return CGPoint(x: x, y: min(max(y, 58), size.height - 58))
     }
 
-    private func showInkHintIfNeeded() async {
-        guard !hasSeenInkCommandHint else { return }
-        hasSeenInkCommandHint = true
-        withAnimation(reduceMotion ? nil : .easeOut(duration: 0.18)) { showingInkHint = true }
-        try? await Task.sleep(for: .seconds(5))
-        withAnimation(reduceMotion ? nil : .easeOut(duration: 0.16)) { showingInkHint = false }
+    private func restorePendingCircle() {
+        guard let selection = inkSelection else { return }
+        drawing = selection.originalDrawing
+        if let pageID {
+            store.scheduleDrawingSave(notebookID: notebookID, pageID: pageID, drawing: selection.originalDrawing)
+        }
+        withAnimation(reduceMotion ? nil : .easeOut(duration: 0.14)) { inkSelection = nil }
+    }
+
+    private func commitPendingCircleAsCommand() {
+        guard let selection = inkSelection else { return }
+        drawing = selection.commandlessDrawing
+        if let pageID {
+            store.scheduleDrawingSave(notebookID: notebookID, pageID: pageID, drawing: selection.commandlessDrawing)
+        }
+        withAnimation(reduceMotion ? nil : .easeOut(duration: 0.14)) { inkSelection = nil }
+    }
+
+    private func advanceInkGuide(after updatedDrawing: PKDrawing) {
+        guard !hasCompletedInkGuide, inkGuideStep == .write, !updatedDrawing.strokes.isEmpty else { return }
+        withAnimation(reduceMotion ? nil : .easeOut(duration: 0.16)) { inkGuideStep = .circle }
+    }
+
+    private func completeInkGuide() {
+        hasCompletedInkGuide = true
+        withAnimation(reduceMotion ? nil : .easeOut(duration: 0.16)) { inkGuideStep = nil }
+    }
+
+    private func showToolHUD() {
+        let shownTool = tool
+        withAnimation(reduceMotion ? nil : .easeOut(duration: 0.12)) { toolHUD = shownTool }
+        Task {
+            try? await Task.sleep(for: .seconds(1.1))
+            guard toolHUD == shownTool else { return }
+            withAnimation(reduceMotion ? nil : .easeOut(duration: 0.12)) { toolHUD = nil }
+        }
+    }
+
+    private func showStatus(_ message: String) {
+        withAnimation(reduceMotion ? nil : .snappy(duration: 0.16)) { statusMessage = message }
+        Task {
+            try? await Task.sleep(for: .seconds(2))
+            guard statusMessage == message else { return }
+            withAnimation(reduceMotion ? nil : .easeOut(duration: 0.12)) { statusMessage = nil }
+        }
     }
 
     private func flushCurrentPage() async {
         guard let pageID else { return }
-        await store.saveDrawingImmediately(notebookID: notebookID, pageID: pageID, drawing: drawing)
+        let drawingToSave = inkSelection?.originalDrawing ?? drawing
+        await store.saveDrawingImmediately(notebookID: notebookID, pageID: pageID, drawing: drawingToSave)
     }
 
     private func exportPagePNG() async {
@@ -569,6 +686,78 @@ struct NotebookEditorView: View {
     }
 }
 
+private enum InkGuideStep {
+    case write
+    case circle
+
+    var title: String {
+        switch self {
+        case .write: "Write something"
+        case .circle: "Circle your ink"
+        }
+    }
+
+    var detail: String {
+        switch self {
+        case .write: "Use Apple Pencil, or turn on finger drawing."
+        case .circle: "Draw one closed circle around it to reveal actions."
+        }
+    }
+
+    var symbol: String {
+        switch self {
+        case .write: "pencil.tip"
+        case .circle: "circle.dashed"
+        }
+    }
+}
+
+private struct InkGuideCard: View {
+    let step: InkGuideStep
+    let fingerDrawing: Bool
+    let onEnableFingerDrawing: () -> Void
+    let onSkip: () -> Void
+
+    var body: some View {
+        HStack(spacing: 13) {
+            Image(systemName: step.symbol)
+                .font(.system(size: 17, weight: .semibold))
+                .foregroundStyle(EtchTheme.accent)
+                .frame(width: 38, height: 38)
+                .background(EtchTheme.accent.opacity(0.1), in: RoundedRectangle(cornerRadius: 11))
+
+            VStack(alignment: .leading, spacing: 2) {
+                Text(step.title).font(.subheadline.weight(.semibold))
+                Text(step.detail)
+                    .font(.caption)
+                    .foregroundStyle(EtchTheme.muted)
+            }
+
+            if step == .write, !fingerDrawing {
+                Button("Use finger", action: onEnableFingerDrawing)
+                    .font(.caption.weight(.semibold))
+                    .buttonStyle(.bordered)
+            }
+
+            Button(action: onSkip) {
+                Image(systemName: "xmark")
+                    .frame(width: 44, height: 44)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Skip ink guide")
+        }
+        .foregroundStyle(EtchTheme.ink)
+        .padding(10)
+        .padding(.leading, 2)
+        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .overlay { RoundedRectangle(cornerRadius: 16, style: .continuous).stroke(EtchTheme.line) }
+        .shadow(color: .black.opacity(0.1), radius: 16, y: 6)
+        .padding(.horizontal, 20)
+        .frame(maxWidth: 560)
+    }
+}
+
 private struct InkMutationUndo: Identifiable {
     let id = UUID()
     let drawing: PKDrawing
@@ -576,6 +765,7 @@ private struct InkMutationUndo: Identifiable {
 }
 
 private struct InkActionPalette: View {
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     let selectedCount: Int
     let onDuplicate: () -> Void
     let onCopy: () -> Void
@@ -585,36 +775,48 @@ private struct InkActionPalette: View {
     let onCommandCenter: () -> Void
 
     var body: some View {
-        HStack(spacing: 5) {
-            Text("\(selectedCount) \(selectedCount == 1 ? "mark" : "marks")")
-                .font(.caption.weight(.semibold))
-                .foregroundStyle(EtchTheme.muted)
-                .padding(.horizontal, 9)
+        Group {
+            if dynamicTypeSize.isAccessibilitySize {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("Selected \(selectedCount) \(selectedCount == 1 ? "mark" : "marks")")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(EtchTheme.muted)
+                        .padding(.horizontal, 10)
+                    labeledButton("Duplicate", symbol: "plus.square.on.square", primary: true, action: onDuplicate)
+                    labeledButton("Copy image", symbol: "doc.on.doc", action: onCopy)
+                    labeledButton("Remove", symbol: "trash", destructive: true, action: onDelete)
+                    labeledButton("Keep circle as ink", symbol: "pencil.line", action: onKeepCircle)
+                }
+            } else {
+                HStack(spacing: 5) {
+                    Text("\(selectedCount) \(selectedCount == 1 ? "mark" : "marks")")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(EtchTheme.muted)
+                        .padding(.horizontal, 7)
 
-            Divider().frame(height: 28)
+                    labeledButton("Duplicate", symbol: "plus.square.on.square", primary: true, action: onDuplicate)
+                    paletteButton("Copy image", symbol: "doc.on.doc", action: onCopy)
+                    paletteButton("Remove", symbol: "trash", destructive: true, action: onDelete)
+                    paletteButton("Keep circle as ink", symbol: "pencil.line", action: onKeepCircle)
 
-            paletteButton("Duplicate", symbol: "plus.square.on.square", primary: true, action: onDuplicate)
-            paletteButton("Copy image", symbol: "doc.on.doc", action: onCopy)
-            paletteButton("Remove", symbol: "trash", action: onDelete)
-
-            Menu {
-                Button(action: onNewPage) { Label("Move on to a new page", systemImage: "plus.rectangle.on.rectangle") }
-                Button(action: onKeepCircle) { Label("Keep circle as ink", systemImage: "pencil.line") }
-                Divider()
-                Button(action: onCommandCenter) { Label("Open Command Center", systemImage: "command") }
-            } label: {
-                Image(systemName: "ellipsis")
-                    .frame(width: 44, height: 44)
-                    .contentShape(Rectangle())
+                    Menu {
+                        Button(action: onNewPage) { Label("New page", systemImage: "plus.rectangle.on.rectangle") }
+                        Divider()
+                        Button(action: onCommandCenter) { Label("Open Command Center", systemImage: "command") }
+                    } label: {
+                        Image(systemName: "ellipsis")
+                            .frame(width: 48, height: 48)
+                            .contentShape(Rectangle())
+                    }
+                    .accessibilityLabel("More circle actions")
+                }
             }
-            .accessibilityLabel("More circle actions")
         }
         .padding(7)
         .foregroundStyle(EtchTheme.ink)
         .background(EtchTheme.panel.opacity(0.97), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
         .overlay { RoundedRectangle(cornerRadius: 16, style: .continuous).stroke(Color.white.opacity(0.72)) }
         .shadow(color: .black.opacity(0.15), radius: 24, y: 9)
-        .fixedSize()
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Actions for circled ink")
     }
@@ -623,13 +825,35 @@ private struct InkActionPalette: View {
         _ label: String,
         symbol: String,
         primary: Bool = false,
+        destructive: Bool = false,
         action: @escaping () -> Void
     ) -> some View {
         Button(action: action) {
             Image(systemName: symbol)
-                .frame(width: 44, height: 44)
-                .background(primary ? EtchTheme.accent : Color.clear, in: RoundedRectangle(cornerRadius: 11))
-                .foregroundStyle(primary ? Color.white : EtchTheme.ink)
+                .frame(width: 48, height: 48)
+                .background(primary ? EtchTheme.accentFill : Color.clear, in: RoundedRectangle(cornerRadius: 11))
+                .foregroundStyle(primary ? EtchTheme.onAccent : destructive ? EtchTheme.destructive : EtchTheme.ink)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(label)
+    }
+
+    private func labeledButton(
+        _ label: String,
+        symbol: String,
+        primary: Bool = false,
+        destructive: Bool = false,
+        action: @escaping () -> Void
+    ) -> some View {
+        Button(action: action) {
+            Label(label, systemImage: symbol)
+                .font(.subheadline.weight(.semibold))
+                .padding(.horizontal, 12)
+                .frame(minHeight: 48)
+                .frame(maxWidth: dynamicTypeSize.isAccessibilitySize ? .infinity : nil, alignment: .leading)
+                .background(primary ? EtchTheme.accentFill : Color.clear, in: RoundedRectangle(cornerRadius: 11))
+                .foregroundStyle(primary ? EtchTheme.onAccent : destructive ? EtchTheme.destructive : EtchTheme.ink)
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -642,7 +866,6 @@ private struct DrawingToolbar: View {
     @Binding var colorIndex: Int
     @Binding var width: Double
     @Binding var fingerDrawing: Bool
-    @Binding var collapsed: Bool
     let favoriteColors: [UIColor]
     @ObservedObject var canvasHandle: CanvasHandle
 
@@ -650,132 +873,64 @@ private struct DrawingToolbar: View {
 
     var body: some View {
         HStack(spacing: 7) {
-            Button { withAnimation(.snappy) { collapsed.toggle() } } label: {
-                Image(systemName: collapsed ? "paintbrush.pointed.fill" : "chevron.down")
-            }
-            .buttonStyle(EtchIconButtonStyle(selected: collapsed))
-            .accessibilityLabel(collapsed ? "Show drawing tools" : "Hide drawing tools")
-
-            if !collapsed {
-                ViewThatFits(in: .horizontal) {
-                    expandedControls
-                    compactControls
+            Menu {
+                ForEach(DrawingToolKind.allCases) { item in
+                    Button { tool = item } label: {
+                        Label(item.title, systemImage: tool == item ? "checkmark" : item.symbol)
+                    }
                 }
+            } label: {
+                Label(tool.title, systemImage: tool.symbol)
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(Color.white)
+                    .padding(.horizontal, 14)
+                    .frame(height: 48)
+                    .background(EtchTheme.ink, in: RoundedRectangle(cornerRadius: 12))
             }
-        }
-        .padding(8)
-        .background(.ultraThinMaterial, in: Capsule())
-        .overlay { Capsule().stroke(Color.white.opacity(0.6)) }
-        .shadow(color: .black.opacity(0.16), radius: 22, y: 9)
-    }
+            .accessibilityLabel("Drawing tool")
+            .accessibilityValue(tool.title)
 
-    private var expandedControls: some View {
-        HStack(spacing: 7) {
-            toolbarDivider
-            toolButtons
-            toolbarDivider
-            colorButtons
-            widthMenu
-            toolbarDivider
-            historyButtons
-        }
-    }
-
-    private var compactControls: some View {
-        HStack(spacing: 5) {
-            toolbarDivider
-            toolButtons
-            toolbarDivider
-            colorMenu
-            widthMenu
-            historyButtons
-        }
-    }
-
-    @ViewBuilder private var toolButtons: some View {
-        ForEach(DrawingToolKind.allCases) { item in
-            Button { tool = item } label: { Image(systemName: item.symbol) }
-                .buttonStyle(EtchIconButtonStyle(selected: tool == item))
-                .accessibilityLabel(item.title)
-                .accessibilityValue(tool == item ? "Selected" : "")
-        }
-    }
-
-    private var colorButtons: some View {
-        HStack(spacing: 2) {
-            ForEach(favoriteColors.indices, id: \.self) { index in
-                Button { selectColor(index) } label: {
-                    Circle()
-                        .fill(Color(uiColor: favoriteColors[index]))
-                        .frame(width: colorIndex == index ? 22 : 18, height: colorIndex == index ? 22 : 18)
-                        .overlay { Circle().stroke(.white, lineWidth: colorIndex == index ? 2.5 : 1.5) }
-                        .frame(width: 44, height: 44)
+            Menu {
+                Picker("Ink color", selection: $colorIndex) {
+                    ForEach(favoriteColors.indices, id: \.self) { index in
+                        Text(colorNames[index]).tag(index)
+                    }
                 }
-                .buttonStyle(.plain)
-                .frame(width: 48, height: 48)
-                .contentShape(Rectangle())
-                .accessibilityLabel(colorNames[index])
-                .accessibilityValue(colorIndex == index ? "Selected" : "")
-            }
-        }
-    }
-
-    private var colorMenu: some View {
-        Menu {
-            ForEach(favoriteColors.indices, id: \.self) { index in
-                Button { selectColor(index) } label: {
-                    Label(colorNames[index], systemImage: colorIndex == index ? "checkmark.circle.fill" : "circle")
+                Picker("Stroke width", selection: $width) {
+                    Text("Fine").tag(3.0)
+                    Text("Regular").tag(7.0)
+                    Text("Bold").tag(13.0)
                 }
+                Toggle("Draw with Finger", isOn: $fingerDrawing)
+            } label: {
+                Circle()
+                    .fill(Color(uiColor: favoriteColors[colorIndex % favoriteColors.count]))
+                    .frame(width: min(width + 8, 24), height: min(width + 8, 24))
+                    .overlay { Circle().stroke(Color.white, lineWidth: 2) }
+                    .frame(width: 48, height: 48)
+                    .background(Color.white.opacity(0.86), in: RoundedRectangle(cornerRadius: 12))
+                    .overlay { RoundedRectangle(cornerRadius: 12).stroke(EtchTheme.line) }
             }
-            Toggle("Draw with Finger", isOn: $fingerDrawing)
-        } label: {
-            Circle()
-                .fill(Color(uiColor: favoriteColors[colorIndex % favoriteColors.count]))
-                .frame(width: 25, height: 25)
-                .overlay { Circle().stroke(.white, lineWidth: 2.5) }
-                .frame(width: 44, height: 44)
-                .background(Color.white.opacity(0.82), in: Circle())
-                .overlay { Circle().stroke(EtchTheme.line) }
-        }
-        .accessibilityLabel("Ink color")
-        .accessibilityValue(colorNames[colorIndex % colorNames.count])
-    }
+            .accessibilityLabel("Ink settings")
+            .accessibilityValue("\(colorNames[colorIndex % colorNames.count]), width \(Int(width))")
 
-    private var widthMenu: some View {
-        Menu {
-            Picker("Stroke width", selection: $width) {
-                Text("Fine").tag(3.0)
-                Text("Regular").tag(7.0)
-                Text("Bold").tag(13.0)
-            }
-        } label: {
-            Circle()
-                .fill(EtchTheme.ink)
-                .frame(width: min(width + 5, 22), height: min(width + 5, 22))
-                .frame(width: 44, height: 44)
-                .background(Color.white.opacity(0.82), in: Circle())
-                .overlay { Circle().stroke(EtchTheme.line) }
-        }
-        .accessibilityLabel("Stroke width")
-        .accessibilityValue(width == 3 ? "Fine" : width == 13 ? "Bold" : "Regular")
-    }
-
-    @ViewBuilder private var historyButtons: some View {
         Button { canvasHandle.undo() } label: { Image(systemName: "arrow.uturn.backward") }
             .buttonStyle(EtchIconButtonStyle())
             .accessibilityLabel("Undo")
-        Button { canvasHandle.redo() } label: { Image(systemName: "arrow.uturn.forward") }
-            .buttonStyle(EtchIconButtonStyle())
-            .accessibilityLabel("Redo")
-    }
 
-    private var toolbarDivider: some View {
-        Divider().frame(height: 28).padding(.horizontal, 3)
-    }
-
-    private func selectColor(_ index: Int) {
-        colorIndex = index
-        if tool == .eraser || tool == .lasso { tool = .pen }
+            Menu {
+                Button { canvasHandle.redo() } label: { Label("Redo", systemImage: "arrow.uturn.forward") }
+                Toggle("Draw with Finger", isOn: $fingerDrawing)
+            } label: {
+                Image(systemName: "ellipsis")
+                    .frame(width: 48, height: 48)
+            }
+            .accessibilityLabel("More drawing options")
+        }
+        .padding(7)
+        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 17, style: .continuous))
+        .overlay { RoundedRectangle(cornerRadius: 17, style: .continuous).stroke(Color.white.opacity(0.7)) }
+        .shadow(color: .black.opacity(0.14), radius: 18, y: 7)
     }
 }
 

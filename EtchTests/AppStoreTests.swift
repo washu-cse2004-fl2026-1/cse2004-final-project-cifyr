@@ -6,6 +6,16 @@ import UIKit
 
 @MainActor
 struct AppStoreTests {
+    @Test func opensAStarterNotebookOnFirstLaunch() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        let store = AppStore(repository: NoteRepository(rootURL: root))
+
+        await store.load()
+
+        #expect(store.selectedNotebook?.name == "My First Notebook")
+        #expect(store.selectedNotebook?.lastOpenedAt != nil)
+    }
+
     @Test func createsMovesAndPersistsNotebook() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
         let repository = NoteRepository(rootURL: root)

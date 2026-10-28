@@ -287,12 +287,15 @@
 				LastUpgradeCheck = 2710;
 				TargetAttributes = {
 					75E31C746112B122DB05E9DE = {
+						DevelopmentTeam = U46R6L69U8;
 						ProvisioningStyle = Automatic;
 					};
 					B2D5F386FA19B760AA69FB03 = {
+						DevelopmentTeam = U46R6L69U8;
 						ProvisioningStyle = Automatic;
 					};
 					BFF1D8949F7748EC9AF9B7DE = {
+						DevelopmentTeam = U46R6L69U8;
 						ProvisioningStyle = Automatic;
 						TestTargetID = 75E31C746112B122DB05E9DE;
 					};
@@ -425,6 +428,7 @@
 				CODE_SIGN_STYLE = Automatic;
 				COPY_PHASE_STRIP = NO;
 				DEBUG_INFORMATION_FORMAT = dwarf;
+				DEVELOPMENT_TEAM = U46R6L69U8;
 				ENABLE_STRICT_OBJC_MSGSEND = YES;
 				ENABLE_TESTABILITY = YES;
 				GCC_C_LANGUAGE_STANDARD = gnu11;
@@ -569,6 +573,7 @@
 				CODE_SIGN_STYLE = Automatic;
 				COPY_PHASE_STRIP = NO;
 				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
+				DEVELOPMENT_TEAM = U46R6L69U8;
 				ENABLE_NS_ASSERTIONS = NO;
 				ENABLE_STRICT_OBJC_MSGSEND = YES;
 				GCC_C_LANGUAGE_STANDARD = gnu11;

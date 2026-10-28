@@ -25,6 +25,7 @@ enum DrawingToolKind: String, CaseIterable, Identifiable {
 final class CanvasHandle: ObservableObject {
     weak var canvasView: PKCanvasView?
     weak var containerView: EtchCanvasContainerView?
+    var onDrawingApplied: ((PKDrawing) -> Void)?
 
     var canUndo: Bool { canvasView?.undoManager?.canUndo == true }
     var canRedo: Bool { canvasView?.undoManager?.canRedo == true }
@@ -44,10 +45,21 @@ final class CanvasHandle: ObservableObject {
         canvasView.setZoomScale(canvasView.minimumZoomScale, animated: true)
     }
 
-    func viewPoint(for drawingBounds: CGRect) -> CGPoint? {
+    func viewRect(for drawingBounds: CGRect) -> CGRect? {
         guard let containerView else { return nil }
-        let point = CGPoint(x: drawingBounds.midX, y: drawingBounds.maxY)
-        return containerView.convert(point, from: containerView.paperView)
+        return containerView.convert(drawingBounds, from: containerView.paperView)
+    }
+
+    func applyDrawing(_ drawing: PKDrawing, actionName: String) {
+        guard let canvasView, canvasView.drawing != drawing else { return }
+        let previousDrawing = canvasView.drawing
+        canvasView.undoManager?.registerUndo(withTarget: self) { target in
+            target.applyDrawing(previousDrawing, actionName: actionName)
+        }
+        canvasView.undoManager?.setActionName(actionName)
+        canvasView.drawing = drawing
+        onDrawingApplied?(drawing)
+        objectWillChange.send()
     }
 }
 

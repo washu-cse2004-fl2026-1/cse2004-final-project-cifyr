@@ -3,6 +3,7 @@ import UniformTypeIdentifiers
 
 struct LibraryView: View {
     @EnvironmentObject private var store: AppStore
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @State private var searchText = ""
     @State private var sheet: LibrarySheet?
     @State private var importingPDF = false
@@ -70,7 +71,7 @@ struct LibraryView: View {
                 } label: {
                     Label("All Notes", systemImage: "square.grid.2x2")
                 }
-                .listRowBackground(store.selectedFolderID == nil ? EtchTheme.accent.opacity(0.12) : Color.clear)
+                .listRowBackground(store.selectedFolderID == nil ? EtchTheme.accentSoft : Color.clear)
 
                 Button {
                     Task { await store.performIntent(.quickNote) }
@@ -102,91 +103,119 @@ struct LibraryView: View {
                 }
             }
         }
+        .listStyle(.sidebar)
+        .listSectionSpacing(EtchTheme.Space.lg)
         .scrollContentBackground(.hidden)
         .background(EtchTheme.shell)
         .safeAreaInset(edge: .top) {
-            VStack(alignment: .leading, spacing: 4) {
-                HStack(spacing: 10) {
+            VStack(alignment: .leading, spacing: EtchTheme.Space.xs) {
+                HStack(spacing: EtchTheme.Space.sm) {
                     Image(systemName: "scribble.variable")
-                        .font(.system(size: 20, weight: .bold))
-                        .foregroundStyle(EtchTheme.accent)
+                        .font(.system(size: 17, weight: .bold))
+                        .foregroundStyle(EtchTheme.onAccent)
+                        .frame(width: 34, height: 34)
+                        .background(EtchTheme.accentFill, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
                     Text("ETCH")
-                        .font(.system(size: 21, weight: .black, design: .rounded))
-                        .tracking(2)
+                        .font(.system(size: 20, weight: .bold, design: .rounded))
+                        .tracking(1.5)
                 }
-                Text("Notes with room to breathe")
+                Text("Your writing space")
                     .font(.caption)
                     .foregroundStyle(EtchTheme.muted)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(.horizontal, 22)
-            .padding(.vertical, 18)
+            .padding(.horizontal, EtchTheme.Space.lg)
+            .padding(.top, EtchTheme.Space.md)
+            .padding(.bottom, EtchTheme.Space.sm)
         }
     }
 
     private var libraryContent: some View {
-        ScrollView {
-            LazyVStack(alignment: .leading, spacing: 28) {
-                header
+        GeometryReader { proxy in
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: EtchTheme.Space.xl) {
+                    header
 
-                if !filteredRecent.isEmpty && searchText.isEmpty && store.selectedFolderID == nil {
-                    notebookSection(title: "Pick up where you left off", notebooks: filteredRecent, compact: true)
+                    if !filteredRecent.isEmpty && searchText.isEmpty && store.selectedFolderID == nil {
+                        notebookSection(title: "Recent", notebooks: filteredRecent, compact: true)
+                    }
+
+                    notebookSection(
+                        title: store.selectedFolderID == nil ? "All notebooks" : "Notebooks",
+                        notebooks: filteredNotebooks,
+                        compact: false
+                    )
                 }
-
-                notebookSection(
-                    title: store.selectedFolderID.flatMap(folderName) ?? "Your notebooks",
-                    notebooks: filteredNotebooks,
-                    compact: false
-                )
+                .frame(maxWidth: 1180, alignment: .leading)
+                .padding(.horizontal, contentPadding(for: proxy.size.width))
+                .padding(.top, EtchTheme.Space.lg)
+                .padding(.bottom, EtchTheme.Space.xxl)
+                .frame(maxWidth: .infinity, alignment: .center)
             }
-            .padding(.horizontal, 34)
-            .padding(.vertical, 28)
+            .background(EtchTheme.canvas)
         }
-        .background(EtchTheme.canvas)
         .searchable(text: $searchText, placement: .navigationBarDrawer(displayMode: .always), prompt: "Search notebooks")
         .toolbar {
-            ToolbarItemGroup(placement: .topBarTrailing) {
-                Button { store.isCommandCenterPresented = true } label: {
-                    Label("Command Center", systemImage: "command")
+            if !store.isCommandCenterPresented {
+                ToolbarItemGroup(placement: .topBarTrailing) {
+                    Button { store.isCommandCenterPresented = true } label: {
+                        Label("Command Center", systemImage: "command")
+                    }
+                    .accessibilityIdentifier("command-center-button")
+                    .keyboardShortcut("k", modifiers: .command)
+                    Button {
+                        store.recordIntent(.importPDF)
+                        importingPDF = true
+                    } label: { Label("Import PDF", systemImage: "square.and.arrow.down") }
+                    Button { sheet = .newNotebook } label: { Label("New", systemImage: "plus") }
+                        .buttonStyle(.borderedProminent)
+                        .tint(EtchTheme.accentFill)
                 }
-                .accessibilityIdentifier("command-center-button")
-                .keyboardShortcut("k", modifiers: .command)
-                Button {
-                    store.recordIntent(.importPDF)
-                    importingPDF = true
-                } label: { Label("Import PDF", systemImage: "square.and.arrow.down") }
-                Button { sheet = .newNotebook } label: { Label("New Notebook", systemImage: "plus") }
-                    .buttonStyle(.borderedProminent)
-                    .tint(EtchTheme.accent)
             }
         }
     }
 
     private var header: some View {
-        HStack(alignment: .bottom) {
-            VStack(alignment: .leading, spacing: 7) {
-                Text(greeting)
-                    .font(.subheadline.weight(.medium))
-                    .foregroundStyle(EtchTheme.accent)
-                Text("Make space for a thought.")
-                    .font(.system(.largeTitle, design: .rounded, weight: .bold))
-                    .foregroundStyle(EtchTheme.ink)
+        ViewThatFits(in: .horizontal) {
+            HStack(alignment: .center, spacing: EtchTheme.Space.lg) {
+                headerTitle
+                Spacer(minLength: EtchTheme.Space.lg)
+                headerSuggestion
             }
-            Spacer()
-            if let suggestion = store.suggestions(limit: 1).first {
-                SuggestedActionPill(suggestion: suggestion) {
-                    Task { await store.performIntent(suggestion.intent) }
-                }
+            VStack(alignment: .leading, spacing: EtchTheme.Space.md) {
+                headerTitle
+                headerSuggestion
+            }
+        }
+    }
+
+    private var headerTitle: some View {
+        VStack(alignment: .leading, spacing: EtchTheme.Space.xxs) {
+            Text(store.selectedFolderID.flatMap(folderName) ?? "Library")
+                .font(.system(.largeTitle, design: .rounded, weight: .bold))
+                .foregroundStyle(EtchTheme.ink)
+            Text(greeting)
+                .font(.subheadline)
+                .foregroundStyle(EtchTheme.muted)
+        }
+        .accessibilityElement(children: .combine)
+    }
+
+    @ViewBuilder
+    private var headerSuggestion: some View {
+        if let suggestion = suggestedHeaderAction {
+            SuggestedActionPill(suggestion: suggestion) {
+                Task { await store.performIntent(suggestion.intent) }
             }
         }
     }
 
     @ViewBuilder
     private func notebookSection(title: String, notebooks: [Notebook], compact: Bool) -> some View {
-        VStack(alignment: .leading, spacing: 14) {
+        VStack(alignment: .leading, spacing: EtchTheme.Space.sm) {
             Text(title)
-                .font(.headline)
-                .foregroundStyle(EtchTheme.ink)
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(EtchTheme.muted)
 
             if notebooks.isEmpty {
                 ContentUnavailableView {
@@ -197,13 +226,20 @@ struct LibraryView: View {
                     if searchText.isEmpty {
                         Button("Create Notebook") { sheet = .newNotebook }
                             .buttonStyle(.borderedProminent)
-                            .tint(EtchTheme.accent)
+                            .tint(EtchTheme.accentFill)
                     }
                 }
                 .frame(maxWidth: .infinity, minHeight: 260)
-                .etchCard()
+                .background(EtchTheme.panel, in: RoundedRectangle(cornerRadius: EtchTheme.Radius.card, style: .continuous))
+                .overlay {
+                    RoundedRectangle(cornerRadius: EtchTheme.Radius.card, style: .continuous)
+                        .stroke(EtchTheme.line)
+                }
             } else {
-                LazyVGrid(columns: [GridItem(.adaptive(minimum: compact ? 210 : 235, maximum: 310), spacing: 18)], spacing: 18) {
+                LazyVGrid(
+                    columns: [GridItem(.adaptive(minimum: compact ? 200 : 220, maximum: 300), spacing: EtchTheme.Space.md)],
+                    spacing: EtchTheme.Space.md
+                ) {
                     ForEach(notebooks) { notebook in
                         Button {
                             Task { await store.openNotebook(id: notebook.id) }
@@ -244,13 +280,22 @@ struct LibraryView: View {
         Array(store.recentNotebooks.prefix(4))
     }
 
+    private var suggestedHeaderAction: EtchSuggestion? {
+        store.suggestions(limit: 3).first { $0.intent != .quickNote }
+    }
+
+    private func contentPadding(for width: CGFloat) -> CGFloat {
+        if dynamicTypeSize.isAccessibilitySize { return EtchTheme.Space.md }
+        return width < 700 ? EtchTheme.Space.md : EtchTheme.Space.xl
+    }
+
     private func folderName(_ id: UUID) -> String? {
         store.library.folders.first(where: { $0.id == id })?.name
     }
 
     private var greeting: String {
         let hour = Calendar.current.component(.hour, from: .now)
-        return hour < 12 ? "Good morning" : hour < 18 ? "Good afternoon" : "Good evening"
+        return hour < 12 ? "Good morning." : hour < 18 ? "Good afternoon." : "Good evening."
     }
 }
 
@@ -276,47 +321,57 @@ private struct NotebookCard: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            ZStack(alignment: .topLeading) {
+            ZStack {
                 EtchTheme.coverColor(notebook.cover)
-                Circle()
-                    .fill(.white.opacity(0.09))
-                    .frame(width: 180, height: 180)
-                    .offset(x: 100, y: -90)
-                VStack(alignment: .leading, spacing: 8) {
-                    Image(systemName: notebook.kind == .pdf ? "doc.richtext" : "scribble.variable")
-                        .font(.system(size: 19, weight: .semibold))
-                        .foregroundStyle(.white.opacity(0.9))
+                VStack(alignment: .leading, spacing: EtchTheme.Space.xs) {
+                    HStack {
+                        Image(systemName: notebook.kind == .pdf ? "doc.richtext" : "scribble.variable")
+                            .font(.system(size: 16, weight: .semibold))
+                            .foregroundStyle(.white)
+                            .frame(width: 32, height: 32)
+                            .background(.white.opacity(0.14), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                        Spacer()
+                        Text(notebook.kind == .pdf ? "PDF" : "NOTE")
+                            .font(.caption2.weight(.bold))
+                            .tracking(0.8)
+                            .foregroundStyle(.white.opacity(0.82))
+                    }
                     Spacer()
                     Text(notebook.name)
                         .font(compact ? .headline : .title3.bold())
                         .foregroundStyle(.white)
                         .lineLimit(2)
-                    Text(notebook.kind == .pdf ? "PDF notebook" : "Etch notebook")
-                        .font(.caption.weight(.medium))
-                        .foregroundStyle(.white.opacity(0.88))
                 }
-                .padding(20)
+                .padding(EtchTheme.Space.md)
             }
-            .frame(height: compact ? 132 : 164)
+            .frame(height: compact ? 116 : 142)
 
             HStack {
-                Label("\(notebook.pages.count)", systemImage: "doc")
+                Label("\(notebook.pages.count) page\(notebook.pages.count == 1 ? "" : "s")", systemImage: "doc")
                 Spacer()
                 Text(notebook.updatedAt, format: .relative(presentation: .named))
+                    .lineLimit(1)
             }
             .font(.caption)
             .foregroundStyle(EtchTheme.muted)
-            .padding(.horizontal, 17)
-            .frame(height: 48)
+            .padding(.horizontal, EtchTheme.Space.md)
+            .frame(minHeight: 44)
         }
         .background(EtchTheme.panel)
-        .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
-        .overlay { RoundedRectangle(cornerRadius: 20, style: .continuous).stroke(EtchTheme.line) }
-        .shadow(color: .black.opacity(hovering ? 0.12 : 0.06), radius: hovering ? 22 : 12, y: hovering ? 10 : 5)
-        .scaleEffect(hovering ? 1.015 : 1)
-        .contentShape(RoundedRectangle(cornerRadius: 20))
+        .clipShape(RoundedRectangle(cornerRadius: EtchTheme.Radius.card, style: .continuous))
+        .overlay {
+            RoundedRectangle(cornerRadius: EtchTheme.Radius.card, style: .continuous)
+                .stroke(hovering ? EtchTheme.accent.opacity(0.45) : EtchTheme.line)
+        }
+        .shadow(
+            color: EtchTheme.Elevation.cardColor.opacity(hovering ? 1.35 : 0.7),
+            radius: hovering ? EtchTheme.Elevation.cardRadius : 7,
+            y: hovering ? EtchTheme.Elevation.cardY : 3
+        )
+        .scaleEffect(hovering && !reduceMotion ? 1.008 : 1)
+        .contentShape(RoundedRectangle(cornerRadius: EtchTheme.Radius.card, style: .continuous))
         .onHover { hovering = $0 }
-        .animation(reduceMotion ? nil : .snappy(duration: 0.22), value: hovering)
+        .animation(reduceMotion ? nil : .snappy(duration: 0.18), value: hovering)
         .accessibilityElement(children: .combine)
     }
 }
@@ -343,7 +398,7 @@ private struct NewNotebookSheet: View {
                     .pickerStyle(.segmented)
                 }
                 Section("Cover") {
-                    HStack(spacing: 18) {
+                    HStack(spacing: EtchTheme.Space.md) {
                         ForEach(CoverStyle.allCases) { style in
                             Button {
                                 cover = style
@@ -359,7 +414,7 @@ private struct NewNotebookSheet: View {
                             .accessibilityValue(cover == style ? "Selected" : "")
                         }
                     }
-                    .padding(.vertical, 6)
+                    .padding(.vertical, EtchTheme.Space.xs)
                 }
             }
             .navigationTitle("New Notebook")

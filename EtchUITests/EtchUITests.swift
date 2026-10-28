@@ -6,21 +6,39 @@ final class EtchUITests: XCTestCase {
         XCUIDevice.shared.orientation = .portrait
         let app = XCUIApplication()
         app.launchEnvironment["ETCH_UI_TEST_ROOT"] = "EtchUITests-\(UUID().uuidString)"
+        app.launchArguments += ["-hasCompletedInkGuide", "NO"]
         app.launch()
 
-        XCTAssertTrue(app.staticTexts["Make space for a thought."].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["Show controls"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["Write something"].waitForExistence(timeout: 2))
+        keepScreenshot(of: app, named: "Etch First Writing Surface")
+
+        app.buttons["Return to library"].tap()
+        XCTAssertTrue(app.staticTexts["Library"].waitForExistence(timeout: 5))
         XCTAssertTrue(app.buttons["notebook-card"].firstMatch.exists)
         try app.performAccessibilityAudit(for: [.hitRegion, .sufficientElementDescription, .trait])
         keepScreenshot(of: app, named: "Etch Library Portrait")
 
         app.typeKey("k", modifierFlags: .command)
-        XCTAssertTrue(app.navigationBars["Command Center"].waitForExistence(timeout: 2))
-        let search = app.textFields["Search actions"]
-        XCTAssertTrue(search.exists)
+        XCTAssertTrue(app.otherElements["CommandCenter"].waitForExistence(timeout: 2))
+        let search = app.textFields["CommandCenterSearch"]
+        XCTAssertTrue(search.waitForExistence(timeout: 2))
+        if app.keyboards.buttons["Hide keyboard"].exists {
+            app.keyboards.buttons["Hide keyboard"].tap()
+        }
+        try app.performAccessibilityAudit(for: [.hitRegion, .sufficientElementDescription, .trait])
+        search.tap()
         search.typeText("import")
         XCTAssertTrue(app.buttons.containing(.staticText, identifier: "Import PDF").firstMatch.exists)
+        if app.keyboards.buttons["Hide keyboard"].exists {
+            app.keyboards.buttons["Hide keyboard"].tap()
+        }
         keepScreenshot(of: app, named: "Etch Command Center")
-        app.buttons["Close"].tap()
+        app.typeKey(.escape, modifierFlags: [])
+        if app.otherElements["CommandCenter"].exists {
+            app.buttons["CommandCenterClose"].tap()
+        }
+        XCTAssertFalse(app.otherElements["CommandCenter"].waitForExistence(timeout: 1))
 
         app.buttons["notebook-card"].firstMatch.tap()
         XCTAssertTrue(app.buttons["Show controls"].waitForExistence(timeout: 5))
@@ -28,7 +46,7 @@ final class EtchUITests: XCTestCase {
         keepScreenshot(of: app, named: "Etch Focus Canvas Portrait")
         app.buttons["Show controls"].tap()
         XCTAssertTrue(app.buttons["Browse pages"].waitForExistence(timeout: 5))
-        XCTAssertTrue(app.buttons["Pen"].exists)
+        XCTAssertTrue(app.descendants(matching: .any)["Drawing tool"].exists)
         XCTAssertTrue(app.buttons["Hide controls"].exists)
         try app.performAccessibilityAudit(for: [.hitRegion, .sufficientElementDescription, .trait])
         keepScreenshot(of: app, named: "Etch Editor Portrait")
@@ -41,7 +59,9 @@ final class EtchUITests: XCTestCase {
         app.launchEnvironment["ETCH_UI_TEST_ROOT"] = "EtchUITests-\(UUID().uuidString)"
         app.launch()
 
-        XCTAssertTrue(app.staticTexts["Make space for a thought."].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["Return to library"].waitForExistence(timeout: 5))
+        app.buttons["Return to library"].tap()
+        XCTAssertTrue(app.staticTexts["Library"].waitForExistence(timeout: 5))
         XCTAssertTrue(app.buttons["notebook-card"].firstMatch.exists)
         try app.performAccessibilityAudit(for: [.hitRegion, .sufficientElementDescription, .trait])
         keepScreenshot(of: app, named: "Etch Library Landscape")
@@ -51,7 +71,7 @@ final class EtchUITests: XCTestCase {
         keepScreenshot(of: app, named: "Etch Focus Canvas Landscape")
         app.buttons["Show controls"].tap()
         XCTAssertTrue(app.buttons["Browse pages"].waitForExistence(timeout: 5))
-        XCTAssertTrue(app.buttons["Pen"].exists)
+        XCTAssertTrue(app.descendants(matching: .any)["Drawing tool"].exists)
         keepScreenshot(of: app, named: "Etch Editor Landscape")
         XCUIDevice.shared.orientation = .portrait
     }

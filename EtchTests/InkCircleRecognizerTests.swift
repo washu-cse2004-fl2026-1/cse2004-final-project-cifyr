@@ -45,6 +45,11 @@ struct InkCircleRecognizerTests {
         ) == nil)
     }
 
+    @Test func requiresAReadableOnScreenCommandSize() {
+        #expect(!InkCircleRecognizer.meetsVisibleSize(CGRect(x: 0, y: 0, width: 82, height: 110)))
+        #expect(InkCircleRecognizer.meetsVisibleSize(CGRect(x: 0, y: 0, width: 104, height: 96)))
+    }
+
     private func ellipsePoints(
         center: CGPoint,
         radiusX: CGFloat,

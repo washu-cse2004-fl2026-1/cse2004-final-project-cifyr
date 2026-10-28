@@ -54,15 +54,21 @@ final class AppStore: ObservableObject {
         defer { isLoaded = true }
         do {
             library = try await repository.loadLibrary()
+            var starterNotebookID: UUID?
             if library.notebooks.isEmpty {
-                let starter = Notebook.make(name: "My First Notebook", paper: .ruled, cover: .clay)
+                var starter = Notebook.make(name: "My First Notebook", paper: .ruled, cover: .clay)
+                starter.lastOpenedAt = .now
                 library.notebooks = [starter]
+                starterNotebookID = starter.id
                 try await repository.saveLibrary(library)
             }
             if let rawID = UserDefaults.standard.string(forKey: Self.lastNotebookKey),
                let id = UUID(uuidString: rawID),
                library.notebooks.contains(where: { $0.id == id }) {
                 selectedNotebookID = id
+            } else if let starterNotebookID {
+                selectedNotebookID = starterNotebookID
+                UserDefaults.standard.set(starterNotebookID.uuidString, forKey: Self.lastNotebookKey)
             }
             logger.info("Library ready with \(self.library.notebooks.count) notebooks")
         } catch {
@@ -248,10 +254,17 @@ final class AppStore: ObservableObject {
 
     func scheduleDrawingSave(notebookID: UUID, pageID: UUID, drawing: PKDrawing) {
         saveTasks[pageID]?.cancel()
-        let data = drawing.dataRepresentation()
         saveTasks[pageID] = Task { [weak self] in
-            try? await Task.sleep(for: .milliseconds(450))
+            do {
+                try await Task.sleep(for: .milliseconds(450))
+            } catch is CancellationError {
+                return
+            } catch {
+                self?.report("Could not schedule page save", error)
+                return
+            }
             guard !Task.isCancelled else { return }
+            let data = drawing.dataRepresentation()
             await self?.saveDrawingData(data, notebookID: notebookID, pageID: pageID)
         }
     }

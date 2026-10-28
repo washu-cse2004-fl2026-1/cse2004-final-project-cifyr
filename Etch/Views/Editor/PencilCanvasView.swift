@@ -34,6 +34,7 @@ struct PencilCanvasView: UIViewRepresentable {
         updateTool(on: canvas)
         handle.canvasView = canvas
         handle.containerView = container
+        handle.onDrawingApplied = onDrawingChanged
         canvas.delegate = context.coordinator
         let pencilInteraction = UIPencilInteraction()
         pencilInteraction.delegate = context.coordinator
@@ -57,6 +58,7 @@ struct PencilCanvasView: UIViewRepresentable {
         updateTool(on: canvas)
         handle.canvasView = canvas
         handle.containerView = container
+        handle.onDrawingApplied = onDrawingChanged
     }
 
     private func updateTool(on canvas: PKCanvasView) {
@@ -92,14 +94,14 @@ struct PencilCanvasView: UIViewRepresentable {
         }
 
         func canvasViewDidEndUsingTool(_ canvasView: PKCanvasView) {
-            guard parent.configuration.kind == .pen || parent.configuration.kind == .highlighter else { return }
+            guard parent.configuration.kind == .pen else { return }
             let startingCount = strokeCountAtInteractionStart
             let workItem = DispatchWorkItem { [weak self, weak canvasView] in
                 guard let self, let canvasView else { return }
                 self.recognizeInkCommand(on: canvasView, startingCount: startingCount)
             }
             recognitionWorkItem = workItem
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.12, execute: workItem)
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.3, execute: workItem)
         }
 
         func scrollViewDidScroll(_ scrollView: UIScrollView) {
@@ -134,15 +136,21 @@ struct PencilCanvasView: UIViewRepresentable {
                 contentBounds: contentStrokes.map(\.renderBounds)
             ) else { return }
 
+            guard let visibleBounds = parent.handle.viewRect(for: match.bounds),
+                  InkCircleRecognizer.meetsVisibleSize(visibleBounds) else { return }
+
+            let originalDrawing = canvasView.drawing
             let updatedDrawing = PKDrawing(strokes: contentStrokes)
             isApplyingDrawing = true
             canvasView.drawing = updatedDrawing
             isApplyingDrawing = false
-            parent.onDrawingChanged(updatedDrawing)
             parent.onInkCommand(InkCommandSelection(
                 drawingBounds: match.bounds,
                 strokeIndexes: match.strokeIndexes,
-                commandStroke: commandStroke
+                commandStroke: commandStroke,
+                originalDrawing: originalDrawing,
+                commandlessDrawing: updatedDrawing,
+                strokeEndPoint: points.last ?? CGPoint(x: match.bounds.midX, y: match.bounds.maxY)
             ))
             parent.handle.objectWillChange.send()
             UIImpactFeedbackGenerator(style: .soft).impactOccurred()
@@ -154,6 +162,9 @@ struct InkCommandSelection {
     let drawingBounds: CGRect
     let strokeIndexes: [Int]
     let commandStroke: PKStroke
+    let originalDrawing: PKDrawing
+    let commandlessDrawing: PKDrawing
+    let strokeEndPoint: CGPoint
 }
 
 struct InkCircleMatch: Equatable {
@@ -162,6 +173,10 @@ struct InkCircleMatch: Equatable {
 }
 
 enum InkCircleRecognizer {
+    static func meetsVisibleSize(_ bounds: CGRect, minimumDimension: CGFloat = 96) -> Bool {
+        min(bounds.width, bounds.height) >= minimumDimension
+    }
+
     static func match(points: [CGPoint], contentBounds: [CGRect]) -> InkCircleMatch? {
         guard points.count >= 12 else { return nil }
         let bounds = points.reduce(into: CGRect.null) { $0 = $0.union(CGRect(origin: $1, size: .zero)) }
