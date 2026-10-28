@@ -1,4 +1,4 @@
-name: Onda
+name: Etch
 options:
   bundleIdPrefix: com.cadenwarren
   deploymentTarget:
@@ -11,16 +11,17 @@ settings:
     SUPPORTS_MACCATALYST: NO
     CODE_SIGN_STYLE: Automatic
 targets:
-  Onda:
+  Etch:
     type: application
     platform: iOS
     sources:
-      - path: Onda
+      - path: Etch
     settings:
       base:
-        PRODUCT_BUNDLE_IDENTIFIER: com.cadenwarren.onda
-        PRODUCT_NAME: Onda
-        INFOPLIST_KEY_CFBundleDisplayName: Onda
+        PRODUCT_BUNDLE_IDENTIFIER: com.cadenwarren.etch
+        PRODUCT_NAME: Etch
+        TARGETED_DEVICE_FAMILY: "2"
+        INFOPLIST_KEY_CFBundleDisplayName: Etch
         INFOPLIST_KEY_UILaunchScreen_Generation: YES
         INFOPLIST_KEY_UIApplicationSceneManifest_Generation: YES
         INFOPLIST_KEY_UIApplicationSupportsIndirectInputEvents: YES
@@ -29,15 +30,29 @@ targets:
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
     scheme:
       testTargets:
-        - OndaTests
-  OndaTests:
+        - EtchTests
+        - EtchUITests
+  EtchTests:
     type: bundle.unit-test
     platform: iOS
     sources:
-      - path: OndaTests
+      - path: EtchTests
     dependencies:
-      - target: Onda
+      - target: Etch
     settings:
       base:
-        PRODUCT_BUNDLE_IDENTIFIER: com.cadenwarren.onda.tests
+        PRODUCT_BUNDLE_IDENTIFIER: com.cadenwarren.etch.tests
+        TARGETED_DEVICE_FAMILY: "2"
+        GENERATE_INFOPLIST_FILE: YES
+  EtchUITests:
+    type: bundle.ui-testing
+    platform: iOS
+    sources:
+      - path: EtchUITests
+    dependencies:
+      - target: Etch
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.cadenwarren.etch.ui-tests
+        TARGETED_DEVICE_FAMILY: "2"
         GENERATE_INFOPLIST_FILE: YES
