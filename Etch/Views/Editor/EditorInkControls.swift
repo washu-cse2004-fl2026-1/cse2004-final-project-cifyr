@@ -1,22 +1,31 @@
 import SwiftUI
 
 struct InkGestureGuide: View {
+    let onOpen: () -> Void
     let onDismiss: () -> Void
 
     var body: some View {
         HStack(spacing: 13) {
-            Image(systemName: "scribble.variable")
-                .font(.system(size: 18, weight: .semibold))
-                .foregroundStyle(EtchTheme.accent)
-                .frame(width: 38, height: 38)
-                .background(EtchTheme.accentSoft, in: RoundedRectangle(cornerRadius: 11))
-            VStack(alignment: .leading, spacing: 2) {
-                Text("Write red, loop it, tap it")
-                    .font(.subheadline.weight(.semibold))
-                Text("Etch turns your handwriting into a temporary control.")
-                    .font(.caption)
-                    .foregroundStyle(EtchTheme.muted)
+            Button(action: onOpen) {
+                HStack(spacing: 13) {
+                    Image(systemName: "scribble.variable")
+                        .font(.system(size: 18, weight: .semibold))
+                        .foregroundStyle(EtchTheme.accent)
+                        .frame(width: 38, height: 38)
+                        .background(EtchTheme.accentSoft, in: RoundedRectangle(cornerRadius: 11))
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Write red, loop it, tap it")
+                            .font(.subheadline.weight(.semibold))
+                        Text("Open the complete gesture walkthrough")
+                            .font(.caption)
+                            .foregroundStyle(EtchTheme.muted)
+                    }
+                }
+                .contentShape(Rectangle())
             }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Open gesture walkthrough")
+
             Button(action: onDismiss) {
                 Image(systemName: "xmark")
                     .frame(width: 44, height: 44)
@@ -33,6 +42,149 @@ struct InkGestureGuide: View {
         .shadow(color: .black.opacity(0.1), radius: 16, y: 6)
         .padding(.horizontal, 20)
         .frame(maxWidth: 560)
+    }
+}
+
+struct GestureWalkthroughSheet: View {
+    @Environment(\.dismiss) private var dismiss
+    let onComplete: () -> Void
+
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 14) {
+                    walkthroughHeader
+                    GestureWalkthroughCard(
+                        number: "01",
+                        symbol: "pencil.tip",
+                        title: "Write with Pencil",
+                        detail: "Apple Pencil writes. One finger moves the page, and a two-finger pinch zooms. The smallest zoom always shows one complete page."
+                    )
+                    GestureWalkthroughCard(
+                        number: "02",
+                        symbol: "scribble.variable",
+                        title: "Turn words into controls",
+                        detail: "Write a supported word, draw a loose loop around it, wait for the glow, then tap the glow with one finger. Etch applies the action and removes the word and loop.",
+                        examples: [
+                            "Colors: black, red, blue",
+                            "Tools: pen, eraser, marker, highlighter",
+                            "Width: 1–40 point, such as 12 point or 3.5 pt",
+                            "Paper: blank, line, lined, ruled, grid, graph, dot, dots, dotted"
+                        ]
+                    )
+                    GestureWalkthroughCard(
+                        number: "03",
+                        symbol: "selection.pin.in.out",
+                        title: "Act on existing ink",
+                        detail: "Draw any loose enclosed shape around ink, then tap the glow with one finger. Choose Copy, Duplicate, or Delete. The enclosure can be irregular and does not need to close perfectly."
+                    )
+                    GestureWalkthroughCard(
+                        number: "04",
+                        symbol: "eraser",
+                        title: "Switch pen and eraser",
+                        detail: "Make two quick Pencil tip taps in the same spot to toggle pen and eraser. The physical Apple Pencil double-tap also follows your system Pencil setting."
+                    )
+                    GestureWalkthroughCard(
+                        number: "05",
+                        symbol: "paintpalette",
+                        title: "Cycle favorite colors",
+                        detail: "Draw two nearby vertical lines: ||. When they glow, tap them with one finger to cycle black, red, and blue."
+                    )
+                    GestureWalkthroughCard(
+                        number: "06",
+                        symbol: "arrow.left.and.right",
+                        title: "Undo and redo",
+                        detail: "Draw a left arrow to undo or a right arrow to redo. Tap the glowing arrow with one finger to confirm."
+                    )
+                    GestureWalkthroughCard(
+                        number: "07",
+                        symbol: "doc.badge.plus",
+                        title: "Add the next page",
+                        detail: "Scroll to the bottom, keep pulling until the indicator fills, then release. Etch creates one new page using the current paper style."
+                    )
+                    GestureWalkthroughCard(
+                        number: "08",
+                        symbol: "hand.tap",
+                        title: "Confirm with a finger",
+                        detail: "Pencil marks propose actions. A direct finger tap confirms a glow. Tapping elsewhere keeps the marks as ordinary ink."
+                    )
+                }
+                .padding(.horizontal, 20)
+                .padding(.vertical, 18)
+            }
+            .background(EtchTheme.canvas)
+            .navigationTitle("Etch gestures")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Done") {
+                        onComplete()
+                        dismiss()
+                    }
+                }
+            }
+        }
+        .presentationDetents([.large])
+        .accessibilityIdentifier("gesture-walkthrough")
+    }
+
+    private var walkthroughHeader: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("The page stays quiet until your ink asks for an action.")
+                .font(.title2.weight(.semibold))
+                .foregroundStyle(EtchTheme.ink)
+            Text("Glowing marks are only proposals. Nothing changes until you tap with a finger.")
+                .font(.subheadline)
+                .foregroundStyle(EtchTheme.muted)
+        }
+        .padding(.bottom, 4)
+    }
+}
+
+private struct GestureWalkthroughCard: View {
+    let number: String
+    let symbol: String
+    let title: String
+    let detail: String
+    var examples: [String] = []
+
+    var body: some View {
+        HStack(alignment: .top, spacing: 14) {
+            VStack(spacing: 8) {
+                Text(number)
+                    .font(.caption2.monospacedDigit().weight(.bold))
+                    .foregroundStyle(EtchTheme.accent)
+                Image(systemName: symbol)
+                    .font(.system(size: 19, weight: .semibold))
+                    .foregroundStyle(EtchTheme.accent)
+                    .frame(width: 40, height: 40)
+                    .background(EtchTheme.accentSoft, in: RoundedRectangle(cornerRadius: 12))
+            }
+
+            VStack(alignment: .leading, spacing: 7) {
+                Text(title)
+                    .font(.headline)
+                    .foregroundStyle(EtchTheme.ink)
+                Text(detail)
+                    .font(.subheadline)
+                    .foregroundStyle(EtchTheme.muted)
+                    .fixedSize(horizontal: false, vertical: true)
+                ForEach(examples, id: \.self) { example in
+                    HStack(alignment: .firstTextBaseline, spacing: 8) {
+                        Circle()
+                            .fill(EtchTheme.accent)
+                            .frame(width: 5, height: 5)
+                        Text(example)
+                            .font(.caption)
+                            .foregroundStyle(EtchTheme.ink)
+                    }
+                }
+            }
+            Spacer(minLength: 0)
+        }
+        .padding(16)
+        .background(EtchTheme.panel, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+        .overlay { RoundedRectangle(cornerRadius: 18, style: .continuous).stroke(EtchTheme.line) }
     }
 }
 

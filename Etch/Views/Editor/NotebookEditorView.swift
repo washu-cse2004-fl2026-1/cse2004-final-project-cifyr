@@ -22,6 +22,7 @@ struct NotebookEditorView: View {
     @State private var recognitionTask: Task<Void, Never>?
     @State private var gestureGeneration: UInt64 = 0
     @State private var showingControls = false
+    @State private var showingGestureGuide = false
     @State private var importingImage = false
     @State private var shareURL: URL?
     @State private var isExporting = false
@@ -62,11 +63,16 @@ struct NotebookEditorView: View {
             minimalChrome
 
             if !hasCompletedInkGuide {
-                InkGestureGuide {
-                    withAnimation(reduceMotion ? nil : .easeOut(duration: 0.16)) {
-                        hasCompletedInkGuide = true
+                InkGestureGuide(
+                    onOpen: {
+                        showingGestureGuide = true
+                    },
+                    onDismiss: {
+                        withAnimation(reduceMotion ? nil : .easeOut(duration: 0.16)) {
+                            hasCompletedInkGuide = true
+                        }
                     }
-                }
+                )
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
                 .padding(.bottom, 24)
                 .transition(.move(edge: .bottom).combined(with: .opacity))
@@ -119,10 +125,18 @@ struct NotebookEditorView: View {
                 onExportPNG: { Task { await exportPagePNG() } },
                 onExportPDF: { Task { await exportNotebookPDF() } },
                 onShowGuide: {
-                    hasCompletedInkGuide = false
                     showingControls = false
+                    Task { @MainActor in
+                        try? await Task.sleep(for: .milliseconds(220))
+                        showingGestureGuide = true
+                    }
                 }
             )
+        }
+        .sheet(isPresented: $showingGestureGuide) {
+            GestureWalkthroughSheet {
+                hasCompletedInkGuide = true
+            }
         }
         .sheet(isPresented: shareSheetBinding) {
             if let shareURL { ShareSheet(items: [shareURL]) }
@@ -209,6 +223,14 @@ struct NotebookEditorView: View {
             .accessibilityLabel("Return to library")
 
             Spacer()
+
+            Button {
+                showingGestureGuide = true
+            } label: {
+                Image(systemName: "questionmark")
+            }
+            .buttonStyle(EtchIconButtonStyle())
+            .accessibilityLabel("Gesture guide")
 
             Button {
                 showingControls = true
@@ -649,7 +671,7 @@ struct NotebookEditorView: View {
         guard notebook?.layoutMode == .pages,
               orderedPages.last?.id == terminalPageID,
               !isAddingPage else { return }
-        Task { await addPage(scrollToNewPage: false) }
+        Task { await addPage(scrollToNewPage: true) }
     }
 
     private func addPage(scrollToNewPage: Bool) async {

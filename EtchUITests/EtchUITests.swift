@@ -9,11 +9,26 @@ final class EtchUITests: XCTestCase {
         XCTAssertTrue(app.otherElements["notebook-pages-workspace"].waitForExistence(timeout: 5))
         XCTAssertTrue(app.descendants(matching: .any)["ink-gesture-guide"].waitForExistence(timeout: 2))
         XCTAssertTrue(app.buttons["Return to library"].exists)
+        XCTAssertTrue(app.buttons["Gesture guide"].exists)
         XCTAssertFalse(app.otherElements["CommandCenter"].exists)
         XCTAssertFalse(app.buttons["command-center-button"].exists)
         XCTAssertFalse(app.buttons["show-controls"].exists)
         XCTAssertFalse(app.buttons["Browse pages"].exists)
         keepScreenshot(of: app, named: "Etch Ink First Editor")
+
+        app.buttons["Open gesture walkthrough"].tap()
+        XCTAssertTrue(app.navigationBars["Etch gestures"].waitForExistence(timeout: 2))
+        XCTAssertTrue(app.staticTexts["Write with Pencil"].exists)
+        XCTAssertTrue(app.staticTexts["Turn words into controls"].exists)
+        XCTAssertTrue(app.staticTexts["Act on existing ink"].exists)
+
+        let addPageGesture = app.staticTexts["Add the next page"]
+        for _ in 0..<6 where !addPageGesture.exists {
+            app.swipeUp()
+        }
+        XCTAssertTrue(addPageGesture.exists)
+        XCTAssertTrue(app.staticTexts["Confirm with a finger"].exists)
+        keepScreenshot(of: app, named: "Etch Gesture Walkthrough")
     }
 
     @MainActor

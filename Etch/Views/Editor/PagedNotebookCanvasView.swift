@@ -43,6 +43,8 @@ struct NotebookCanvasLayout: Equatable {
     static let verticalPadding: CGFloat = 56
     static let pageGap: CGFloat = 44
     static let canvasExpansion: CGFloat = 1_024
+    static let pageFitMargin: CGFloat = 28
+    static let pageCreationPullThreshold: CGFloat = 96
 
     static func pages(sizes: [CGSize]) -> NotebookCanvasLayout {
         guard !sizes.isEmpty else { return NotebookCanvasLayout(pageFrames: [], contentSize: .zero) }
@@ -79,17 +81,35 @@ struct NotebookCanvasLayout: Equatable {
         return NotebookCanvasLayout(pageFrames: [frame], contentSize: frame.size)
     }
 
-    static func minimumZoomScale(viewportWidth: CGFloat, contentWidth: CGFloat) -> CGFloat {
-        guard viewportWidth > 0, contentWidth > 0 else { return 1 }
-        return min(1, viewportWidth / contentWidth)
+    static func minimumZoomScale(viewportSize: CGSize, pageSize: CGSize) -> CGFloat {
+        guard viewportSize.width > 0,
+              viewportSize.height > 0,
+              pageSize.width > 0,
+              pageSize.height > 0 else { return 1 }
+        let availableWidth = max(1, viewportSize.width - pageFitMargin * 2)
+        let availableHeight = max(1, viewportSize.height - pageFitMargin * 2)
+        return min(1, min(availableWidth / pageSize.width, availableHeight / pageSize.height))
     }
 
-    static func shouldRequestNextPage(
-        visibleBottom: CGFloat,
-        lastPageBottom: CGFloat,
-        threshold: CGFloat
-    ) -> Bool {
-        visibleBottom >= lastPageBottom - threshold
+    static func minimumZoomScale(viewportSize: CGSize, pageSizes: [CGSize]) -> CGFloat {
+        pageSizes.map { minimumZoomScale(viewportSize: viewportSize, pageSize: $0) }.min() ?? 1
+    }
+
+    static func pageCreationPullProgress(
+        contentOffsetY: CGFloat,
+        viewportHeight: CGFloat,
+        scaledContentHeight: CGFloat,
+        topInset: CGFloat,
+        bottomInset: CGFloat,
+        threshold: CGFloat = pageCreationPullThreshold
+    ) -> CGFloat {
+        guard threshold > 0 else { return 0 }
+        let maximumOffsetY = max(
+            -topInset,
+            scaledContentHeight - viewportHeight + bottomInset
+        )
+        let distance = max(0, contentOffsetY - maximumOffsetY)
+        return min(1, distance / threshold)
     }
 }
 
@@ -188,10 +208,15 @@ final class PagedNotebookCanvasContainerView: UIView {
     private var orderedPageIDs: [UUID] = []
     private var mode = NotebookCanvasMode.pages
     private var configuration = DrawingToolConfiguration(kind: .pen, color: .black, width: 7, fingerDrawing: false)
+    private var currentLayout: NotebookCanvasLayout?
+    private var pageSizes: [CGSize] = []
     private var appliedMinimumZoom: CGFloat?
     private var lastRequestedTerminalPageID: UUID?
     private var previousActivePageID: UUID?
-    private var hasUserScrolled = false
+    private var pageCreationPullProgress: CGFloat = 0
+    private var isPageCreationArmed = false
+    private var pageCreationArmTask: Task<Void, Never>?
+    private let pageCreationIndicator = PageCreationPullIndicatorView()
 
     var onDrawingChanged: (UUID, PKDrawing) -> Void = { _, _ in }
     var onStrokeCommitted: (UUID, PKDrawing, PKDrawing) -> Void = { _, _, _ in }
@@ -214,8 +239,8 @@ final class PagedNotebookCanvasContainerView: UIView {
         scrollView.delegate = self
         scrollView.backgroundColor = .clear
         scrollView.alwaysBounceHorizontal = false
-        scrollView.alwaysBounceVertical = false
-        scrollView.bounces = false
+        scrollView.alwaysBounceVertical = true
+        scrollView.bounces = true
         scrollView.bouncesZoom = false
         scrollView.decelerationRate = .fast
         scrollView.delaysContentTouches = false
@@ -235,6 +260,7 @@ final class PagedNotebookCanvasContainerView: UIView {
 
         scrollView.addSubview(contentView)
         addSubview(scrollView)
+        addSubview(pageCreationIndicator)
 
         let fingerTap = UITapGestureRecognizer(target: self, action: #selector(handleFingerTap(_:)))
         fingerTap.allowedTouchTypes = [NSNumber(value: UITouch.TouchType.direct.rawValue)]
@@ -249,9 +275,16 @@ final class PagedNotebookCanvasContainerView: UIView {
     override func layoutSubviews() {
         super.layoutSubviews()
         scrollView.frame = bounds
+        pageCreationIndicator.frame = CGRect(
+            x: max(20, (bounds.width - 236) / 2),
+            y: bounds.height - 78,
+            width: min(236, bounds.width - 40),
+            height: 50
+        )
         applyZoomLimitsIfNeeded()
+        centerZoomedContent()
         updateActivePage()
-        evaluatePageCreation()
+        updatePageCreationPull()
     }
 
     func update(
@@ -280,6 +313,8 @@ final class PagedNotebookCanvasContainerView: UIView {
         orderedPageIDs = pages.map(\.id)
         self.mode = mode
         self.configuration = configuration
+        pageSizes = pages.map { $0.page.size.cgSize }
+        scrollView.alwaysBounceVertical = mode == .pages
         configureFingerInput()
         layoutPageSurfaces(items: pages)
 
@@ -287,7 +322,7 @@ final class PagedNotebookCanvasContainerView: UIView {
             lastRequestedTerminalPageID = nil
         }
         updateActivePage()
-        evaluatePageCreation()
+        updatePageCreationPull()
     }
 
     func scrollToPage(id: UUID, animated: Bool) {
@@ -370,10 +405,38 @@ final class PagedNotebookCanvasContainerView: UIView {
         for (index, item) in items.enumerated() {
             pageViews[item.id]?.frame = index < layout.pageFrames.count ? layout.pageFrames[index] : .zero
         }
+        guard layout != currentLayout else { return }
+        resizeContent(to: layout)
+        setNeedsLayout()
+    }
+
+    private func resizeContent(to layout: NotebookCanvasLayout) {
+        let hadLayout = currentLayout != nil
+        let previousZoom = scrollView.zoomScale
+        let previousCenter = visibleContentCenter(zoomScale: previousZoom)
+
+        scrollView.setZoomScale(1, animated: false)
+        contentView.transform = .identity
         contentView.frame = CGRect(origin: .zero, size: layout.contentSize)
         scrollView.contentSize = layout.contentSize
+        currentLayout = layout
         appliedMinimumZoom = nil
-        setNeedsLayout()
+        applyZoomLimitsIfNeeded()
+
+        let restoredZoom = !hadLayout
+            ? scrollView.minimumZoomScale
+            : min(scrollView.maximumZoomScale, max(scrollView.minimumZoomScale, previousZoom))
+        scrollView.setZoomScale(restoredZoom, animated: false)
+        if hadLayout {
+            restoreVisibleCenter(previousCenter, zoomScale: restoredZoom)
+        }
+        centerZoomedContent()
+        if !hadLayout {
+            scrollView.setContentOffset(
+                CGPoint(x: -scrollView.contentInset.left, y: -scrollView.contentInset.top),
+                animated: false
+            )
+        }
     }
 
     private func configureFingerInput() {
@@ -384,10 +447,10 @@ final class PagedNotebookCanvasContainerView: UIView {
     }
 
     private func applyZoomLimitsIfNeeded() {
-        guard bounds.width > 0, contentView.bounds.width > 0 else { return }
+        guard bounds.width > 0, bounds.height > 0, !pageSizes.isEmpty else { return }
         let minimum = NotebookCanvasLayout.minimumZoomScale(
-            viewportWidth: bounds.width,
-            contentWidth: contentView.bounds.width
+            viewportSize: bounds.size,
+            pageSizes: pageSizes
         )
         guard appliedMinimumZoom != minimum else { return }
 
@@ -399,26 +462,117 @@ final class PagedNotebookCanvasContainerView: UIView {
             scrollView.zoomScale = minimum
         }
         appliedMinimumZoom = minimum
+        centerZoomedContent()
     }
 
-    private func evaluatePageCreation() {
+    private func updatePageCreationPull() {
         guard mode == .pages,
-              hasUserScrolled,
+              scrollView.isDragging,
+              orderedPageIDs.last != nil else {
+            resetPageCreationPull()
+            return
+        }
+
+        let progress = NotebookCanvasLayout.pageCreationPullProgress(
+            contentOffsetY: scrollView.contentOffset.y,
+            viewportHeight: scrollView.bounds.height,
+            scaledContentHeight: scrollView.contentSize.height,
+            topInset: scrollView.contentInset.top,
+            bottomInset: scrollView.contentInset.bottom
+        )
+        pageCreationPullProgress = progress
+        pageCreationIndicator.update(progress: progress, armed: isPageCreationArmed)
+        if progress >= 1, !isPageCreationArmed, pageCreationArmTask == nil {
+            pageCreationArmTask = Task { @MainActor [weak self] in
+                do {
+                    try await Task.sleep(for: .milliseconds(320))
+                } catch {
+                    return
+                }
+                guard let self,
+                      self.scrollView.isDragging,
+                      self.pageCreationPullProgress >= 1 else { return }
+                self.pageCreationArmTask = nil
+                self.isPageCreationArmed = true
+                self.pageCreationIndicator.update(progress: 1, armed: true)
+                UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+            }
+        } else if progress < 0.72 {
+            pageCreationArmTask?.cancel()
+            pageCreationArmTask = nil
+            isPageCreationArmed = false
+        }
+    }
+
+    private func finishPageCreationPull() {
+        defer { resetPageCreationPull() }
+        guard mode == .pages,
+              isPageCreationArmed,
+              pageCreationPullProgress >= 1,
               let terminalID = orderedPageIDs.last,
-              lastRequestedTerminalPageID != terminalID,
-              let terminalSurface = pageViews[terminalID],
-              scrollView.zoomScale > 0 else { return }
-
-        let visibleBottom = (scrollView.contentOffset.y + scrollView.bounds.height) / scrollView.zoomScale
-        let threshold = min(260, terminalSurface.bounds.height * 0.14)
-        guard NotebookCanvasLayout.shouldRequestNextPage(
-            visibleBottom: visibleBottom,
-            lastPageBottom: terminalSurface.frame.maxY,
-            threshold: threshold
-        ) else { return }
-
+              lastRequestedTerminalPageID != terminalID else { return }
         lastRequestedTerminalPageID = terminalID
         onRequestNextPage(terminalID)
+    }
+
+    private func resetPageCreationPull() {
+        pageCreationArmTask?.cancel()
+        pageCreationArmTask = nil
+        pageCreationPullProgress = 0
+        isPageCreationArmed = false
+        pageCreationIndicator.update(progress: 0, armed: false)
+    }
+
+    private func centerZoomedContent() {
+        let horizontal = max(0, (bounds.width - scrollView.contentSize.width) / 2)
+        let vertical = max(0, (bounds.height - scrollView.contentSize.height) / 2)
+        let insets = UIEdgeInsets(top: vertical, left: horizontal, bottom: vertical, right: horizontal)
+        guard scrollView.contentInset != insets else { return }
+        scrollView.contentInset = insets
+        scrollView.scrollIndicatorInsets = insets
+    }
+
+    private func visibleContentCenter(zoomScale: CGFloat) -> CGPoint? {
+        guard currentLayout != nil, zoomScale > 0 else { return nil }
+        return CGPoint(
+            x: (scrollView.contentOffset.x + bounds.midX) / zoomScale,
+            y: (scrollView.contentOffset.y + bounds.midY) / zoomScale
+        )
+    }
+
+    private func restoreVisibleCenter(_ center: CGPoint?, zoomScale: CGFloat) {
+        guard let center else { return }
+        let target = CGPoint(
+            x: center.x * zoomScale - bounds.midX,
+            y: center.y * zoomScale - bounds.midY
+        )
+        scrollView.setContentOffset(clampedContentOffset(target), animated: false)
+    }
+
+    private func clampedContentOffset(_ proposed: CGPoint) -> CGPoint {
+        let minimumX = -scrollView.contentInset.left
+        let minimumY = -scrollView.contentInset.top
+        let maximumX = max(minimumX, scrollView.contentSize.width - bounds.width + scrollView.contentInset.right)
+        let maximumY = max(minimumY, scrollView.contentSize.height - bounds.height + scrollView.contentInset.bottom)
+        return CGPoint(
+            x: min(maximumX, max(minimumX, proposed.x)),
+            y: min(maximumY, max(minimumY, proposed.y))
+        )
+    }
+
+    private func clampNonPageCreationOverscroll() {
+        let minimumX = -scrollView.contentInset.left
+        let maximumX = max(
+            minimumX,
+            scrollView.contentSize.width - bounds.width + scrollView.contentInset.right
+        )
+        let minimumY = -scrollView.contentInset.top
+        let corrected = CGPoint(
+            x: min(maximumX, max(minimumX, scrollView.contentOffset.x)),
+            y: max(minimumY, scrollView.contentOffset.y)
+        )
+        guard corrected != scrollView.contentOffset else { return }
+        scrollView.contentOffset = corrected
     }
 
     private func updateActivePage() {
@@ -445,17 +599,19 @@ extension PagedNotebookCanvasContainerView: UIScrollViewDelegate {
     func viewForZooming(in scrollView: UIScrollView) -> UIView? { contentView }
 
     func scrollViewDidScroll(_ scrollView: UIScrollView) {
+        clampNonPageCreationOverscroll()
         updateActivePage()
-        evaluatePageCreation()
+        updatePageCreationPull()
     }
 
     func scrollViewDidZoom(_ scrollView: UIScrollView) {
+        centerZoomedContent()
         updateActivePage()
-        evaluatePageCreation()
+        updatePageCreationPull()
     }
 
-    func scrollViewWillBeginDragging(_ scrollView: UIScrollView) {
-        hasUserScrolled = true
+    func scrollViewDidEndDragging(_ scrollView: UIScrollView, willDecelerate decelerate: Bool) {
+        finishPageCreationPull()
     }
 }
 
@@ -473,9 +629,7 @@ extension PagedNotebookCanvasContainerView: PKCanvasViewDelegate {
         )
         guard layout.contentSize.width > oldSize.width || layout.contentSize.height > oldSize.height else { return }
         page.frame = layout.pageFrames[0]
-        contentView.frame.size = layout.contentSize
-        scrollView.contentSize = layout.contentSize
-        appliedMinimumZoom = nil
+        resizeContent(to: layout)
         setNeedsLayout()
     }
 
@@ -501,6 +655,62 @@ extension PagedNotebookCanvasContainerView: UIGestureRecognizerDelegate {
         shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer
     ) -> Bool {
         true
+    }
+}
+
+@MainActor
+private final class PageCreationPullIndicatorView: UIView {
+    private let progressView = UIProgressView(progressViewStyle: .bar)
+    private let label = UILabel()
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        backgroundColor = UIColor(EtchTheme.elevatedPanel).withAlphaComponent(0.96)
+        layer.cornerRadius = 18
+        layer.cornerCurve = .continuous
+        layer.borderWidth = 1
+        layer.borderColor = UIColor(EtchTheme.line).cgColor
+        alpha = 0
+        isUserInteractionEnabled = false
+        isAccessibilityElement = true
+        accessibilityLabel = "Pull to add a page"
+
+        label.font = .preferredFont(forTextStyle: .subheadline)
+        label.textAlignment = .center
+        label.textColor = UIColor(EtchTheme.ink)
+        label.text = "Pull to add a page"
+        addSubview(label)
+
+        progressView.trackTintColor = UIColor(EtchTheme.line).withAlphaComponent(0.45)
+        progressView.progressTintColor = UIColor(EtchTheme.accent)
+        progressView.layer.cornerRadius = 2
+        progressView.clipsToBounds = true
+        addSubview(progressView)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        label.frame = CGRect(x: 12, y: 6, width: bounds.width - 24, height: 27)
+        progressView.frame = CGRect(x: 20, y: 36, width: bounds.width - 40, height: 4)
+    }
+
+    func update(progress: CGFloat, armed: Bool) {
+        progressView.setProgress(Float(progress), animated: true)
+        if armed {
+            label.text = "Release to add a page"
+        } else if progress >= 1 {
+            label.text = "Hold to add a page"
+        } else {
+            label.text = "Pull to add a page"
+        }
+        accessibilityValue = armed ? "Ready" : "(Int(progress * 100)) percent"
+        UIView.animate(withDuration: 0.14) {
+            self.alpha = progress > 0.04 ? 1 : 0
+            self.transform = progress > 0.04 ? .identity : CGAffineTransform(translationX: 0, y: 12)
+        }
     }
 }
 
