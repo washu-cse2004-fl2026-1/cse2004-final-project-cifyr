@@ -61,55 +61,110 @@ enum InkGestureSemanticAction: Equatable, Sendable {
     case tool(InkGestureTool)
     case width(CGFloat)
     case paper(InkGesturePaper)
+    case paste
+    case undo
+    case redo
+    case newPage
+}
+
+enum InkGestureParseOutcome: Equatable, Sendable {
+    case action(InkGestureSemanticAction, normalized: String)
+    case rejected(normalized: String, reason: String)
 }
 
 enum InkGestureSemanticParser {
+    // Strict allowlist; fuzzy matching only kicks in when exactly one keyword is a single edit away.
+    private static let keywords: [String: InkGestureSemanticAction] = [
+        "red": .color(.red), "black": .color(.black), "blue": .color(.blue),
+        "pen": .tool(.pen), "pens": .tool(.pen),
+        "eraser": .tool(.eraser), "erase": .tool(.eraser), "erasers": .tool(.eraser),
+        "marker": .tool(.marker), "markers": .tool(.marker),
+        "highlighter": .tool(.marker), "highlight": .tool(.marker),
+        "blank": .paper(.blank), "plain": .paper(.blank),
+        "line": .paper(.ruled), "lines": .paper(.ruled), "lined": .paper(.ruled),
+        "rule": .paper(.ruled), "ruled": .paper(.ruled),
+        "grid": .paper(.grid), "grids": .paper(.grid), "graph": .paper(.grid),
+        "dot": .paper(.dotted), "dots": .paper(.dotted), "dotted": .paper(.dotted),
+        "paste": .paste, "undo": .undo, "redo": .redo,
+        "new page": .newPage, "add page": .newPage, "next page": .newPage
+    ]
+
     static func parse(_ recognizedText: String) -> InkGestureSemanticAction? {
+        if case .action(let action, _) = evaluate(recognizedText) { return action }
+        return nil
+    }
+
+    static func evaluate(_ recognizedText: String) -> InkGestureParseOutcome {
         let token = normalize(recognizedText)
+        guard !token.isEmpty else { return .rejected(normalized: token, reason: "no text recognized") }
 
-        if let color = InkGestureColor(rawValue: token) {
-            return .color(color)
+        if let action = keywords[token] {
+            return .action(action, normalized: token)
         }
-
-        switch token {
-        case "pen":
-            return .tool(.pen)
-        case "eraser":
-            return .tool(.eraser)
-        case "marker", "highlighter":
-            return .tool(.marker)
-        case "blank":
-            return .paper(.blank)
-        case "line", "lined", "rule", "ruled":
-            return .paper(.ruled)
-        case "grid", "graph":
-            return .paper(.grid)
-        case "dot", "dots", "dotted":
-            return .paper(.dotted)
-        default:
-            return parseWidth(token)
+        if let width = parseWidth(token) {
+            return .action(.width(width), normalized: token)
         }
+        if let fuzzy = fuzzyKeyword(token) {
+            return .action(fuzzy, normalized: token)
+        }
+        return .rejected(normalized: token, reason: "not a command word")
     }
 
-    private static func normalize(_ text: String) -> String {
-        text
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-            .lowercased()
+    static func normalize(_ text: String) -> String {
+        var token = text.lowercased()
+            .replacingOccurrences(of: #"(\d),(\d)"#, with: "$1.$2", options: .regularExpression)
+            .replacingOccurrences(of: #"[\n\t]+"#, with: " ", options: .regularExpression)
+            .replacingOccurrences(of: #"[!?;:"'`’“”()\[\]{}*_~]"#, with: "", options: .regularExpression)
             .replacingOccurrences(of: #"\s+"#, with: " ", options: .regularExpression)
+            .trimmingCharacters(in: .whitespaces)
+        while let last = token.last, ".,-".contains(last) { token.removeLast() }
+        while let first = token.first, ".,-".contains(first) { token.removeFirst() }
+        return token.trimmingCharacters(in: .whitespaces)
     }
 
-    private static func parseWidth(_ token: String) -> InkGestureSemanticAction? {
-        let pattern = #"^(\d{1,2}(?:\.\d)?) (?:pt|point)$"#
+    private static func parseWidth(_ token: String) -> CGFloat? {
+        let pattern = #"^([0-9liIo|]{1,2}(?:\.[0-9o]{1,2})?)\s*-?\s*(pt|pts|point|points)$"#
         guard let expression = try? NSRegularExpression(pattern: pattern),
-              let match = expression.firstMatch(
-                in: token,
-                range: NSRange(token.startIndex..., in: token)
-              ),
-              match.range == NSRange(token.startIndex..., in: token),
-              let valueRange = Range(match.range(at: 1), in: token),
-              let value = Double(token[valueRange]),
+              let match = expression.firstMatch(in: token, range: NSRange(token.startIndex..., in: token)),
+              let valueRange = Range(match.range(at: 1), in: token) else { return nil }
+        let digits = token[valueRange].map { character -> Character in
+            switch character {
+            case "l", "i", "I", "|": "1"
+            case "o": "0"
+            default: character
+            }
+        }
+        guard digits.first?.isNumber == true,
+              let value = Double(String(digits)),
               (1...40).contains(value) else { return nil }
-        return .width(CGFloat(value))
+        return CGFloat(value)
+    }
+
+    private static func fuzzyKeyword(_ token: String) -> InkGestureSemanticAction? {
+        guard token.count >= 5, !token.contains(" ") else { return nil }
+        let near = keywords.filter { $0.key.count >= 5 && editDistance(token, $0.key) == 1 }
+        let actions = Set(near.map { String(describing: $0.value) })
+        guard actions.count == 1 else { return nil }
+        return near.first?.value
+    }
+
+    static func editDistance(_ lhs: String, _ rhs: String) -> Int {
+        let a = Array(lhs), b = Array(rhs)
+        guard !a.isEmpty else { return b.count }
+        guard !b.isEmpty else { return a.count }
+        var previous = Array(0...b.count)
+        for i in 1...a.count {
+            var current = [i] + Array(repeating: 0, count: b.count)
+            for j in 1...b.count {
+                current[j] = min(
+                    previous[j] + 1,
+                    current[j - 1] + 1,
+                    previous[j - 1] + (a[i - 1] == b[j - 1] ? 0 : 1)
+                )
+            }
+            previous = current
+        }
+        return previous[b.count]
     }
 }
 
@@ -119,6 +174,16 @@ struct InkGestureEnclosureMatch: Equatable, Sendable {
     let closureGap: CGFloat
 }
 
+struct InkGestureEnclosureEvaluation: Equatable, Sendable {
+    var match: InkGestureEnclosureMatch?
+    var rejection: String?
+    var closureGap: CGFloat = 0
+    var permittedGap: CGFloat = 0
+    var areaRatio: CGFloat = 0
+    var bounds: CGRect = .null
+    var containedRatios: [UUID: CGFloat] = [:]
+}
+
 enum InkGestureEnclosureRecognizer {
     static func match(
         enclosure: InkGestureStrokeRecord,
@@ -126,40 +191,94 @@ enum InkGestureEnclosureRecognizer {
         minimumDimension: CGFloat = 30,
         minimumContainedSampleRatio: CGFloat = 0.58
     ) -> InkGestureEnclosureMatch? {
-        let points = deduplicated(enclosure.points)
-        guard points.count >= 8 else { return nil }
+        evaluate(
+            enclosure: [enclosure],
+            content: content,
+            minimumDimension: minimumDimension,
+            minimumContainedSampleRatio: minimumContainedSampleRatio
+        ).match
+    }
 
-        let bounds = enclosure.bounds
+    // Multi-stroke loops are joined end-to-start in drawing order, flipping a stroke when that closes the seam better.
+    static func evaluate(
+        enclosure strokes: [InkGestureStrokeRecord],
+        content: [InkGestureStrokeRecord],
+        minimumDimension: CGFloat = 30,
+        minimumContainedSampleRatio: CGFloat = 0.58
+    ) -> InkGestureEnclosureEvaluation {
+        var evaluation = InkGestureEnclosureEvaluation()
+        let ordered = strokes.sorted { $0.beganAt < $1.beganAt }
+        var joined: [CGPoint] = []
+        for stroke in ordered {
+            let forward = deduplicated(stroke.points)
+            guard let lastJoined = joined.last, let first = forward.first, let last = forward.last else {
+                joined += forward
+                continue
+            }
+            joined += lastJoined.distance(to: first) <= lastJoined.distance(to: last) ? forward : forward.reversed()
+        }
+        let points = deduplicated(joined)
+        guard points.count >= 8 else {
+            evaluation.rejection = "too few points (\(points.count))"
+            return evaluation
+        }
+
+        let bounds = points.reduce(into: CGRect.null) { $0 = $0.union(CGRect(origin: $1, size: .zero)) }
+        let pathLength = zip(points, points.dropFirst()).reduce(0) { $0 + $1.0.distance(to: $1.1) }
+        evaluation.bounds = bounds
         let minimum = min(bounds.width, bounds.height)
         let maximum = max(bounds.width, bounds.height)
-        guard minimum >= minimumDimension,
-              maximum / max(minimum, 1) <= 5.5,
-              enclosure.pathLength >= (bounds.width + bounds.height) * 1.25,
-              let first = points.first,
-              let last = points.last else { return nil }
+        guard minimum >= minimumDimension else {
+            evaluation.rejection = "too small (\(Int(minimum)) < \(Int(minimumDimension)))"
+            return evaluation
+        }
+        guard maximum / max(minimum, 1) <= 6.5 else {
+            evaluation.rejection = "too thin (aspect \(String(format: "%.1f", maximum / max(minimum, 1))))"
+            return evaluation
+        }
+        guard let first = points.first, let last = points.last else { return evaluation }
 
+        // Gap is checked before wrap-around so a half loop reports "loop open" and can wait for its second stroke.
         let gap = first.distance(to: last)
-        let permittedGap = min(48, max(minimum * 0.62, enclosure.pathLength * 0.08))
-        guard gap <= permittedGap else { return nil }
+        let permittedGap = min(64, max(minimum * 0.62, pathLength * 0.1))
+        evaluation.closureGap = gap
+        evaluation.permittedGap = permittedGap
+        guard gap <= permittedGap else {
+            evaluation.rejection = "loop open (gap \(Int(gap)) > \(Int(permittedGap)))"
+            return evaluation
+        }
+        guard pathLength >= (bounds.width + bounds.height) * 1.2 else {
+            evaluation.rejection = "does not wrap around (path \(Int(pathLength)))"
+            return evaluation
+        }
 
         let polygon = points + [first]
         let area = abs(signedArea(of: polygon))
-        guard area >= bounds.width * bounds.height * 0.16 else { return nil }
+        evaluation.areaRatio = area / max(bounds.width * bounds.height, 1)
+        guard evaluation.areaRatio >= 0.16 else {
+            evaluation.rejection = "encloses too little area (\(String(format: "%.2f", evaluation.areaRatio)))"
+            return evaluation
+        }
 
-        let selected = content.compactMap { stroke -> UUID? in
-            guard stroke.id != enclosure.id, !stroke.points.isEmpty else { return nil }
+        let enclosureIDs = Set(strokes.map(\.id))
+        var selected: Set<UUID> = []
+        for stroke in content where !enclosureIDs.contains(stroke.id) && !stroke.points.isEmpty {
             let samples = resample(stroke.points, targetCount: 24)
             let contained = samples.filter { pointInPolygon($0, polygon: polygon) }.count
             let ratio = CGFloat(contained) / CGFloat(samples.count)
-            return ratio >= minimumContainedSampleRatio ? stroke.id : nil
+            evaluation.containedRatios[stroke.id] = ratio
+            let center = CGPoint(x: stroke.bounds.midX, y: stroke.bounds.midY)
+            if ratio >= minimumContainedSampleRatio || (ratio >= 0.3 && pointInPolygon(center, polygon: polygon)) {
+                selected.insert(stroke.id)
+            }
         }
 
-        guard !selected.isEmpty else { return nil }
-        return InkGestureEnclosureMatch(
-            bounds: bounds,
-            selectedStrokeIDs: Set(selected),
-            closureGap: gap
-        )
+        guard !selected.isEmpty else {
+            evaluation.rejection = "no ink inside"
+            return evaluation
+        }
+        evaluation.match = InkGestureEnclosureMatch(bounds: bounds, selectedStrokeIDs: selected, closureGap: gap)
+        return evaluation
     }
 
     private static func deduplicated(_ points: [CGPoint]) -> [CGPoint] {
@@ -241,8 +360,8 @@ enum InkGestureDirection: Equatable, Sendable {
 enum InkGestureClassifier {
     static func isQuickDoubleTap(
         _ taps: [InkGestureTapRecord],
-        maximumInterval: TimeInterval = 0.38,
-        maximumDistance: CGFloat = 32
+        maximumInterval: TimeInterval = 0.45,
+        maximumDistance: CGFloat = 24
     ) -> Bool {
         guard taps.count == 2 else { return false }
         let interval = taps[1].timestamp - taps[0].timestamp

@@ -1,40 +1,23 @@
 import Foundation
 import PencilKit
 
-@available(iOS 27.0, *)
-actor InkGestureTextRecognizer {
-    struct Result: Equatable, Sendable {
-        let text: String
-        let action: InkGestureSemanticAction?
-        let generation: UInt64
-    }
+protocol InkGestureTextRecognizing: Sendable {
+    func recognizedText(drawing: PKDrawing, strokeIDs: Set<UUID>) async -> String?
+}
 
+@available(iOS 27.0, *)
+actor InkGestureTextRecognizer: InkGestureTextRecognizing {
     private let recognizer: PKStrokeRecognizer
-    private var generations = InkGestureRecognitionGeneration()
 
     init(preferredLanguages: [Locale.Language]? = nil) {
         recognizer = PKStrokeRecognizer(preferredLanguages: preferredLanguages)
     }
 
-    func recognize(
-        drawing: PKDrawing,
-        strokeIDs: Set<UUID>? = nil
-    ) async -> Result? {
-        let requestGeneration = generations.next()
-        await recognizer.updateDrawing(drawing)
-        guard !Task.isCancelled,
-              generations.isCurrent(requestGeneration) else { return nil }
-        guard let text = await recognizer.recognizedText(strokeIDs: strokeIDs),
-              !Task.isCancelled,
-              generations.isCurrent(requestGeneration) else { return nil }
-        return Result(
-            text: text,
-            action: InkGestureSemanticParser.parse(text),
-            generation: requestGeneration
-        )
-    }
-
-    func invalidate() {
-        generations.invalidate()
+    // Recognizes only the strokes the loop selected so surrounding notes never leak into the command text.
+    func recognizedText(drawing: PKDrawing, strokeIDs: Set<UUID>) async -> String? {
+        let subset = PKDrawing(strokes: drawing.strokes.filter { strokeIDs.contains($0.id) })
+        await recognizer.updateDrawing(subset)
+        guard !Task.isCancelled else { return nil }
+        return await recognizer.recognizedText()
     }
 }

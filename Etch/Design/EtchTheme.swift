@@ -72,6 +72,10 @@ enum EtchTheme {
         light: RGB(0.610, 0.216, 0.192),
         dark: RGB(0.890, 0.431, 0.400)
     )
+    static let selection = adaptive(
+        light: RGB(0.200, 0.500, 0.580),
+        dark: RGB(0.380, 0.680, 0.760)
+    )
     static let moss = adaptive(
         light: RGB(0.255, 0.365, 0.302),
         dark: RGB(0.224, 0.341, 0.278)

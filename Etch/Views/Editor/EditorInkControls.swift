@@ -200,11 +200,11 @@ struct SelectionActionPalette: View {
             paletteButton("Duplicate", symbol: "plus.square.on.square", action: onDuplicate)
             paletteButton("Delete", symbol: "trash", role: .destructive, action: onDelete)
             Button(action: onCancel) {
-                Image(systemName: "xmark")
+                Image(systemName: "checkmark")
                     .frame(width: 42, height: 42)
             }
             .buttonStyle(.plain)
-            .accessibilityLabel("Keep ink")
+            .accessibilityLabel("Done")
         }
         .padding(4)
         .background(.regularMaterial, in: Capsule())
@@ -249,9 +249,11 @@ struct EditorControlsSheet: View {
     let onExportPNG: () -> Void
     let onExportPDF: () -> Void
     let onShowGuide: () -> Void
+    var onShareGestureTrace: () -> Void = {}
+    @AppStorage(InkGestureTrace.enabledKey) private var gestureDiagnostics = false
 
     private let colors = [
-        Color(red: 0.10, green: 0.10, blue: 0.095),
+        Color(red: 0.07, green: 0.07, blue: 0.07),
         Color(red: 0.76, green: 0.18, blue: 0.16),
         Color(red: 0.12, green: 0.33, blue: 0.72)
     ]
@@ -336,6 +338,18 @@ struct EditorControlsSheet: View {
                     Button("Export Current Page", systemImage: "photo.badge.arrow.down", action: onExportPNG)
                     Button("Export Notebook", systemImage: "doc.badge.arrow.up", action: onExportPDF)
                     Button("Show Gesture Guide", systemImage: "questionmark.circle", action: onShowGuide)
+                }
+
+                Section {
+                    Toggle("Record gesture diagnostics", isOn: $gestureDiagnostics)
+                        .accessibilityIdentifier("gesture-diagnostics-toggle")
+                    if gestureDiagnostics {
+                        Button("Share Gesture Trace", systemImage: "square.and.arrow.up", action: onShareGestureTrace)
+                    }
+                } header: {
+                    Text("Diagnostics")
+                } footer: {
+                    Text("Shows why a loop or command was not recognized and records each attempt for tuning.")
                 }
             }
             .navigationTitle(notebookName)

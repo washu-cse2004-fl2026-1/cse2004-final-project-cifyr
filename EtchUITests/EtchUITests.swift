@@ -95,13 +95,92 @@ final class EtchUITests: XCTestCase {
         XCUIDevice.shared.orientation = .portrait
     }
 
+    // The app writes synthesized handwriting and a loop through the real gesture session; the test confirms with a real finger tap.
     @MainActor
-    private func launchApp(hasCompletedInkGuide: Bool) -> XCUIApplication {
+    func testCircledRedBecomesAButtonThatSetsRed() throws {
+        XCUIDevice.shared.orientation = .portrait
+        let app = launchApp(hasCompletedInkGuide: true, syntheticGesture: "red")
+
+        let label = app.buttons["ink-proposal"]
+        XCTAssertTrue(label.waitForExistence(timeout: 8))
+        XCTAssertTrue(waitForValue("Tap for red", of: label), "proposal read: \(label.value ?? "nil")")
+        keepScreenshot(of: app, named: "Etch Red Proposal")
+
+        tapCenter(of: app.descendants(matching: .any)["ink-proposal-glow"], in: app)
+
+        XCTAssertTrue(label.waitForNonExistence(timeout: 3))
+        let controls = app.buttons["Writing controls"]
+        XCTAssertTrue(waitForValue(containing: "Red", of: controls), "controls value: \(controls.value ?? "nil")")
+        keepScreenshot(of: app, named: "Etch Red Applied")
+    }
+
+    @MainActor
+    func testCircledWidthSetsPenWidth() throws {
+        XCUIDevice.shared.orientation = .portrait
+        let app = launchApp(hasCompletedInkGuide: true, syntheticGesture: "12 point")
+
+        let label = app.buttons["ink-proposal"]
+        XCTAssertTrue(label.waitForExistence(timeout: 8))
+        XCTAssertTrue(waitForValue("Tap for 12 point", of: label), "proposal read: \(label.value ?? "nil")")
+        label.tap()
+
+        XCTAssertTrue(waitForValue(containing: "12 point", of: app.buttons["Writing controls"]))
+    }
+
+    @MainActor
+    func testCircledInkBecomesMovableSelection() throws {
+        XCUIDevice.shared.orientation = .portrait
+        let app = launchApp(hasCompletedInkGuide: true, syntheticGesture: "hello")
+
+        let label = app.buttons["ink-proposal"]
+        XCTAssertTrue(label.waitForExistence(timeout: 8))
+        XCTAssertTrue(waitForValue("Tap to select", of: label), "proposal read: \(label.value ?? "nil")")
+        tapCenter(of: app.descendants(matching: .any)["ink-proposal-glow"], in: app)
+
+        let selection = app.descendants(matching: .any)["ink-selection"]
+        XCTAssertTrue(selection.waitForExistence(timeout: 3))
+        XCTAssertTrue(app.buttons["Duplicate"].exists)
+        XCTAssertTrue(app.buttons["Delete"].exists)
+        let before = selection.frame
+        let start = selection.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+        start.press(forDuration: 0.15, thenDragTo: start.withOffset(CGVector(dx: 140, dy: 90)))
+        XCTAssertGreaterThan(selection.frame.minX, before.minX + 60, "selection should follow the finger")
+        Thread.sleep(forTimeInterval: 1.5)
+        keepScreenshot(of: app, named: "Etch Moved Selection")
+        app.buttons["Done"].tap()
+        XCTAssertTrue(selection.waitForNonExistence(timeout: 2))
+    }
+
+    @MainActor
+    private func launchApp(hasCompletedInkGuide: Bool, syntheticGesture: String? = nil) -> XCUIApplication {
         let app = XCUIApplication()
         app.launchEnvironment["ETCH_UI_TEST_ROOT"] = "EtchUITests-\(UUID().uuidString)"
         app.launchArguments += ["-hasCompletedInkGuide", hasCompletedInkGuide ? "YES" : "NO"]
+        app.launchArguments += ["-favoriteColorIndex", "0", "-penWidth", "7", "-gestureDiagnostics", "YES"]
+        if let syntheticGesture { app.launchArguments += ["-EtchSyntheticGesture", syntheticGesture] }
         app.launch()
         return app
+    }
+
+    @MainActor
+    private func tapCenter(of element: XCUIElement, in app: XCUIApplication) {
+        XCTAssertTrue(element.waitForExistence(timeout: 2))
+        let frame = element.frame
+        app.coordinate(withNormalizedOffset: .zero)
+            .withOffset(CGVector(dx: frame.midX, dy: frame.midY))
+            .tap()
+    }
+
+    @MainActor
+    private func waitForValue(_ expected: String, of element: XCUIElement, timeout: TimeInterval = 8) -> Bool {
+        let predicate = NSPredicate(format: "value == %@", expected)
+        return XCTWaiter().wait(for: [expectation(for: predicate, evaluatedWith: element)], timeout: timeout) == .completed
+    }
+
+    @MainActor
+    private func waitForValue(containing expected: String, of element: XCUIElement, timeout: TimeInterval = 5) -> Bool {
+        let predicate = NSPredicate(format: "value CONTAINS %@", expected)
+        return XCTWaiter().wait(for: [expectation(for: predicate, evaluatedWith: element)], timeout: timeout) == .completed
     }
 
     @MainActor

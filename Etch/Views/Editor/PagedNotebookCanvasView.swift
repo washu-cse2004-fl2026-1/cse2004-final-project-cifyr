@@ -114,8 +114,14 @@ struct NotebookCanvasLayout: Equatable {
 }
 
 @MainActor
+final class NotebookCanvasViewport: ObservableObject {
+    @Published var revision: UInt64 = 0
+}
+
+@MainActor
 final class NotebookCanvasController: ObservableObject {
     fileprivate weak var containerView: PagedNotebookCanvasContainerView?
+    let viewport = NotebookCanvasViewport()
 
     var activePageID: UUID? { containerView?.activePageID }
     var zoomScale: CGFloat { containerView?.zoomScale ?? 1 }
@@ -174,6 +180,7 @@ struct PagedNotebookCanvasView: UIViewRepresentable {
     var onActivePageChanged: (UUID) -> Void = { _ in }
     var onPencilAction: (UIPencilPreferredAction) -> Void = { _ in }
     var onFingerTap: (UUID?, CGPoint) -> Void = { _, _ in }
+    var onPencilDoubleTap: () -> Void = {}
 
     func makeUIView(context: Context) -> PagedNotebookCanvasContainerView {
         let view = PagedNotebookCanvasContainerView()
@@ -183,6 +190,8 @@ struct PagedNotebookCanvasView: UIViewRepresentable {
         view.onActivePageChanged = onActivePageChanged
         view.onPencilAction = onPencilAction
         view.onFingerTap = onFingerTap
+        view.onPencilDoubleTap = onPencilDoubleTap
+        view.onViewportChanged = { [weak controller] in controller?.viewport.revision &+= 1 }
         view.update(pages: pages, mode: mode, configuration: configuration)
         controller.containerView = view
         return view
@@ -195,6 +204,7 @@ struct PagedNotebookCanvasView: UIViewRepresentable {
         view.onActivePageChanged = onActivePageChanged
         view.onPencilAction = onPencilAction
         view.onFingerTap = onFingerTap
+        view.onPencilDoubleTap = onPencilDoubleTap
         view.update(pages: pages, mode: mode, configuration: configuration)
         controller.containerView = view
     }
@@ -224,6 +234,8 @@ final class PagedNotebookCanvasContainerView: UIView {
     var onActivePageChanged: (UUID) -> Void = { _ in }
     var onPencilAction: (UIPencilPreferredAction) -> Void = { _ in }
     var onFingerTap: (UUID?, CGPoint) -> Void = { _, _ in }
+    var onPencilDoubleTap: () -> Void = {}
+    var onViewportChanged: () -> Void = {}
 
     private(set) var activePageID: UUID?
     var zoomScale: CGFloat { scrollView.zoomScale }
@@ -267,6 +279,15 @@ final class PagedNotebookCanvasContainerView: UIView {
         fingerTap.cancelsTouchesInView = false
         fingerTap.delegate = self
         addGestureRecognizer(fingerTap)
+
+        // Pencil tip double tap toggles pen/eraser; works in eraser mode too, where taps leave no strokes.
+        let pencilDoubleTap = UITapGestureRecognizer(target: self, action: #selector(handlePencilDoubleTap(_:)))
+        pencilDoubleTap.numberOfTapsRequired = 2
+        pencilDoubleTap.allowedTouchTypes = [NSNumber(value: UITouch.TouchType.pencil.rawValue)]
+        pencilDoubleTap.cancelsTouchesInView = false
+        pencilDoubleTap.delaysTouchesEnded = false
+        pencilDoubleTap.delegate = self
+        addGestureRecognizer(pencilDoubleTap)
     }
 
     @available(*, unavailable)
@@ -285,6 +306,7 @@ final class PagedNotebookCanvasContainerView: UIView {
         centerZoomedContent()
         updateActivePage()
         updatePageCreationPull()
+        onViewportChanged()
     }
 
     func update(
@@ -371,6 +393,11 @@ final class PagedNotebookCanvasContainerView: UIView {
         surface.onPencilAction = { [weak self] action in self?.onPencilAction(action) }
         contentView.addSubview(surface)
         return surface
+    }
+
+    @objc private func handlePencilDoubleTap(_ recognizer: UITapGestureRecognizer) {
+        guard recognizer.state == .ended else { return }
+        onPencilDoubleTap()
     }
 
     @objc private func handleFingerTap(_ recognizer: UITapGestureRecognizer) {
@@ -602,6 +629,7 @@ extension PagedNotebookCanvasContainerView: UIScrollViewDelegate {
         clampNonPageCreationOverscroll()
         updateActivePage()
         updatePageCreationPull()
+        onViewportChanged()
     }
 
     func scrollViewDidZoom(_ scrollView: UIScrollView) {
@@ -733,6 +761,8 @@ private final class NotebookPageSurfaceView: UIView, UIPencilInteractionDelegate
         paperView.isUserInteractionEnabled = false
         addSubview(paperView)
 
+        // Paper is always light; without this PencilKit inverts dark ink in Dark Mode and black reads as gray.
+        overrideUserInterfaceStyle = .light
         canvasView.backgroundColor = .clear
         canvasView.isOpaque = false
         canvasView.isScrollEnabled = false

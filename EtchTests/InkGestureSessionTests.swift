@@ -1,0 +1,303 @@
+import PencilKit
+import Testing
+@testable import Etch
+
+// Drives the full write -> loop -> glow -> finger tap loop with synthesized Pencil strokes and the real PencilKit recognizer.
+@MainActor
+struct InkGestureSessionTests {
+    @Test(arguments: [0, 1, 2])
+    func circledColorWordTurnsIntoAButtonThatSetsTheColor(styleIndex: Int) async throws {
+        let harness = GestureHarness()
+        let proposal = await harness.writeAndCircle("red", style: InkGestureSynthesizer.Style.all[styleIndex])
+
+        #expect(
+            proposal?.proposal.kind == .semantic(.color(.red)),
+            "recognized \(proposal?.recognizedText ?? "nil"), rejection \(harness.session.lastRejection ?? "none")"
+        )
+        #expect(proposal?.label == "Tap for red")
+        await harness.tapProposal()
+
+        #expect(harness.tools.colorName == "Red")
+        #expect(harness.drawing.strokes.isEmpty, "command ink should be removed")
+        #expect(harness.session.proposal == nil)
+
+        harness.history.undo()
+        #expect(harness.tools.colorName == "Black")
+        #expect(!harness.drawing.strokes.isEmpty, "undo restores the command ink")
+    }
+
+    @Test(arguments: [("12 point", 12.0), ("3.5 pt", 3.5), ("20 pt", 20.0)])
+    func circledWidthSetsPenWidth(text: String, width: Double) async throws {
+        let harness = GestureHarness()
+        let proposal = await harness.writeAndCircle(text)
+        #expect(proposal?.proposal.kind == .semantic(.width(CGFloat(width))), "recognized \(proposal?.recognizedText ?? "nil")")
+        await harness.tapProposal()
+        #expect(harness.tools.penWidth == width)
+        #expect(harness.drawing.strokes.isEmpty)
+    }
+
+    @Test(arguments: [("grid", PaperStyle.grid), ("dotted", .dotted), ("ruled", .ruled), ("blank", .blank)])
+    func circledPaperWordChangesThePage(text: String, paper: PaperStyle) async throws {
+        let harness = GestureHarness()
+        harness.paper = paper == .grid ? .ruled : .grid
+        let proposal = await harness.writeAndCircle(text)
+        #expect(proposal?.proposal.kind.isSemantic == true, "recognized \(proposal?.recognizedText ?? "nil")")
+        await harness.tapProposal()
+        #expect(harness.paper == paper)
+        #expect(harness.drawing.strokes.isEmpty)
+    }
+
+    @Test(arguments: [("eraser", DrawingToolKind.eraser), ("marker", .highlighter), ("pen", .pen)])
+    func circledToolWordSwitchesTool(text: String, tool: DrawingToolKind) async throws {
+        let harness = GestureHarness()
+        harness.tools.tool = tool == .pen ? .highlighter : .pen
+        await harness.writeAndCircle(text)
+        await harness.tapProposal()
+        #expect(harness.tools.tool == tool)
+    }
+
+    @Test func tappingBeforeRecognitionFinishesStillRunsTheCommand() async throws {
+        let harness = GestureHarness()
+        let strokes = InkGestureSynthesizer.handwriting("blue", origin: CGPoint(x: 120, y: 200))
+        harness.pencil(strokes)
+        harness.session.flushDeferred()
+        harness.pencil([InkGestureSynthesizer.loop(around: InkGestureSynthesizer.bounds(of: strokes))])
+        #expect(harness.session.proposal?.isReading == true)
+        await harness.tapProposal()
+        #expect(harness.tools.colorName == "Blue")
+    }
+
+    @Test func twoStrokeLoopIsRecognized() async throws {
+        let harness = GestureHarness()
+        let strokes = InkGestureSynthesizer.handwriting("blue", origin: CGPoint(x: 120, y: 200))
+        harness.pencil(strokes)
+        harness.session.flushDeferred()
+        let box = InkGestureSynthesizer.bounds(of: strokes).insetBy(dx: -18, dy: -18)
+        harness.pencil([InkGestureSynthesizer.polyline([
+            CGPoint(x: box.midX, y: box.minY), CGPoint(x: box.minX, y: box.minY + 4),
+            CGPoint(x: box.minX - 3, y: box.maxY), CGPoint(x: box.midX, y: box.maxY + 2)
+        ])])
+        harness.pencil([InkGestureSynthesizer.polyline([
+            CGPoint(x: box.midX + 4, y: box.maxY), CGPoint(x: box.maxX, y: box.maxY - 3),
+            CGPoint(x: box.maxX + 2, y: box.minY), CGPoint(x: box.midX + 6, y: box.minY + 2)
+        ], start: Date().addingTimeInterval(0.4))])
+        await harness.waitForRecognition()
+        #expect(harness.session.proposal?.proposal.kind == .semantic(.color(.blue)))
+        #expect(harness.session.proposal?.proposal.triggerStrokeIDs.count == 2)
+        await harness.tapProposal()
+        #expect(harness.tools.colorName == "Blue")
+        #expect(harness.drawing.strokes.isEmpty)
+    }
+
+    @Test func loopLeftAloneBecomesInkWhenWritingContinues() async throws {
+        let harness = GestureHarness()
+        let proposal = await harness.writeAndCircle("red")
+        let withLoop = harness.drawing.strokes.count
+        #expect(proposal != nil)
+
+        harness.pencil(InkGestureSynthesizer.handwriting("ok", origin: CGPoint(x: 120, y: 420)))
+        harness.session.flushDeferred()
+        #expect(harness.session.proposal == nil)
+        #expect(harness.tools.colorName == "Black")
+        #expect(harness.drawing.strokes.count > withLoop, "loop and new writing both stay as ink")
+    }
+
+    @Test func tapOutsideKeepsTheLoopAsInk() async throws {
+        let harness = GestureHarness()
+        await harness.writeAndCircle("red")
+        let strokes = harness.drawing.strokes.count
+        await harness.session.fingerTap(pageID: harness.pageID, point: CGPoint(x: 900, y: 1400))
+        #expect(harness.session.proposal == nil)
+        #expect(harness.tools.colorName == "Black")
+        #expect(harness.drawing.strokes.count == strokes)
+    }
+
+    @Test func circlingOrdinaryInkOffersSelectionWithMoveDuplicateDelete() async throws {
+        let harness = GestureHarness()
+        let proposal = await harness.writeAndCircle("hello")
+        guard case .selection(let ids) = proposal?.proposal.kind else {
+            Issue.record("expected selection, got \(String(describing: proposal?.proposal.kind)) for \(proposal?.recognizedText ?? "nil")")
+            return
+        }
+        let wordStrokes = harness.drawing.strokes.count - 1
+        #expect(ids.count == wordStrokes)
+
+        await harness.tapProposal()
+        let selection = try #require(harness.session.selection)
+        #expect(harness.drawing.strokes.count == wordStrokes, "the loop is removed when it becomes a selection")
+
+        harness.session.moveSelection(by: CGPoint(x: 30, y: 0), finished: false)
+        harness.session.moveSelection(by: CGPoint(x: 80, y: 40), finished: true)
+        #expect(harness.drawing.strokes.allSatisfy { $0.transform.tx == 80 && $0.transform.ty == 40 })
+        #expect(abs((harness.session.selection?.bounds.minX ?? 0) - (selection.bounds.minX + 80)) < 0.5)
+
+        harness.session.duplicateSelection()
+        #expect(harness.drawing.strokes.count == wordStrokes * 2)
+        #expect(Set(harness.drawing.strokes.map(\.id)).count == wordStrokes * 2, "duplicates need fresh stroke IDs")
+
+        harness.session.deleteSelection()
+        #expect(harness.drawing.strokes.count == wordStrokes)
+
+        harness.history.undo()
+        harness.history.undo()
+        harness.history.undo()
+        #expect(harness.drawing.strokes.count == wordStrokes)
+        #expect(harness.drawing.strokes.allSatisfy { $0.transform.tx == 0 }, "undo walks back move, duplicate and delete")
+    }
+
+    @Test func copyThenCircledPastePlacesEditableInk() async throws {
+        let harness = GestureHarness()
+        await harness.writeAndCircle("hi")
+        await harness.tapProposal()
+        harness.session.copySelection()
+        let copied = harness.drawing.strokes.count
+        harness.session.endSelection()
+
+        let pasteStrokes = InkGestureSynthesizer.handwriting("paste", origin: CGPoint(x: 120, y: 600))
+        harness.pencil(pasteStrokes)
+        harness.session.flushDeferred()
+        harness.pencil([InkGestureSynthesizer.loop(around: InkGestureSynthesizer.bounds(of: pasteStrokes))])
+        await harness.waitForRecognition()
+        #expect(harness.session.proposal?.proposal.kind == .semantic(.paste))
+        await harness.tapProposal()
+        #expect(harness.drawing.strokes.count == copied * 2)
+        #expect(harness.session.selection?.strokeIDs.count == copied)
+    }
+
+    @Test func pencilTipDoubleTapTogglesEraserAndBack() async throws {
+        let harness = GestureHarness()
+        let start = Date()
+        harness.pencil([InkGestureSynthesizer.tap(at: CGPoint(x: 300, y: 300), start: start)])
+        harness.pencil([InkGestureSynthesizer.tap(at: CGPoint(x: 304, y: 302), start: start.addingTimeInterval(0.22))])
+        #expect(harness.tools.tool == .eraser)
+        #expect(harness.drawing.strokes.isEmpty, "tap dots are not left on the page")
+
+        // In eraser mode taps leave no strokes, so the system double-tap recognizer switches back.
+        harness.now += 1
+        harness.session.pencilDoubleTapped()
+        #expect(harness.tools.tool == .pen)
+    }
+
+    @Test func doubleTapRecognizedTwiceOnlyTogglesOnce() async throws {
+        let harness = GestureHarness()
+        let start = Date()
+        harness.pencil([InkGestureSynthesizer.tap(at: CGPoint(x: 300, y: 300), start: start)])
+        harness.pencil([InkGestureSynthesizer.tap(at: CGPoint(x: 302, y: 300), start: start.addingTimeInterval(0.2))])
+        harness.session.pencilDoubleTapped()
+        #expect(harness.tools.tool == .eraser)
+    }
+
+    @Test func slowTapsStayAsDots() async throws {
+        let harness = GestureHarness()
+        let start = Date()
+        harness.pencil([InkGestureSynthesizer.tap(at: CGPoint(x: 300, y: 300), start: start)])
+        harness.pencil([InkGestureSynthesizer.tap(at: CGPoint(x: 302, y: 300), start: start.addingTimeInterval(0.9))])
+        harness.session.flushDeferred()
+        #expect(harness.tools.tool == .pen)
+        #expect(harness.drawing.strokes.count == 2)
+    }
+
+    @Test func ordinaryWritingNeverProposesAnything() async throws {
+        let harness = GestureHarness()
+        for (line, sentence) in ["the quick brown fox", "jumps over 12 lazy dogs", "red blue black grid dotted"].enumerated() {
+            for style in InkGestureSynthesizer.Style.all {
+                for stroke in InkGestureSynthesizer.handwriting(sentence, origin: CGPoint(x: 80, y: 120 + CGFloat(line) * 90), style: style) {
+                    harness.pencil([stroke])
+                    #expect(
+                        harness.session.proposal == nil,
+                        "\(sentence) xHeight \(style.xHeight) produced \(String(describing: harness.session.proposal?.proposal.kind)) from \(harness.session.proposal?.proposal.triggerStrokeIDs.count ?? 0) strokes"
+                    )
+                    if harness.session.proposal != nil { harness.session.dismissProposal(reason: "test") }
+                }
+            }
+        }
+        harness.session.flushDeferred()
+        #expect(harness.tools.tool == .pen)
+        #expect(harness.tools.colorName == "Black")
+    }
+
+    @Test func arrowProposesUndo() async throws {
+        let harness = GestureHarness()
+        harness.pencil(InkGestureSynthesizer.handwriting("note", origin: CGPoint(x: 120, y: 200)))
+        harness.session.flushDeferred()
+        let written = harness.drawing.strokes.count
+        harness.pencil([InkGestureSynthesizer.arrow(from: CGPoint(x: 500, y: 500), to: CGPoint(x: 380, y: 500))])
+        #expect(harness.session.proposal?.proposal.kind == .undo)
+        await harness.tapProposal()
+        #expect(harness.drawing.strokes.count < written)
+    }
+}
+
+@MainActor
+final class GestureHarness {
+    let tools: InkToolState
+    let history = EditorHistoryController()
+    let session: InkGestureSession
+    let pageID = UUID()
+    var drawing = PKDrawing()
+    var paper = PaperStyle.blank
+    var now: TimeInterval = 1_000
+
+    init() {
+        let suite = "EtchTests-\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suite)!
+        defaults.set(true, forKey: InkGestureTrace.enabledKey)
+        tools = InkToolState(defaults: defaults)
+        session = InkGestureSession(
+            tools: tools,
+            history: history,
+            recognizer: InkGestureTextRecognizer(),
+            trace: InkGestureTrace(
+                defaults: defaults,
+                fileURL: FileManager.default.temporaryDirectory.appendingPathComponent("\(suite).jsonl")
+            )
+        )
+        session.environment = InkGestureSession.Environment(
+            drawing: { [unowned self] _ in drawing },
+            applyDrawing: { [unowned self] updated, _ in drawing = updated },
+            paper: { [unowned self] _ in paper },
+            setPaper: { [unowned self] updated, _ in paper = updated },
+            now: { [unowned self] in now }
+        )
+    }
+
+    func pencil(_ strokes: [PKStroke]) {
+        for stroke in strokes {
+            let before = drawing
+            let after = PKDrawing(strokes: before.strokes + [stroke])
+            drawing = after
+            session.strokeCommitted(pageID: pageID, before: before, after: after)
+        }
+    }
+
+    @discardableResult
+    func writeAndCircle(_ text: String, style: InkGestureSynthesizer.Style = .neat) async -> InkGestureActiveProposal? {
+        let strokes = InkGestureSynthesizer.handwriting(text, origin: CGPoint(x: 120, y: 200), style: style)
+        pencil(strokes)
+        session.flushDeferred()
+        pencil([InkGestureSynthesizer.loop(around: InkGestureSynthesizer.bounds(of: strokes))])
+        await waitForRecognition()
+        return session.proposal
+    }
+
+    func waitForRecognition() async {
+        for _ in 0..<200 where session.proposal?.isReading == true {
+            try? await Task.sleep(for: .milliseconds(25))
+        }
+    }
+
+    func tapProposal() async {
+        guard let bounds = session.proposal?.proposal.bounds else {
+            Issue.record("no proposal to tap")
+            return
+        }
+        await session.fingerTap(pageID: pageID, point: CGPoint(x: bounds.midX, y: bounds.midY))
+    }
+}
+
+private extension InkGestureProposalKind {
+    var isSemantic: Bool {
+        if case .semantic = self { return true }
+        return false
+    }
+}

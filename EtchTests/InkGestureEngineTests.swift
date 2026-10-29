@@ -70,14 +70,67 @@ struct InkGestureEngineTests {
         #expect(InkGestureSemanticParser.parse(input) == expected)
     }
 
+    // PencilKit returns punctuation, commas for decimals, and letter/digit swaps; the allowlist must tolerate them.
+    @Test(arguments: [
+        ("red.", InkGestureSemanticAction.color(.red)),
+        ("Red!", InkGestureSemanticAction.color(.red)),
+        ("\"black\"", InkGestureSemanticAction.color(.black)),
+        ("3.5pt", InkGestureSemanticAction.width(3.5)),
+        ("3,5pt", InkGestureSemanticAction.width(3.5)),
+        ("12pt", InkGestureSemanticAction.width(12)),
+        ("12 points", InkGestureSemanticAction.width(12)),
+        ("12-point", InkGestureSemanticAction.width(12)),
+        ("l2 point", InkGestureSemanticAction.width(12)),
+        ("1o pt", InkGestureSemanticAction.width(10)),
+        ("Dotted.", InkGestureSemanticAction.paper(.dotted)),
+        ("grids", InkGestureSemanticAction.paper(.grid)),
+        ("marker\n", InkGestureSemanticAction.tool(.marker)),
+        ("erazer", InkGestureSemanticAction.tool(.eraser)),
+        ("dottod", InkGestureSemanticAction.paper(.dotted)),
+        ("paste", InkGestureSemanticAction.paste),
+        ("Undo", InkGestureSemanticAction.undo),
+        ("new page", InkGestureSemanticAction.newPage)
+    ])
+    func toleratesRecognitionNoise(_ input: String, _ expected: InkGestureSemanticAction) {
+        #expect(InkGestureSemanticParser.parse(input) == expected)
+    }
+
+    @Test func fuzzyMatchingRefusesAmbiguousWords() {
+        #expect(InkGestureSemanticParser.parse("black") == .color(.black))
+        #expect(InkGestureSemanticParser.parse("blank") == .paper(.blank))
+        // One edit from both "black" and "blank": too ambiguous to act on.
+        #expect(InkGestureSemanticParser.parse("blanck") == nil)
+    }
+
+    @Test func rejectionExplainsWhy() {
+        #expect(InkGestureSemanticParser.evaluate("hello") == .rejected(normalized: "hello", reason: "not a command word"))
+        #expect(InkGestureSemanticParser.evaluate("  ") == .rejected(normalized: "", reason: "no text recognized"))
+    }
+
+    @Test func enclosureEvaluationReportsOpenLoops() {
+        let arc = stroke([(20, 30), (25, 18), (30, 8), (55, 4), (80, 2), (105, 8), (125, 18), (135, 35), (138, 55), (130, 75), (120, 94), (95, 104), (70, 108)])
+        let inside = stroke([(45, 45), (70, 52), (100, 49)])
+        let evaluation = InkGestureEnclosureRecognizer.evaluate(enclosure: [arc], content: [inside])
+        #expect(evaluation.match == nil)
+        #expect(evaluation.rejection?.hasPrefix("loop open") == true)
+    }
+
+    @Test func twoArcsFormAnEnclosure() {
+        let top = stroke([(10, 60), (20, 20), (70, 5), (120, 20), (135, 60)], beganAt: 0)
+        let bottom = stroke([(12, 64), (25, 100), (70, 115), (118, 100), (133, 66)], beganAt: 0.5)
+        let inside = stroke([(45, 55), (70, 62), (100, 58)])
+        let evaluation = InkGestureEnclosureRecognizer.evaluate(enclosure: [top, bottom], content: [inside])
+        #expect(evaluation.match?.selectedStrokeIDs == [inside.id], "\(evaluation.rejection ?? "")")
+    }
+
     @Test func favoriteColorCycleHasTheProductOrder() {
         #expect(InkGestureColor.allCases == [.black, .red, .blue])
         #expect(InkGestureSemanticParser.parse("40 pt") == .width(40))
     }
 
     @Test(arguments: [
-        "red pen", "redder", "12", "12 points", "0 pt", "41 pt",
-        "12 point font", "graph paper please", "pencil", "undo"
+        "red pen", "redder", "12", "0 pt", "41 pt", "12 point font",
+        "graph paper please", "pencil", "hello", "", "12.5.1 pt", "blac", "l pt pt"
     ])
     func rejectsSemanticCollisions(_ input: String) {
         #expect(InkGestureSemanticParser.parse(input) == nil)
