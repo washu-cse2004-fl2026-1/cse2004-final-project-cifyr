@@ -288,6 +288,28 @@ final class EtchUITests: XCTestCase {
     }
 
     @MainActor
+    func testCircledCommandWorksInCanvasNotebook() throws {
+        XCUIDevice.shared.orientation = .portrait
+        let app = launchApp(hasCompletedInkGuide: true, syntheticGesture: "blue")
+        // The first notebook also receives the synthetic ink; leaving it keeps that loop as plain ink.
+        openLibrary(in: app)
+        app.buttons["New Notebook"].firstMatch.tap()
+        app.buttons["notebook-layout-canvas"].tap()
+        let name = app.textFields["Untitled Notebook"]
+        name.tap()
+        name.typeText("Canvas Gestures")
+        app.buttons["Create"].tap()
+        XCTAssertTrue(app.otherElements["notebook-canvas-workspace"].waitForExistence(timeout: 5))
+
+        let label = app.buttons["ink-proposal"]
+        XCTAssertTrue(label.waitForExistence(timeout: 8))
+        XCTAssertTrue(waitForValue("Tap for blue", of: label), "proposal read: \(label.value ?? "nil")")
+        tapCenter(of: app.descendants(matching: .any)["ink-proposal-glow"], in: app)
+        XCTAssertTrue(waitForValue(containing: "Blue", of: app.buttons["Writing controls"]))
+        keepScreenshot(of: app, named: "Etch Canvas Command")
+    }
+
+    @MainActor
     private func launchApp(hasCompletedInkGuide: Bool, syntheticGesture: String? = nil, root: String? = nil) -> XCUIApplication {
         let app = XCUIApplication()
         app.launchEnvironment["ETCH_UI_TEST_ROOT"] = root ?? "EtchUITests-\(UUID().uuidString)"

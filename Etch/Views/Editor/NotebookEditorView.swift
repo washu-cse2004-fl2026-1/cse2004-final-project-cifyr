@@ -73,7 +73,9 @@ struct NotebookEditorView: View {
             )
             .environment(\.colorScheme, .light)
             .ignoresSafeArea()
+            // Paper is always light, so chrome that floats on it stays light too.
             minimalChrome
+                .environment(\.colorScheme, .light)
 
             if !hasCompletedInkGuide {
                 InkGestureGuide(
