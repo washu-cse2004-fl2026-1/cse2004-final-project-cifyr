@@ -301,6 +301,11 @@ final class PagedNotebookCanvasContainerView: UIView {
 
     override func layoutSubviews() {
         super.layoutSubviews()
+        // Rotation, Split View and Stage Manager resizes keep the same page (or the same spot when zoomed in) in view.
+        let resized = currentLayout != nil && scrollView.frame.size != bounds.size && scrollView.frame.size != .zero
+        let anchorPageID = resized ? activePageID : nil
+        let anchorCenter = resized ? visibleContentCenter(zoomScale: scrollView.zoomScale) : nil
+        let wasAtMinimumZoom = abs(scrollView.zoomScale - scrollView.minimumZoomScale) < 0.01
         // Assigning even an identical frame makes UIKit snap the offset back, which cancels the pull-to-add overscroll mid-drag.
         if scrollView.frame != bounds { scrollView.frame = bounds }
         pageCreationIndicator.frame = CGRect(
@@ -311,6 +316,14 @@ final class PagedNotebookCanvasContainerView: UIView {
         )
         applyZoomLimitsIfNeeded()
         centerZoomedContent()
+        if resized {
+            logger.info("Viewport resized to \(self.bounds.width)x\(self.bounds.height); keeping page \(anchorPageID?.uuidString ?? "none", privacy: .public)")
+            if wasAtMinimumZoom, let anchorPageID {
+                scrollToPage(id: anchorPageID, animated: false)
+            } else {
+                restoreVisibleCenter(anchorCenter, zoomScale: scrollView.zoomScale)
+            }
+        }
         updateActivePage()
         updatePageCreationPull()
     }
@@ -360,7 +373,11 @@ final class PagedNotebookCanvasContainerView: UIView {
         let y = surface.frame.height * scale <= bounds.height
             ? surface.frame.midY * scale - bounds.height / 2
             : surface.frame.minY * scale - 24
-        let target = clampedContentOffset(CGPoint(x: scrollView.contentOffset.x, y: y))
+        // Content includes side padding and can be a little wider than the screen, so center on the page itself.
+        let x = surface.frame.width * scale <= bounds.width
+            ? surface.frame.midX * scale - bounds.width / 2
+            : scrollView.contentOffset.x
+        let target = clampedContentOffset(CGPoint(x: x, y: y))
         logger.info("Scrolling to page \(id.uuidString, privacy: .public) at offset \(target.y)")
         scrollView.setContentOffset(target, animated: animated)
     }

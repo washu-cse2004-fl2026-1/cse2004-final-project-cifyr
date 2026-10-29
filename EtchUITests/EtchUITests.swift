@@ -251,6 +251,43 @@ final class EtchUITests: XCTestCase {
     }
 
     @MainActor
+    func testRotationKeepsTheCurrentPage() throws {
+        XCUIDevice.shared.orientation = .portrait
+        let app = launchApp(hasCompletedInkGuide: true)
+        let workspace = app.otherElements["notebook-pages-workspace"]
+        XCTAssertTrue(workspace.waitForExistence(timeout: 5))
+        for expected in 2...3 {
+            let bottom = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.85))
+            bottom.press(forDuration: 0.05, thenDragTo: bottom.withOffset(CGVector(dx: 0, dy: -620)), withVelocity: 600, thenHoldForDuration: 1.0)
+            XCTAssertTrue(waitForValue(containing: "Page \(expected) of \(expected)", of: workspace))
+        }
+
+        // A middle page is the real test: the last page survives a resize just by clamping.
+        app.buttons["Writing controls"].tap()
+        app.descendants(matching: .any)["ink-menu"].buttons["More settings"].tap()
+        let pageTwo = app.staticTexts["Page 2"]
+        XCTAssertTrue(app.navigationBars.firstMatch.waitForExistence(timeout: 3))
+        let form = app.collectionViews.firstMatch
+        for _ in 0..<8 where !pageTwo.isHittable {
+            (form.exists ? form : app.navigationBars.firstMatch).swipeUp()
+        }
+        pageTwo.tap()
+        XCTAssertTrue(waitForValue(containing: "Page 2 of 3", of: workspace))
+
+        for orientation in [UIDeviceOrientation.landscapeLeft, .portrait, .landscapeRight, .portrait] {
+            XCUIDevice.shared.orientation = orientation
+            Thread.sleep(forTimeInterval: 1.2)
+            XCTAssertTrue(
+                waitForValue(containing: "Page 2 of 3", of: workspace),
+                "after rotating to \(orientation.rawValue): \(workspace.value ?? "nil")"
+            )
+        }
+        keepScreenshot(of: app, named: "Etch Page Two After Rotation")
+        let gutters = try XCTUnwrap(paperGutters(in: app.screenshot().image))
+        XCTAssertLessThanOrEqual(abs(gutters.left - gutters.right), 4, "page should be centered, gutters \(gutters)")
+    }
+
+    @MainActor
     private func launchApp(hasCompletedInkGuide: Bool, syntheticGesture: String? = nil, root: String? = nil) -> XCUIApplication {
         let app = XCUIApplication()
         app.launchEnvironment["ETCH_UI_TEST_ROOT"] = root ?? "EtchUITests-\(UUID().uuidString)"
@@ -259,6 +296,32 @@ final class EtchUITests: XCTestCase {
         if let syntheticGesture { app.launchArguments += ["-EtchSyntheticGesture", syntheticGesture] }
         app.launch()
         return app
+    }
+
+    // Finds the cream paper along the middle row of a screenshot and returns the empty margin on each side in pixels.
+    private func paperGutters(in image: UIImage) -> (left: Int, right: Int)? {
+        guard let cgImage = image.cgImage else { return nil }
+        let width = cgImage.width
+        var row = [UInt8](repeating: 0, count: width * 4)
+        let drawn = row.withUnsafeMutableBytes { buffer -> Bool in
+            guard let context = CGContext(
+                data: buffer.baseAddress,
+                width: width,
+                height: 1,
+                bitsPerComponent: 8,
+                bytesPerRow: width * 4,
+                space: CGColorSpaceCreateDeviceRGB(),
+                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+            ) else { return false }
+            context.draw(cgImage, in: CGRect(x: 0, y: -CGFloat(cgImage.height / 2), width: CGFloat(width), height: CGFloat(cgImage.height)))
+            return true
+        }
+        guard drawn else { return nil }
+        let paper = (0..<width).filter { x in
+            row[x * 4] > 245 && row[x * 4 + 1] > 240 && row[x * 4 + 2] > 228
+        }
+        guard let first = paper.first, let last = paper.last else { return nil }
+        return (first, width - 1 - last)
     }
 
     @MainActor
