@@ -54,6 +54,7 @@ final class InkGestureSession: ObservableObject {
     var environment = Environment()
     var deferWindow: Duration = .milliseconds(720)
     var recognitionWait: Duration = .milliseconds(1_500)
+    var slowRecognitionLabelDelay: Duration = .milliseconds(900)
     let trace: InkGestureTrace
 
     private let recognizer: any InkGestureTextRecognizing
@@ -183,7 +184,7 @@ final class InkGestureSession: ObservableObject {
 
     func confirmProposal() async {
         guard var current = proposal else { return }
-        if current.isReading, let recognitionTask {
+        if current.recognizedText == nil, case .selection = current.proposal.kind, let recognitionTask {
             logger.debug("Tap arrived while handwriting was still being read; waiting for recognition")
             let waiter = Task { await recognitionTask.value }
             let timeout = Task { try? await Task.sleep(for: recognitionWait); waiter.cancel() }
@@ -436,6 +437,16 @@ final class InkGestureSession: ObservableObject {
             let text = await recognizer.recognizedText(drawing: after, strokeIDs: match.selectedStrokeIDs)
             guard let self, !Task.isCancelled, self.proposal?.proposal.id == proposalID else { return }
             self.applyRecognition(text, proposalID: proposalID, elapsed: self.environment.now() - started)
+        }
+        // The label waits for recognition so it appears once; a slow read falls back to selection and may still upgrade.
+        let slowRead = slowRecognitionLabelDelay
+        Task { [weak self] in
+            try? await Task.sleep(for: slowRead)
+            guard let self, var current = self.proposal, current.proposal.id == proposalID, current.isReading else { return }
+            self.logger.info("Handwriting still being read after \(slowRead, privacy: .public); showing selection label meanwhile")
+            current.isReading = false
+            current.label = "Tap to select"
+            self.proposal = current
         }
     }
 

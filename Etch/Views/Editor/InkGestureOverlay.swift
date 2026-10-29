@@ -20,25 +20,24 @@ struct InkGestureOverlay: View {
                     .accessibilityElement(children: .ignore)
                     .accessibilityIdentifier("ink-proposal-glow")
 
-                Button {
-                    Task { await session.confirmProposal() }
-                } label: {
-                    HStack(spacing: 6) {
-                        if proposal.isReading { ProgressView().controlSize(.mini) }
+                if !proposal.isReading {
+                    Button {
+                        Task { await session.confirmProposal() }
+                    } label: {
                         Text(proposal.label)
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(EtchTheme.ink)
+                            .padding(.horizontal, 12)
+                            .frame(height: 34)
+                            .background(.regularMaterial, in: Capsule())
+                            .overlay { Capsule().stroke(tint.opacity(0.5)) }
                     }
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(EtchTheme.ink)
-                    .padding(.horizontal, 12)
-                    .frame(height: 34)
-                    .background(.regularMaterial, in: Capsule())
-                    .overlay { Capsule().stroke(tint.opacity(0.5)) }
+                    .buttonStyle(.plain)
+                    .position(x: clampedX(rect.midX), y: max(92, rect.minY - 25))
+                    .accessibilityIdentifier("ink-proposal")
+                    .accessibilityValue(proposal.label)
+                    .transition(.opacity.combined(with: .scale(scale: 0.98)))
                 }
-                .buttonStyle(.plain)
-                .position(x: clampedX(rect.midX), y: max(92, rect.minY - 25))
-                .accessibilityIdentifier("ink-proposal")
-                .accessibilityValue(proposal.label)
-                .transition(.opacity.combined(with: .scale(scale: 0.98)))
             }
 
             if let selection = session.selection,

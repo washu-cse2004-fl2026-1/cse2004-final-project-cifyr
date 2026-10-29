@@ -67,6 +67,37 @@ struct InkGestureSessionTests {
         #expect(harness.tools.colorName == "Blue")
     }
 
+    @Test func slowRecognitionFallsBackToSelectionLabelThenUpgrades() async throws {
+        let harness = GestureHarness(recognizer: DelayedRecognizer(text: "red", delay: .milliseconds(400)))
+        harness.session.slowRecognitionLabelDelay = .milliseconds(100)
+        let strokes = InkGestureSynthesizer.handwriting("red", origin: CGPoint(x: 120, y: 200))
+        harness.pencil(strokes)
+        harness.session.flushDeferred()
+        harness.pencil([InkGestureSynthesizer.loop(around: InkGestureSynthesizer.bounds(of: strokes))])
+        #expect(harness.session.proposal?.isReading == true)
+
+        try await Task.sleep(for: .milliseconds(200))
+        #expect(harness.session.proposal?.isReading == false)
+        #expect(harness.session.proposal?.label == "Tap to select")
+
+        try await Task.sleep(for: .milliseconds(400))
+        #expect(harness.session.proposal?.label == "Tap for red")
+    }
+
+    @Test func tapDuringSlowReadWaitsForTheCommand() async throws {
+        let harness = GestureHarness(recognizer: DelayedRecognizer(text: "blue", delay: .milliseconds(300)))
+        harness.session.slowRecognitionLabelDelay = .milliseconds(50)
+        let strokes = InkGestureSynthesizer.handwriting("blue", origin: CGPoint(x: 120, y: 200))
+        harness.pencil(strokes)
+        harness.session.flushDeferred()
+        harness.pencil([InkGestureSynthesizer.loop(around: InkGestureSynthesizer.bounds(of: strokes))])
+        try await Task.sleep(for: .milliseconds(100))
+        #expect(harness.session.proposal?.label == "Tap to select")
+        await harness.tapProposal()
+        #expect(harness.tools.colorName == "Blue")
+        #expect(harness.session.selection == nil)
+    }
+
     @Test func twoStrokeLoopIsRecognized() async throws {
         let harness = GestureHarness()
         let strokes = InkGestureSynthesizer.handwriting("blue", origin: CGPoint(x: 120, y: 200))
@@ -330,7 +361,7 @@ final class GestureHarness {
     var paper = PaperStyle.blank
     var now: TimeInterval = 1_000
 
-    init() {
+    init(recognizer: any InkGestureTextRecognizing = InkGestureTextRecognizer()) {
         let suite = "EtchTests-\(UUID().uuidString)"
         let defaults = UserDefaults(suiteName: suite)!
         defaults.set(true, forKey: InkGestureTrace.enabledKey)
@@ -338,7 +369,7 @@ final class GestureHarness {
         session = InkGestureSession(
             tools: tools,
             history: history,
-            recognizer: InkGestureTextRecognizer(),
+            recognizer: recognizer,
             trace: InkGestureTrace(
                 defaults: defaults,
                 fileURL: FileManager.default.temporaryDirectory.appendingPathComponent("\(suite).jsonl")
@@ -391,5 +422,16 @@ private extension InkGestureProposalKind {
     var isSemantic: Bool {
         if case .semantic = self { return true }
         return false
+    }
+}
+
+// Stands in for a slow PencilKit read so the timing paths can be tested deterministically.
+struct DelayedRecognizer: InkGestureTextRecognizing {
+    let text: String
+    let delay: Duration
+
+    func recognizedText(drawing: PKDrawing, strokeIDs: Set<UUID>) async -> String? {
+        try? await Task.sleep(for: delay)
+        return text
     }
 }
