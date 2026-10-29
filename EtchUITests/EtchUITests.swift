@@ -310,6 +310,55 @@ final class EtchUITests: XCTestCase {
     }
 
     @MainActor
+    func testFolderRenameMoveSearchAndConfirmedDelete() throws {
+        XCUIDevice.shared.orientation = .landscapeLeft
+        defer { XCUIDevice.shared.orientation = .portrait }
+        let app = launchApp(hasCompletedInkGuide: true)
+        openLibrary(in: app)
+
+        app.buttons["New Folder"].tap()
+        let folderName = app.textFields["Folder name"]
+        XCTAssertTrue(folderName.waitForExistence(timeout: 3))
+        folderName.typeText("Physics")
+        app.buttons["Save"].tap()
+        XCTAssertTrue(app.staticTexts["Physics"].waitForExistence(timeout: 3))
+
+        let card = app.buttons["notebook-card"].firstMatch
+        XCTAssertTrue(card.waitForExistence(timeout: 3))
+        card.press(forDuration: 1.0)
+        app.buttons["Rename"].tap()
+        let notebookName = app.textFields["Notebook name"]
+        XCTAssertTrue(notebookName.waitForExistence(timeout: 3))
+        notebookName.clearAndType("Lab Notes")
+        app.buttons["Save"].tap()
+        XCTAssertTrue(app.staticTexts["Lab Notes"].waitForExistence(timeout: 3))
+
+        card.press(forDuration: 1.0)
+        app.buttons["Move to Folder"].tap()
+        app.buttons["Physics"].firstMatch.tap()
+        app.staticTexts["Physics"].firstMatch.tap()
+        XCTAssertTrue(app.staticTexts["Lab Notes"].waitForExistence(timeout: 3), "moved notebook shows inside its folder")
+
+        app.buttons["All Notes"].tap()
+        let search = app.searchFields.firstMatch
+        search.tap()
+        search.typeText("zzz")
+        XCTAssertFalse(app.buttons["notebook-card"].firstMatch.waitForExistence(timeout: 1))
+        search.buttons.firstMatch.tap()
+        search.tap()
+        search.typeText("lab")
+        XCTAssertTrue(app.buttons["notebook-card"].firstMatch.waitForExistence(timeout: 2))
+        keepScreenshot(of: app, named: "Etch Library Search")
+
+        app.buttons["notebook-card"].firstMatch.press(forDuration: 1.0)
+        app.buttons["Delete"].tap()
+        let confirm = app.buttons["Delete Notebook"]
+        XCTAssertTrue(confirm.waitForExistence(timeout: 3), "delete must ask first")
+        confirm.tap()
+        XCTAssertTrue(app.buttons["notebook-card"].firstMatch.waitForNonExistence(timeout: 3))
+    }
+
+    @MainActor
     private func launchApp(hasCompletedInkGuide: Bool, syntheticGesture: String? = nil, root: String? = nil) -> XCUIApplication {
         let app = XCUIApplication()
         app.launchEnvironment["ETCH_UI_TEST_ROOT"] = root ?? "EtchUITests-\(UUID().uuidString)"
@@ -381,5 +430,15 @@ final class EtchUITests: XCTestCase {
         attachment.name = name
         attachment.lifetime = .keepAlways
         add(attachment)
+    }
+}
+
+private extension XCUIElement {
+    func clearAndType(_ text: String) {
+        tap()
+        if let current = value as? String, !current.isEmpty {
+            typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: current.count))
+        }
+        typeText(text)
     }
 }

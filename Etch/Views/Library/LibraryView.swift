@@ -572,6 +572,7 @@ private struct NameEntrySheet: View {
     let prompt: String
     let onSave: (String) async -> Void
     @State private var value: String
+    @FocusState private var isFocused: Bool
 
     init(title: String, prompt: String, initialValue: String = "", onSave: @escaping (String) async -> Void) {
         self.title = title
@@ -582,19 +583,30 @@ private struct NameEntrySheet: View {
 
     var body: some View {
         NavigationStack {
-            Form { TextField(prompt, text: $value) }
+            Form {
+                TextField(prompt, text: $value)
+                    .focused($isFocused)
+                    .submitLabel(.done)
+                    .onSubmit(save)
+            }
+                .onAppear { isFocused = true }
                 .navigationTitle(title)
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbar {
                     ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
                     ToolbarItem(placement: .confirmationAction) {
-                        Button("Save") {
-                            Task { await onSave(value); dismiss() }
-                        }
-                        .disabled(value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                        Button("Save", action: save)
+                            .disabled(trimmed.isEmpty)
                     }
                 }
         }
         .presentationDetents([.height(220)])
+    }
+
+    private var trimmed: String { value.trimmingCharacters(in: .whitespacesAndNewlines) }
+
+    private func save() {
+        guard !trimmed.isEmpty else { return }
+        Task { await onSave(trimmed); dismiss() }
     }
 }
