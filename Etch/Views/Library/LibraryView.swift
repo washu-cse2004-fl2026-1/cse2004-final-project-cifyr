@@ -82,6 +82,7 @@ struct LibraryView: View {
                     } label: {
                         Label("Recent", systemImage: "clock")
                     }
+                    .tint(EtchTheme.ink)
                 }
             }
 
@@ -131,7 +132,9 @@ struct LibraryView: View {
                 LazyVStack(alignment: .leading, spacing: EtchTheme.Space.xl) {
                     header
 
-                    if !filteredRecent.isEmpty && searchText.isEmpty && store.selectedFolderID == nil {
+                    // Recent only earns its space once it is not just a copy of the full list.
+                    if !filteredRecent.isEmpty && searchText.isEmpty && store.selectedFolderID == nil &&
+                        filteredNotebooks.count > filteredRecent.count + 1 {
                         notebookSection(title: "Recent", notebooks: filteredRecent, compact: true)
                     }
 
@@ -155,9 +158,6 @@ struct LibraryView: View {
                 Button {
                     importingPDF = true
                 } label: { Label("Import PDF", systemImage: "square.and.arrow.down") }
-                Button { sheet = .newNotebook } label: { Label("New", systemImage: "plus") }
-                    .buttonStyle(.borderedProminent)
-                    .tint(EtchTheme.accentFill)
             }
         }
     }

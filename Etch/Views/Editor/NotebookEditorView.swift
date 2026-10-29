@@ -58,6 +58,7 @@ struct NotebookEditorView: View {
             .accessibilityIdentifier(
                 canvasMode == .canvas ? "notebook-canvas-workspace" : "notebook-pages-workspace"
             )
+            .accessibilityValue(workspaceAccessibilityValue)
 
             InkGestureOverlay(
                 session: session,
@@ -274,6 +275,17 @@ struct NotebookEditorView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
     }
 
+    private var workspaceAccessibilityValue: String {
+        let pageID = activePageID ?? orderedPages.first?.id
+        let index = (orderedPages.firstIndex { $0.id == pageID } ?? 0) + 1
+        var value = "Page \(index) of \(max(orderedPages.count, 1))"
+        #if DEBUG
+        let strokes = drawings.values.reduce(0) { $0 + $1.strokes.count }
+        value += ", \(strokes) strokes"
+        #endif
+        return value
+    }
+
     private var formattedWidth: String {
         tools.penWidth.rounded() == tools.penWidth ? "\(Int(tools.penWidth))" : String(format: "%.1f", tools.penWidth)
     }
@@ -446,6 +458,14 @@ struct NotebookEditorView: View {
         guard let words = UserDefaults.standard.string(forKey: "EtchSyntheticGesture"), !words.isEmpty else { return }
         try? await Task.sleep(for: .milliseconds(900))
         guard let pageID = activePageID ?? orderedPages.first?.id else { return }
+        if words.hasPrefix("@write:") {
+            for stroke in InkGestureSynthesizer.handwriting(String(words.dropFirst(7)), origin: CGPoint(x: 220, y: 320)) {
+                injectSyntheticStroke(stroke, pageID: pageID)
+                try? await Task.sleep(for: .milliseconds(40))
+            }
+            session.flushDeferred()
+            return
+        }
         if words == "@bar" {
             injectSyntheticStroke(
                 InkGestureSynthesizer.loop(around: CGRect(x: 260, y: 420, width: 240, height: 26), padding: 12),

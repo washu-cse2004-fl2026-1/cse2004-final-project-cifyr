@@ -200,9 +200,34 @@ final class EtchUITests: XCTestCase {
     }
 
     @MainActor
-    private func launchApp(hasCompletedInkGuide: Bool, syntheticGesture: String? = nil) -> XCUIApplication {
+    func testInkSurvivesForceQuitAndRelaunch() throws {
+        XCUIDevice.shared.orientation = .portrait
+        let root = "EtchUITests-\(UUID().uuidString)"
+        let app = launchApp(hasCompletedInkGuide: true, syntheticGesture: "@write:keep this", root: root)
+        let workspace = app.otherElements["notebook-pages-workspace"]
+        XCTAssertTrue(workspace.waitForExistence(timeout: 5))
+        XCTAssertTrue(waitForValue(containing: "strokes", of: workspace))
+        let written = NSPredicate(format: "NOT (value CONTAINS %@)", " 0 strokes")
+        XCTAssertEqual(XCTWaiter().wait(for: [expectation(for: written, evaluatedWith: workspace)], timeout: 8), .completed)
+        Thread.sleep(forTimeInterval: 1.5)
+        let before = workspace.value as? String
+        app.terminate()
+
+        let relaunched = launchApp(hasCompletedInkGuide: true, root: root)
+        let reopened = relaunched.otherElements["notebook-pages-workspace"]
+        XCTAssertTrue(reopened.waitForExistence(timeout: 5))
+        let restored = NSPredicate(format: "value == %@", before ?? "")
+        XCTAssertEqual(
+            XCTWaiter().wait(for: [expectation(for: restored, evaluatedWith: reopened)], timeout: 8),
+            .completed,
+            "before quit: \(before ?? "nil"), after relaunch: \(reopened.value ?? "nil")"
+        )
+    }
+
+    @MainActor
+    private func launchApp(hasCompletedInkGuide: Bool, syntheticGesture: String? = nil, root: String? = nil) -> XCUIApplication {
         let app = XCUIApplication()
-        app.launchEnvironment["ETCH_UI_TEST_ROOT"] = "EtchUITests-\(UUID().uuidString)"
+        app.launchEnvironment["ETCH_UI_TEST_ROOT"] = root ?? "EtchUITests-\(UUID().uuidString)"
         app.launchArguments += ["-hasCompletedInkGuide", hasCompletedInkGuide ? "YES" : "NO"]
         app.launchArguments += ["-favoriteColorIndex", "0", "-penWidth", "7", "-gestureDiagnostics", "YES"]
         if let syntheticGesture { app.launchArguments += ["-EtchSyntheticGesture", syntheticGesture] }
