@@ -71,7 +71,7 @@ final class InkGestureSession: ObservableObject {
     private var moveTranslation = CGPoint.zero
 
     private struct DeferredInteraction {
-        enum Kind { case tapOrBar, openArc }
+        enum Kind { case tapOrBar, openArc, arrowShaft }
         let id: UUID
         let pageID: UUID
         let before: PKDrawing
@@ -395,6 +395,23 @@ final class InkGestureSession: ObservableObject {
             }
             logger.debug("Two-stroke check rejected: not a double tap or color bars")
             return false
+        case .arrowShaft:
+            guard let direction = InkGestureClassifier.twoStrokeArrowDirection(shaft: previous.record, head: currentRecord) else {
+                logger.debug("Line was not followed by an arrowhead")
+                return false
+            }
+            logger.info("Two-stroke arrow recognized pointing \(direction == .left ? "left" : "right", privacy: .public)")
+            setProposal(
+                kind: direction == .left ? .undo : .redo,
+                label: direction == .left ? "Tap to undo" : "Tap to redo",
+                bounds: records.reduce(into: CGRect.null) { $0 = $0.union($1.bounds) },
+                triggerStrokeIDs: triggerIDs,
+                selectedStrokeIDs: [],
+                pageID: current.pageID,
+                before: previous.before,
+                after: current.after
+            )
+            return true
         case .openArc:
             let content = previous.before.strokes.map(Self.record(for:))
             let evaluation = InkGestureEnclosureRecognizer.evaluate(enclosure: records, content: content)
@@ -735,6 +752,9 @@ final class InkGestureSession: ObservableObject {
             record.pathLength <= bounds.height * 1.35
         ) {
             return .tapOrBar
+        }
+        if InkGestureClassifier.isArrowShaft(record) {
+            return .arrowShaft
         }
         // A large curved stroke that failed only for being open may be the first half of a two-stroke loop.
         if hasContent, enclosureRejection?.hasPrefix("loop open") == true || enclosureRejection?.hasPrefix("does not wrap") == true,

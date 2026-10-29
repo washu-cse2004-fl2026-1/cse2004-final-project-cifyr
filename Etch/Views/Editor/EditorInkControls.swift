@@ -101,7 +101,7 @@ struct GestureWalkthroughSheet: View {
                         number: "07",
                         symbol: "arrow.left.and.right",
                         title: "Undo and redo",
-                        detail: "Draw a left arrow to undo or a right arrow to redo. Tap the glowing arrow with one finger to confirm."
+                        detail: "Draw a left arrow to undo or a right arrow to redo, in one stroke or as a line plus a head. Tap the glowing arrow with one finger to confirm."
                     )
                     GestureWalkthroughCard(
                         number: "08",

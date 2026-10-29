@@ -405,6 +405,39 @@ enum InkGestureClassifier {
         return leftCandidate > rightCandidate ? .left : .right
     }
 
+    // Shaft is a long, flat line; the head is a smaller chevron drawn at one end of it.
+    static func isArrowShaft(_ stroke: InkGestureStrokeRecord) -> Bool {
+        let bounds = stroke.bounds
+        return stroke.points.count >= 2 &&
+            bounds.width >= 48 &&
+            bounds.height <= max(12, bounds.width * 0.18) &&
+            stroke.pathLength <= bounds.width * 1.3
+    }
+
+    static func twoStrokeArrowDirection(shaft: InkGestureStrokeRecord, head: InkGestureStrokeRecord) -> InkGestureDirection? {
+        guard isArrowShaft(shaft) else { return nil }
+        let line = shaft.bounds
+        let chevron = head.bounds
+        guard chevron.height >= 12,
+              chevron.height <= max(80, line.width * 0.8),
+              chevron.width >= 6,
+              chevron.width <= line.width * 0.6,
+              abs(chevron.midY - line.midY) <= max(12, chevron.height * 0.4),
+              head.pathLength >= chevron.height * 1.2 else { return nil }
+
+        // The chevron's apex sits on the shaft end it points toward, and its arms open back along the shaft.
+        let reach = max(16, chevron.width * 0.8)
+        if abs(chevron.minX - line.minX) <= reach, chevron.midX < line.midX,
+           let apex = head.points.min(by: { $0.x < $1.x }), abs(apex.y - line.midY) <= chevron.height * 0.35 + 6 {
+            return .left
+        }
+        if abs(chevron.maxX - line.maxX) <= reach, chevron.midX > line.midX,
+           let apex = head.points.max(by: { $0.x < $1.x }), abs(apex.y - line.midY) <= chevron.height * 0.35 + 6 {
+            return .right
+        }
+        return nil
+    }
+
     private static func isVerticalLine(_ stroke: InkGestureStrokeRecord) -> Bool {
         let bounds = stroke.bounds
         guard stroke.points.count >= 2,

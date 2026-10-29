@@ -270,6 +270,34 @@ struct InkGestureSessionTests {
         #expect(harness.tools.colorName == "Black")
     }
 
+    @Test(arguments: [true, false])
+    func twoStrokeArrowProposesUndoOrRedo(pointsLeft: Bool) async throws {
+        let harness = GestureHarness()
+        let y: CGFloat = 520
+        let tipX: CGFloat = pointsLeft ? 380 : 540
+        let start = Date()
+        harness.pencil([InkGestureSynthesizer.line(from: CGPoint(x: 380, y: y), to: CGPoint(x: 540, y: y + 3), start: start)])
+        let back: CGFloat = pointsLeft ? 28 : -28
+        harness.pencil([InkGestureSynthesizer.polyline([
+            CGPoint(x: tipX + back, y: y - 22), CGPoint(x: tipX, y: y + 1), CGPoint(x: tipX + back, y: y + 24)
+        ], start: start.addingTimeInterval(0.4))])
+        #expect(harness.session.proposal?.proposal.kind == (pointsLeft ? .undo : .redo))
+        #expect(harness.session.proposal?.proposal.triggerStrokeIDs.count == 2)
+    }
+
+    @Test func underlineFollowedByWritingStaysInk() async throws {
+        let harness = GestureHarness()
+        let word = InkGestureSynthesizer.handwriting("note", origin: CGPoint(x: 120, y: 200))
+        harness.pencil(word)
+        harness.session.flushDeferred()
+        let wordBounds = InkGestureSynthesizer.bounds(of: word)
+        harness.pencil([InkGestureSynthesizer.line(from: CGPoint(x: wordBounds.minX, y: 208), to: CGPoint(x: wordBounds.maxX + 20, y: 210))])
+        harness.pencil(InkGestureSynthesizer.handwriting("next", origin: CGPoint(x: 120, y: 300)))
+        harness.session.flushDeferred()
+        #expect(harness.session.proposal == nil)
+        #expect(harness.drawing.strokes.count == word.count + 1 + InkGestureSynthesizer.handwriting("next", origin: .zero).count)
+    }
+
     @Test func arrowProposesUndo() async throws {
         let harness = GestureHarness()
         harness.pencil(InkGestureSynthesizer.handwriting("note", origin: CGPoint(x: 120, y: 200)))
