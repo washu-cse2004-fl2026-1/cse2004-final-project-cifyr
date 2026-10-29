@@ -64,6 +64,7 @@ final class InkGestureSession: ObservableObject {
     private var generation: UInt64 = 0
     private var lastToggleAt: TimeInterval = -.infinity
     private var suppressTapMarksUntil: TimeInterval = -.infinity
+    private var lastInklessTapAt: TimeInterval = -.infinity
     private var moveBase: PKDrawing?
     private var moveBaseIDs: Set<UUID> = []
     private var moveTranslation = CGPoint.zero
@@ -138,6 +139,15 @@ final class InkGestureSession: ObservableObject {
         logger.info("Pencil double tap toggles pen/eraser from \(self.tools.tool.rawValue, privacy: .public)")
         trace.log("double-tap", fields: ["source": "pencil-recognizer", "from": tools.tool.rawValue])
         togglePenEraser()
+    }
+
+    // A short Pencil touch that left no ink (eraser mode); two within 0.45 s count as a double tap.
+    func inklessPencilTap(at time: TimeInterval) {
+        defer { lastInklessTapAt = time }
+        guard time - lastInklessTapAt <= 0.45 else { return }
+        lastInklessTapAt = -.infinity
+        logger.info("Two inkless Pencil taps; treating as a double tap")
+        pencilDoubleTapped()
     }
 
     func flushDeferred() {

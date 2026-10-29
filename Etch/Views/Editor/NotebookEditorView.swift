@@ -52,7 +52,8 @@ struct NotebookEditorView: View {
                 onActivePageChanged: setActivePage,
                 onPencilAction: handlePencilAction,
                 onFingerTap: { pageID, point in Task { await session.fingerTap(pageID: pageID, point: point) } },
-                onPencilDoubleTap: { session.pencilDoubleTapped() }
+                onPencilDoubleTap: { session.pencilDoubleTapped() },
+                onInklessPencilTap: { time in session.inklessPencilTap(at: time) }
             )
             .ignoresSafeArea()
             .accessibilityIdentifier(

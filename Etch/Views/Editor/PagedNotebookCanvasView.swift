@@ -181,6 +181,7 @@ struct PagedNotebookCanvasView: UIViewRepresentable {
     var onPencilAction: (UIPencilPreferredAction) -> Void = { _ in }
     var onFingerTap: (UUID?, CGPoint) -> Void = { _, _ in }
     var onPencilDoubleTap: () -> Void = {}
+    var onInklessPencilTap: (TimeInterval) -> Void = { _ in }
 
     func makeUIView(context: Context) -> PagedNotebookCanvasContainerView {
         let view = PagedNotebookCanvasContainerView()
@@ -191,6 +192,7 @@ struct PagedNotebookCanvasView: UIViewRepresentable {
         view.onPencilAction = onPencilAction
         view.onFingerTap = onFingerTap
         view.onPencilDoubleTap = onPencilDoubleTap
+        view.onInklessPencilTap = onInklessPencilTap
         view.onViewportChanged = { [weak controller] in controller?.viewport.revision &+= 1 }
         view.update(pages: pages, mode: mode, configuration: configuration)
         controller.containerView = view
@@ -205,6 +207,7 @@ struct PagedNotebookCanvasView: UIViewRepresentable {
         view.onPencilAction = onPencilAction
         view.onFingerTap = onFingerTap
         view.onPencilDoubleTap = onPencilDoubleTap
+        view.onInklessPencilTap = onInklessPencilTap
         view.update(pages: pages, mode: mode, configuration: configuration)
         controller.containerView = view
     }
@@ -235,6 +238,7 @@ final class PagedNotebookCanvasContainerView: UIView {
     var onPencilAction: (UIPencilPreferredAction) -> Void = { _ in }
     var onFingerTap: (UUID?, CGPoint) -> Void = { _, _ in }
     var onPencilDoubleTap: () -> Void = {}
+    var onInklessPencilTap: (TimeInterval) -> Void = { _ in }
     var onViewportChanged: () -> Void = {}
 
     private(set) var activePageID: UUID?
@@ -665,6 +669,7 @@ extension PagedNotebookCanvasContainerView: PKCanvasViewDelegate {
         guard let page = pageViews.values.first(where: { $0.canvasView === canvasView }) else { return }
         activePageID = page.pageID
         page.drawingAtInteractionStart = canvasView.drawing
+        page.interactionStartedAt = ProcessInfo.processInfo.systemUptime
     }
 
     func canvasViewDidEndUsingTool(_ canvasView: PKCanvasView) {
@@ -672,7 +677,12 @@ extension PagedNotebookCanvasContainerView: PKCanvasViewDelegate {
               let before = page.drawingAtInteractionStart else { return }
         page.drawingAtInteractionStart = nil
         let after = canvasView.drawing
-        guard before != after else { return }
+        guard before != after else {
+            // Eraser taps change nothing, so report them for double-tap detection instead of as strokes.
+            let duration = ProcessInfo.processInfo.systemUptime - page.interactionStartedAt
+            if duration <= 0.2 { onInklessPencilTap(ProcessInfo.processInfo.systemUptime) }
+            return
+        }
         onStrokeCommitted(page.pageID, before, after)
     }
 }
@@ -749,6 +759,7 @@ private final class NotebookPageSurfaceView: UIView, UIPencilInteractionDelegate
     let canvasView = PKCanvasView()
     var isApplyingDrawing = false
     var drawingAtInteractionStart: PKDrawing?
+    var interactionStartedAt: TimeInterval = 0
     var minimumPageSize = CGSize.zero
     var onPencilAction: (UIPencilPreferredAction) -> Void = { _ in }
 

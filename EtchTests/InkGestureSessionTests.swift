@@ -187,6 +187,29 @@ struct InkGestureSessionTests {
         #expect(harness.tools.tool == .eraser)
     }
 
+    @Test func twoEraserTapsSwitchBackToPen() async throws {
+        let harness = GestureHarness()
+        harness.tools.tool = .eraser
+        harness.session.inklessPencilTap(at: 10)
+        #expect(harness.tools.tool == .eraser)
+        harness.now = 10.3
+        harness.session.inklessPencilTap(at: 10.3)
+        #expect(harness.tools.tool == .pen)
+
+        // The system recognizer firing for the same taps must not toggle a second time.
+        harness.session.pencilDoubleTapped()
+        #expect(harness.tools.tool == .pen)
+    }
+
+    @Test func spacedEraserTapsDoNothing() async throws {
+        let harness = GestureHarness()
+        harness.tools.tool = .eraser
+        harness.session.inklessPencilTap(at: 10)
+        harness.session.inklessPencilTap(at: 11)
+        harness.session.inklessPencilTap(at: 12)
+        #expect(harness.tools.tool == .eraser)
+    }
+
     @Test func slowTapsStayAsDots() async throws {
         let harness = GestureHarness()
         let start = Date()
