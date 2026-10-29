@@ -60,6 +60,13 @@ struct NotebookEditorView: View {
                 canvasMode == .canvas ? "notebook-canvas-workspace" : "notebook-pages-workspace"
             )
             .accessibilityValue(workspaceAccessibilityValue)
+            // VoiceOver users get every ink glyph as a named action instead of drawing it.
+            .accessibilityAction(named: "Open ink menu") {
+                session.openMenu(pageID: nil, anchor: CGRect(x: canvasController.viewportSize.width - 82, y: 36, width: 64, height: 56))
+            }
+            .accessibilityAction(named: "Undo") { history.undo() }
+            .accessibilityAction(named: "Redo") { history.redo() }
+            .accessibilityAction(named: "Gesture guide") { showingGestureGuide = true }
 
             InkGestureOverlay(
                 session: session,
