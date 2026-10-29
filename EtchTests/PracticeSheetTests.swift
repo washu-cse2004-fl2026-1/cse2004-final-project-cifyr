@@ -79,6 +79,11 @@ struct PracticeSheetTests {
             let shown = InkGestureSession.finePoints(of: strokes[2])
             #expect(InkShapeRecognizer.shape(for: shown)?.name == name, "row \(index) shows the clean \(name)")
         }
+        let dial = PracticeSheet.shapeRows[5].example(PracticeSheet.exampleRect(row: 5))
+        let controls = stride(from: 0, to: dial.count, by: 2).map {
+            InkShapeRecognizer.circleControl(loop: InkGestureSession.record(for: dial[$0]).points, line: InkGestureSession.record(for: dial[$0 + 1]).points)
+        }
+        #expect(controls == [.pen, .eraser, .highlighter, .undo])
         let scratch = PracticeSheet.shapeRows[4].example(PracticeSheet.exampleRect(row: 4))
         let zigzag = InkGestureSession.finePoints(of: scratch.last!)
         #expect(InkShapeRecognizer.isScribble(zigzag))

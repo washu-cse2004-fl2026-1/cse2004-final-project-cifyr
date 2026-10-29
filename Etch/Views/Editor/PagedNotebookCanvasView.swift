@@ -235,6 +235,8 @@ final class PagedNotebookCanvasContainerView: UIView {
     private let pageCreationIndicator = PageCreationPullIndicatorView()
     private let logger = Logger(subsystem: "com.cadenwarren.etch", category: "canvas")
     private var lastPencilTouch: PencilTouchObserver.Touch?
+    private var holdPreviewViews: [UIView] = []
+    private var holdPreviewLayers: [CALayer] = []
 
     var onDrawingChanged: (UUID, PKDrawing) -> Void = { _, _ in }
     var onStrokeCommitted: (UUID, PKDrawing, PKDrawing, TimeInterval) -> Void = { _, _, _, _ in }
@@ -293,7 +295,8 @@ final class PagedNotebookCanvasContainerView: UIView {
         let pencilTouches = PencilTouchObserver()
         pencilTouches.delegate = self
         pencilTouches.onTouchEnded = { [weak self] touch in self?.pencilTouchEnded(touch) }
-        pencilTouches.onHold = { [weak self] location in self?.showHoldFeedback(at: location) }
+        pencilTouches.onHold = { [weak self] points in self?.pencilHeld(points) }
+        pencilTouches.onHoldReleased = { [weak self] in self?.clearHoldPreview() }
         pencilTouches.holdThreshold = InkGestureSession.holdThreshold
         addGestureRecognizer(pencilTouches)
     }
@@ -718,13 +721,86 @@ extension PagedNotebookCanvasContainerView: PKCanvasViewDelegate {
 
     private func pencilTouchEnded(_ touch: PencilTouchObserver.Touch) {
         lastPencilTouch = touch
+        // The commit replaces the preview; this only catches a stroke that never commits.
+        if !holdPreviewViews.isEmpty || !holdPreviewLayers.isEmpty {
+            Task { @MainActor [weak self] in
+                try? await Task.sleep(for: .milliseconds(700))
+                self?.clearHoldPreview()
+            }
+        }
         guard configuration.kind == .eraser, touch.duration <= 0.3, touch.travel <= 12 else { return }
         logger.debug("Eraser tap at \(touch.location.debugDescription, privacy: .public) lasting \(touch.duration)")
         onEraserTap(touch.endedAt, touch.location)
     }
 
+    // While the Pencil rests, preview what lifting will do: scribbled ink fades out, a rough shape shows its clean form.
+    private func pencilHeld(_ points: [CGPoint]) {
+        guard configuration.kind != .eraser, configuration.kind != .lasso, let last = points.last else { return }
+        showHoldFeedback(at: last)
+        guard let first = points.first,
+              let surface = pageViews.values.first(where: { $0.bounds.contains($0.convert(first, from: self)) }) else { return }
+        let pagePoints = points.map { surface.canvasView.convert($0, from: self) }
+        clearHoldPreview()
+        if InkShapeRecognizer.isScribble(pagePoints) {
+            let content = surface.canvasView.drawing.strokes.map(InkGestureSession.record(for:))
+            let covered = InkShapeRecognizer.strokesScribbled(by: pagePoints, content: content)
+            if !covered.isEmpty {
+                logger.debug("Previewing scratch-out of \(covered.count) strokes")
+                showErasePreview(of: covered, on: surface)
+                return
+            }
+        }
+        if let shape = InkShapeRecognizer.shape(for: pagePoints) {
+            logger.debug("Previewing a clean \(shape.name, privacy: .public)")
+            let outline = shape.outline()
+            let path = UIBezierPath()
+            path.move(to: surface.convert(outline[0], from: surface.canvasView))
+            outline.dropFirst().forEach { path.addLine(to: surface.convert($0, from: surface.canvasView)) }
+            let preview = CAShapeLayer()
+            preview.path = path.cgPath
+            preview.fillColor = UIColor.clear.cgColor
+            preview.strokeColor = UIColor(EtchTheme.accent).withAlphaComponent(0.75).cgColor
+            preview.lineWidth = 3
+            preview.lineCap = .round
+            preview.lineJoin = .round
+            surface.layer.addSublayer(preview)
+            holdPreviewLayers.append(preview)
+        }
+    }
+
+    // Paints the covered strokes over in paper color, slightly thickened, so they read as already erased.
+    private func showErasePreview(of strokeIDs: Set<UUID>, on surface: NotebookPageSurfaceView) {
+        let paper = UIColor(red: 0.992, green: 0.978, blue: 0.941, alpha: 0.94)
+        let strokes = surface.canvasView.drawing.strokes.filter { strokeIDs.contains($0.id) }.map {
+            PKStroke(ink: PKInk($0.ink.inkType, color: paper), path: $0.path, transform: $0.transform, mask: $0.mask)
+        }
+        let area = strokes.reduce(CGRect.null) { $0.union($1.renderBounds) }.insetBy(dx: -4, dy: -4)
+        var ink: UIImage?
+        UITraitCollection(userInterfaceStyle: .light).performAsCurrent {
+            ink = PKDrawing(strokes: strokes).image(from: area, scale: surface.traitCollection.displayScale)
+        }
+        guard let ink else { return }
+        let renderer = UIGraphicsImageRenderer(size: area.size)
+        let dilated = renderer.image { _ in
+            for dx in [-1.5, 0, 1.5] { for dy in [-1.5, 0, 1.5] { ink.draw(at: CGPoint(x: dx, y: dy)) } }
+        }
+        let ghost = UIImageView(image: dilated)
+        ghost.frame = surface.convert(area, from: surface.canvasView)
+        ghost.isUserInteractionEnabled = false
+        ghost.alpha = 0
+        surface.addSubview(ghost)
+        holdPreviewViews.append(ghost)
+        UIView.animate(withDuration: UIAccessibility.isReduceMotionEnabled ? 0 : 0.12) { ghost.alpha = 1 }
+    }
+
+    private func clearHoldPreview() {
+        holdPreviewViews.forEach { $0.removeFromSuperview() }
+        holdPreviewLayers.forEach { $0.removeFromSuperlayer() }
+        holdPreviewViews.removeAll()
+        holdPreviewLayers.removeAll()
+    }
+
     private func showHoldFeedback(at location: CGPoint) {
-        guard configuration.kind != .eraser, configuration.kind != .lasso else { return }
         UIImpactFeedbackGenerator(style: .light).impactOccurred(intensity: 0.6)
         guard !UIAccessibility.isReduceMotionEnabled else { return }
         let ring = CAShapeLayer()
@@ -760,6 +836,7 @@ extension PagedNotebookCanvasContainerView: PKCanvasViewDelegate {
         let hold = lastPencilTouch.map { abs(now - $0.endedAt) <= 0.6 ? $0.restingTime : 0 } ?? 0
         logger.debug("Committing Pencil interaction on page \(page.pageID.uuidString, privacy: .public): \(reason, privacy: .public), rested \(hold)")
         onStrokeCommitted(page.pageID, before, after, hold)
+        clearHoldPreview()
     }
 }
 
@@ -784,7 +861,10 @@ private final class PencilTouchObserver: UIGestureRecognizer {
     }
 
     var onTouchEnded: (Touch) -> Void = { _ in }
-    var onHold: (CGPoint) -> Void = { _ in }
+    var onHold: ([CGPoint]) -> Void = { _ in }
+    var onHoldReleased: () -> Void = {}
+    private var points: [CGPoint] = []
+    private var holdFired = false
     var holdThreshold: TimeInterval = 0.25
     private var startedAt: TimeInterval = 0
     private var lastLocation = CGPoint.zero
@@ -808,17 +888,25 @@ private final class PencilTouchObserver: UIGestureRecognizer {
         travel = 0
         restAnchor = lastLocation
         restStartedAt = touch.timestamp
+        points = [lastLocation]
+        holdFired = false
         holdTask?.cancel()
     }
 
     override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent) {
         guard let touch = touches.first else { return }
         let location = touch.location(in: view)
+        points += (event.coalescedTouches(for: touch) ?? [touch]).map { $0.location(in: view) }
         travel += hypot(location.x - lastLocation.x, location.y - lastLocation.y)
         lastLocation = location
         guard hypot(location.x - restAnchor.x, location.y - restAnchor.y) > 4 else { return }
         restAnchor = location
         restStartedAt = touch.timestamp
+        if holdFired {
+            // Drawing on after a hold cancels it: the previewed erase or shape is undone.
+            holdFired = false
+            onHoldReleased()
+        }
         guard travel >= 20 else { return }
         // Fire the hold cue while the Pencil is still down, so the writer knows lifting now will snap or erase.
         holdTask?.cancel()
@@ -826,7 +914,8 @@ private final class PencilTouchObserver: UIGestureRecognizer {
         holdTask = Task { @MainActor [weak self] in
             try? await Task.sleep(for: .seconds(threshold))
             guard let self, !Task.isCancelled, self.state == .possible else { return }
-            self.onHold(self.restAnchor)
+            self.holdFired = true
+            self.onHold(self.points)
         }
     }
 

@@ -18,7 +18,7 @@ enum PracticeSheet {
     }
 
     // Bump when the sheets change so existing practice notebooks get the new pages.
-    static let version = 2
+    static let version = 3
 
     static let pageSize = PageSize.portrait.cgSize
     static let rowHeight: CGFloat = 188
@@ -28,10 +28,10 @@ enum PracticeSheet {
     private static let style = InkGestureSynthesizer.Style(xHeight: 30, slant: 0.1, jitter: 0.02, seed: 5)
 
     static let rows: [Row] = [
-        Row(title: "Change color", detail: "Write red, blue, or black. Circle it, then tap inside with a finger.") { circledWord("red", in: $0) },
-        Row(title: "Pen size", detail: "Write a size from 1 to 40 pt, such as 12 pt. Circle it and tap.") { circledWord("12 pt", in: $0) },
+        Row(title: "Change color", detail: "Write any color, like red, navy, or forest green. Circle it, then tap inside.") { circledWord("red", in: $0) },
+        Row(title: "Pen size", detail: "Write any size in pt, such as 12 pt or 0.5 pt. Circle it and tap.") { circledWord("12 pt", in: $0) },
         Row(title: "Paper", detail: "Write grid, ruled, dotted, or blank. Circle it and tap.") { circledWord("grid", in: $0) },
-        Row(title: "Tools", detail: "Write pen, marker, or eraser. Circle it and tap.") { circledWord("marker", in: $0) },
+        Row(title: "Tools", detail: "Write pen (or just p), marker, or eraser. Circle it and tap.") { circledWord("marker", in: $0) },
         Row(title: "Move or copy ink", detail: "Circle any ink and tap. Drag the selection with a finger, or choose Copy.") { circledWord("notes", in: $0) },
         Row(title: "Menu", detail: "Draw a long straight line in open space, then tap it.") { rect in
             [InkGestureSynthesizer.line(from: CGPoint(x: rect.minX + 10, y: rect.midY), to: CGPoint(x: rect.maxX - 30, y: rect.midY + 3))]
@@ -85,6 +85,21 @@ enum PracticeSheet {
             }
             return word + [InkGestureSynthesizer.polyline(zigzag)]
         },
+        Row(title: "Tool dial", detail: "Circle with a line through it: flat is pen, \\ eraser, | highlighter, / undo. Tap it.") { rect in
+            let size: CGFloat = 76
+            return [0.0, 45.0, 90.0, 135.0].enumerated().flatMap { index, degrees -> [PKStroke] in
+                let center = CGPoint(x: rect.minX + 50 + CGFloat(index) * 112, y: rect.midY)
+                let radians = CGFloat(degrees) * .pi / 180
+                let half = size * 0.62
+                return [
+                    InkGestureSynthesizer.loop(around: CGRect(origin: center, size: .zero), padding: size / 2, gapFraction: 0.02, seed: UInt64(index + 2)),
+                    InkGestureSynthesizer.line(
+                        from: CGPoint(x: center.x - cos(radians) * half, y: center.y - sin(radians) * half),
+                        to: CGPoint(x: center.x + cos(radians) * half, y: center.y + sin(radians) * half)
+                    )
+                ]
+            }
+        },
         Row(title: "Leave it as ink", detail: "Lift right away instead of holding, and the stroke stays exactly as you drew it.") { rect in
             [InkGestureSynthesizer.polyline(roughPolygon([(0, 0.1), (0.3, 0), (0.55, 0.9), (0.85, 0.2), (1, 0.6)], in: rect))]
         }
@@ -98,7 +113,7 @@ enum PracticeSheet {
         ),
         Sheet(
             title: "Shapes and erasing",
-            subtitle: "Finish a stroke by keeping the Pencil still for a moment. A small ring shows the hold registered; lift and the shape is cleaned up or the scribbled ink is erased.",
+            subtitle: "Finish a stroke by keeping the Pencil still for a moment. You see the clean shape, or the scribbled ink fades, before you lift. Keep drawing instead and it comes back.",
             rows: shapeRows
         )
     ]

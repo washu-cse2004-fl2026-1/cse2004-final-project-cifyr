@@ -56,6 +56,8 @@ final class InkGestureSession: ObservableObject {
     var environment = Environment()
     var deferWindow: Duration = .milliseconds(720)
     var recognitionWait: Duration = .milliseconds(1_500)
+    // Room to draw the second half of a circle-and-line control; measured pairs on the iPad were up to 1 s apart.
+    var controlPairWindow: Duration = .milliseconds(1_300)
     var slowRecognitionLabelDelay: Duration = .milliseconds(900)
     let trace: InkGestureTrace
 
@@ -70,12 +72,14 @@ final class InkGestureSession: ObservableObject {
     private var lastEraserTap: (time: TimeInterval, location: CGPoint)?
     private var recentErasures: [(time: TimeInterval, pageID: UUID, before: PKDrawing, after: PKDrawing)] = []
     private var revertErasuresUntil: TimeInterval = -.infinity
+    // A long line drawn near writing doesn't show a proposal, but a finger tap on it soon after still opens the menu.
+    private var recentLine: (pageID: UUID, strokeID: UUID, start: CGPoint, end: CGPoint, time: TimeInterval)?
     private var moveBase: PKDrawing?
     private var moveBaseIDs: Set<UUID> = []
     private var moveTranslation = CGPoint.zero
 
     private struct DeferredInteraction {
-        enum Kind { case tapOrBar, openArc, arrowShaft }
+        enum Kind { case tapOrBar, openArc, arrowShaft, controlPart }
         let id: UUID
         let pageID: UUID
         let before: PKDrawing
@@ -269,6 +273,9 @@ final class InkGestureSession: ObservableObject {
             return
         }
         recordDrawingChange(pageID: deferred.pageID, before: deferred.before, after: deferred.after, name: "Write")
+        if let line = Self.menuLineSegment(deferred.record) {
+            recentLine = (deferred.pageID, deferred.record.id, line.start, line.end, environment.now())
+        }
     }
 
     // MARK: Finger input
@@ -286,13 +293,39 @@ final class InkGestureSession: ObservableObject {
             endSelection()
             return
         }
-        guard let current = proposal else { return }
+        guard let current = proposal else {
+            openMenuFromRecentLine(pageID: pageID, point: point, padding: padding)
+            return
+        }
         guard pageID == current.pageID, current.proposal.acceptsFingerTap(at: point, padding: padding) else {
             logger.info("Finger tap at \(Self.describe(point), privacy: .public) missed proposal \(Self.describe(current.proposal.bounds), privacy: .public); keeping marks as ink")
             dismissProposal(reason: "tap outside")
             return
         }
         await confirmProposal()
+    }
+
+    private func openMenuFromRecentLine(pageID: UUID?, point: CGPoint, padding: CGFloat) {
+        guard let line = recentLine, line.pageID == pageID, environment.now() - line.time <= 5 else { return }
+        recentLine = nil
+        guard Self.distance(from: point, toSegment: line.start, line.end) <= padding + 8 else { return }
+        let drawing = environment.drawing(line.pageID)
+        guard drawing.strokes.contains(where: { $0.id == line.strokeID }) else { return }
+        let cleaned = removing([line.strokeID], from: drawing)
+        environment.applyDrawing(cleaned, line.pageID)
+        recordDrawingChange(pageID: line.pageID, before: drawing, after: cleaned, name: "Open menu")
+        logger.info("Finger tap on a line drawn near writing; opening the menu there")
+        trace.log("menu-line-tap", pageID: line.pageID)
+        let bounds = CGRect(x: min(line.start.x, line.end.x), y: min(line.start.y, line.end.y), width: abs(line.end.x - line.start.x), height: abs(line.end.y - line.start.y))
+        openMenu(pageID: line.pageID, anchor: bounds)
+    }
+
+    private static func distance(from point: CGPoint, toSegment a: CGPoint, _ b: CGPoint) -> CGFloat {
+        let dx = b.x - a.x, dy = b.y - a.y
+        let lengthSquared = dx * dx + dy * dy
+        guard lengthSquared > 0 else { return point.distance(to: a) }
+        let t = max(0, min(1, ((point.x - a.x) * dx + (point.y - a.y) * dy) / lengthSquared))
+        return point.distance(to: CGPoint(x: a.x + t * dx, y: a.y + t * dy))
     }
 
     func confirmProposal() async {
@@ -317,10 +350,10 @@ final class InkGestureSession: ObservableObject {
         case .cycleColor:
             let cleaned = removing(current.proposal.triggerStrokeIDs, from: current.drawingWithGesture)
             environment.applyDrawing(cleaned, current.pageID)
-            let oldIndex = tools.colorIndex
-            let newIndex = (oldIndex + 1) % InkToolState.palette.count
-            tools.colorIndex = newIndex
-            history.record(name: "Change color") { [weak self] in self?.tools.colorIndex = oldIndex } redo: { [weak self] in self?.tools.colorIndex = newIndex }
+            let oldColor = tools.inkColor
+            let newColor = InkNamedColor.palette[(tools.colorIndex + 1) % InkNamedColor.palette.count]
+            tools.inkColor = newColor
+            history.record(name: "Change color") { [weak self] in self?.tools.inkColor = oldColor } redo: { [weak self] in self?.tools.inkColor = newColor }
             clearProposal()
             environment.showStatus(tools.colorName)
         case .undo, .redo:
@@ -478,6 +511,29 @@ final class InkGestureSession: ObservableObject {
         let records = [previous.record, currentRecord]
         let triggerIDs = Set(records.map(\.id))
 
+        if let control = InkShapeRecognizer.circleControl(loop: previous.record.points, line: currentRecord.points)
+            ?? InkShapeRecognizer.circleControl(loop: currentRecord.points, line: previous.record.points) {
+            logger.info("Circle-and-line control recognized: \(String(describing: control), privacy: .public)")
+            let kind: InkGestureProposalKind = switch control {
+            case .pen: .semantic(.tool(.pen))
+            case .eraser: .semantic(.tool(.eraser))
+            case .highlighter: .semantic(.tool(.marker))
+            case .undo: .undo
+            }
+            let label = if case .semantic(let action) = kind { Self.label(for: action) } else { "Tap to undo" }
+            setProposal(
+                kind: kind,
+                label: label,
+                bounds: records.reduce(into: CGRect.null) { $0 = $0.union($1.bounds) },
+                triggerStrokeIDs: triggerIDs,
+                selectedStrokeIDs: [],
+                pageID: current.pageID,
+                before: previous.before,
+                after: current.after
+            )
+            return true
+        }
+
         switch previous.kind {
         case .tapOrBar:
             let taps = records.map {
@@ -529,6 +585,8 @@ final class InkGestureSession: ObservableObject {
                 after: current.after
             )
             return true
+        case .controlPart:
+            return false
         case .openArc:
             let content = previous.before.strokes.map(Self.record(for:))
             let evaluation = InkGestureEnclosureRecognizer.evaluate(enclosure: records, content: content)
@@ -716,13 +774,12 @@ final class InkGestureSession: ObservableObject {
     private func apply(_ action: InkGestureSemanticAction, pageID: UUID, before: PKDrawing, after cleaned: PKDrawing, anchor: CGRect) {
         switch action {
         case .color(let color):
-            let newIndex = InkGestureColor.allCases.firstIndex(of: color) ?? 0
-            let oldIndex = tools.colorIndex
-            tools.colorIndex = newIndex
+            let oldColor = tools.inkColor
+            tools.inkColor = color
             recordStateChange(name: "Set color", pageID: pageID, before: before, after: cleaned) { [weak self] undo in
-                self?.tools.colorIndex = undo ? oldIndex : newIndex
+                self?.tools.inkColor = undo ? oldColor : color
             }
-            environment.showStatus(color.rawValue.capitalized)
+            environment.showStatus(color.title)
         case .tool(let gestureTool):
             let newTool: DrawingToolKind = switch gestureTool {
             case .pen: .pen
@@ -742,7 +799,14 @@ final class InkGestureSession: ObservableObject {
             recordStateChange(name: "Set width", pageID: pageID, before: before, after: cleaned) { [weak self] undo in
                 self?.tools.penWidth = undo ? oldWidth : Double(width)
             }
-            environment.showStatus("\(Self.format(width)) point")
+            // PencilKit caps each ink's width, so say so instead of silently drawing thinner than asked.
+            let penLimit = PKInkingTool.InkType.pen.validWidthRange
+            if tools.tool == .pen, !penLimit.contains(width) {
+                let shown = min(max(width, penLimit.lowerBound), penLimit.upperBound)
+                environment.showStatus("\(Self.format(width)) point, pen draws \(Self.format((shown * 10).rounded() / 10))")
+            } else {
+                environment.showStatus("\(Self.format(width)) point")
+            }
         case .paper(let gesturePaper):
             let newPaper: PaperStyle = switch gesturePaper {
             case .blank: .blank
@@ -861,7 +925,7 @@ final class InkGestureSession: ObservableObject {
         )
         deferred = interaction
         deferredFlushTask?.cancel()
-        let window = deferWindow
+        let window = Self.couldBeControlPart(record) ? max(deferWindow, controlPairWindow) : deferWindow
         deferredFlushTask = Task { [weak self] in
             try? await Task.sleep(for: window)
             guard !Task.isCancelled, let self, self.deferred?.id == interaction.id else { return }
@@ -887,7 +951,21 @@ final class InkGestureSession: ObservableObject {
            record.pathLength >= (bounds.width + bounds.height) * 0.7 {
             return .openArc
         }
+        if Self.couldBeControlPart(record) {
+            return .controlPart
+        }
         return nil
+    }
+
+    private static func couldBeControlPart(_ record: InkGestureStrokeRecord) -> Bool {
+        InkShapeRecognizer.isControlCircle(record.points) || InkShapeRecognizer.straightLine(record.points, minimumLength: 30) != nil
+    }
+
+    // Roughly level and at least 160 pt long.
+    private static func menuLineSegment(_ record: InkGestureStrokeRecord) -> (start: CGPoint, end: CGPoint)? {
+        guard let segment = InkShapeRecognizer.straightLine(record.points, minimumLength: 160) else { return nil }
+        let angle = InkShapeRecognizer.angle(from: segment.start, to: segment.end)
+        return angle <= 20 || angle >= 160 ? segment : nil
     }
 
     // A Pencil tip tap is nearly a point; anything larger is a short handwriting stroke such as the stem of an "r".
@@ -903,13 +981,10 @@ final class InkGestureSession: ObservableObject {
             record.endedAt - record.beganAt <= 0.15
     }
 
-    // A straight horizontal line well clear of other ink; underlines sit too close to their words to qualify.
+    // A level line well clear of other ink offers the menu right away; underlines sit too close to their words.
     private func isMenuLine(_ record: InkGestureStrokeRecord, existing: PKDrawing) -> Bool {
-        let bounds = record.bounds
-        guard bounds.width >= 160,
-              bounds.height <= max(14, bounds.width * 0.08),
-              record.pathLength <= bounds.width * 1.15 else { return false }
-        let clearance = bounds.insetBy(dx: -8, dy: -32)
+        guard Self.menuLineSegment(record) != nil else { return false }
+        let clearance = record.bounds.insetBy(dx: -8, dy: -32)
         return !existing.strokes.contains { $0.renderBounds.intersects(clearance) }
     }
 
@@ -991,7 +1066,7 @@ final class InkGestureSession: ObservableObject {
 
     static func label(for action: InkGestureSemanticAction) -> String {
         switch action {
-        case .color(let color): "Tap for \(color.rawValue)"
+        case .color(let color): "Tap for \(color.name)"
         case .tool(let tool): "Tap for \(tool == .marker ? "highlighter" : tool.rawValue)"
         case .width(let width): "Tap for \(format(width)) point"
         case .paper(let paper): "Tap for \(paper.rawValue) paper"

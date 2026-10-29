@@ -37,12 +37,6 @@ struct InkGestureTapRecord: Equatable, Sendable {
     let timestamp: TimeInterval
 }
 
-enum InkGestureColor: String, CaseIterable, Equatable, Sendable {
-    case black
-    case red
-    case blue
-}
-
 enum InkGestureTool: String, Equatable, Sendable {
     case pen
     case eraser
@@ -57,7 +51,7 @@ enum InkGesturePaper: String, Equatable, Sendable {
 }
 
 enum InkGestureSemanticAction: Equatable, Sendable {
-    case color(InkGestureColor)
+    case color(InkNamedColor)
     case tool(InkGestureTool)
     case width(CGFloat)
     case paper(InkGesturePaper)
@@ -76,10 +70,9 @@ enum InkGestureParseOutcome: Equatable, Sendable {
 enum InkGestureSemanticParser {
     // Strict allowlist; fuzzy matching only kicks in when exactly one keyword is a single edit away.
     private static let keywords: [String: InkGestureSemanticAction] = [
-        "red": .color(.red), "black": .color(.black), "blue": .color(.blue),
-        "pen": .tool(.pen), "pens": .tool(.pen),
-        "eraser": .tool(.eraser), "erase": .tool(.eraser), "erasers": .tool(.eraser),
-        "marker": .tool(.marker), "markers": .tool(.marker),
+        "pen": .tool(.pen), "pens": .tool(.pen), "pencil": .tool(.pen), "p": .tool(.pen),
+        "eraser": .tool(.eraser), "erase": .tool(.eraser), "erasers": .tool(.eraser), "e": .tool(.eraser),
+        "marker": .tool(.marker), "markers": .tool(.marker), "h": .tool(.marker), "m": .tool(.marker),
         "highlighter": .tool(.marker), "highlight": .tool(.marker),
         "blank": .paper(.blank), "plain": .paper(.blank),
         "line": .paper(.ruled), "lines": .paper(.ruled), "lined": .paper(.ruled),
@@ -106,6 +99,9 @@ enum InkGestureSemanticParser {
         if let width = parseWidth(token) {
             return .action(.width(width), normalized: token)
         }
+        if let color = InkColorCatalog.color(named: token) {
+            return .action(.color(color), normalized: token)
+        }
         if let fuzzy = fuzzyKeyword(token) {
             return .action(fuzzy, normalized: token)
         }
@@ -120,34 +116,49 @@ enum InkGestureSemanticParser {
             .replacingOccurrences(of: #"\s+"#, with: " ", options: .regularExpression)
             .trimmingCharacters(in: .whitespaces)
         while let last = token.last, ".,-".contains(last) { token.removeLast() }
-        while let first = token.first, ".,-".contains(first) { token.removeFirst() }
+        while let first = token.first, ",-".contains(first) || (first == "." && !(token.dropFirst().first?.isNumber ?? false)) {
+            token.removeFirst()
+        }
         return token.trimmingCharacters(in: .whitespaces)
     }
 
+    static let widthRange: ClosedRange<CGFloat> = 0.5...200
+
+    // Handwriting recognition often reads digits as look-alike letters next to "pt".
     private static func parseWidth(_ token: String) -> CGFloat? {
-        let pattern = #"^([0-9liIo|]{1,2}(?:\.[0-9o]{1,2})?)\s*-?\s*(pt|pts|point|points)$"#
+        let pattern = #"^((?:[0-9lio|zsbgq]{1,3})?(?:\.[0-9lioszbgq]{1,2})?)\s*-?\s*(pt|pts|point|points|pf|px)$"#
         guard let expression = try? NSRegularExpression(pattern: pattern),
               let match = expression.firstMatch(in: token, range: NSRange(token.startIndex..., in: token)),
               let valueRange = Range(match.range(at: 1), in: token) else { return nil }
         let digits = token[valueRange].map { character -> Character in
             switch character {
-            case "l", "i", "I", "|": "1"
+            case "l", "i", "|": "1"
             case "o": "0"
+            case "z": "2"
+            case "s": "5"
+            case "b": "6"
+            case "g", "q": "9"
             default: character
             }
         }
-        guard digits.first?.isNumber == true,
-              let value = Double(String(digits)),
-              (1...40).contains(value) else { return nil }
+        guard digits.contains(where: \.isNumber),
+              let value = Double(String(digits).hasPrefix(".") ? "0" + String(digits) : String(digits)),
+              widthRange.contains(CGFloat(value)) else { return nil }
         return CGFloat(value)
     }
 
     private static func fuzzyKeyword(_ token: String) -> InkGestureSemanticAction? {
-        guard token.count >= 5, !token.contains(" ") else { return nil }
-        let near = keywords.filter { $0.key.count >= 5 && editDistance(token, $0.key) == 1 }
-        let actions = Set(near.map { String(describing: $0.value) })
+        let compact = token.replacingOccurrences(of: "grey", with: "gray").filter { $0.isLetter }
+        guard compact.count >= 5, compact.count == token.filter({ $0 != " " }).count else { return nil }
+        var near: [InkGestureSemanticAction] = keywords
+            .filter { !$0.key.contains(" ") && $0.key.count >= 5 && editDistance(compact, $0.key) == 1 }
+            .map(\.value)
+        near += InkColorCatalog.allKeys
+            .filter { $0.count >= 5 && editDistance(compact, $0) == 1 }
+            .compactMap { InkColorCatalog.color(named: $0).map(InkGestureSemanticAction.color) }
+        let actions = Set(near.map { String(describing: $0) })
         guard actions.count == 1 else { return nil }
-        return near.first?.value
+        return near.first
     }
 
     static func editDistance(_ lhs: String, _ rhs: String) -> Int {

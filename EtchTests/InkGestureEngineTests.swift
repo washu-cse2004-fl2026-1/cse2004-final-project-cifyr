@@ -137,13 +137,40 @@ struct InkGestureEngineTests {
     }
 
     @Test func favoriteColorCycleHasTheProductOrder() {
-        #expect(InkGestureColor.allCases == [.black, .red, .blue])
+        #expect(InkNamedColor.palette == [.black, .red, .blue])
         #expect(InkGestureSemanticParser.parse("40 pt") == .width(40))
     }
 
     @Test(arguments: [
-        "red pen", "redder", "12", "0 pt", "41 pt", "12 point font",
-        "graph paper please", "pencil", "hello", "", "12.5.1 pt", "blac", "l pt pt"
+        ("forest green", "forestgreen"), ("Forest Green", "forestgreen"), ("forestgreen", "forestgreen"),
+        ("navy", "navy"), ("teal", "teal"), ("orange", "orange"), ("purple", "purple"), ("hot pink", "hotpink"),
+        ("light grey", "lightgray"), ("dark blue", "darkblue"), ("burgundy", "burgundy"), ("forrest green", "forestgreen"),
+        ("red", "red"), ("Red.", "red")
+    ])
+    func readsNamedColors(_ input: String, key: String) {
+        guard case .color(let color) = InkGestureSemanticParser.parse(input) else {
+            Issue.record("\(input) was not read as a color")
+            return
+        }
+        #expect(color.key == key)
+    }
+
+    @Test(arguments: [("p", InkGestureTool.pen), ("P", .pen), ("e", .eraser), ("h", .marker), ("pencil", .pen)])
+    func readsSingleLetterTools(_ input: String, tool: InkGestureTool) {
+        #expect(InkGestureSemanticParser.parse(input) == .tool(tool))
+    }
+
+    @Test(arguments: [
+        ("50pt", 50.0), ("100 pt", 100.0), ("0.5pt", 0.5), (".5 pt", 0.5), ("41 pt", 41.0), ("15pt", 15.0),
+        ("1spt", 15.0), ("zopt", 20.0), ("9 pts", 9.0), ("18 points", 18.0), ("12pf", 12.0), ("200pt", 200.0)
+    ])
+    func readsAnyPointSize(_ input: String, width: Double) {
+        #expect(InkGestureSemanticParser.parse(input) == .width(CGFloat(width)))
+    }
+
+    @Test(arguments: [
+        "red pen", "redder", "12", "0 pt", "300 pt", "12 point font",
+        "graph paper please", "hello", "", "12.5.1 pt", "blac", "l pt pt", "pt", "so", "is"
     ])
     func rejectsSemanticCollisions(_ input: String) {
         #expect(InkGestureSemanticParser.parse(input) == nil)

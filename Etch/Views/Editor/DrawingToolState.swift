@@ -30,17 +30,16 @@ struct DrawingToolConfiguration: Equatable {
 
 @MainActor
 final class InkToolState: ObservableObject {
-    static let palette: [UIColor] = [
-        UIColor(red: 0.07, green: 0.07, blue: 0.07, alpha: 1),
-        UIColor(red: 0.76, green: 0.18, blue: 0.16, alpha: 1),
-        UIColor(red: 0.12, green: 0.33, blue: 0.72, alpha: 1)
-    ]
-    static let colorNames = ["Black", "Red", "Blue"]
+    static let palette: [UIColor] = InkNamedColor.palette.map(\.uiColor)
+    static let colorNames = InkNamedColor.palette.map(\.title)
 
     @Published var tool: DrawingToolKind = .pen
     @Published var previousTool: DrawingToolKind = .pen
-    @Published var colorIndex: Int {
-        didSet { defaults.set(colorIndex, forKey: "favoriteColorIndex") }
+    @Published var inkColor: InkNamedColor {
+        didSet {
+            defaults.set(inkColor.key, forKey: "inkColor")
+            if let index = InkNamedColor.palette.firstIndex(of: inkColor) { defaults.set(index, forKey: "favoriteColorIndex") }
+        }
     }
     @Published var penWidth: Double {
         didSet { defaults.set(penWidth, forKey: "penWidth") }
@@ -50,10 +49,18 @@ final class InkToolState: ObservableObject {
 
     init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
-        colorIndex = (defaults.object(forKey: "favoriteColorIndex") as? Int) ?? 0
+        let paletteIndex = (defaults.object(forKey: "favoriteColorIndex") as? Int) ?? 0
+        inkColor = defaults.string(forKey: "inkColor").flatMap(InkColorCatalog.color(named:))
+            ?? InkNamedColor.palette[paletteIndex % InkNamedColor.palette.count]
         penWidth = (defaults.object(forKey: "penWidth") as? Double) ?? 7
     }
 
-    var color: UIColor { Self.palette[colorIndex % Self.palette.count] }
-    var colorName: String { Self.colorNames[colorIndex % Self.colorNames.count] }
+    // -1 when the ink is a named color outside the three-color palette.
+    var colorIndex: Int {
+        get { InkNamedColor.palette.firstIndex(of: inkColor) ?? -1 }
+        set { inkColor = InkNamedColor.palette[max(0, newValue) % InkNamedColor.palette.count] }
+    }
+
+    var color: UIColor { inkColor.uiColor }
+    var colorName: String { inkColor.title }
 }

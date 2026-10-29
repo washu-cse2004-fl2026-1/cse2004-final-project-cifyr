@@ -18,11 +18,10 @@ struct InkMenuView: View {
                 tool(.marker, symbol: "highlighter", label: "Highlighter")
                 tool(.eraser, symbol: "eraser", label: "Eraser")
                 divider
-                ForEach(InkGestureColor.allCases, id: \.self) { color in
-                    let index = InkGestureColor.allCases.firstIndex(of: color) ?? 0
-                    item(label: color.rawValue.capitalized, selected: tools.colorIndex == index && tools.tool != .eraser) {
+                ForEach(InkNamedColor.palette, id: \.self) { color in
+                    item(label: color.title, selected: tools.inkColor == color && tools.tool != .eraser) {
                         Circle()
-                            .fill(Color(uiColor: InkToolState.palette[index]))
+                            .fill(Color(uiColor: color.uiColor))
                             .frame(width: 20, height: 20)
                     } action: {
                         onAction(.color(color))

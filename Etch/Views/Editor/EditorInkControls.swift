@@ -85,9 +85,9 @@ struct GestureWalkthroughSheet: View {
                         title: "Turn words into controls",
                         detail: "Write a word and draw a loose loop around it. The loop turns into a moving dashed line; tap inside it with one finger and Etch applies the word and removes it. The loop can be wobbly, slightly open, or drawn in two strokes. If you tap before the word is read, Etch waits for it.",
                         examples: [
-                            "Colors: black, red, blue",
-                            "Tools: pen, eraser, marker, highlighter",
-                            "Width: 1–40 point, such as 12 point, 12pt, or 3.5 pt",
+                            "Colors: any color name, such as red, navy, teal, or forest green",
+                            "Tools: pen or p, eraser or e, marker, highlighter or h",
+                            "Width: any size in pt, such as 12 pt, 0.5 pt, or 50 pt",
                             "Paper: blank, ruled, lined, grid, graph, dots, dotted",
                             "Also: paste, undo, redo, new page, menu"
                         ]
@@ -102,7 +102,7 @@ struct GestureWalkthroughSheet: View {
                         number: "04",
                         symbol: "menubar.rectangle",
                         title: "Draw the menu",
-                        detail: "Draw a long straight line in open space and tap it. A small menu opens right there with tools, colors, widths, paper, undo, and paste. Tap the page to close it. A line drawn under your writing stays ink. The tool glyph in the corner opens the same menu."
+                        detail: "Draw a long straight line and tap it. In open space it turns dashed right away; near writing, tap it within a few seconds. A small menu opens right there with tools, colors, widths, paper, undo, and paste. Tap the page to close it. The tool glyph in the corner opens the same menu."
                     )
                     GestureWalkthroughCard(
                         number: "05",
@@ -114,34 +114,40 @@ struct GestureWalkthroughSheet: View {
                         number: "06",
                         symbol: "square.on.circle",
                         title: "Clean up a shape",
-                        detail: "Draw a rough box, circle, triangle, or line and keep the Pencil still for a moment before lifting. A small ring shows the hold registered, and the shape is redrawn clean. Lift right away to keep it as drawn."
+                        detail: "Draw a rough box, circle, triangle, or line and keep the Pencil still for a moment. The clean shape appears while you hold; lift to keep it, or keep drawing to cancel. Lift right away to keep the stroke as drawn."
                     )
                     GestureWalkthroughCard(
                         number: "07",
                         symbol: "scribble",
                         title: "Scratch out",
-                        detail: "Scribble back and forth over ink, then hold the Pencil still before lifting. The ink under the scribble is erased. Undo brings it back."
+                        detail: "Scribble back and forth over ink, then hold the Pencil still. The ink under it fades out right away; lift to erase it, or keep drawing without lifting to bring it back. Undo also brings it back."
                     )
                     GestureWalkthroughCard(
                         number: "08",
+                        symbol: "circle.slash",
+                        title: "Tool dial",
+                        detail: "Draw a circle and a straight line through it, in either order, then tap it. A flat line picks the pen, a \\ slant the eraser, a | line the highlighter, and a / slant undoes."
+                    )
+                    GestureWalkthroughCard(
+                        number: "09",
                         symbol: "paintpalette",
                         title: "Cycle favorite colors",
                         detail: "In clear space, draw two short vertical lines: ||. When they turn dashed, tap them to cycle black, red, and blue. Lines that touch your writing are left alone."
                     )
                     GestureWalkthroughCard(
-                        number: "09",
+                        number: "10",
                         symbol: "arrow.left.and.right",
                         title: "Undo and redo",
                         detail: "Draw a left arrow to undo or a right arrow to redo, in one stroke or as a line plus a head. Tap the dashed arrow with one finger to confirm."
                     )
                     GestureWalkthroughCard(
-                        number: "10",
+                        number: "11",
                         symbol: "doc.badge.plus",
                         title: "Add the next page",
                         detail: "Scroll to the bottom, keep pulling until the indicator fills, then release. Etch creates one new page using the current paper style."
                     )
                     GestureWalkthroughCard(
-                        number: "11",
+                        number: "12",
                         symbol: "hand.tap",
                         title: "Confirm with a finger",
                         detail: "Pencil marks propose actions and show as a moving dashed line. A finger tap inside confirms. Tapping elsewhere or writing on keeps the marks as ordinary ink."

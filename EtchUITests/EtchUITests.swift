@@ -418,7 +418,7 @@ final class EtchUITests: XCTestCase {
         let app = XCUIApplication()
         app.launchEnvironment["ETCH_UI_TEST_ROOT"] = root ?? "EtchUITests-\(UUID().uuidString)"
         app.launchArguments += ["-hasCompletedInkGuide", hasCompletedInkGuide ? "YES" : "NO"]
-        app.launchArguments += ["-favoriteColorIndex", "0", "-penWidth", "7", "-gestureDiagnostics", "YES", "-EtchStillMotion", "YES"]
+        app.launchArguments += ["-favoriteColorIndex", "0", "-inkColor", "black", "-penWidth", "7", "-gestureDiagnostics", "YES", "-EtchStillMotion", "YES"]
         if let syntheticGesture { app.launchArguments += ["-EtchSyntheticGesture", syntheticGesture] }
         if fingerDrawing { app.launchArguments += ["-EtchUITestFingerDrawing", "YES"] }
         app.launch()

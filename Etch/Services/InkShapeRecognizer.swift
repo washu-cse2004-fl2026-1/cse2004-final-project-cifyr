@@ -108,7 +108,7 @@ enum InkShapeRecognizer {
         guard points.count >= 8 else { return false }
         let bounds = points.reduce(CGRect.null) { $0.union(CGRect(origin: $1, size: .zero)) }
         let size = max(bounds.width, bounds.height)
-        guard size >= 24, pathLength(points) >= size * 2.6 else { return false }
+        guard size >= 36, pathLength(points) >= size * 2.6 else { return false }
         return max(reversals(points, along: \.x), reversals(points, along: \.y)) >= 4
     }
 
@@ -121,6 +121,52 @@ enum InkShapeRecognizer {
             guard CGFloat(inside) / CGFloat(stroke.points.count) >= 0.5 else { return false }
             return stroke.points.contains { point in scribble.contains { $0.distance(to: point) <= 14 } }
         }.map(\.id))
+    }
+
+    enum CircleControl: Equatable, Sendable {
+        case pen, eraser, highlighter, undo
+    }
+
+    // A straight stroke: its ends, if it is no longer than 1.2x its chord and stays close to it.
+    static func straightLine(_ points: [CGPoint], minimumLength: CGFloat) -> (start: CGPoint, end: CGPoint)? {
+        guard points.count >= 2, let first = points.first, let last = points.last else { return nil }
+        let chord = first.distance(to: last)
+        guard chord >= minimumLength, pathLength(points) <= chord * 1.2,
+              points.allSatisfy({ distance(from: $0, toLineThrough: first, last) <= max(6, chord * 0.07) }) else { return nil }
+        return (first, last)
+    }
+
+    // 0 is flat; with y pointing down, 45 is "\" (a clockwise turn) and 135 is "/".
+    static func angle(from start: CGPoint, to end: CGPoint) -> CGFloat {
+        let degrees = atan2(end.y - start.y, end.x - start.x) * 180 / .pi
+        return (degrees + 360).truncatingRemainder(dividingBy: 180)
+    }
+
+    static func isControlCircle(_ points: [CGPoint]) -> Bool {
+        guard points.count >= 8, let first = points.first, let last = points.last else { return false }
+        let bounds = points.reduce(CGRect.null) { $0.union(CGRect(origin: $1, size: .zero)) }
+        let small = min(bounds.width, bounds.height)
+        return small >= 40 && max(bounds.width, bounds.height) / small <= 1.7 &&
+            first.distance(to: last) <= max(18, small * 0.3) &&
+            pathLength(points) >= (bounds.width + bounds.height) * 1.2
+    }
+
+    // An empty circle crossed by a straight line through its middle; the line's angle picks the control.
+    static func circleControl(loop: [CGPoint], line: [CGPoint]) -> CircleControl? {
+        guard isControlCircle(loop) else { return nil }
+        let bounds = loop.reduce(CGRect.null) { $0.union(CGRect(origin: $1, size: .zero)) }
+        let diameter = (bounds.width + bounds.height) / 2
+        guard let segment = straightLine(line, minimumLength: diameter * 0.55),
+              segment.start.distance(to: segment.end) <= diameter * 2.2 else { return nil }
+        let start = segment.start, end = segment.end
+        let middle = CGPoint(x: (start.x + end.x) / 2, y: (start.y + end.y) / 2)
+        guard middle.distance(to: CGPoint(x: bounds.midX, y: bounds.midY)) <= diameter * 0.3 else { return nil }
+        switch angle(from: start, to: end) {
+        case ..<22.5, 157.5...: return .pen
+        case ..<67.5: return .eraser
+        case ..<112.5: return .highlighter
+        default: return .undo
+        }
     }
 
     static func pathLength(_ points: [CGPoint]) -> CGFloat {
