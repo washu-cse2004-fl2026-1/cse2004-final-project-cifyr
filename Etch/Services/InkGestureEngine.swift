@@ -65,6 +65,7 @@ enum InkGestureSemanticAction: Equatable, Sendable {
     case undo
     case redo
     case newPage
+    case menu
 }
 
 enum InkGestureParseOutcome: Equatable, Sendable {
@@ -86,7 +87,8 @@ enum InkGestureSemanticParser {
         "grid": .paper(.grid), "grids": .paper(.grid), "graph": .paper(.grid),
         "dot": .paper(.dotted), "dots": .paper(.dotted), "dotted": .paper(.dotted),
         "paste": .paste, "undo": .undo, "redo": .redo,
-        "new page": .newPage, "add page": .newPage, "next page": .newPage
+        "new page": .newPage, "add page": .newPage, "next page": .newPage,
+        "menu": .menu, "tools": .menu
     ]
 
     static func parse(_ recognizedText: String) -> InkGestureSemanticAction? {

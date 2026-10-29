@@ -12,6 +12,7 @@
 		0DAADE229E8A90C22136F7CC /* InkGestureSession.swift in Sources */ = {isa = PBXBuildFile; fileRef = B5C454CBC7A3EAFE5440765D /* InkGestureSession.swift */; };
 		14B2931DA7CC09341E3676B2 /* NotebookEditorView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 65520C90EA5BDE8C58E0B64F /* NotebookEditorView.swift */; };
 		3877D3CD63F74AFE797A9950 /* InkGestureSynthesizer.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8BD3690686399EAC5FEA41FF /* InkGestureSynthesizer.swift */; };
+		3B89FD643C62CE42115400CB /* InkMenuView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 089E0A7102E5414AC56B76CE /* InkMenuView.swift */; };
 		521EDAC4D9D9CB9A68896AAA /* InkGestureEngine.swift in Sources */ = {isa = PBXBuildFile; fileRef = 83E0A25F1653F02BEE4AA359 /* InkGestureEngine.swift */; };
 		54EB33D449AEE618F2E5F913 /* EtchApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = 94E9D853D47714B9ABFC3174 /* EtchApp.swift */; };
 		6081579D5C9A931E2235C640 /* AppStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = DA0E2F34643DB76D0ADF209A /* AppStore.swift */; };
@@ -54,6 +55,7 @@
 /* End PBXContainerItemProxy section */
 
 /* Begin PBXFileReference section */
+		089E0A7102E5414AC56B76CE /* InkMenuView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = InkMenuView.swift; sourceTree = "<group>"; };
 		0BA96A43429FC72335F90A02 /* PagedNotebookCanvasView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PagedNotebookCanvasView.swift; sourceTree = "<group>"; };
 		153FE0B875F39FADCAF03B35 /* EtchTests.xctest */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.cfbundle; path = EtchTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 		154781A67F44B4964DC6C256 /* EtchTheme.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EtchTheme.swift; sourceTree = "<group>"; };
@@ -207,6 +209,7 @@
 				DFD5D934166ABD3C4579B189 /* DrawingToolState.swift */,
 				B7E5AD729F5CF80D53AC7FC9 /* EditorInkControls.swift */,
 				74C044650994358A95175484 /* InkGestureOverlay.swift */,
+				089E0A7102E5414AC56B76CE /* InkMenuView.swift */,
 				65520C90EA5BDE8C58E0B64F /* NotebookEditorView.swift */,
 				0BA96A43429FC72335F90A02 /* PagedNotebookCanvasView.swift */,
 				87FE9A4AA350B77FE12B5232 /* PaperBackgroundView.swift */,
@@ -365,6 +368,7 @@
 				0DAADE229E8A90C22136F7CC /* InkGestureSession.swift in Sources */,
 				3877D3CD63F74AFE797A9950 /* InkGestureSynthesizer.swift in Sources */,
 				AE8E24DDE439B16CFEC67DF5 /* InkGestureTextRecognizer.swift in Sources */,
+				3B89FD643C62CE42115400CB /* InkMenuView.swift in Sources */,
 				953EBA93C30E8340A6FE3FB5 /* LibraryModels.swift in Sources */,
 				752DC7264CDF53808A0192A4 /* LibraryView.swift in Sources */,
 				98EB17EAF5EEC65A264A4C9B /* NoteRepository.swift in Sources */,

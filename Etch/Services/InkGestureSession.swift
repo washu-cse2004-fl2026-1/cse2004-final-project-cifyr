@@ -14,6 +14,12 @@ struct InkGestureActiveProposal: Equatable {
     var recognizedText: String?
 }
 
+struct InkMenuState: Equatable {
+    // Page coordinates when pageID is set, otherwise editor view coordinates.
+    let pageID: UUID?
+    let anchor: CGRect
+}
+
 struct InkGestureSelection: Equatable {
     let pageID: UUID
     var strokeIDs: Set<UUID>
@@ -32,6 +38,7 @@ final class InkGestureSession: ObservableObject {
         var showStatus: (String) -> Void = { _ in }
         var feedback: () -> Void = {}
         var zoomScale: () -> CGFloat = { 1 }
+        var visibleRect: (UUID) -> CGRect? = { _ in nil }
         var now: () -> TimeInterval = { ProcessInfo.processInfo.systemUptime }
     }
 
@@ -40,6 +47,7 @@ final class InkGestureSession: ObservableObject {
     @Published private(set) var proposal: InkGestureActiveProposal?
     @Published private(set) var selection: InkGestureSelection?
     @Published private(set) var lastRejection: String?
+    @Published private(set) var menu: InkMenuState?
 
     let tools: InkToolState
     let history: EditorHistoryController
@@ -106,6 +114,7 @@ final class InkGestureSession: ObservableObject {
 
         if proposal != nil { dismissProposal(reason: "new stroke") }
         if selection != nil { endSelection() }
+        if menu != nil { closeMenu() }
 
         if let deferred {
             deferredFlushTask?.cancel()
@@ -144,6 +153,10 @@ final class InkGestureSession: ObservableObject {
         flushDeferred()
         let padding = 24 / max(environment.zoomScale(), 0.1)
 
+        if menu != nil {
+            closeMenu()
+            return
+        }
         if let selection {
             if pageID == selection.pageID, selection.bounds.insetBy(dx: -padding, dy: -padding).contains(point) { return }
             endSelection()
@@ -293,6 +306,20 @@ final class InkGestureSession: ObservableObject {
                 )
                 return
             }
+            if evaluation.rejection == "no ink inside", isMenuBar(evaluation.bounds) {
+                logger.info("Empty bar drawn at \(Self.describe(evaluation.bounds), privacy: .public); offering the menu")
+                setProposal(
+                    kind: .semantic(.menu),
+                    label: "Tap for menu",
+                    bounds: evaluation.bounds,
+                    triggerStrokeIDs: [record.id],
+                    selectedStrokeIDs: [],
+                    pageID: commit.pageID,
+                    before: commit.before,
+                    after: commit.after
+                )
+                return
+            }
             if let direction = InkGestureClassifier.arrowDirection(record) {
                 logger.info("Arrow recognized pointing \(direction == .left ? "left" : "right", privacy: .public)")
                 setProposal(
@@ -431,7 +458,7 @@ final class InkGestureSession: ObservableObject {
             current.label = "Tap to select"
             lastRejection = "Read \"\(text ?? "")\": \(reason)"
         }
-        withAnimation(.easeOut(duration: 0.14)) { proposal = current }
+        withAnimation(Self.motion(.easeOut(duration: 0.14))) { proposal = current }
     }
 
     private func setProposal(
@@ -446,10 +473,11 @@ final class InkGestureSession: ObservableObject {
         isReading: Bool = false
     ) {
         generation &+= 1
+        lastRejection = nil
         let glow: InkGestureGlow = if case .selection = kind { .selection } else { .action }
         logger.info("Proposal \(String(describing: kind), privacy: .public) at \(Self.describe(bounds), privacy: .public)")
         trace.log("propose", pageID: pageID, fields: ["kind": String(describing: kind), "bounds": Self.describe(bounds)])
-        withAnimation(.easeOut(duration: 0.16)) {
+        withAnimation(Self.motion(.easeOut(duration: 0.16))) {
             proposal = InkGestureActiveProposal(
                 proposal: InkGestureProposal(
                     kind: kind,
@@ -473,7 +501,7 @@ final class InkGestureSession: ObservableObject {
     private func clearProposal() {
         recognitionTask?.cancel()
         recognitionTask = nil
-        withAnimation(.easeOut(duration: 0.12)) { proposal = nil }
+        withAnimation(Self.motion(.easeOut(duration: 0.12))) { proposal = nil }
     }
 
     // MARK: Actions
@@ -481,11 +509,51 @@ final class InkGestureSession: ObservableObject {
     private func confirmSemantic(_ action: InkGestureSemanticAction, proposal: InkGestureActiveProposal) {
         let removedIDs = proposal.proposal.triggerStrokeIDs.union(proposal.selectedStrokeIDs)
         let cleaned = removing(removedIDs, from: proposal.drawingWithGesture)
-        let pageID = proposal.pageID
-        let before = proposal.beforeGesture
-        environment.applyDrawing(cleaned, pageID)
+        environment.applyDrawing(cleaned, proposal.pageID)
         clearProposal()
+        if case .menu = action {
+            recordDrawingChange(pageID: proposal.pageID, before: proposal.beforeGesture, after: cleaned, name: "Write")
+            openMenu(pageID: proposal.pageID, anchor: proposal.proposal.bounds)
+            return
+        }
+        apply(action, pageID: proposal.pageID, before: proposal.beforeGesture, after: cleaned, anchor: proposal.proposal.bounds)
+    }
 
+    // Menu picks reuse the same actions and history as circled words, with no command ink to restore.
+    func performMenuAction(_ action: InkGestureSemanticAction, pageID: UUID) {
+        logger.info("Menu action \(String(describing: action), privacy: .public)")
+        trace.log("menu-action", pageID: pageID, fields: ["action": String(describing: action)])
+        let current = environment.drawing(pageID)
+        let anchor: CGRect = if let menu, menu.pageID == pageID {
+            menu.anchor
+        } else {
+            environment.visibleRect(pageID) ?? .zero
+        }
+        switch action {
+        case .undo, .redo, .newPage, .menu, .paste:
+            closeMenu()
+        default:
+            break
+        }
+        apply(action, pageID: pageID, before: current, after: current, anchor: anchor)
+    }
+
+    func openMenu(pageID: UUID?, anchor: CGRect) {
+        flushDeferred()
+        if proposal != nil { dismissProposal(reason: "menu opened") }
+        if selection != nil { endSelection() }
+        logger.info("Ink menu opened at \(Self.describe(anchor), privacy: .public)")
+        trace.log("menu-open", pageID: pageID, fields: ["anchor": Self.describe(anchor)])
+        withAnimation(Self.motion(.snappy(duration: 0.2))) { menu = InkMenuState(pageID: pageID, anchor: anchor) }
+        environment.feedback()
+    }
+
+    func closeMenu() {
+        guard menu != nil else { return }
+        withAnimation(Self.motion(.easeOut(duration: 0.14))) { menu = nil }
+    }
+
+    private func apply(_ action: InkGestureSemanticAction, pageID: UUID, before: PKDrawing, after cleaned: PKDrawing, anchor: CGRect) {
         switch action {
         case .color(let color):
             let newIndex = InkGestureColor.allCases.firstIndex(of: color) ?? 0
@@ -529,7 +597,7 @@ final class InkGestureSession: ObservableObject {
             }
             environment.showStatus(newPaper.title)
         case .paste:
-            paste(at: CGPoint(x: proposal.proposal.bounds.midX, y: proposal.proposal.bounds.midY), pageID: pageID, base: cleaned, before: before)
+            paste(at: CGPoint(x: anchor.midX, y: anchor.midY), pageID: pageID, base: cleaned, before: before)
         case .undo:
             environment.applyDrawing(before, pageID)
             history.undo()
@@ -541,6 +609,8 @@ final class InkGestureSession: ObservableObject {
         case .newPage:
             recordDrawingChange(pageID: pageID, before: before, after: cleaned, name: "Write")
             environment.addPage()
+        case .menu:
+            openMenu(pageID: pageID, anchor: anchor)
         }
     }
 
@@ -655,6 +725,11 @@ final class InkGestureSession: ObservableObject {
     }
 
     // A Pencil tip tap is nearly a point; anything larger is a short handwriting stroke such as the stem of an "r".
+    // A drawn menu bar: closed, empty, and clearly wider than tall, unlike circles drawn in diagrams.
+    private func isMenuBar(_ bounds: CGRect) -> Bool {
+        bounds.width >= 110 && bounds.height >= 30 && bounds.width / max(bounds.height, 1) >= 2.2
+    }
+
     private func isTapMark(_ record: InkGestureStrokeRecord) -> Bool {
         max(record.bounds.width, record.bounds.height) <= 8 &&
             record.pathLength <= 12 &&
@@ -700,7 +775,12 @@ final class InkGestureSession: ObservableObject {
         case .undo: "Tap to undo"
         case .redo: "Tap to redo"
         case .newPage: "Tap for a new page"
+        case .menu: "Tap for menu"
         }
+    }
+
+    private static func motion(_ animation: Animation) -> Animation? {
+        UIAccessibility.isReduceMotionEnabled ? nil : animation
     }
 
     static func lightImage(of drawing: PKDrawing) -> UIImage {

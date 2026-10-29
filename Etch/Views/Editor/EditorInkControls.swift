@@ -14,7 +14,7 @@ struct InkGestureGuide: View {
                         .frame(width: 38, height: 38)
                         .background(EtchTheme.accentSoft, in: RoundedRectangle(cornerRadius: 11))
                     VStack(alignment: .leading, spacing: 2) {
-                        Text("Write red, loop it, tap it")
+                        Text("Write red, loop it, tap the glow")
                             .font(.subheadline.weight(.semibold))
                         Text("Open the complete gesture walkthrough")
                             .font(.caption)
@@ -64,46 +64,53 @@ struct GestureWalkthroughSheet: View {
                         number: "02",
                         symbol: "scribble.variable",
                         title: "Turn words into controls",
-                        detail: "Write a supported word, draw a loose loop around it, wait for the glow, then tap the glow with one finger. Etch applies the action and removes the word and loop.",
+                        detail: "Write a word, draw a loose loop around it, then tap the glow with one finger. Etch applies it and removes the word and loop. The loop can be wobbly, slightly open, or drawn in two strokes. If you tap before the word is read, Etch waits for it.",
                         examples: [
                             "Colors: black, red, blue",
                             "Tools: pen, eraser, marker, highlighter",
-                            "Width: 1–40 point, such as 12 point or 3.5 pt",
-                            "Paper: blank, line, lined, ruled, grid, graph, dot, dots, dotted"
+                            "Width: 1–40 point, such as 12 point, 12pt, or 3.5 pt",
+                            "Paper: blank, ruled, lined, grid, graph, dots, dotted",
+                            "Also: paste, undo, redo, new page, menu"
                         ]
                     )
                     GestureWalkthroughCard(
                         number: "03",
                         symbol: "selection.pin.in.out",
                         title: "Act on existing ink",
-                        detail: "Draw any loose enclosed shape around ink, then tap the glow with one finger. Choose Copy, Duplicate, or Delete. The enclosure can be irregular and does not need to close perfectly."
+                        detail: "Loop any ink and tap the glow. The loop disappears and the ink becomes a selection: drag it with a finger to move it, or choose Copy, Duplicate, or Delete. Copied ink stays editable; write paste, loop it, and tap to place it."
                     )
                     GestureWalkthroughCard(
                         number: "04",
-                        symbol: "eraser",
-                        title: "Switch pen and eraser",
-                        detail: "Make two quick Pencil tip taps in the same spot to toggle pen and eraser. The physical Apple Pencil double-tap also follows your system Pencil setting."
+                        symbol: "menubar.rectangle",
+                        title: "Draw the menu",
+                        detail: "Draw a long, empty bar anywhere and tap it. A small menu opens right there with tools, colors, widths, paper, undo, and paste. Tap the page to close it. The tool glyph in the corner opens the same menu."
                     )
                     GestureWalkthroughCard(
                         number: "05",
-                        symbol: "paintpalette",
-                        title: "Cycle favorite colors",
-                        detail: "Draw two nearby vertical lines: ||. When they glow, tap them with one finger to cycle black, red, and blue."
+                        symbol: "eraser",
+                        title: "Switch pen and eraser",
+                        detail: "Tap the Pencil tip twice quickly in one spot to switch to the eraser; do it again to switch back. The taps leave no dots. Squeezing or double-tapping the Pencil itself follows your system setting."
                     )
                     GestureWalkthroughCard(
                         number: "06",
+                        symbol: "paintpalette",
+                        title: "Cycle favorite colors",
+                        detail: "In clear space, draw two short vertical lines: ||. When they glow, tap them to cycle black, red, and blue. Lines that touch your writing are left alone."
+                    )
+                    GestureWalkthroughCard(
+                        number: "07",
                         symbol: "arrow.left.and.right",
                         title: "Undo and redo",
                         detail: "Draw a left arrow to undo or a right arrow to redo. Tap the glowing arrow with one finger to confirm."
                     )
                     GestureWalkthroughCard(
-                        number: "07",
+                        number: "08",
                         symbol: "doc.badge.plus",
                         title: "Add the next page",
                         detail: "Scroll to the bottom, keep pulling until the indicator fills, then release. Etch creates one new page using the current paper style."
                     )
                     GestureWalkthroughCard(
-                        number: "08",
+                        number: "09",
                         symbol: "hand.tap",
                         title: "Confirm with a finger",
                         detail: "Pencil marks propose actions. A direct finger tap confirms a glow. Tapping elsewhere keeps the marks as ordinary ink."

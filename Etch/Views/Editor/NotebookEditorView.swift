@@ -63,8 +63,13 @@ struct NotebookEditorView: View {
                 session: session,
                 viewport: canvasController.viewport,
                 canvasController: canvasController,
-                showsDiagnostics: gestureDiagnostics
+                showsDiagnostics: gestureDiagnostics,
+                activePageID: activePageID ?? orderedPages.first?.id,
+                currentPaper: orderedPages.first(where: { $0.id == (activePageID ?? orderedPages.first?.id) })?.paper,
+                showsNewPage: canvasMode == .pages,
+                onMore: { showingControls = true }
             )
+            .environment(\.colorScheme, .light)
             .ignoresSafeArea()
             minimalChrome
 
@@ -244,7 +249,12 @@ struct NotebookEditorView: View {
             .accessibilityLabel("Gesture guide")
 
             Button {
-                showingControls = true
+                if session.menu != nil {
+                    session.closeMenu()
+                } else {
+                    let width = canvasController.viewportSize.width
+                    session.openMenu(pageID: nil, anchor: CGRect(x: width - 82, y: 36, width: 64, height: 56))
+                }
             } label: {
                 ZStack(alignment: .bottomTrailing) {
                     Image(systemName: tools.tool.symbol)
@@ -279,7 +289,8 @@ struct NotebookEditorView: View {
             addPage: { Task { await addPage(scrollToNewPage: true) } },
             showStatus: { message in showStatus(message) },
             feedback: { UIImpactFeedbackGenerator(style: .soft).impactOccurred() },
-            zoomScale: { canvasController.zoomScale }
+            zoomScale: { canvasController.zoomScale },
+            visibleRect: { pageID in canvasController.visibleRect(on: pageID) }
         )
     }
 
@@ -435,6 +446,13 @@ struct NotebookEditorView: View {
         guard let words = UserDefaults.standard.string(forKey: "EtchSyntheticGesture"), !words.isEmpty else { return }
         try? await Task.sleep(for: .milliseconds(900))
         guard let pageID = activePageID ?? orderedPages.first?.id else { return }
+        if words == "@bar" {
+            injectSyntheticStroke(
+                InkGestureSynthesizer.loop(around: CGRect(x: 260, y: 420, width: 240, height: 26), padding: 12),
+                pageID: pageID
+            )
+            return
+        }
         let text = InkGestureSynthesizer.handwriting(words, origin: CGPoint(x: 220, y: 320))
         for stroke in text {
             injectSyntheticStroke(stroke, pageID: pageID)

@@ -5,6 +5,10 @@ struct InkGestureOverlay: View {
     @ObservedObject var viewport: NotebookCanvasViewport
     let canvasController: NotebookCanvasController
     let showsDiagnostics: Bool
+    var activePageID: UUID?
+    var currentPaper: PaperStyle?
+    var showsNewPage = true
+    var onMore: () -> Void = {}
 
     var body: some View {
         let _ = viewport.revision
@@ -71,6 +75,22 @@ struct InkGestureOverlay: View {
                 .position(x: clampedX(frame.midX), y: max(100, frame.minY - 34))
             }
 
+            if let menu = session.menu, let pageID = menu.pageID ?? activePageID {
+                let anchor = menu.pageID == nil ? menu.anchor : (canvasController.viewRect(for: menu.anchor, on: pageID) ?? menu.anchor)
+                InkMenuView(
+                    tools: session.tools,
+                    currentPaper: currentPaper,
+                    showsNewPage: showsNewPage,
+                    onAction: { session.performMenuAction($0, pageID: pageID) },
+                    onMore: {
+                        session.closeMenu()
+                        onMore()
+                    }
+                )
+                .position(menuPosition(anchor: anchor))
+                .transition(.opacity.combined(with: .scale(scale: 0.96, anchor: .top)))
+            }
+
             if showsDiagnostics, let note = session.lastRejection {
                 Text(note)
                     .font(.caption.monospaced())
@@ -99,6 +119,17 @@ struct InkGestureOverlay: View {
             .frame(width: max(44, rect.width), height: max(44, rect.height))
             .position(x: rect.midX, y: rect.midY)
             .allowsHitTesting(false)
+    }
+
+    // Below the drawn bar when it fits, otherwise above it; always fully on screen.
+    private func menuPosition(anchor: CGRect) -> CGPoint {
+        let size = InkMenuView.size
+        let viewport = canvasController.viewportSize
+        let halfWidth = size.width / 2 + 16
+        let x = min(max(anchor.midX, halfWidth), max(halfWidth, viewport.width - halfWidth))
+        let below = anchor.maxY + 14 + size.height / 2
+        let y = below + size.height / 2 + 24 <= viewport.height ? below : max(90 + size.height / 2, anchor.minY - 14 - size.height / 2)
+        return CGPoint(x: x, y: y)
     }
 
     private func pageTranslation(_ translation: CGSize) -> CGPoint {

@@ -22,12 +22,14 @@ final class EtchUITests: XCTestCase {
         XCTAssertTrue(app.staticTexts["Turn words into controls"].exists)
         XCTAssertTrue(app.staticTexts["Act on existing ink"].exists)
 
-        let addPageGesture = app.staticTexts["Add the next page"]
-        for _ in 0..<6 where !addPageGesture.exists {
+        XCTAssertTrue(app.staticTexts["Draw the menu"].exists)
+
+        let confirmGesture = app.staticTexts["Confirm with a finger"]
+        for _ in 0..<8 where !confirmGesture.exists {
             app.swipeUp()
         }
-        XCTAssertTrue(addPageGesture.exists)
-        XCTAssertTrue(app.staticTexts["Confirm with a finger"].exists)
+        XCTAssertTrue(confirmGesture.exists)
+        XCTAssertTrue(app.staticTexts["Add the next page"].exists)
         keepScreenshot(of: app, named: "Etch Gesture Walkthrough")
     }
 
@@ -149,6 +151,52 @@ final class EtchUITests: XCTestCase {
         keepScreenshot(of: app, named: "Etch Moved Selection")
         app.buttons["Done"].tap()
         XCTAssertTrue(selection.waitForNonExistence(timeout: 2))
+    }
+
+    @MainActor
+    func testDrawnBarOpensMenuThatSwitchesQuickly() throws {
+        XCUIDevice.shared.orientation = .portrait
+        let app = launchApp(hasCompletedInkGuide: true, syntheticGesture: "@bar")
+
+        let label = app.buttons["ink-proposal"]
+        XCTAssertTrue(label.waitForExistence(timeout: 8))
+        XCTAssertTrue(waitForValue("Tap for menu", of: label))
+        tapCenter(of: app.descendants(matching: .any)["ink-proposal-glow"], in: app)
+
+        let menu = app.descendants(matching: .any)["ink-menu"]
+        XCTAssertTrue(menu.waitForExistence(timeout: 3))
+        keepScreenshot(of: app, named: "Etch Drawn Menu")
+        menu.buttons["Red"].tap()
+        menu.buttons["12 point"].tap()
+        menu.buttons["Grid paper"].tap()
+        let controls = app.buttons["Writing controls"]
+        XCTAssertTrue(waitForValue(containing: "Red", of: controls))
+        XCTAssertTrue(waitForValue(containing: "12 point", of: controls))
+        keepScreenshot(of: app, named: "Etch Menu Picks Applied")
+
+        menu.buttons["More settings"].tap()
+        XCTAssertTrue(app.navigationBars.firstMatch.waitForExistence(timeout: 3))
+        XCTAssertFalse(menu.exists)
+    }
+
+    @MainActor
+    func testToolGlyphOpensTheSameMenu() throws {
+        XCUIDevice.shared.orientation = .landscapeLeft
+        let app = launchApp(hasCompletedInkGuide: true)
+        let controls = app.buttons["Writing controls"]
+        XCTAssertTrue(controls.waitForExistence(timeout: 5))
+        controls.tap()
+
+        let menu = app.descendants(matching: .any)["ink-menu"]
+        XCTAssertTrue(menu.waitForExistence(timeout: 3))
+        XCTAssertTrue(menu.frame.maxX <= app.frame.maxX && menu.frame.minX >= 0, "menu must stay on screen")
+        keepScreenshot(of: app, named: "Etch Glyph Menu Landscape")
+        menu.buttons["Eraser"].tap()
+        XCTAssertTrue(waitForValue(containing: "Eraser", of: controls))
+
+        app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.7)).tap()
+        XCTAssertTrue(menu.waitForNonExistence(timeout: 2))
+        XCUIDevice.shared.orientation = .portrait
     }
 
     @MainActor

@@ -229,6 +229,75 @@ struct InkGestureSessionTests {
 }
 
 @MainActor
+struct InkMenuGestureTests {
+    @Test func drawingAnEmptyBarOffersTheMenu() async throws {
+        let harness = GestureHarness()
+        harness.pencil([InkGestureSynthesizer.loop(around: CGRect(x: 200, y: 300, width: 220, height: 24), padding: 12)])
+        #expect(harness.session.proposal?.proposal.kind == .semantic(.menu), "\(harness.session.lastRejection ?? "")")
+        #expect(harness.session.proposal?.label == "Tap for menu")
+
+        await harness.tapProposal()
+        let menu = try #require(harness.session.menu)
+        #expect(menu.pageID == harness.pageID)
+        #expect(harness.drawing.strokes.isEmpty, "the drawn bar is command ink")
+
+        harness.session.performMenuAction(.color(.red), pageID: harness.pageID)
+        harness.session.performMenuAction(.width(12), pageID: harness.pageID)
+        harness.session.performMenuAction(.paper(.grid), pageID: harness.pageID)
+        #expect(harness.tools.colorName == "Red")
+        #expect(harness.tools.penWidth == 12)
+        #expect(harness.paper == .grid)
+        #expect(harness.session.menu != nil, "picks keep the menu open for the next change")
+
+        harness.history.undo()
+        harness.history.undo()
+        harness.history.undo()
+        #expect(harness.tools.colorName == "Black")
+        #expect(harness.tools.penWidth == 7)
+        #expect(harness.paper == .blank)
+
+        await harness.session.fingerTap(pageID: harness.pageID, point: CGPoint(x: 700, y: 900))
+        #expect(harness.session.menu == nil)
+    }
+
+    @Test func emptyRoundCircleStaysInk() async throws {
+        let harness = GestureHarness()
+        harness.pencil([InkGestureSynthesizer.loop(around: CGRect(x: 200, y: 300, width: 80, height: 80), padding: 10)])
+        harness.session.flushDeferred()
+        #expect(harness.session.proposal == nil)
+        #expect(harness.drawing.strokes.count == 1)
+    }
+
+    @Test func circledMenuWordOpensTheMenu() async throws {
+        let harness = GestureHarness()
+        let proposal = await harness.writeAndCircle("menu")
+        #expect(proposal?.proposal.kind == .semantic(.menu), "recognized \(proposal?.recognizedText ?? "nil")")
+        await harness.tapProposal()
+        #expect(harness.session.menu != nil)
+        #expect(harness.drawing.strokes.isEmpty)
+    }
+
+    @Test func writingClosesTheMenu() async throws {
+        let harness = GestureHarness()
+        harness.session.openMenu(pageID: nil, anchor: CGRect(x: 900, y: 30, width: 60, height: 50))
+        #expect(harness.session.menu != nil)
+        harness.pencil(InkGestureSynthesizer.handwriting("a", origin: CGPoint(x: 100, y: 100)))
+        #expect(harness.session.menu == nil)
+    }
+
+    @Test func menuToolPickSwitchesAndUndoes() async throws {
+        let harness = GestureHarness()
+        harness.session.openMenu(pageID: nil, anchor: .zero)
+        harness.session.performMenuAction(.tool(.eraser), pageID: harness.pageID)
+        #expect(harness.tools.tool == .eraser)
+        harness.session.performMenuAction(.tool(.marker), pageID: harness.pageID)
+        #expect(harness.tools.tool == .highlighter)
+        harness.history.undo()
+        #expect(harness.tools.tool == .eraser)
+    }
+}
+
+@MainActor
 final class GestureHarness {
     let tools: InkToolState
     let history = EditorHistoryController()
