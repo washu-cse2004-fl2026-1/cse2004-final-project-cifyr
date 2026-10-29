@@ -1,3 +1,4 @@
+import OSLog
 import PencilKit
 import SwiftUI
 import UIKit
@@ -230,6 +231,7 @@ final class PagedNotebookCanvasContainerView: UIView {
     private var isPageCreationArmed = false
     private var pageCreationArmTask: Task<Void, Never>?
     private let pageCreationIndicator = PageCreationPullIndicatorView()
+    private let logger = Logger(subsystem: "com.cadenwarren.etch", category: "canvas")
 
     var onDrawingChanged: (UUID, PKDrawing) -> Void = { _, _ in }
     var onStrokeCommitted: (UUID, PKDrawing, PKDrawing) -> Void = { _, _, _ in }
@@ -299,7 +301,8 @@ final class PagedNotebookCanvasContainerView: UIView {
 
     override func layoutSubviews() {
         super.layoutSubviews()
-        scrollView.frame = bounds
+        // Assigning even an identical frame makes UIKit snap the offset back, which cancels the pull-to-add overscroll mid-drag.
+        if scrollView.frame != bounds { scrollView.frame = bounds }
         pageCreationIndicator.frame = CGRect(
             x: max(20, (bounds.width - 236) / 2),
             y: bounds.height - 78,
@@ -310,7 +313,6 @@ final class PagedNotebookCanvasContainerView: UIView {
         centerZoomedContent()
         updateActivePage()
         updatePageCreationPull()
-        onViewportChanged()
     }
 
     func update(
@@ -353,13 +355,14 @@ final class PagedNotebookCanvasContainerView: UIView {
 
     func scrollToPage(id: UUID, animated: Bool) {
         guard let surface = pageViews[id] else { return }
-        let target = CGRect(
-            x: 0,
-            y: max(0, surface.frame.minY * scrollView.zoomScale - 24),
-            width: bounds.width,
-            height: bounds.height
-        )
-        scrollView.scrollRectToVisible(target, animated: animated)
+        let scale = scrollView.zoomScale
+        // A page that fits is centered; a zoomed page shows its top. Clamping keeps x on the centering inset at minimum zoom.
+        let y = surface.frame.height * scale <= bounds.height
+            ? surface.frame.midY * scale - bounds.height / 2
+            : surface.frame.minY * scale - 24
+        let target = clampedContentOffset(CGPoint(x: scrollView.contentOffset.x, y: y))
+        logger.info("Scrolling to page \(id.uuidString, privacy: .public) at offset \(target.y)")
+        scrollView.setContentOffset(target, animated: animated)
     }
 
     func viewRect(for pageRect: CGRect, on pageID: UUID) -> CGRect? {
@@ -511,6 +514,9 @@ final class PagedNotebookCanvasContainerView: UIView {
             topInset: scrollView.contentInset.top,
             bottomInset: scrollView.contentInset.bottom
         )
+        if (progress >= 1) != (pageCreationPullProgress >= 1) {
+            logger.debug("Page pull progress \(progress) offsetY=\(self.scrollView.contentOffset.y) contentH=\(self.scrollView.contentSize.height) viewportH=\(self.scrollView.bounds.height) insetTop=\(self.scrollView.contentInset.top) insetBottom=\(self.scrollView.contentInset.bottom)")
+        }
         pageCreationPullProgress = progress
         pageCreationIndicator.update(progress: progress, armed: isPageCreationArmed)
         if progress >= 1, !isPageCreationArmed, pageCreationArmTask == nil {
@@ -537,6 +543,7 @@ final class PagedNotebookCanvasContainerView: UIView {
 
     private func finishPageCreationPull() {
         defer { resetPageCreationPull() }
+        logger.info("Page pull released: armed=\(self.isPageCreationArmed) progress=\(self.pageCreationPullProgress) offsetY=\(self.scrollView.contentOffset.y)")
         guard mode == .pages,
               isPageCreationArmed,
               pageCreationPullProgress >= 1,
@@ -640,6 +647,7 @@ extension PagedNotebookCanvasContainerView: UIScrollViewDelegate {
         centerZoomedContent()
         updateActivePage()
         updatePageCreationPull()
+        onViewportChanged()
     }
 
     func scrollViewDidEndDragging(_ scrollView: UIScrollView, willDecelerate decelerate: Bool) {

@@ -224,6 +224,32 @@ final class EtchUITests: XCTestCase {
         )
     }
 
+    // Each completed pull-and-hold adds exactly one page; a short pull adds none.
+    @MainActor
+    func testPullAndHoldAddsExactlyOnePageEachTime() throws {
+        XCUIDevice.shared.orientation = .portrait
+        let app = launchApp(hasCompletedInkGuide: true)
+        let workspace = app.otherElements["notebook-pages-workspace"]
+        XCTAssertTrue(workspace.waitForExistence(timeout: 5))
+        XCTAssertTrue(waitForValue(containing: "Page 1 of 1", of: workspace))
+
+        let start = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.8))
+        start.press(forDuration: 0.05, thenDragTo: start.withOffset(CGVector(dx: 0, dy: -90)), withVelocity: 300, thenHoldForDuration: 0.1)
+        Thread.sleep(forTimeInterval: 1)
+        XCTAssertTrue(waitForValue(containing: "of 1", of: workspace), "a short pull must not add a page: \(workspace.value ?? "nil")")
+
+        for expected in 2...3 {
+            let bottom = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.85))
+            bottom.press(forDuration: 0.05, thenDragTo: bottom.withOffset(CGVector(dx: 0, dy: -620)), withVelocity: 600, thenHoldForDuration: 1.0)
+            XCTAssertTrue(
+                waitForValue(containing: "Page \(expected) of \(expected)", of: workspace),
+                "after pull \(expected - 1): \(workspace.value ?? "nil")"
+            )
+        }
+        Thread.sleep(forTimeInterval: 0.6)
+        keepScreenshot(of: app, named: "Etch Third Page")
+    }
+
     @MainActor
     private func launchApp(hasCompletedInkGuide: Bool, syntheticGesture: String? = nil, root: String? = nil) -> XCUIApplication {
         let app = XCUIApplication()
