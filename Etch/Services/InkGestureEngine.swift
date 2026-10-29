@@ -362,12 +362,13 @@ enum InkGestureDirection: Equatable, Sendable {
 enum InkGestureClassifier {
     static func isQuickDoubleTap(
         _ taps: [InkGestureTapRecord],
-        maximumInterval: TimeInterval = 0.45,
-        maximumDistance: CGFloat = 24
+        maximumInterval: TimeInterval = 0.35,
+        maximumDistance: CGFloat = 12
     ) -> Bool {
         guard taps.count == 2 else { return false }
         let interval = taps[1].timestamp - taps[0].timestamp
-        return interval > 0 && interval <= maximumInterval &&
+        // Real double taps land 0.1-0.25 s apart on the same spot; faster pairs are the tip bouncing.
+        return interval >= 0.05 && interval <= maximumInterval &&
             taps[0].location.distance(to: taps[1].location) <= maximumDistance
     }
 

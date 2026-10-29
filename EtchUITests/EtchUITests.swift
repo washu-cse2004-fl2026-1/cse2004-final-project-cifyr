@@ -179,6 +179,48 @@ final class EtchUITests: XCTestCase {
         XCTAssertFalse(menu.exists)
     }
 
+    // Draws through the real PKCanvasView, so the stroke reaches the session the same way Pencil ink does on a device.
+    @MainActor
+    func testLineDrawnOnTheCanvasOffersTheMenu() throws {
+        XCUIDevice.shared.orientation = .portrait
+        let app = launchApp(hasCompletedInkGuide: true, fingerDrawing: true)
+        let workspace = app.otherElements["notebook-pages-workspace"]
+        XCTAssertTrue(workspace.waitForExistence(timeout: 5))
+
+        let start = workspace.coordinate(withNormalizedOffset: CGVector(dx: 0.3, dy: 0.62))
+        let end = workspace.coordinate(withNormalizedOffset: CGVector(dx: 0.72, dy: 0.62))
+        start.press(forDuration: 0.05, thenDragTo: end, withVelocity: 900, thenHoldForDuration: 0)
+        XCTAssertTrue(waitForValue(containing: "1 strokes", of: workspace), "the line should be real ink on the page")
+
+        let label = app.buttons["ink-proposal"]
+        XCTAssertTrue(label.waitForExistence(timeout: 4), "the committed line should be offered as the menu")
+        XCTAssertTrue(waitForValue("Tap for menu", of: label))
+        // With finger drawing on, a tap on the page would also leave a dot, so confirm through the label.
+        label.tap()
+        XCTAssertTrue(app.descendants(matching: .any)["ink-menu"].waitForExistence(timeout: 3))
+        XCTAssertTrue(waitForValue(containing: "0 strokes", of: workspace), "the command line is removed")
+        keepScreenshot(of: app, named: "Etch Canvas Line Menu")
+    }
+
+    @MainActor
+    func testGuideOpensThePracticePage() throws {
+        XCUIDevice.shared.orientation = .portrait
+        let app = launchApp(hasCompletedInkGuide: true)
+        let guide = app.buttons["Gesture guide"]
+        XCTAssertTrue(guide.waitForExistence(timeout: 5))
+        guide.tap()
+        let practice = app.buttons["open-practice"]
+        XCTAssertTrue(practice.waitForExistence(timeout: 3))
+        practice.tap()
+        XCTAssertTrue(practice.waitForNonExistence(timeout: 3))
+        XCTAssertTrue(app.otherElements["notebook-pages-workspace"].waitForExistence(timeout: 5))
+        sleep(1)
+        keepScreenshot(of: app, named: "Etch Practice Page")
+
+        app.buttons["Return to library"].tap()
+        XCTAssertTrue(app.staticTexts["Practice"].waitForExistence(timeout: 5), "the practice notebook is in the library")
+    }
+
     @MainActor
     func testToolGlyphOpensTheSameMenu() throws {
         XCUIDevice.shared.orientation = .landscapeLeft
@@ -359,12 +401,18 @@ final class EtchUITests: XCTestCase {
     }
 
     @MainActor
-    private func launchApp(hasCompletedInkGuide: Bool, syntheticGesture: String? = nil, root: String? = nil) -> XCUIApplication {
+    private func launchApp(
+        hasCompletedInkGuide: Bool,
+        syntheticGesture: String? = nil,
+        root: String? = nil,
+        fingerDrawing: Bool = false
+    ) -> XCUIApplication {
         let app = XCUIApplication()
         app.launchEnvironment["ETCH_UI_TEST_ROOT"] = root ?? "EtchUITests-\(UUID().uuidString)"
         app.launchArguments += ["-hasCompletedInkGuide", hasCompletedInkGuide ? "YES" : "NO"]
         app.launchArguments += ["-favoriteColorIndex", "0", "-penWidth", "7", "-gestureDiagnostics", "YES"]
         if let syntheticGesture { app.launchArguments += ["-EtchSyntheticGesture", syntheticGesture] }
+        if fingerDrawing { app.launchArguments += ["-EtchUITestFingerDrawing", "YES"] }
         app.launch()
         return app
     }

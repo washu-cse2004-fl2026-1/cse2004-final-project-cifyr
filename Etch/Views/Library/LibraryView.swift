@@ -74,6 +74,13 @@ struct LibraryView: View {
                     Label("Quick Note", systemImage: "bolt.fill")
                 }
 
+                Button {
+                    Task { await store.openPracticeNotebook() }
+                } label: {
+                    Label("Practice Gestures", systemImage: "pencil.and.scribble")
+                }
+                .accessibilityIdentifier("practice-gestures")
+
                 if !store.recentNotebooks.isEmpty {
                     Menu {
                         ForEach(store.recentNotebooks) { notebook in

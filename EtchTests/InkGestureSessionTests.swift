@@ -203,10 +203,44 @@ struct InkGestureSessionTests {
         #expect(harness.tools.tool == .eraser)
         #expect(harness.drawing.strokes.isEmpty, "tap dots are not left on the page")
 
-        // In eraser mode taps leave no strokes, so the system double-tap recognizer switches back.
+        // In eraser mode taps leave no strokes, so the canvas reports them as inkless taps.
         harness.now += 1
-        harness.session.pencilDoubleTapped()
+        harness.session.inklessPencilTap(at: 20, location: CGPoint(x: 300, y: 300))
+        harness.session.inklessPencilTap(at: 20.18, location: CGPoint(x: 302, y: 301))
         #expect(harness.tools.tool == .pen)
+    }
+
+    @Test func aThirdTapAfterADoubleTapLeavesNoDot() async throws {
+        let harness = GestureHarness()
+        let start = Date()
+        harness.pencil([InkGestureSynthesizer.tap(at: CGPoint(x: 300, y: 300), start: start)])
+        harness.pencil([InkGestureSynthesizer.tap(at: CGPoint(x: 301, y: 300), start: start.addingTimeInterval(0.15))])
+        harness.now += 0.15
+        harness.pencil([InkGestureSynthesizer.tap(at: CGPoint(x: 300, y: 301), start: start.addingTimeInterval(0.3))])
+        harness.session.flushDeferred()
+        #expect(harness.tools.tool == .eraser)
+        #expect(harness.drawing.strokes.isEmpty)
+    }
+
+    @Test func tipBounceIsNotADoubleTap() async throws {
+        let harness = GestureHarness()
+        let start = Date()
+        harness.pencil([InkGestureSynthesizer.tap(at: CGPoint(x: 300, y: 300), start: start)])
+        harness.pencil([InkGestureSynthesizer.tap(at: CGPoint(x: 300, y: 304), start: start.addingTimeInterval(0.02))])
+        harness.session.flushDeferred()
+        #expect(harness.tools.tool == .pen)
+    }
+
+    @Test func writingWithDotsNeverTogglesTheEraser() async throws {
+        let harness = GestureHarness()
+        for (line, text) in ["hi", "hi ii", "is it in", "mini kiwi", "12.5 pt"].enumerated() {
+            for style in InkGestureSynthesizer.Style.all {
+                harness.pencil(InkGestureSynthesizer.handwriting(text, origin: CGPoint(x: 80, y: 120 + CGFloat(line) * 90), style: style))
+                harness.session.flushDeferred()
+                #expect(harness.tools.tool == .pen, "\(text) at xHeight \(style.xHeight) toggled the eraser")
+                harness.tools.tool = .pen
+            }
+        }
     }
 
     @Test func doubleTapRecognizedTwiceOnlyTogglesOnce() async throws {
@@ -221,13 +255,13 @@ struct InkGestureSessionTests {
     @Test func twoEraserTapsSwitchBackToPen() async throws {
         let harness = GestureHarness()
         harness.tools.tool = .eraser
-        harness.session.inklessPencilTap(at: 10)
+        harness.session.inklessPencilTap(at: 10, location: CGPoint(x: 400, y: 400))
         #expect(harness.tools.tool == .eraser)
-        harness.now = 10.3
-        harness.session.inklessPencilTap(at: 10.3)
+        harness.now = 10.2
+        harness.session.inklessPencilTap(at: 10.2, location: CGPoint(x: 404, y: 398))
         #expect(harness.tools.tool == .pen)
 
-        // The system recognizer firing for the same taps must not toggle a second time.
+        // A second detector reporting the same taps must not toggle a second time.
         harness.session.pencilDoubleTapped()
         #expect(harness.tools.tool == .pen)
     }
@@ -235,9 +269,17 @@ struct InkGestureSessionTests {
     @Test func spacedEraserTapsDoNothing() async throws {
         let harness = GestureHarness()
         harness.tools.tool = .eraser
-        harness.session.inklessPencilTap(at: 10)
-        harness.session.inklessPencilTap(at: 11)
-        harness.session.inklessPencilTap(at: 12)
+        harness.session.inklessPencilTap(at: 10, location: CGPoint(x: 400, y: 400))
+        harness.session.inklessPencilTap(at: 11, location: CGPoint(x: 400, y: 400))
+        harness.session.inklessPencilTap(at: 12, location: CGPoint(x: 400, y: 400))
+        #expect(harness.tools.tool == .eraser)
+    }
+
+    @Test func eraserTapsInDifferentPlacesDoNothing() async throws {
+        let harness = GestureHarness()
+        harness.tools.tool = .eraser
+        harness.session.inklessPencilTap(at: 10, location: CGPoint(x: 400, y: 400))
+        harness.session.inklessPencilTap(at: 10.2, location: CGPoint(x: 460, y: 400))
         #expect(harness.tools.tool == .eraser)
     }
 
@@ -340,6 +382,48 @@ struct InkMenuGestureTests {
 
         await harness.session.fingerTap(pageID: harness.pageID, point: CGPoint(x: 700, y: 900))
         #expect(harness.session.menu == nil)
+    }
+
+    @Test func longLineInOpenSpaceOffersTheMenu() async throws {
+        let harness = GestureHarness()
+        harness.pencil(InkGestureSynthesizer.handwriting("notes", origin: CGPoint(x: 120, y: 200)))
+        harness.session.flushDeferred()
+        let before = harness.drawing.strokes.count
+        harness.pencil([InkGestureSynthesizer.line(from: CGPoint(x: 300, y: 700), to: CGPoint(x: 710, y: 704))])
+        #expect(harness.session.proposal == nil, "waits in case an arrowhead follows")
+        harness.session.flushDeferred()
+        #expect(harness.session.proposal?.proposal.kind == .semantic(.menu))
+
+        await harness.tapProposal()
+        #expect(harness.session.menu != nil)
+        #expect(harness.drawing.strokes.count == before, "the line is command ink")
+    }
+
+    @Test func tappingTheLineRightAwayOpensTheMenu() async throws {
+        let harness = GestureHarness()
+        harness.pencil([InkGestureSynthesizer.line(from: CGPoint(x: 300, y: 700), to: CGPoint(x: 710, y: 702))])
+        await harness.session.fingerTap(pageID: harness.pageID, point: CGPoint(x: 500, y: 706))
+        #expect(harness.session.menu != nil)
+    }
+
+    @Test(arguments: [180.0, 330.0])
+    func linesNearWritingStayInk(y: Double) async throws {
+        let harness = GestureHarness()
+        harness.pencil(InkGestureSynthesizer.handwriting("notes", origin: CGPoint(x: 120, y: 200)))
+        harness.session.flushDeferred()
+        harness.pencil(InkGestureSynthesizer.handwriting("more", origin: CGPoint(x: 120, y: 360)))
+        harness.session.flushDeferred()
+        harness.pencil([InkGestureSynthesizer.line(from: CGPoint(x: 110, y: y + 40), to: CGPoint(x: 420, y: y + 42))])
+        harness.session.flushDeferred()
+        #expect(harness.session.proposal == nil)
+    }
+
+    @Test func shortLineStaysInk() async throws {
+        let harness = GestureHarness()
+        harness.pencil([InkGestureSynthesizer.line(from: CGPoint(x: 300, y: 700), to: CGPoint(x: 420, y: 701))])
+        harness.session.flushDeferred()
+        #expect(harness.session.proposal == nil)
+        #expect(harness.drawing.strokes.count == 1)
     }
 
     @Test func emptyRoundCircleStaysInk() async throws {

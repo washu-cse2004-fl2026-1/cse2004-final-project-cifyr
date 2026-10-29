@@ -52,8 +52,7 @@ struct NotebookEditorView: View {
                 onActivePageChanged: setActivePage,
                 onPencilAction: handlePencilAction,
                 onFingerTap: { pageID, point in Task { await session.fingerTap(pageID: pageID, point: point) } },
-                onPencilDoubleTap: { session.pencilDoubleTapped() },
-                onInklessPencilTap: { time in session.inklessPencilTap(at: time) }
+                onInklessPencilTap: { time, location in session.inklessPencilTap(at: time, location: location) }
             )
             .ignoresSafeArea()
             .accessibilityIdentifier(
@@ -164,9 +163,7 @@ struct NotebookEditorView: View {
             )
         }
         .sheet(isPresented: $showingGestureGuide) {
-            GestureWalkthroughSheet {
-                hasCompletedInkGuide = true
-            }
+            GestureWalkthroughSheet(onComplete: { hasCompletedInkGuide = true }, onOpenPractice: openPractice)
         }
         .sheet(isPresented: shareSheetBinding) {
             if let shareURL { ShareSheet(items: [shareURL]) }
@@ -223,9 +220,16 @@ struct NotebookEditorView: View {
             kind: tools.tool,
             color: tools.color,
             width: tools.penWidth,
-            fingerDrawing: false
+            fingerDrawing: Self.fingerDrawsForUITests
         )
     }
+
+    // The simulator has no Pencil, so UI tests draw real PencilKit strokes with a finger instead.
+    #if DEBUG
+    private static let fingerDrawsForUITests = UserDefaults.standard.bool(forKey: "EtchUITestFingerDrawing")
+    #else
+    private static let fingerDrawsForUITests = false
+    #endif
 
     private var pageLoadKey: String {
         orderedPages.map { "\($0.id.uuidString)-\($0.paper.rawValue)" }.joined(separator: "|")
@@ -314,6 +318,14 @@ struct NotebookEditorView: View {
             zoomScale: { canvasController.zoomScale },
             visibleRect: { pageID in canvasController.visibleRect(on: pageID) }
         )
+    }
+
+    private func openPractice() {
+        settleGestures()
+        Task {
+            await flushAllDrawings()
+            await store.openPracticeNotebook()
+        }
     }
 
     private func settleGestures() {

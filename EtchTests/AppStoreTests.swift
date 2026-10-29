@@ -112,3 +112,29 @@ struct AppStoreTests {
         #expect(store.lastPageID(for: notebookID) == pageID)
     }
 }
+
+@MainActor
+struct PracticeNotebookTests {
+    @Test func practiceNotebookIsCreatedOnceAndReopened() async throws {
+        UserDefaults.standard.removeObject(forKey: AppStore.practiceNotebookKey)
+        defer { UserDefaults.standard.removeObject(forKey: AppStore.practiceNotebookKey) }
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        let repository = NoteRepository(rootURL: root)
+        let store = AppStore(repository: repository)
+        await store.load()
+
+        await store.openPracticeNotebook()
+        let practice = try #require(store.selectedNotebook)
+        #expect(practice.name == "Practice")
+        let asset = try #require(practice.pages.first?.backgroundAsset)
+        #expect(asset.kind == .image)
+        let url = try await repository.assetURL(notebookID: practice.id, filename: asset.filename)
+        #expect(UIImage(contentsOfFile: url.path) != nil)
+
+        store.closeNotebook()
+        await store.openPracticeNotebook()
+        #expect(store.selectedNotebookID == practice.id)
+        #expect(store.library.notebooks.filter { $0.name == "Practice" }.count == 1)
+        #expect(try await repository.loadLibrary().notebooks.contains { $0.id == practice.id })
+    }
+}

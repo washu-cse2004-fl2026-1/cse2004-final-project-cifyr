@@ -48,12 +48,31 @@ struct InkGestureGuide: View {
 struct GestureWalkthroughSheet: View {
     @Environment(\.dismiss) private var dismiss
     let onComplete: () -> Void
+    var onOpenPractice: (() -> Void)?
 
     var body: some View {
         NavigationStack {
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 14) {
                     walkthroughHeader
+                    if let onOpenPractice {
+                        Button {
+                            onComplete()
+                            dismiss()
+                            onOpenPractice()
+                        } label: {
+                            Label("Open the practice page", systemImage: "pencil.and.scribble")
+                                .font(.headline)
+                                .frame(maxWidth: .infinity, minHeight: 44)
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .tint(EtchTheme.accent)
+                        .accessibilityIdentifier("open-practice")
+                        Text("Every gesture drawn as an example, with space beside each one to try it.")
+                            .font(.footnote)
+                            .foregroundStyle(EtchTheme.muted)
+                            .padding(.bottom, 6)
+                    }
                     GestureWalkthroughCard(
                         number: "01",
                         symbol: "pencil.tip",
@@ -83,13 +102,13 @@ struct GestureWalkthroughSheet: View {
                         number: "04",
                         symbol: "menubar.rectangle",
                         title: "Draw the menu",
-                        detail: "Draw a long, empty bar anywhere and tap it. A small menu opens right there with tools, colors, widths, paper, undo, and paste. Tap the page to close it. The tool glyph in the corner opens the same menu."
+                        detail: "Draw a long straight line in open space and tap it. A small menu opens right there with tools, colors, widths, paper, undo, and paste. Tap the page to close it. A line drawn under your writing stays ink. The tool glyph in the corner opens the same menu."
                     )
                     GestureWalkthroughCard(
                         number: "05",
                         symbol: "eraser",
                         title: "Switch pen and eraser",
-                        detail: "Tap the Pencil tip twice quickly in one spot to switch to the eraser; do it again to switch back. The taps leave no dots. Squeezing or double-tapping the Pencil itself follows your system setting."
+                        detail: "Tap the Pencil tip twice quickly on one spot to switch to the eraser; do it again to switch back. Only tiny taps count, so the dot on an i or a short stroke never switches tools. Squeezing or double-tapping the Pencil itself follows your system setting."
                     )
                     GestureWalkthroughCard(
                         number: "06",

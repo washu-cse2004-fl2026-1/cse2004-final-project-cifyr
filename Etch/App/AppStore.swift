@@ -9,6 +9,7 @@ import UniformTypeIdentifiers
 final class AppStore: ObservableObject {
     private static let lastNotebookKey = "Etch.LastOpenedNotebookID"
     private static let lastPageKeyPrefix = "Etch.LastPage."
+    static let practiceNotebookKey = "Etch.PracticeNotebookID"
     @Published private(set) var library = LibrarySnapshot()
     @Published private(set) var notebookPreviews: [UUID: UIImage] = [:]
     @Published var selectedFolderID: UUID?
@@ -156,6 +157,36 @@ final class AppStore: ObservableObject {
         } else if let id = await createNotebook(name: "Quick Notes", paper: .dotted, cover: .ink, isQuickNote: true) {
             await openNotebook(id: id)
         }
+    }
+
+    // Reopens the practice notebook if it still exists; otherwise draws a fresh practice page.
+    func openPracticeNotebook() async {
+        if let rawID = UserDefaults.standard.string(forKey: Self.practiceNotebookKey),
+           let id = UUID(uuidString: rawID),
+           library.notebooks.contains(where: { $0.id == id }) {
+            logger.info("Opening existing practice notebook \(id.uuidString, privacy: .public)")
+            await openNotebook(id: id)
+            return
+        }
+        var notebook = Notebook.make(name: "Practice", cover: .moss)
+        guard let png = PracticeSheet.renderPNG() else {
+            logger.error("Practice page rendering returned no PNG data")
+            presentedError = AppError(title: "Could not create the practice page", message: "The page image could not be drawn.")
+            return
+        }
+        do {
+            let filename = try await repository.saveAsset(png, fileExtension: "png", notebookID: notebook.id)
+            notebook.pages[0].backgroundAsset = PageBackgroundAsset(kind: .image, filename: filename, pageIndex: nil)
+        } catch {
+            report("Could not create the practice page", error)
+            return
+        }
+        library.notebooks.append(notebook)
+        UserDefaults.standard.set(notebook.id.uuidString, forKey: Self.practiceNotebookKey)
+        logger.info("Created practice notebook \(notebook.id.uuidString, privacy: .public)")
+        await persistLibrary(operation: "create practice notebook")
+        await refreshNotebookPreview(id: notebook.id)
+        await openNotebook(id: notebook.id)
     }
 
     func addPage(to notebookID: UUID, paper: PaperStyle? = nil) async -> UUID? {

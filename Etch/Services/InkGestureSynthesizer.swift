@@ -1,10 +1,9 @@
-#if DEBUG
 import CoreGraphics
 import Foundation
 import PencilKit
 import UIKit
 
-// Builds Pencil-like strokes (handwriting, loops, arrows, taps) so the gesture pipeline can be driven in tests and simulator runs.
+// Builds Pencil-like strokes (handwriting, loops, arrows, taps) for tests, simulator runs, and the practice page art.
 enum InkGestureSynthesizer {
     struct Style: Sendable {
         var xHeight: CGFloat = 22
@@ -243,4 +242,3 @@ private struct SeededGenerator: RandomNumberGenerator {
 private extension CGPoint {
     func distance(to other: CGPoint) -> CGFloat { hypot(x - other.x, y - other.y) }
 }
-#endif

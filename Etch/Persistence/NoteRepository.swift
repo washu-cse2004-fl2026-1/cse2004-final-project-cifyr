@@ -123,6 +123,15 @@ actor NoteRepository {
         }
     }
 
+    func saveAsset(_ data: Data, fileExtension: String, notebookID: UUID) throws -> String {
+        let directory = try notebookDirectory(id: notebookID).appendingPathComponent("Assets", isDirectory: true)
+        try fileManager.createDirectory(at: directory, withIntermediateDirectories: true)
+        let filename = "\(UUID().uuidString).\(fileExtension)"
+        try data.write(to: directory.appendingPathComponent(filename), options: .atomic)
+        logger.info("Saved \(data.count) byte asset \(filename, privacy: .public) for notebook \(notebookID.uuidString, privacy: .public)")
+        return filename
+    }
+
     func assetURL(notebookID: UUID, filename: String) throws -> URL {
         try notebookDirectory(id: notebookID)
             .appendingPathComponent("Assets", isDirectory: true)

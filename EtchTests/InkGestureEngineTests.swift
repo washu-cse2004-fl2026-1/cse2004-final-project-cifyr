@@ -152,9 +152,17 @@ struct InkGestureEngineTests {
     @Test func recognizesTwoQuickNearbyTipTaps() {
         let taps = [
             InkGestureTapRecord(location: CGPoint(x: 100, y: 120), timestamp: 4),
-            InkGestureTapRecord(location: CGPoint(x: 112, y: 126), timestamp: 4.27)
+            InkGestureTapRecord(location: CGPoint(x: 106, y: 124), timestamp: 4.2)
         ]
         #expect(InkGestureClassifier.isQuickDoubleTap(taps))
+    }
+
+    @Test func rejectsATipBounce() {
+        let taps = [
+            InkGestureTapRecord(location: CGPoint(x: 100, y: 120), timestamp: 4),
+            InkGestureTapRecord(location: CGPoint(x: 100, y: 124), timestamp: 4.02)
+        ]
+        #expect(!InkGestureClassifier.isQuickDoubleTap(taps))
     }
 
     @Test func rejectsSlowDistantOrExtraTipTaps() {

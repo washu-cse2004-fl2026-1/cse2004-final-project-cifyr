@@ -1,0 +1,71 @@
+import PencilKit
+import Testing
+import UIKit
+@testable import Etch
+
+@MainActor
+struct PracticeSheetTests {
+    // The examples are the lesson, so each one must work when copied stroke for stroke.
+    @Test func everyCommandExampleWorksWhenDrawnAsInk() async throws {
+        let expected: [Int: InkGestureProposalKind] = [
+            0: .semantic(.color(.red)),
+            1: .semantic(.width(12)),
+            2: .semantic(.paper(.grid)),
+            3: .semantic(.tool(.marker)),
+            5: .semantic(.menu),
+            8: .semantic(.paste)
+        ]
+        for (index, kind) in expected.sorted(by: { $0.key < $1.key }) {
+            let harness = GestureHarness()
+            let strokes = PracticeSheet.rows[index].example(PracticeSheet.exampleRect(row: index))
+            for (offset, stroke) in strokes.enumerated() {
+                harness.pencil([stroke])
+                if offset == strokes.count - 2 { harness.session.flushDeferred() }
+            }
+            harness.session.flushDeferred()
+            await harness.waitForRecognition()
+            #expect(harness.session.proposal?.proposal.kind == kind, "row \(index) \(PracticeSheet.rows[index].title): read \(harness.session.proposal?.recognizedText ?? "nil")")
+        }
+    }
+
+    @Test func circledInkExampleBecomesASelection() async throws {
+        let harness = GestureHarness()
+        let strokes = PracticeSheet.rows[4].example(PracticeSheet.exampleRect(row: 4))
+        harness.pencil(Array(strokes.dropLast()))
+        harness.session.flushDeferred()
+        harness.pencil([strokes.last!])
+        await harness.waitForRecognition()
+        await harness.tapProposal()
+        #expect(harness.session.selection?.strokeIDs.count == strokes.count - 1)
+    }
+
+    @Test func arrowExamplesUndoAndRedo() async throws {
+        let strokes = PracticeSheet.rows[7].example(PracticeSheet.exampleRect(row: 7))
+        let left = GestureHarness()
+        left.pencil([strokes[0]])
+        #expect(left.session.proposal?.proposal.kind == .undo)
+        let right = GestureHarness()
+        right.pencil([strokes[1]])
+        #expect(right.session.proposal?.proposal.kind == .redo)
+    }
+
+    @Test func practiceAreasSitBesideTheirExamplesOnThePage() {
+        let page = CGRect(origin: .zero, size: PracticeSheet.pageSize)
+        for index in PracticeSheet.rows.indices {
+            let example = PracticeSheet.exampleRect(row: index)
+            let practice = PracticeSheet.practiceRect(row: index)
+            #expect(page.contains(practice))
+            #expect(!example.intersects(practice))
+            #expect(practice.width >= 700 && practice.height >= 120, "room to write a word and circle it")
+        }
+    }
+
+    @Test func rendersAFullResolutionPage() throws {
+        let data = try #require(PracticeSheet.renderPNG())
+        let image = try #require(UIImage(data: data))
+        #expect(image.size.width * image.scale == 3072)
+        #expect(image.size.height * image.scale == 4096)
+        try data.write(to: FileManager.default.temporaryDirectory.appendingPathComponent("practice-sheet.png"))
+        print("PRACTICE_SHEET \(FileManager.default.temporaryDirectory.appendingPathComponent("practice-sheet.png").path)")
+    }
+}

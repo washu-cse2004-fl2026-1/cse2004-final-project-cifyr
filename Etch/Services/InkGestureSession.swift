@@ -65,7 +65,7 @@ final class InkGestureSession: ObservableObject {
     private var generation: UInt64 = 0
     private var lastToggleAt: TimeInterval = -.infinity
     private var suppressTapMarksUntil: TimeInterval = -.infinity
-    private var lastInklessTapAt: TimeInterval = -.infinity
+    private var lastInklessTap: (time: TimeInterval, location: CGPoint)?
     private var moveBase: PKDrawing?
     private var moveBaseIDs: Set<UUID> = []
     private var moveTranslation = CGPoint.zero
@@ -127,10 +127,9 @@ final class InkGestureSession: ObservableObject {
         processSingleInteraction(commit, records: records)
     }
 
-    // The system Pencil double-tap recognizer; deduplicated against the stroke-based tip-tap detector.
+    // Toggles pen/eraser once per double tap, however many detectors saw it.
     func pencilDoubleTapped() {
         let now = environment.now()
-        suppressTapMarksUntil = now + 0.5
         if let deferred, deferred.kind == .tapOrBar, isTapMark(deferred.record) {
             deferredFlushTask?.cancel()
             self.deferred = nil
@@ -138,16 +137,22 @@ final class InkGestureSession: ObservableObject {
         }
         guard now - lastToggleAt > 0.6 else { return }
         logger.info("Pencil double tap toggles pen/eraser from \(self.tools.tool.rawValue, privacy: .public)")
-        trace.log("double-tap", fields: ["source": "pencil-recognizer", "from": tools.tool.rawValue])
+        trace.log("double-tap", fields: ["from": tools.tool.rawValue])
         togglePenEraser()
     }
 
-    // A short Pencil touch that left no ink (eraser mode); two within 0.45 s count as a double tap.
-    func inklessPencilTap(at time: TimeInterval) {
-        defer { lastInklessTapAt = time }
-        guard time - lastInklessTapAt <= 0.45 else { return }
-        lastInklessTapAt = -.infinity
-        logger.info("Two inkless Pencil taps; treating as a double tap")
+    // A short Pencil touch that left no ink (eraser mode). Location is in view points.
+    func inklessPencilTap(at time: TimeInterval, location: CGPoint) {
+        guard let previous = lastInklessTap,
+              InkGestureClassifier.isQuickDoubleTap([
+                  InkGestureTapRecord(location: previous.location, timestamp: previous.time),
+                  InkGestureTapRecord(location: location, timestamp: time)
+              ]) else {
+            lastInklessTap = (time, location)
+            return
+        }
+        logger.info("Two inkless Pencil taps \(Self.describe(previous.location), privacy: .public) -> \(Self.describe(location), privacy: .public); treating as a double tap")
+        lastInklessTap = nil
         pencilDoubleTapped()
     }
 
@@ -155,6 +160,20 @@ final class InkGestureSession: ObservableObject {
         deferredFlushTask?.cancel()
         guard let deferred else { return }
         self.deferred = nil
+        if deferred.kind == .arrowShaft, isMenuLine(deferred.record, existing: deferred.before) {
+            logger.info("Long line drawn in open space at \(Self.describe(deferred.record.bounds), privacy: .public); offering the menu")
+            setProposal(
+                kind: .semantic(.menu),
+                label: "Tap for menu",
+                bounds: deferred.record.bounds,
+                triggerStrokeIDs: [deferred.record.id],
+                selectedStrokeIDs: [],
+                pageID: deferred.pageID,
+                before: deferred.before,
+                after: deferred.after
+            )
+            return
+        }
         recordDrawingChange(pageID: deferred.pageID, before: deferred.before, after: deferred.after, name: "Write")
     }
 
@@ -686,6 +705,9 @@ final class InkGestureSession: ObservableObject {
 
     func togglePenEraser() {
         lastToggleAt = environment.now()
+        // A third tap right after a double tap should not leave a dot or start another toggle.
+        suppressTapMarksUntil = lastToggleAt + 0.5
+        lastInklessTap = nil
         let oldTool = tools.tool
         let newTool: DrawingToolKind
         if oldTool == .eraser {
@@ -771,10 +793,21 @@ final class InkGestureSession: ObservableObject {
         bounds.width >= 110 && bounds.height >= 30 && bounds.width / max(bounds.height, 1) >= 2.2
     }
 
+    // Measured on an iPad Air: deliberate tip taps are 0-7 pt marks lasting under 0.1 s.
     private func isTapMark(_ record: InkGestureStrokeRecord) -> Bool {
-        max(record.bounds.width, record.bounds.height) <= 8 &&
-            record.pathLength <= 12 &&
-            record.endedAt - record.beganAt <= 0.25
+        max(record.bounds.width, record.bounds.height) <= 7 &&
+            record.pathLength <= 9 &&
+            record.endedAt - record.beganAt <= 0.15
+    }
+
+    // A straight horizontal line well clear of other ink; underlines sit too close to their words to qualify.
+    private func isMenuLine(_ record: InkGestureStrokeRecord, existing: PKDrawing) -> Bool {
+        let bounds = record.bounds
+        guard bounds.width >= 160,
+              bounds.height <= max(14, bounds.width * 0.08),
+              record.pathLength <= bounds.width * 1.15 else { return false }
+        let clearance = bounds.insetBy(dx: -8, dy: -32)
+        return !existing.strokes.contains { $0.renderBounds.intersects(clearance) }
     }
 
     private func traceEnclosure(_ evaluation: InkGestureEnclosureEvaluation, pageID: UUID, strokeCount: Int) {

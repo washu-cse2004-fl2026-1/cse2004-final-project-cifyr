@@ -29,6 +29,7 @@ struct RootView: View {
             EtchTheme.shell.ignoresSafeArea()
             if let notebook = store.selectedNotebook {
                 NotebookEditorView(notebookID: notebook.id)
+                    .id(notebook.id)
                     .transition(.opacity.combined(with: .scale(scale: 0.985)))
             } else if store.isLoaded {
                 LibraryView()
