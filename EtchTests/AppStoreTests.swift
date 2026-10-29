@@ -117,7 +117,11 @@ struct AppStoreTests {
 struct PracticeNotebookTests {
     @Test func practiceNotebookIsCreatedOnceAndReopened() async throws {
         UserDefaults.standard.removeObject(forKey: AppStore.practiceNotebookKey)
-        defer { UserDefaults.standard.removeObject(forKey: AppStore.practiceNotebookKey) }
+        UserDefaults.standard.removeObject(forKey: AppStore.practiceVersionKey)
+        defer {
+            UserDefaults.standard.removeObject(forKey: AppStore.practiceNotebookKey)
+            UserDefaults.standard.removeObject(forKey: AppStore.practiceVersionKey)
+        }
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
         let repository = NoteRepository(rootURL: root)
         let store = AppStore(repository: repository)
@@ -126,6 +130,8 @@ struct PracticeNotebookTests {
         await store.openPracticeNotebook()
         let practice = try #require(store.selectedNotebook)
         #expect(practice.name == "Practice")
+        #expect(practice.pages.count == PracticeSheet.sheets.count)
+        #expect(practice.pages.allSatisfy { $0.backgroundAsset?.kind == .image })
         let asset = try #require(practice.pages.first?.backgroundAsset)
         #expect(asset.kind == .image)
         let url = try await repository.assetURL(notebookID: practice.id, filename: asset.filename)
@@ -136,5 +142,12 @@ struct PracticeNotebookTests {
         #expect(store.selectedNotebookID == practice.id)
         #expect(store.library.notebooks.filter { $0.name == "Practice" }.count == 1)
         #expect(try await repository.loadLibrary().notebooks.contains { $0.id == practice.id })
+
+        // An older practice notebook gains the new sheets and keeps its ink pages.
+        UserDefaults.standard.set(PracticeSheet.version - 1, forKey: AppStore.practiceVersionKey)
+        store.closeNotebook()
+        await store.openPracticeNotebook()
+        #expect(store.selectedNotebook?.pages.map(\.id) == practice.pages.map(\.id))
+        #expect(store.selectedNotebook?.pages.first?.backgroundAsset != practice.pages.first?.backgroundAsset, "sheet redrawn")
     }
 }

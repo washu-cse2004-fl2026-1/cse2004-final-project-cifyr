@@ -566,7 +566,7 @@ struct InkGestureRecognitionGeneration: Equatable, Sendable {
     }
 }
 
-private extension CGPoint {
+extension CGPoint {
     func distance(to other: CGPoint) -> CGFloat {
         hypot(x - other.x, y - other.y)
     }

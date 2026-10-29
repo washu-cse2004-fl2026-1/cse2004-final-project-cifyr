@@ -11,6 +11,15 @@ enum PracticeSheet {
         let example: (CGRect) -> [PKStroke]
     }
 
+    struct Sheet {
+        let title: String
+        let subtitle: String
+        let rows: [Row]
+    }
+
+    // Bump when the sheets change so existing practice notebooks get the new pages.
+    static let version = 2
+
     static let pageSize = PageSize.portrait.cgSize
     static let rowHeight: CGFloat = 188
     static let firstRowY: CGFloat = 292
@@ -19,7 +28,7 @@ enum PracticeSheet {
     private static let style = InkGestureSynthesizer.Style(xHeight: 30, slant: 0.1, jitter: 0.02, seed: 5)
 
     static let rows: [Row] = [
-        Row(title: "Change color", detail: "Write red, blue, or black. Circle it, then tap the glow with a finger.") { circledWord("red", in: $0) },
+        Row(title: "Change color", detail: "Write red, blue, or black. Circle it, then tap inside with a finger.") { circledWord("red", in: $0) },
         Row(title: "Pen size", detail: "Write a size from 1 to 40 pt, such as 12 pt. Circle it and tap.") { circledWord("12 pt", in: $0) },
         Row(title: "Paper", detail: "Write grid, ruled, dotted, or blank. Circle it and tap.") { circledWord("grid", in: $0) },
         Row(title: "Tools", detail: "Write pen, marker, or eraser. Circle it and tap.") { circledWord("marker", in: $0) },
@@ -44,6 +53,56 @@ enum PracticeSheet {
         Row(title: "Paste", detail: "After Copy, write paste where you want the ink. Circle it and tap.") { circledWord("paste", in: $0) }
     ]
 
+    static let shapeRows: [Row] = [
+        Row(title: "Clean square", detail: "Draw a rough box and keep the Pencil still for a moment before lifting.") { rect in
+            cleaned(roughPolygon([(0, 0), (1, 0.04), (0.97, 1), (-0.03, 0.97), (0.02, 0.06)], in: rect), in: rect)
+        },
+        Row(title: "Clean circle", detail: "Draw a rough circle or oval, then rest the tip before lifting.") { rect in
+            let size = rect.height - 16
+            let points = (0...48).map { index -> CGPoint in
+                let angle = CGFloat(index) / 48 * 2 * .pi * 1.03
+                let radius = size / 2 * (1 + sin(angle * 4) * 0.06)
+                return CGPoint(x: rect.minX + 20 + size / 2 + cos(angle) * radius, y: rect.midY + sin(angle) * radius)
+            }
+            return cleaned(points, in: rect)
+        },
+        Row(title: "Straight line", detail: "Draw a shaky line and rest the tip at the end.") { rect in
+            let points = (0...40).map { index -> CGPoint in
+                let t = CGFloat(index) / 40
+                return CGPoint(x: rect.minX + 20 + 150 * t, y: rect.midY + 10 - 20 * t + sin(t * 11) * 5)
+            }
+            return cleaned(points, in: rect)
+        },
+        Row(title: "Triangle", detail: "Three rough sides, then hold still before lifting.") { rect in
+            cleaned(roughPolygon([(0.5, 0), (1, 0.97), (0.02, 1), (0.46, 0.05)], in: rect), in: rect)
+        },
+        Row(title: "Scratch out", detail: "Scribble back and forth over ink, then hold still. The ink under it is erased.") { rect in
+            let origin = CGPoint(x: rect.minX + 30, y: rect.midY + style.xHeight * 0.5)
+            let word = InkGestureSynthesizer.handwriting("oops", origin: origin, style: style)
+            let area = InkGestureSynthesizer.bounds(of: word).insetBy(dx: -6, dy: -6)
+            let zigzag = (0...11).map { index in
+                CGPoint(x: area.minX + area.width * CGFloat(index) / 11, y: index % 2 == 0 ? area.minY : area.maxY)
+            }
+            return word + [InkGestureSynthesizer.polyline(zigzag)]
+        },
+        Row(title: "Leave it as ink", detail: "Lift right away instead of holding, and the stroke stays exactly as you drew it.") { rect in
+            [InkGestureSynthesizer.polyline(roughPolygon([(0, 0.1), (0.3, 0), (0.55, 0.9), (0.85, 0.2), (1, 0.6)], in: rect))]
+        }
+    ]
+
+    static let sheets: [Sheet] = [
+        Sheet(
+            title: "Practice",
+            subtitle: "Blue examples show what to draw. Copy each one in the space beside it with Apple Pencil, then tap it with one finger. Nothing happens until you tap; keep writing and it stays ink.",
+            rows: rows
+        ),
+        Sheet(
+            title: "Shapes and erasing",
+            subtitle: "Finish a stroke by keeping the Pencil still for a moment. A small ring shows the hold registered; lift and the shape is cleaned up or the scribbled ink is erased.",
+            rows: shapeRows
+        )
+    ]
+
     static func exampleRect(row index: Int) -> CGRect {
         CGRect(x: 96, y: firstRowY + CGFloat(index) * rowHeight + 58, width: 470, height: rowHeight - 74)
     }
@@ -52,8 +111,9 @@ enum PracticeSheet {
         CGRect(x: practiceColumnX, y: firstRowY + CGFloat(index) * rowHeight + 46, width: pageSize.width - practiceColumnX - 96, height: rowHeight - 58)
     }
 
-    static func renderPNG(scale: CGFloat = 2) -> Data? {
-        let strokes = rows.enumerated().flatMap { index, row in
+    static func renderPNG(sheet: Int = 0, scale: CGFloat = 2) -> Data? {
+        let sheet = sheets[sheet]
+        let strokes = sheet.rows.enumerated().flatMap { index, row in
             row.example(exampleRect(row: index)).map { stroke in
                 PKStroke(ink: guideInk, path: stroke.path, transform: stroke.transform, mask: stroke.mask)
             }
@@ -70,13 +130,35 @@ enum PracticeSheet {
         let image = UIGraphicsImageRenderer(size: pageSize, format: format).image { context in
             UIColor(red: 0.992, green: 0.978, blue: 0.941, alpha: 1).setFill()
             context.fill(CGRect(origin: .zero, size: pageSize))
-            drawHeader()
-            for (index, row) in rows.enumerated() {
+            drawHeader(sheet)
+            for (index, row) in sheet.rows.enumerated() {
                 drawRow(row, index: index, in: context.cgContext)
             }
             inkImage?.draw(in: CGRect(origin: .zero, size: pageSize))
         }
         return image.pngData()
+    }
+
+    private static func roughPolygon(_ unitCorners: [(CGFloat, CGFloat)], in rect: CGRect) -> [CGPoint] {
+        let side = rect.height - 16
+        return unitCorners.map { CGPoint(x: rect.minX + 20 + $0.0 * side, y: rect.minY + 8 + $0.1 * side) }
+    }
+
+    // The rough stroke, an arrow, and the clean shape Etch draws in its place.
+    private static func cleaned(_ rough: [CGPoint], in rect: CGRect) -> [PKStroke] {
+        let roughStroke = InkGestureSynthesizer.polyline(rough)
+        // Recognize from the sampled stroke, as the session does; bare corner lists read as circles.
+        let sampled = InkGestureSession.finePoints(of: roughStroke)
+        let width = (rough.map(\.x).max() ?? rect.minX) - (rough.map(\.x).min() ?? rect.minX)
+        let shift = width + 130
+        guard let moved = InkShapeRecognizer.shape(for: sampled.map { CGPoint(x: $0.x + shift, y: $0.y) }) else { return [roughStroke] }
+        let arrowY = rect.midY
+        let arrowStart = rect.minX + 20 + width + 30
+        return [
+            roughStroke,
+            InkGestureSynthesizer.arrow(from: CGPoint(x: arrowStart, y: arrowY), to: CGPoint(x: arrowStart + 70, y: arrowY)),
+            InkGestureSession.stroke(for: moved, like: roughStroke)
+        ]
     }
 
     private static func circledWord(_ word: String, in rect: CGRect) -> [PKStroke] {
@@ -89,8 +171,8 @@ enum PracticeSheet {
     private static let muted = UIColor(red: 0.40, green: 0.42, blue: 0.43, alpha: 1)
     private static let hairline = UIColor(red: 0.38, green: 0.43, blue: 0.44, alpha: 0.28)
 
-    private static func drawHeader() {
-        let title = NSAttributedString(string: "Practice", attributes: [
+    private static func drawHeader(_ sheet: Sheet) {
+        let title = NSAttributedString(string: sheet.title, attributes: [
             .font: UIFont.systemFont(ofSize: 72, weight: .semibold),
             .foregroundColor: ink
         ])
@@ -98,7 +180,7 @@ enum PracticeSheet {
         let paragraph = NSMutableParagraphStyle()
         paragraph.lineSpacing = 6
         let subtitle = NSAttributedString(
-            string: "Blue examples show what to draw. Copy each one in the space beside it with Apple Pencil, then tap the glow with one finger. Nothing happens until you tap.",
+            string: sheet.subtitle,
             attributes: [.font: UIFont.systemFont(ofSize: 30), .foregroundColor: muted, .paragraphStyle: paragraph]
         )
         subtitle.draw(with: CGRect(x: 96, y: 192, width: pageSize.width - 192, height: 90), options: .usesLineFragmentOrigin, context: nil)

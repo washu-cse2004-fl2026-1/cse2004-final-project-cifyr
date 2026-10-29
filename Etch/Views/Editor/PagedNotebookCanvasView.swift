@@ -157,6 +157,10 @@ final class NotebookCanvasController: ObservableObject {
         containerView?.pageRect(for: viewRect, on: pageID)
     }
 
+    func viewPaths(for pagePaths: [[CGPoint]], on pageID: UUID) -> [[CGPoint]] {
+        containerView?.viewPaths(for: pagePaths, on: pageID) ?? []
+    }
+
     func pagePoint(for viewPoint: CGPoint, pageID: UUID) -> CGPoint? {
         containerView?.pagePoint(for: viewPoint, on: pageID)
     }
@@ -177,12 +181,12 @@ struct PagedNotebookCanvasView: UIViewRepresentable {
     let configuration: DrawingToolConfiguration
     let controller: NotebookCanvasController
     var onDrawingChanged: (UUID, PKDrawing) -> Void
-    var onStrokeCommitted: (UUID, PKDrawing, PKDrawing) -> Void = { _, _, _ in }
+    var onStrokeCommitted: (UUID, PKDrawing, PKDrawing, TimeInterval) -> Void = { _, _, _, _ in }
     var onRequestNextPage: (UUID) -> Void
     var onActivePageChanged: (UUID) -> Void = { _ in }
     var onPencilAction: (UIPencilPreferredAction) -> Void = { _ in }
     var onFingerTap: (UUID?, CGPoint) -> Void = { _, _ in }
-    var onInklessPencilTap: (TimeInterval, CGPoint) -> Void = { _, _ in }
+    var onEraserTap: (TimeInterval, CGPoint) -> Void = { _, _ in }
 
     func makeUIView(context: Context) -> PagedNotebookCanvasContainerView {
         let view = PagedNotebookCanvasContainerView()
@@ -192,7 +196,7 @@ struct PagedNotebookCanvasView: UIViewRepresentable {
         view.onActivePageChanged = onActivePageChanged
         view.onPencilAction = onPencilAction
         view.onFingerTap = onFingerTap
-        view.onInklessPencilTap = onInklessPencilTap
+        view.onEraserTap = onEraserTap
         view.onViewportChanged = { [weak controller] in controller?.viewport.revision &+= 1 }
         view.update(pages: pages, mode: mode, configuration: configuration)
         controller.containerView = view
@@ -206,7 +210,7 @@ struct PagedNotebookCanvasView: UIViewRepresentable {
         view.onActivePageChanged = onActivePageChanged
         view.onPencilAction = onPencilAction
         view.onFingerTap = onFingerTap
-        view.onInklessPencilTap = onInklessPencilTap
+        view.onEraserTap = onEraserTap
         view.update(pages: pages, mode: mode, configuration: configuration)
         controller.containerView = view
     }
@@ -233,12 +237,12 @@ final class PagedNotebookCanvasContainerView: UIView {
     private var lastPencilTouch: PencilTouchObserver.Touch?
 
     var onDrawingChanged: (UUID, PKDrawing) -> Void = { _, _ in }
-    var onStrokeCommitted: (UUID, PKDrawing, PKDrawing) -> Void = { _, _, _ in }
+    var onStrokeCommitted: (UUID, PKDrawing, PKDrawing, TimeInterval) -> Void = { _, _, _, _ in }
     var onRequestNextPage: (UUID) -> Void = { _ in }
     var onActivePageChanged: (UUID) -> Void = { _ in }
     var onPencilAction: (UIPencilPreferredAction) -> Void = { _ in }
     var onFingerTap: (UUID?, CGPoint) -> Void = { _, _ in }
-    var onInklessPencilTap: (TimeInterval, CGPoint) -> Void = { _, _ in }
+    var onEraserTap: (TimeInterval, CGPoint) -> Void = { _, _ in }
     var onViewportChanged: () -> Void = {}
 
     private(set) var activePageID: UUID?
@@ -288,7 +292,9 @@ final class PagedNotebookCanvasContainerView: UIView {
         // so tip taps are judged from their size instead: ink marks in the session, touches here for the eraser.
         let pencilTouches = PencilTouchObserver()
         pencilTouches.delegate = self
-        pencilTouches.onTouchEnded = { [weak self] touch in self?.lastPencilTouch = touch }
+        pencilTouches.onTouchEnded = { [weak self] touch in self?.pencilTouchEnded(touch) }
+        pencilTouches.onHold = { [weak self] location in self?.showHoldFeedback(at: location) }
+        pencilTouches.holdThreshold = InkGestureSession.holdThreshold
         addGestureRecognizer(pencilTouches)
     }
 
@@ -381,6 +387,11 @@ final class PagedNotebookCanvasContainerView: UIView {
     func viewRect(for pageRect: CGRect, on pageID: UUID) -> CGRect? {
         guard let surface = pageViews[pageID] else { return nil }
         return convert(pageRect, from: surface.canvasView)
+    }
+
+    func viewPaths(for pagePaths: [[CGPoint]], on pageID: UUID) -> [[CGPoint]] {
+        guard let surface = pageViews[pageID] else { return [] }
+        return pagePaths.map { path in path.map { convert($0, from: surface.canvasView) } }
     }
 
     func pageRect(for viewRect: CGRect, on pageID: UUID) -> CGRect? {
@@ -692,47 +703,63 @@ extension PagedNotebookCanvasContainerView: PKCanvasViewDelegate {
         }
         page.drawingAtInteractionStart = canvasView.drawing
         page.isUsingTool = true
-        page.interactionToken = UUID()
     }
 
     // On device PencilKit adds the finished stroke to `drawing` after this callback, so an unchanged drawing
-    // here usually means the stroke is still on its way; only a touch that never changes it is inkless.
+    // here means the stroke is still on its way; canvasViewDrawingDidChange or the next stroke commits it.
     func canvasViewDidEndUsingTool(_ canvasView: PKCanvasView) {
         guard let page = pageViews.values.first(where: { $0.canvasView === canvasView }),
               let before = page.drawingAtInteractionStart else { return }
         page.isUsingTool = false
         if canvasView.drawing != before {
             commitInteraction(on: page, reason: "drawing changed before the Pencil lifted")
-            return
         }
-        let token = page.interactionToken
-        let endedAt = ProcessInfo.processInfo.systemUptime
-        Task { @MainActor [weak self, weak page] in
-            try? await Task.sleep(for: .milliseconds(160))
-            guard let self, let page, page.interactionToken == token, page.drawingAtInteractionStart != nil else { return }
-            if page.canvasView.drawing != before {
-                self.commitInteraction(on: page, reason: "drawing changed late")
-                return
-            }
-            page.drawingAtInteractionStart = nil
-            guard let touch = self.lastPencilTouch, abs(touch.endedAt - endedAt) <= 0.3 else {
-                self.logger.debug("Inkless Pencil touch ended without a matching touch record")
-                return
-            }
-            guard touch.isTap else { return }
-            self.logger.debug("Inkless Pencil tap at \(touch.location.debugDescription, privacy: .public) lasting \(touch.duration)")
-            self.onInklessPencilTap(touch.endedAt, touch.location)
-        }
+    }
+
+    private func pencilTouchEnded(_ touch: PencilTouchObserver.Touch) {
+        lastPencilTouch = touch
+        guard configuration.kind == .eraser, touch.duration <= 0.3, touch.travel <= 12 else { return }
+        logger.debug("Eraser tap at \(touch.location.debugDescription, privacy: .public) lasting \(touch.duration)")
+        onEraserTap(touch.endedAt, touch.location)
+    }
+
+    private func showHoldFeedback(at location: CGPoint) {
+        guard configuration.kind != .eraser, configuration.kind != .lasso else { return }
+        UIImpactFeedbackGenerator(style: .light).impactOccurred(intensity: 0.6)
+        guard !UIAccessibility.isReduceMotionEnabled else { return }
+        let ring = CAShapeLayer()
+        ring.path = UIBezierPath(ovalIn: CGRect(x: -14, y: -14, width: 28, height: 28)).cgPath
+        ring.position = location
+        ring.fillColor = UIColor.clear.cgColor
+        ring.strokeColor = UIColor(EtchTheme.accent).withAlphaComponent(0.55).cgColor
+        ring.lineWidth = 2
+        layer.addSublayer(ring)
+        CATransaction.begin()
+        CATransaction.setCompletionBlock { ring.removeFromSuperlayer() }
+        let grow = CABasicAnimation(keyPath: "transform.scale")
+        grow.fromValue = 0.6
+        grow.toValue = 1.5
+        let fade = CABasicAnimation(keyPath: "opacity")
+        fade.fromValue = 1
+        fade.toValue = 0
+        let group = CAAnimationGroup()
+        group.animations = [grow, fade]
+        group.duration = 0.35
+        group.timingFunction = CAMediaTimingFunction(name: .easeOut)
+        ring.opacity = 0
+        ring.add(group, forKey: "hold")
+        CATransaction.commit()
     }
 
     private func commitInteraction(on page: NotebookPageSurfaceView, reason: String) {
         guard let before = page.drawingAtInteractionStart else { return }
         page.drawingAtInteractionStart = nil
-        page.interactionToken = UUID()
         let after = page.canvasView.drawing
         guard before != after else { return }
-        logger.debug("Committing Pencil interaction on page \(page.pageID.uuidString, privacy: .public): \(reason, privacy: .public)")
-        onStrokeCommitted(page.pageID, before, after)
+        let now = ProcessInfo.processInfo.systemUptime
+        let hold = lastPencilTouch.map { abs(now - $0.endedAt) <= 0.6 ? $0.restingTime : 0 } ?? 0
+        logger.debug("Committing Pencil interaction on page \(page.pageID.uuidString, privacy: .public): \(reason, privacy: .public), rested \(hold)")
+        onStrokeCommitted(page.pageID, before, after, hold)
     }
 }
 
@@ -753,15 +780,18 @@ private final class PencilTouchObserver: UIGestureRecognizer {
         let duration: TimeInterval
         let travel: CGFloat
         let endedAt: TimeInterval
-
-        // Matches the ink tap-mark limits in InkGestureSession.
-        var isTap: Bool { travel <= 7 && duration <= 0.15 }
+        let restingTime: TimeInterval
     }
 
     var onTouchEnded: (Touch) -> Void = { _ in }
+    var onHold: (CGPoint) -> Void = { _ in }
+    var holdThreshold: TimeInterval = 0.25
     private var startedAt: TimeInterval = 0
     private var lastLocation = CGPoint.zero
     private var travel: CGFloat = 0
+    private var restAnchor = CGPoint.zero
+    private var restStartedAt: TimeInterval = 0
+    private var holdTask: Task<Void, Never>?
 
     init() {
         super.init(target: nil, action: nil)
@@ -776,6 +806,9 @@ private final class PencilTouchObserver: UIGestureRecognizer {
         startedAt = touch.timestamp
         lastLocation = touch.location(in: view)
         travel = 0
+        restAnchor = lastLocation
+        restStartedAt = touch.timestamp
+        holdTask?.cancel()
     }
 
     override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent) {
@@ -783,16 +816,36 @@ private final class PencilTouchObserver: UIGestureRecognizer {
         let location = touch.location(in: view)
         travel += hypot(location.x - lastLocation.x, location.y - lastLocation.y)
         lastLocation = location
+        guard hypot(location.x - restAnchor.x, location.y - restAnchor.y) > 4 else { return }
+        restAnchor = location
+        restStartedAt = touch.timestamp
+        guard travel >= 20 else { return }
+        // Fire the hold cue while the Pencil is still down, so the writer knows lifting now will snap or erase.
+        holdTask?.cancel()
+        let threshold = holdThreshold
+        holdTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .seconds(threshold))
+            guard let self, !Task.isCancelled, self.state == .possible else { return }
+            self.onHold(self.restAnchor)
+        }
     }
 
     override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent) {
+        holdTask?.cancel()
         if let touch = touches.first {
-            onTouchEnded(Touch(location: lastLocation, duration: touch.timestamp - startedAt, travel: travel, endedAt: touch.timestamp))
+            onTouchEnded(Touch(
+                location: lastLocation,
+                duration: touch.timestamp - startedAt,
+                travel: travel,
+                endedAt: touch.timestamp,
+                restingTime: travel >= 20 ? touch.timestamp - restStartedAt : 0
+            ))
         }
         state = .failed
     }
 
     override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent) {
+        holdTask?.cancel()
         state = .failed
     }
 }
@@ -861,7 +914,6 @@ private final class NotebookPageSurfaceView: UIView, UIPencilInteractionDelegate
     var isApplyingDrawing = false
     var drawingAtInteractionStart: PKDrawing?
     var isUsingTool = false
-    var interactionToken = UUID()
     var minimumPageSize = CGSize.zero
     var onPencilAction: (UIPencilPreferredAction) -> Void = { _ in }
 

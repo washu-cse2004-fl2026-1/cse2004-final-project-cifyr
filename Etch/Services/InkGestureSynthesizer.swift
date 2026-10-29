@@ -99,7 +99,8 @@ enum InkGestureSynthesizer {
         return pkStroke(timedStroke(points, startOffset: 0, pointsPerSecond: pointsPerSecond), ink: PKInk(.pen, color: .black), width: 3, start: start)
     }
 
-    static func polyline(_ points: [CGPoint], start: Date = Date(), pointsPerSecond: CGFloat = 420) -> PKStroke {
+    // `hold` keeps the tip resting at the last point before lifting, the way a writer asks for a clean shape.
+    static func polyline(_ points: [CGPoint], start: Date = Date(), pointsPerSecond: CGFloat = 420, hold: TimeInterval = 0) -> PKStroke {
         var dense: [CGPoint] = []
         for (a, b) in zip(points, points.dropFirst()) {
             let count = max(1, Int(a.distance(to: b) / 4))
@@ -109,7 +110,20 @@ enum InkGestureSynthesizer {
             }
         }
         if let last = points.last { dense.append(last) }
-        return pkStroke(timedStroke(dense, startOffset: 0, pointsPerSecond: pointsPerSecond), ink: PKInk(.pen, color: .black), width: 3, start: start)
+        let stroke = pkStroke(timedStroke(dense, startOffset: 0, pointsPerSecond: pointsPerSecond), ink: PKInk(.pen, color: .black), width: 3, start: start)
+        guard hold > 0, let last = stroke.path.last else { return stroke }
+        let resting = (1...6).map { step in
+            PKStrokePoint(
+                location: CGPoint(x: last.location.x + CGFloat(step % 2) * 0.6, y: last.location.y),
+                timeOffset: last.timeOffset + hold * TimeInterval(step) / 6,
+                size: last.size,
+                opacity: last.opacity,
+                force: last.force,
+                azimuth: last.azimuth,
+                altitude: last.altitude
+            )
+        }
+        return PKStroke(ink: stroke.ink, path: PKStrokePath(controlPoints: Array(stroke.path) + resting, creationDate: stroke.path.creationDate))
     }
 
     static func arrow(from tail: CGPoint, to tip: CGPoint, start: Date = Date()) -> PKStroke {
@@ -237,8 +251,4 @@ private struct SeededGenerator: RandomNumberGenerator {
         state ^= state << 17
         return state
     }
-}
-
-private extension CGPoint {
-    func distance(to other: CGPoint) -> CGFloat { hypot(x - other.x, y - other.y) }
 }

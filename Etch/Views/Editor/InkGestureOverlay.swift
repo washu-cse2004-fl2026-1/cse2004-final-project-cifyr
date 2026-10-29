@@ -16,11 +16,23 @@ struct InkGestureOverlay: View {
             if let proposal = session.proposal,
                let rect = canvasController.viewRect(for: proposal.proposal.bounds, on: proposal.pageID) {
                 let tint = glowColor(proposal.proposal.glow)
-                glow(rect: rect, tint: tint, dashed: proposal.proposal.kind.isSelection)
+                MarchingInk(
+                    paths: canvasController.viewPaths(for: proposal.outline, on: proposal.pageID),
+                    tint: tint,
+                    filled: !proposal.proposal.kind.isSelection && !proposal.isReading
+                )
+                .id(proposal.proposal.id)
+                .allowsHitTesting(false)
+                // Invisible, but gives tests and VoiceOver the proposal's place on screen.
+                Color.clear
+                    .frame(width: max(44, rect.width), height: max(44, rect.height))
+                    .position(x: rect.midX, y: rect.midY)
+                    .allowsHitTesting(false)
                     .accessibilityElement(children: .ignore)
                     .accessibilityIdentifier("ink-proposal-glow")
+                    .accessibilityLabel(proposal.proposal.kind.isSelection ? "Circled ink, tap to select" : proposal.label)
 
-                if !proposal.isReading {
+                if !proposal.isReading, !proposal.proposal.kind.isSelection {
                     Button {
                         Task { await session.confirmProposal() }
                     } label: {
@@ -45,10 +57,7 @@ struct InkGestureOverlay: View {
                 let frame = rect.insetBy(dx: -10, dy: -10)
                 RoundedRectangle(cornerRadius: 10, style: .continuous)
                     .fill(EtchTheme.selection.opacity(0.06))
-                    .overlay {
-                        RoundedRectangle(cornerRadius: 10, style: .continuous)
-                            .stroke(EtchTheme.selection.opacity(0.9), style: StrokeStyle(lineWidth: 2, dash: [6, 5]))
-                    }
+                    .overlay { MarchingBorder(tint: EtchTheme.selection) }
                     .contentShape(Rectangle())
                     .frame(width: max(44, frame.width), height: max(44, frame.height))
                     .position(x: frame.midX, y: frame.midY)
@@ -106,20 +115,6 @@ struct InkGestureOverlay: View {
         }
     }
 
-    private func glow(rect: CGRect, tint: Color, dashed: Bool) -> some View {
-        let radius = max(14, min(rect.width, rect.height) * 0.18)
-        return RoundedRectangle(cornerRadius: radius, style: .continuous)
-            .fill(tint.opacity(0.10))
-            .overlay {
-                RoundedRectangle(cornerRadius: radius, style: .continuous)
-                    .stroke(tint.opacity(0.86), style: StrokeStyle(lineWidth: 3, dash: dashed ? [8, 6] : []))
-            }
-            .shadow(color: tint.opacity(0.36), radius: 16)
-            .frame(width: max(44, rect.width), height: max(44, rect.height))
-            .position(x: rect.midX, y: rect.midY)
-            .allowsHitTesting(false)
-    }
-
     // Below the drawn bar when it fits, otherwise above it; always fully on screen.
     private func menuPosition(anchor: CGRect) -> CGPoint {
         let size = InkMenuView.size
@@ -155,4 +150,57 @@ private extension InkGestureProposalKind {
         if case .selection = self { return true }
         return false
     }
+}
+
+// Dashes that travel along the marks: the ink is waiting for a finger tap, not yet acted on.
+private struct MarchingInk: View {
+    let paths: [[CGPoint]]
+    let tint: Color
+    let filled: Bool
+    @State private var phase: CGFloat = 0
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        let path = Path { path in
+            for line in paths {
+                guard let first = line.first else { continue }
+                path.move(to: first)
+                line.dropFirst().forEach { path.addLine(to: $0) }
+            }
+        }
+        ZStack {
+            if filled { path.fill(tint.opacity(0.09)) }
+            path.stroke(tint.opacity(0.18), style: StrokeStyle(lineWidth: 8, lineCap: .round, lineJoin: .round))
+            path.stroke(tint, style: StrokeStyle(lineWidth: 2.5, lineCap: .round, lineJoin: .round, dash: [9, 7], dashPhase: phase))
+        }
+        .animation(.easeOut(duration: 0.16), value: filled)
+        .onAppear {
+            guard !reduceMotion, !InkMotion.isStill else { return }
+            withAnimation(.linear(duration: 0.8).repeatForever(autoreverses: false)) { phase = -32 }
+        }
+    }
+}
+
+private struct MarchingBorder: View {
+    let tint: Color
+    @State private var phase: CGFloat = 0
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        RoundedRectangle(cornerRadius: 10, style: .continuous)
+            .stroke(tint.opacity(0.9), style: StrokeStyle(lineWidth: 2, dash: [6, 5], dashPhase: phase))
+            .onAppear {
+                guard !reduceMotion, !InkMotion.isStill else { return }
+                withAnimation(.linear(duration: 0.8).repeatForever(autoreverses: false)) { phase = -22 }
+            }
+    }
+}
+
+enum InkMotion {
+    // UI tests wait for the app to go idle, which never happens while dashes keep moving.
+    #if DEBUG
+    static let isStill = UserDefaults.standard.bool(forKey: "EtchStillMotion")
+    #else
+    static let isStill = false
+    #endif
 }

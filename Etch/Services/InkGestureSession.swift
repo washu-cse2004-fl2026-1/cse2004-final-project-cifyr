@@ -12,6 +12,8 @@ struct InkGestureActiveProposal: Equatable {
     var label: String
     var isReading = false
     var recognizedText: String?
+    // Page-coordinate paths of the trigger strokes, drawn by the overlay while the strokes are hidden from the page.
+    var outline: [[CGPoint]] = []
 }
 
 struct InkMenuState: Equatable {
@@ -65,7 +67,9 @@ final class InkGestureSession: ObservableObject {
     private var generation: UInt64 = 0
     private var lastToggleAt: TimeInterval = -.infinity
     private var suppressTapMarksUntil: TimeInterval = -.infinity
-    private var lastInklessTap: (time: TimeInterval, location: CGPoint)?
+    private var lastEraserTap: (time: TimeInterval, location: CGPoint)?
+    private var recentErasures: [(time: TimeInterval, pageID: UUID, before: PKDrawing, after: PKDrawing)] = []
+    private var revertErasuresUntil: TimeInterval = -.infinity
     private var moveBase: PKDrawing?
     private var moveBaseIDs: Set<UUID> = []
     private var moveTranslation = CGPoint.zero
@@ -94,10 +98,12 @@ final class InkGestureSession: ObservableObject {
 
     // MARK: Pencil input
 
-    func strokeCommitted(pageID: UUID, before: PKDrawing, after: PKDrawing) {
+    // `penHold` is how long the Pencil rested still before lifting, as measured from the touch itself.
+    func strokeCommitted(pageID: UUID, before: PKDrawing, after: PKDrawing, penHold: TimeInterval = 0) {
         guard !history.isReplaying else { return }
-        let commit = NotebookStrokeCommit(pageID: pageID, before: before, after: after)
+        var commit = NotebookStrokeCommit(pageID: pageID, before: before, after: after)
         guard !commit.addedStrokes.isEmpty || !commit.removedStrokeIDs.isEmpty else { return }
+        if commit.addedStrokes.isEmpty, handleErasure(commit) { return }
         let records = commit.addedStrokes.map(Self.record(for:))
         logger.debug("Stroke commit on page \(pageID.uuidString, privacy: .public): +\(records.count) -\(commit.removedStrokeIDs.count) \(records.map(Self.describe).joined(separator: " | "), privacy: .public)")
         trace.log("stroke", pageID: pageID, fields: [
@@ -114,7 +120,13 @@ final class InkGestureSession: ObservableObject {
             return
         }
 
-        if proposal != nil { dismissProposal(reason: "new stroke") }
+        if let current = proposal {
+            let hidden = hiddenStrokes(of: current)
+            dismissProposal(reason: "new stroke")
+            if current.pageID == pageID, !hidden.isEmpty {
+                commit = NotebookStrokeCommit(pageID: pageID, before: Self.merging(hidden, into: before), after: Self.merging(hidden, into: after))
+            }
+        }
         if selection != nil { endSelection() }
         if menu != nil { closeMenu() }
 
@@ -124,7 +136,62 @@ final class InkGestureSession: ObservableObject {
             if recognizeTwoStrokeGesture(previous: deferred, current: commit) { return }
             recordDrawingChange(pageID: deferred.pageID, before: deferred.before, after: deferred.after, name: "Write")
         }
+        if records.count == 1, let stroke = commit.addedStrokes.first, tools.tool != .eraser,
+           max(penHold, Self.restingTime(of: stroke)) >= Self.holdThreshold,
+           handleHeldStroke(stroke, commit: commit) {
+            return
+        }
         processSingleInteraction(commit, records: records)
+    }
+
+    // Long enough to be deliberate; writing rests under 0.1 s at the end of a stroke.
+    static let holdThreshold: TimeInterval = 0.25
+
+    // A held scribble over ink erases it; a held rough shape is redrawn clean. Returns true if it handled the stroke.
+    private func handleHeldStroke(_ stroke: PKStroke, commit: NotebookStrokeCommit) -> Bool {
+        let points = Self.finePoints(of: stroke)
+        if InkShapeRecognizer.isScribble(points) {
+            let content = commit.before.strokes.map(Self.record(for:))
+            let covered = InkShapeRecognizer.strokesScribbled(by: points, content: content)
+            if !covered.isEmpty {
+                let cleaned = removing(covered.union([stroke.id]), from: commit.after)
+                environment.applyDrawing(cleaned, commit.pageID)
+                recordDrawingChange(pageID: commit.pageID, before: commit.before, after: cleaned, name: "Scratch out")
+                logger.info("Held scribble erased \(covered.count) strokes")
+                trace.log("scratch-out", pageID: commit.pageID, fields: ["erased": "\(covered.count)"])
+                environment.feedback()
+                environment.showStatus("Erased")
+                return true
+            }
+        }
+        guard let shape = InkShapeRecognizer.shape(for: points) else {
+            logger.debug("Held stroke at \(Self.describe(stroke.renderBounds), privacy: .public) is not a shape")
+            return false
+        }
+        let clean = Self.stroke(for: shape, like: stroke)
+        let after = PKDrawing(strokes: commit.after.strokes.map { $0.id == stroke.id ? clean : $0 })
+        environment.applyDrawing(after, commit.pageID)
+        logger.info("Held stroke snapped to a \(shape.name, privacy: .public)")
+        trace.log("shape", pageID: commit.pageID, fields: ["shape": shape.name])
+        environment.feedback()
+        // The clean shape still counts as a loop or line, so circling words with it works the same.
+        let snapped = NotebookStrokeCommit(pageID: commit.pageID, before: commit.before, after: after)
+        processSingleInteraction(snapped, records: [Self.record(for: clean)])
+        return true
+    }
+
+    // An eraser tap that removed ink may be the first half of a double tap back to the pen; keep it to restore.
+    private func handleErasure(_ commit: NotebookStrokeCommit) -> Bool {
+        let now = environment.now()
+        if now < revertErasuresUntil {
+            logger.info("Restoring \(commit.removedStrokeIDs.count) strokes erased by the double tap")
+            environment.applyDrawing(commit.before, commit.pageID)
+            return true
+        }
+        guard tools.tool == .eraser else { return false }
+        recentErasures.removeAll { now - $0.time > 1 }
+        recentErasures.append((now, commit.pageID, commit.before, commit.after))
+        return false
     }
 
     // Toggles pen/eraser once per double tap, however many detectors saw it.
@@ -141,19 +208,46 @@ final class InkGestureSession: ObservableObject {
         togglePenEraser()
     }
 
-    // A short Pencil touch that left no ink (eraser mode). Location is in view points.
-    func inklessPencilTap(at time: TimeInterval, location: CGPoint) {
-        guard let previous = lastInklessTap,
+    // A short Pencil touch in eraser mode, in view points. Eraser taps can't be confused with writing,
+    // so they get looser limits than pen taps, and ink they happened to erase comes back.
+    func eraserTap(at time: TimeInterval, location: CGPoint) {
+        guard tools.tool == .eraser else { return }
+        guard let previous = lastEraserTap,
               InkGestureClassifier.isQuickDoubleTap([
                   InkGestureTapRecord(location: previous.location, timestamp: previous.time),
                   InkGestureTapRecord(location: location, timestamp: time)
-              ]) else {
-            lastInklessTap = (time, location)
+              ], maximumInterval: 0.5, maximumDistance: 32) else {
+            lastEraserTap = (time, location)
             return
         }
-        logger.info("Two inkless Pencil taps \(Self.describe(previous.location), privacy: .public) -> \(Self.describe(location), privacy: .public); treating as a double tap")
-        lastInklessTap = nil
+        logger.info("Two eraser taps \(Self.describe(previous.location), privacy: .public) -> \(Self.describe(location), privacy: .public); switching back")
+        lastEraserTap = nil
+        restoreRecentErasures()
         pencilDoubleTapped()
+    }
+
+    private func restoreRecentErasures() {
+        let now = environment.now()
+        revertErasuresUntil = now + 0.4
+        let erasures = recentErasures.filter { now - $0.time <= 0.8 }
+        recentErasures.removeAll()
+        for pageID in Set(erasures.map(\.pageID)) {
+            let pageErasures = erasures.filter { $0.pageID == pageID }
+            let removedIDs = pageErasures.reduce(into: Set<UUID>()) { ids, erasure in
+                let remaining = Set(erasure.after.strokes.map(\.id))
+                ids.formUnion(erasure.before.strokes.map(\.id).filter { !remaining.contains($0) })
+            }
+            let restored = pageErasures.flatMap(\.before.strokes).filter { removedIDs.contains($0.id) }
+            let current = environment.drawing(pageID)
+            let currentIDs = Set(current.strokes.map(\.id))
+            var seen: Set<UUID> = []
+            let missing = restored.filter { !currentIDs.contains($0.id) && seen.insert($0.id).inserted }
+            guard !missing.isEmpty else { continue }
+            let updated = PKDrawing(strokes: current.strokes + missing)
+            environment.applyDrawing(updated, pageID)
+            recordDrawingChange(pageID: pageID, before: current, after: updated, name: "Restore ink")
+            logger.info("Restored \(missing.count) strokes erased by the double tap")
+        }
     }
 
     func flushDeferred() {
@@ -245,6 +339,10 @@ final class InkGestureSession: ObservableObject {
         guard let current = proposal else { return }
         logger.info("Proposal \(String(describing: current.proposal.kind), privacy: .public) kept as ink: \(reason, privacy: .public)")
         trace.log("dismiss", pageID: current.pageID, fields: ["reason": reason, "kind": String(describing: current.proposal.kind)])
+        let hidden = hiddenStrokes(of: current)
+        if !hidden.isEmpty {
+            environment.applyDrawing(Self.merging(hidden, into: environment.drawing(current.pageID)), current.pageID)
+        }
         recordDrawingChange(pageID: current.pageID, before: current.beforeGesture, after: current.drawingWithGesture, name: "Write")
         clearProposal()
     }
@@ -531,6 +629,10 @@ final class InkGestureSession: ObservableObject {
     ) {
         generation &+= 1
         lastRejection = nil
+        let triggers = after.strokes.filter { triggerStrokeIDs.contains($0.id) }
+        let outline = triggers.map { Self.finePoints(of: $0) }
+        // The overlay draws the marks as a moving dashed line until they're tapped or written past.
+        environment.applyDrawing(removing(triggerStrokeIDs, from: after), pageID)
         let glow: InkGestureGlow = if case .selection = kind { .selection } else { .action }
         logger.info("Proposal \(String(describing: kind), privacy: .public) at \(Self.describe(bounds), privacy: .public)")
         trace.log("propose", pageID: pageID, fields: ["kind": String(describing: kind), "bounds": Self.describe(bounds)])
@@ -549,7 +651,8 @@ final class InkGestureSession: ObservableObject {
                 beforeGesture: before,
                 drawingWithGesture: after,
                 label: label,
-                isReading: isReading
+                isReading: isReading,
+                outline: outline
             )
         }
         environment.feedback()
@@ -707,7 +810,7 @@ final class InkGestureSession: ObservableObject {
         lastToggleAt = environment.now()
         // A third tap right after a double tap should not leave a dot or start another toggle.
         suppressTapMarksUntil = lastToggleAt + 0.5
-        lastInklessTap = nil
+        lastEraserTap = nil
         let oldTool = tools.tool
         let newTool: DrawingToolKind
         if oldTool == .eraser {
@@ -831,6 +934,53 @@ final class InkGestureSession: ObservableObject {
     }
 
     // MARK: Helpers
+
+    private func hiddenStrokes(of current: InkGestureActiveProposal) -> [PKStroke] {
+        let visible = Set(environment.drawing(current.pageID).strokes.map(\.id))
+        return current.drawingWithGesture.strokes.filter {
+            current.proposal.triggerStrokeIDs.contains($0.id) && !visible.contains($0.id)
+        }
+    }
+
+    private static func merging(_ strokes: [PKStroke], into drawing: PKDrawing) -> PKDrawing {
+        let ids = Set(drawing.strokes.map(\.id))
+        return PKDrawing(strokes: strokes.filter { !ids.contains($0.id) } + drawing.strokes)
+    }
+
+    static func finePoints(of stroke: PKStroke) -> [CGPoint] {
+        stroke.path.interpolatedPoints(by: .distance(3)).map { $0.location.applying(stroke.transform) }
+    }
+
+    // Seconds the Pencil stayed within 4 pt of where it lifted.
+    static func restingTime(of stroke: PKStroke) -> TimeInterval {
+        let points = Array(stroke.path)
+        guard let last = points.last else { return 0 }
+        var resting: TimeInterval = 0
+        for point in points.reversed() {
+            guard point.location.distance(to: last.location) <= 4 else { break }
+            resting = last.timeOffset - point.timeOffset
+        }
+        return resting
+    }
+
+    static func stroke(for shape: InkShape, like original: PKStroke) -> PKStroke {
+        let reference = Array(original.path)
+        let sizes = reference.map(\.size.width).sorted()
+        let width = sizes.isEmpty ? 3 : sizes[sizes.count / 2]
+        let template = reference.first
+        let points = shape.outline().enumerated().map { index, location in
+            PKStrokePoint(
+                location: location,
+                timeOffset: TimeInterval(index) * 0.004,
+                size: CGSize(width: width, height: width),
+                opacity: template?.opacity ?? 1,
+                force: template?.force ?? 1,
+                azimuth: template?.azimuth ?? 0,
+                altitude: template?.altitude ?? .pi / 2
+            )
+        }
+        return PKStroke(ink: original.ink, path: PKStrokePath(controlPoints: points, creationDate: original.path.creationDate))
+    }
 
     static func record(for stroke: PKStroke) -> InkGestureStrokeRecord {
         let points = stroke.path.interpolatedPoints(by: .distance(8)).map { $0.location.applying(stroke.transform) }

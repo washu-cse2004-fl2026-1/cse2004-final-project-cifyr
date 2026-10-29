@@ -140,7 +140,7 @@ struct InkGestureSessionTests {
         await harness.session.fingerTap(pageID: harness.pageID, point: CGPoint(x: 900, y: 1400))
         #expect(harness.session.proposal == nil)
         #expect(harness.tools.colorName == "Black")
-        #expect(harness.drawing.strokes.count == strokes)
+        #expect(harness.drawing.strokes.count == strokes + 1, "the hidden loop comes back as ink")
     }
 
     @Test func circlingOrdinaryInkOffersSelectionWithMoveDuplicateDelete() async throws {
@@ -150,8 +150,8 @@ struct InkGestureSessionTests {
             Issue.record("expected selection, got \(String(describing: proposal?.proposal.kind)) for \(proposal?.recognizedText ?? "nil")")
             return
         }
-        let wordStrokes = harness.drawing.strokes.count - 1
-        #expect(ids.count == wordStrokes)
+        let wordStrokes = harness.drawing.strokes.count
+        #expect(ids.count == wordStrokes, "the loop is hidden while it waits, so the page holds only the word")
 
         await harness.tapProposal()
         let selection = try #require(harness.session.selection)
@@ -205,8 +205,8 @@ struct InkGestureSessionTests {
 
         // In eraser mode taps leave no strokes, so the canvas reports them as inkless taps.
         harness.now += 1
-        harness.session.inklessPencilTap(at: 20, location: CGPoint(x: 300, y: 300))
-        harness.session.inklessPencilTap(at: 20.18, location: CGPoint(x: 302, y: 301))
+        harness.session.eraserTap(at: 20, location: CGPoint(x: 300, y: 300))
+        harness.session.eraserTap(at: 20.18, location: CGPoint(x: 302, y: 301))
         #expect(harness.tools.tool == .pen)
     }
 
@@ -255,10 +255,10 @@ struct InkGestureSessionTests {
     @Test func twoEraserTapsSwitchBackToPen() async throws {
         let harness = GestureHarness()
         harness.tools.tool = .eraser
-        harness.session.inklessPencilTap(at: 10, location: CGPoint(x: 400, y: 400))
+        harness.session.eraserTap(at: 10, location: CGPoint(x: 400, y: 400))
         #expect(harness.tools.tool == .eraser)
         harness.now = 10.2
-        harness.session.inklessPencilTap(at: 10.2, location: CGPoint(x: 404, y: 398))
+        harness.session.eraserTap(at: 10.2, location: CGPoint(x: 404, y: 398))
         #expect(harness.tools.tool == .pen)
 
         // A second detector reporting the same taps must not toggle a second time.
@@ -269,17 +269,17 @@ struct InkGestureSessionTests {
     @Test func spacedEraserTapsDoNothing() async throws {
         let harness = GestureHarness()
         harness.tools.tool = .eraser
-        harness.session.inklessPencilTap(at: 10, location: CGPoint(x: 400, y: 400))
-        harness.session.inklessPencilTap(at: 11, location: CGPoint(x: 400, y: 400))
-        harness.session.inklessPencilTap(at: 12, location: CGPoint(x: 400, y: 400))
+        harness.session.eraserTap(at: 10, location: CGPoint(x: 400, y: 400))
+        harness.session.eraserTap(at: 11, location: CGPoint(x: 400, y: 400))
+        harness.session.eraserTap(at: 12, location: CGPoint(x: 400, y: 400))
         #expect(harness.tools.tool == .eraser)
     }
 
     @Test func eraserTapsInDifferentPlacesDoNothing() async throws {
         let harness = GestureHarness()
         harness.tools.tool = .eraser
-        harness.session.inklessPencilTap(at: 10, location: CGPoint(x: 400, y: 400))
-        harness.session.inklessPencilTap(at: 10.2, location: CGPoint(x: 460, y: 400))
+        harness.session.eraserTap(at: 10, location: CGPoint(x: 400, y: 400))
+        harness.session.eraserTap(at: 10.2, location: CGPoint(x: 460, y: 400))
         #expect(harness.tools.tool == .eraser)
     }
 

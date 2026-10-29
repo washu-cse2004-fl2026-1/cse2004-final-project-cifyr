@@ -68,4 +68,29 @@ struct PracticeSheetTests {
         try data.write(to: FileManager.default.temporaryDirectory.appendingPathComponent("practice-sheet.png"))
         print("PRACTICE_SHEET \(FileManager.default.temporaryDirectory.appendingPathComponent("practice-sheet.png").path)")
     }
+
+    @Test func shapeSheetExamplesTeachWhatTheRecognizerDoes() throws {
+        let expected = ["rectangle", "circle", "line", "triangle"]
+        for (index, name) in expected.enumerated() {
+            let strokes = PracticeSheet.shapeRows[index].example(PracticeSheet.exampleRect(row: index))
+            #expect(strokes.count == 3, "rough stroke, arrow, clean shape")
+            let rough = InkGestureSession.finePoints(of: strokes[0])
+            #expect(InkShapeRecognizer.shape(for: rough)?.name == name, "row \(index)")
+            let shown = InkGestureSession.finePoints(of: strokes[2])
+            #expect(InkShapeRecognizer.shape(for: shown)?.name == name, "row \(index) shows the clean \(name)")
+        }
+        let scratch = PracticeSheet.shapeRows[4].example(PracticeSheet.exampleRect(row: 4))
+        let zigzag = InkGestureSession.finePoints(of: scratch.last!)
+        #expect(InkShapeRecognizer.isScribble(zigzag))
+        let word = scratch.dropLast().map(InkGestureSession.record(for:))
+        #expect(InkShapeRecognizer.strokesScribbled(by: zigzag, content: word).count == word.count)
+    }
+
+    @Test func bothSheetsRender() throws {
+        for sheet in PracticeSheet.sheets.indices {
+            let data = try #require(PracticeSheet.renderPNG(sheet: sheet))
+            try data.write(to: FileManager.default.temporaryDirectory.appendingPathComponent("practice-sheet-\(sheet).png"))
+        }
+        print("PRACTICE_DIR \(FileManager.default.temporaryDirectory.path)")
+    }
 }

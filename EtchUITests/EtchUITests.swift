@@ -22,7 +22,12 @@ final class EtchUITests: XCTestCase {
         XCTAssertTrue(app.staticTexts["Turn words into controls"].exists)
         XCTAssertTrue(app.staticTexts["Act on existing ink"].exists)
 
-        XCTAssertTrue(app.staticTexts["Draw the menu"].exists)
+        let menuCard = app.staticTexts["Draw the menu"]
+        for _ in 0..<3 where !menuCard.exists { app.swipeUp() }
+        XCTAssertTrue(menuCard.exists)
+        let shapeCard = app.staticTexts["Clean up a shape"]
+        for _ in 0..<4 where !shapeCard.exists { app.swipeUp() }
+        XCTAssertTrue(shapeCard.exists)
 
         let confirmGesture = app.staticTexts["Confirm with a finger"]
         for _ in 0..<8 where !confirmGesture.exists {
@@ -134,10 +139,13 @@ final class EtchUITests: XCTestCase {
         XCUIDevice.shared.orientation = .portrait
         let app = launchApp(hasCompletedInkGuide: true, syntheticGesture: "hello")
 
-        let label = app.buttons["ink-proposal"]
-        XCTAssertTrue(label.waitForExistence(timeout: 8))
-        XCTAssertTrue(waitForValue("Tap to select", of: label), "proposal read: \(label.value ?? "nil")")
-        tapCenter(of: app.descendants(matching: .any)["ink-proposal-glow"], in: app)
+        let outline = app.descendants(matching: .any)["ink-proposal-glow"]
+        XCTAssertTrue(outline.waitForExistence(timeout: 8))
+        Thread.sleep(forTimeInterval: 1.6)
+        XCTAssertEqual(outline.label, "Circled ink, tap to select")
+        XCTAssertFalse(app.buttons["ink-proposal"].exists, "plain ink gets the moving outline, not a label")
+        keepScreenshot(of: app, named: "Etch Circled Ink Outline")
+        tapCenter(of: outline, in: app)
 
         let selection = app.descendants(matching: .any)["ink-selection"]
         XCTAssertTrue(selection.waitForExistence(timeout: 3))
@@ -190,11 +198,11 @@ final class EtchUITests: XCTestCase {
         let start = workspace.coordinate(withNormalizedOffset: CGVector(dx: 0.3, dy: 0.62))
         let end = workspace.coordinate(withNormalizedOffset: CGVector(dx: 0.72, dy: 0.62))
         start.press(forDuration: 0.05, thenDragTo: end, withVelocity: 900, thenHoldForDuration: 0)
-        XCTAssertTrue(waitForValue(containing: "1 strokes", of: workspace), "the line should be real ink on the page")
 
         let label = app.buttons["ink-proposal"]
         XCTAssertTrue(label.waitForExistence(timeout: 4), "the committed line should be offered as the menu")
         XCTAssertTrue(waitForValue("Tap for menu", of: label))
+        XCTAssertTrue(waitForValue(containing: "0 strokes", of: workspace), "a proposed line is drawn by the overlay, not the page")
         // With finger drawing on, a tap on the page would also leave a dot, so confirm through the label.
         label.tap()
         XCTAssertTrue(app.descendants(matching: .any)["ink-menu"].waitForExistence(timeout: 3))
@@ -410,7 +418,7 @@ final class EtchUITests: XCTestCase {
         let app = XCUIApplication()
         app.launchEnvironment["ETCH_UI_TEST_ROOT"] = root ?? "EtchUITests-\(UUID().uuidString)"
         app.launchArguments += ["-hasCompletedInkGuide", hasCompletedInkGuide ? "YES" : "NO"]
-        app.launchArguments += ["-favoriteColorIndex", "0", "-penWidth", "7", "-gestureDiagnostics", "YES"]
+        app.launchArguments += ["-favoriteColorIndex", "0", "-penWidth", "7", "-gestureDiagnostics", "YES", "-EtchStillMotion", "YES"]
         if let syntheticGesture { app.launchArguments += ["-EtchSyntheticGesture", syntheticGesture] }
         if fingerDrawing { app.launchArguments += ["-EtchUITestFingerDrawing", "YES"] }
         app.launch()

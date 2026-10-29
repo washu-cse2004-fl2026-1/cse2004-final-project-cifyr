@@ -52,7 +52,7 @@ struct NotebookEditorView: View {
                 onActivePageChanged: setActivePage,
                 onPencilAction: handlePencilAction,
                 onFingerTap: { pageID, point in Task { await session.fingerTap(pageID: pageID, point: point) } },
-                onInklessPencilTap: { time, location in session.inklessPencilTap(at: time, location: location) }
+                onEraserTap: { time, location in session.eraserTap(at: time, location: location) }
             )
             .ignoresSafeArea()
             .accessibilityIdentifier(
@@ -339,8 +339,8 @@ struct NotebookEditorView: View {
         store.scheduleDrawingSave(notebookID: notebookID, pageID: pageID, drawing: drawing)
     }
 
-    private func strokeCommitted(pageID: UUID, before: PKDrawing, after: PKDrawing) {
-        session.strokeCommitted(pageID: pageID, before: before, after: after)
+    private func strokeCommitted(pageID: UUID, before: PKDrawing, after: PKDrawing, penHold: TimeInterval) {
+        session.strokeCommitted(pageID: pageID, before: before, after: after, penHold: penHold)
     }
 
     private func applyDrawing(_ drawing: PKDrawing, to pageID: UUID) {

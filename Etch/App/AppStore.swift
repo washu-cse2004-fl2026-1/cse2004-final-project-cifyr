@@ -10,6 +10,7 @@ final class AppStore: ObservableObject {
     private static let lastNotebookKey = "Etch.LastOpenedNotebookID"
     private static let lastPageKeyPrefix = "Etch.LastPage."
     static let practiceNotebookKey = "Etch.PracticeNotebookID"
+    static let practiceVersionKey = "Etch.PracticeSheetVersion"
     @Published private(set) var library = LibrarySnapshot()
     @Published private(set) var notebookPreviews: [UUID: UIImage] = [:]
     @Published var selectedFolderID: UUID?
@@ -159,34 +160,60 @@ final class AppStore: ObservableObject {
         }
     }
 
-    // Reopens the practice notebook if it still exists; otherwise draws a fresh practice page.
+    // Reopens the practice notebook if it still exists, redrawing its sheets when they've changed.
     func openPracticeNotebook() async {
-        if let rawID = UserDefaults.standard.string(forKey: Self.practiceNotebookKey),
+        let defaults = UserDefaults.standard
+        if let rawID = defaults.string(forKey: Self.practiceNotebookKey),
            let id = UUID(uuidString: rawID),
-           library.notebooks.contains(where: { $0.id == id }) {
+           let index = library.notebooks.firstIndex(where: { $0.id == id }) {
+            if defaults.integer(forKey: Self.practiceVersionKey) < PracticeSheet.version {
+                await refreshPracticeSheets(notebookIndex: index)
+            }
             logger.info("Opening existing practice notebook \(id.uuidString, privacy: .public)")
             await openNotebook(id: id)
             return
         }
-        var notebook = Notebook.make(name: "Practice", cover: .moss)
-        guard let png = PracticeSheet.renderPNG() else {
-            logger.error("Practice page rendering returned no PNG data")
-            presentedError = AppError(title: "Could not create the practice page", message: "The page image could not be drawn.")
-            return
-        }
-        do {
-            let filename = try await repository.saveAsset(png, fileExtension: "png", notebookID: notebook.id)
-            notebook.pages[0].backgroundAsset = PageBackgroundAsset(kind: .image, filename: filename, pageIndex: nil)
-        } catch {
-            report("Could not create the practice page", error)
-            return
-        }
+        let notebook = Notebook.make(name: "Practice", cover: .moss)
         library.notebooks.append(notebook)
-        UserDefaults.standard.set(notebook.id.uuidString, forKey: Self.practiceNotebookKey)
+        guard await refreshPracticeSheets(notebookIndex: library.notebooks.count - 1) else {
+            library.notebooks.removeLast()
+            return
+        }
+        defaults.set(notebook.id.uuidString, forKey: Self.practiceNotebookKey)
         logger.info("Created practice notebook \(notebook.id.uuidString, privacy: .public)")
-        await persistLibrary(operation: "create practice notebook")
         await refreshNotebookPreview(id: notebook.id)
         await openNotebook(id: notebook.id)
+    }
+
+    // Draws each practice sheet as a page background, adding pages when there are new sheets. Ink on them is kept.
+    @discardableResult
+    private func refreshPracticeSheets(notebookIndex: Int) async -> Bool {
+        let notebookID = library.notebooks[notebookIndex].id
+        for sheet in PracticeSheet.sheets.indices {
+            guard let png = PracticeSheet.renderPNG(sheet: sheet) else {
+                logger.error("Practice sheet \(sheet) rendered no PNG data")
+                presentedError = AppError(title: "Could not create the practice page", message: "The page image could not be drawn.")
+                return false
+            }
+            do {
+                let filename = try await repository.saveAsset(png, fileExtension: "png", notebookID: notebookID)
+                let asset = PageBackgroundAsset(kind: .image, filename: filename, pageIndex: nil)
+                if sheet < library.notebooks[notebookIndex].pages.count {
+                    library.notebooks[notebookIndex].pages[sheet].backgroundAsset = asset
+                } else {
+                    var page = NotePage.make(order: sheet)
+                    page.backgroundAsset = asset
+                    library.notebooks[notebookIndex].pages.append(page)
+                }
+            } catch {
+                report("Could not create the practice page", error)
+                return false
+            }
+        }
+        library.notebooks[notebookIndex].updatedAt = .now
+        UserDefaults.standard.set(PracticeSheet.version, forKey: Self.practiceVersionKey)
+        await persistLibrary(operation: "refresh practice sheets")
+        return true
     }
 
     func addPage(to notebookID: UUID, paper: PaperStyle? = nil) async -> UUID? {
