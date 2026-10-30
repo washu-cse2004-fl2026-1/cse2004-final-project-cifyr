@@ -11,8 +11,10 @@ struct DeviceStrokeReplayTests {
     ]
     // Deliberate tip double taps; #31-33 arrived 20-30 ms apart, which is the tip bouncing.
     private static let doubleTapEnds: Set<Int> = [6, 36, 39, 59, 62, 66, 100]
+    // Switching now takes three taps; three of the attempts above had a third tap right after the pair.
+    private static let tripleTapEnds: Set<Int> = [7, 37, 63]
 
-    @Test func realCircledWordsBecomeCommandsAndOnlyRealDoubleTapsToggle() async throws {
+    @Test func realCircledWordsBecomeCommandsAndOnlyTripleTapsToggle() async throws {
         let url = try #require(Bundle(for: FixtureBundleMarker.self).url(forResource: "ipad-air-attempts", withExtension: "drawing"))
         let strokes = try PKDrawing(data: Data(contentsOf: url)).strokes.sorted { $0.path.creationDate < $1.path.creationDate }
         #expect(strokes.count == 109)
@@ -34,7 +36,7 @@ struct DeviceStrokeReplayTests {
         for (index, action) in Self.commandStrokes.sorted(by: { $0.key < $1.key }) {
             #expect(commands[index] == action, "stroke #\(index)")
         }
-        #expect(toggles == Self.doubleTapEnds, "toggled at \(toggles.sorted())")
+        #expect(toggles == Self.tripleTapEnds, "toggled at \(toggles.sorted()); pairs were \(Self.doubleTapEnds.sorted())")
     }
 }
 

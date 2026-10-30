@@ -237,6 +237,13 @@ enum InkGestureSynthesizer {
         "8": Glyph(advance: 0.85, strokes: [arc(0.4, 1.05, 0.32, 0.33, 270, 630), arc(0.4, 0.37, 0.38, 0.37, 90, 450)]),
         "9": Glyph(advance: 0.85, strokes: [arc(0.4, 1.0, 0.38, 0.38, 0, 360) + [p(0.7, 0)]]),
         ".": Glyph(advance: 0.25, strokes: [dotStroke(0.05, 0.03)]),
+        ";": Glyph(advance: 0.3, strokes: [dotStroke(0.1, 0.75), [p(0.12, 0.1), p(0.02, -0.25)]]),
+        ":": Glyph(advance: 0.3, strokes: [dotStroke(0.1, 0.75), dotStroke(0.1, 0.05)]),
+        "=": Glyph(advance: 0.75, strokes: [[p(0.05, 0.68), p(0.6, 0.68)], [p(0.05, 0.32), p(0.6, 0.32)]]),
+        "+": Glyph(advance: 0.8, strokes: [[p(0.05, 0.5), p(0.65, 0.5)], [p(0.35, 0.8), p(0.35, 0.2)]]),
+        "-": Glyph(advance: 0.7, strokes: [[p(0.05, 0.5), p(0.55, 0.5)]]),
+        "*": Glyph(advance: 0.7, strokes: [[p(0.05, 0.75), p(0.55, 0.25)], [p(0.55, 0.75), p(0.05, 0.25)]]),
+        "/": Glyph(advance: 0.6, strokes: [[p(0.5, 1.2), p(0.05, -0.1)]]),
     ]
 }
 

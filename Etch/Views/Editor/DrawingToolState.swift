@@ -22,6 +22,9 @@ enum DrawingToolKind: String, CaseIterable, Identifiable {
 }
 
 struct DrawingToolConfiguration: Equatable {
+    // Fountain pen ink thins and swells with speed and angle, so writing reads as real ink rather than a marker line.
+    static var penInk: PKInkingTool.InkType { .fountainPen }
+
     var kind: DrawingToolKind
     var color: UIColor
     var width: CGFloat
@@ -37,10 +40,13 @@ final class InkToolState: ObservableObject {
     @Published var previousTool: DrawingToolKind = .pen
     @Published var inkColor: InkNamedColor {
         didSet {
+            if oldValue != inkColor { previousInkColor = oldValue }
             defaults.set(inkColor.key, forKey: "inkColor")
             if let index = InkNamedColor.palette.firstIndex(of: inkColor) { defaults.set(index, forKey: "favoriteColorIndex") }
         }
     }
+    // The ink before the current one, for "|||" (back to the last color).
+    private(set) var previousInkColor: InkNamedColor?
     @Published var penWidth: Double {
         didSet { defaults.set(penWidth, forKey: "penWidth") }
     }

@@ -251,3 +251,166 @@ struct ProposalOutlineTests {
 }
 
 private final class ShapeFixtureMarker {}
+
+// Undo should always take back ink the writer can see, never replay a tool switch or a consumed command mark.
+@MainActor
+struct UndoHistoryTests {
+    @Test func undoAfterSwitchingToTheEraserTakesBackInk() async throws {
+        let harness = GestureHarness()
+        let word = InkGestureSynthesizer.handwriting("ink", origin: CGPoint(x: 100, y: 300))
+        harness.pencil(word)
+        harness.session.flushDeferred()
+        let start = Date()
+        for index in 0..<3 {
+            harness.pencil([InkGestureSynthesizer.tap(at: CGPoint(x: 600, y: 600), start: start.addingTimeInterval(Double(index) * 0.2))])
+        }
+        #expect(harness.tools.tool == .eraser)
+        harness.history.undo()
+        #expect(harness.tools.tool == .eraser, "undo leaves the tool alone")
+        #expect(harness.drawing.strokes.count == word.count - 1)
+    }
+
+    @Test func undoAfterTappingBackToThePenDoesNotEraseTheRestoredInk() async throws {
+        let harness = GestureHarness()
+        let word = InkGestureSynthesizer.handwriting("ink", origin: CGPoint(x: 100, y: 300))
+        harness.pencil(word)
+        harness.session.flushDeferred()
+        harness.tools.tool = .eraser
+
+        let before = harness.drawing
+        harness.drawing = PKDrawing(strokes: Array(before.strokes.dropFirst()))
+        harness.session.strokeCommitted(pageID: harness.pageID, before: before, after: harness.drawing)
+        harness.session.eraserTap(at: 10, location: CGPoint(x: 104, y: 290))
+        harness.now += 0.2
+        harness.session.eraserTap(at: 10.2, location: CGPoint(x: 106, y: 292))
+        #expect(harness.drawing.strokes.count == word.count)
+
+        harness.history.undo()
+        #expect(harness.drawing.strokes.count == word.count - 1, "undo takes back the last letter stroke")
+        #expect(harness.drawing.strokes.contains { $0.id == word[0].id }, "the stroke the tap erased stays")
+    }
+
+    @Test func undoAfterOpeningTheMenuFromALineDoesNotBringTheLineBack() async throws {
+        let harness = GestureHarness()
+        let word = InkGestureSynthesizer.handwriting("ink", origin: CGPoint(x: 100, y: 200))
+        harness.pencil(word)
+        harness.session.flushDeferred()
+        harness.pencil([InkGestureSynthesizer.line(from: CGPoint(x: 300, y: 700), to: CGPoint(x: 710, y: 702))])
+        await harness.session.fingerTap(pageID: harness.pageID, point: CGPoint(x: 500, y: 706))
+        #expect(harness.session.menu != nil)
+        #expect(harness.drawing.strokes.count == word.count)
+
+        let newest = harness.history.newestName
+        harness.session.performMenuAction(.undo, pageID: harness.pageID)
+        #expect(harness.drawing.strokes.count == word.count - 1, "\(harness.drawing.strokes.count) strokes after undoing \(newest ?? "nil")")
+    }
+
+    @Test func undoGlyphTakesBackTheLastWriting() async throws {
+        let harness = GestureHarness()
+        let word = InkGestureSynthesizer.handwriting("ink", origin: CGPoint(x: 100, y: 200))
+        harness.pencil(word)
+        harness.session.flushDeferred()
+        let center = CGPoint(x: 500, y: 600)
+        harness.pencil([InkGestureSynthesizer.loop(around: CGRect(x: center.x - 50, y: center.y - 50, width: 100, height: 100), padding: 0)])
+        harness.pencil([InkGestureSynthesizer.line(from: CGPoint(x: center.x - 60, y: center.y + 60), to: CGPoint(x: center.x + 60, y: center.y - 60))])
+        #expect(harness.session.proposal?.proposal.kind == .undo)
+        await harness.tapProposal()
+        #expect(harness.drawing.strokes.count == word.count - 1)
+        #expect(harness.history.canRedo)
+    }
+}
+
+@MainActor
+struct ProposalExtensionTests {
+    @Test func lineThroughACircledWordMakesItADial() async throws {
+        let harness = GestureHarness(recognizer: DelayedRecognizer(text: "ok", delay: .milliseconds(10)))
+        let proposal = await harness.writeAndCircle("ok")
+        guard case .selection = proposal?.proposal.kind, let bounds = proposal?.proposal.bounds else {
+            Issue.record("expected the circled word to wait for a tap, got \(String(describing: proposal?.proposal.kind))")
+            return
+        }
+        harness.pencil([InkGestureSynthesizer.line(
+            from: CGPoint(x: bounds.minX - 6, y: bounds.midY),
+            to: CGPoint(x: bounds.maxX + 6, y: bounds.midY + 3),
+            start: Date().addingTimeInterval(1)
+        )])
+        #expect(harness.session.proposal?.proposal.kind == .semantic(.tool(.pen)))
+        harness.tools.tool = .highlighter
+        await harness.tapProposal()
+        #expect(harness.tools.tool == .pen)
+        #expect(harness.drawing.strokes.count == InkGestureSynthesizer.handwriting("ok", origin: .zero).count, "the word stays, the dial goes")
+    }
+
+    @Test func thirdBarAsksForTheLastColor() async throws {
+        let harness = GestureHarness()
+        harness.tools.inkColor = .blue
+        harness.tools.inkColor = .red
+        let start = Date()
+        for index in 0..<3 {
+            let x = 400 + CGFloat(index) * 22
+            harness.pencil([InkGestureSynthesizer.line(from: CGPoint(x: x, y: 600), to: CGPoint(x: x + 1, y: 660), start: start.addingTimeInterval(Double(index) * 0.4))])
+        }
+        #expect(harness.session.proposal?.proposal.kind == .previousColor)
+        await harness.tapProposal()
+        #expect(harness.tools.inkColor == .blue)
+        #expect(harness.drawing.strokes.isEmpty)
+    }
+
+    @Test func heldScribbleOverEmptyPaperRemovesItself() async throws {
+        let harness = GestureHarness()
+        harness.pencil(InkGestureSynthesizer.handwriting("keep", origin: CGPoint(x: 100, y: 200)))
+        harness.session.flushDeferred()
+        let before = harness.drawing.strokes.count
+        let zigzag = (0...10).map { CGPoint(x: 400 + CGFloat($0) * 9, y: $0 % 2 == 0 ? 560 : 610) }
+        harness.pencil([InkGestureSynthesizer.polyline(zigzag, hold: 0.35)])
+        #expect(harness.drawing.strokes.count == before)
+    }
+}
+
+@MainActor
+struct TapSelectTests {
+    private func square() -> PKStroke {
+        InkGestureSynthesizer.polyline([
+            CGPoint(x: 400, y: 400), CGPoint(x: 500, y: 400), CGPoint(x: 500, y: 500), CGPoint(x: 400, y: 500), CGPoint(x: 400, y: 402)
+        ])
+    }
+
+    @Test func tappingInsideADrawnSquareSelectsIt() async throws {
+        let harness = GestureHarness()
+        let shape = square()
+        harness.pencil([shape])
+        harness.session.flushDeferred()
+        harness.session.dismissProposal(reason: "test")
+        await harness.session.fingerTap(pageID: harness.pageID, point: CGPoint(x: 450, y: 450))
+        #expect(harness.session.selection?.strokeIDs == [shape.id])
+    }
+
+    @Test func tappingWritingSelectsNothing() async throws {
+        let harness = GestureHarness()
+        harness.pencil(InkGestureSynthesizer.handwriting("note", origin: CGPoint(x: 100, y: 300)))
+        harness.session.flushDeferred()
+        await harness.session.fingerTap(pageID: harness.pageID, point: CGPoint(x: 112, y: 292))
+        #expect(harness.session.selection == nil)
+    }
+
+    @Test func draggingACornerResizesWithoutThickeningTheLine() async throws {
+        let harness = GestureHarness()
+        let shape = square()
+        harness.pencil([shape])
+        harness.session.flushDeferred()
+        harness.session.dismissProposal(reason: "test")
+        await harness.session.fingerTap(pageID: harness.pageID, point: CGPoint(x: 500, y: 450))
+        let start = try #require(harness.session.selection?.bounds)
+
+        harness.session.resizeSelection(corner: .bottomRight, translation: CGPoint(x: 100, y: 50), finished: false)
+        harness.session.resizeSelection(corner: .bottomRight, translation: CGPoint(x: 100, y: 50), finished: true)
+        let resized = try #require(harness.drawing.strokes.first)
+        #expect(abs(resized.renderBounds.width - (start.width + 100)) <= 6)
+        #expect(abs(resized.renderBounds.height - (start.height + 50)) <= 6)
+        #expect(abs(resized.renderBounds.minX - start.minX) <= 3, "the opposite corner stays put")
+        #expect(resized.path.first?.size == shape.path.first?.size)
+
+        harness.history.undo()
+        #expect(harness.drawing.strokes.map(\.id) == [shape.id])
+    }
+}

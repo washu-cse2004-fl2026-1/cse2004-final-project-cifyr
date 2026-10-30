@@ -3,6 +3,7 @@ import SwiftUI
 @MainActor
 final class EditorHistoryController: ObservableObject {
     private struct Entry {
+        let id = UUID()
         let name: String
         let undo: () -> Void
         let redo: () -> Void
@@ -20,15 +21,31 @@ final class EditorHistoryController: ObservableObject {
         self.limit = max(limit, 1)
     }
 
-    func record(name: String, undo: @escaping () -> Void, redo: @escaping () -> Void) {
-        guard !isReplaying else { return }
-        undoEntries.append(Entry(name: name, undo: undo, redo: redo))
+    @discardableResult
+    func record(name: String, undo: @escaping () -> Void, redo: @escaping () -> Void) -> UUID? {
+        guard !isReplaying else { return nil }
+        let entry = Entry(name: name, undo: undo, redo: redo)
+        undoEntries.append(entry)
         if undoEntries.count > limit {
             undoEntries.removeFirst(undoEntries.count - limit)
         }
         redoEntries.removeAll()
         refreshAvailability()
+        return entry.id
     }
+
+    // Forgets steps that were taken back without an undo (ink a gesture consumed), so undo doesn't resurrect them.
+    // Only the newest steps can go: an older snapshot step would otherwise restore stale ink.
+    @discardableResult
+    func discardNewest(_ ids: Set<UUID>) -> Bool {
+        guard !ids.isEmpty, undoEntries.count >= ids.count,
+              Set(undoEntries.suffix(ids.count).map(\.id)) == ids else { return false }
+        undoEntries.removeLast(ids.count)
+        refreshAvailability()
+        return true
+    }
+
+    var newestName: String? { undoEntries.last?.name }
 
     func undo() {
         guard let entry = undoEntries.popLast() else { return }

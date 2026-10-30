@@ -9,6 +9,7 @@ struct InkGestureOverlay: View {
     var currentPaper: PaperStyle?
     var showsNewPage = true
     var onMore: () -> Void = {}
+    var onScreenshot: (UUID, CGRect) -> Void = { _, _ in }
 
     var body: some View {
         let _ = viewport.revision
@@ -19,7 +20,7 @@ struct InkGestureOverlay: View {
                 MarchingInk(
                     paths: canvasController.viewPaths(for: proposal.outline, on: proposal.pageID),
                     tint: tint,
-                    filled: !proposal.proposal.kind.isSelection && !proposal.isReading
+                    lineWidth: max(1.5, proposal.outlineWidth * canvasController.zoomScale)
                 )
                 .id(proposal.proposal.id)
                 .allowsHitTesting(false)
@@ -74,13 +75,29 @@ struct InkGestureOverlay: View {
                     .accessibilityIdentifier("ink-selection")
                     .accessibilityLabel("Selected ink, drag to move")
 
+                ForEach(InkGestureSelection.Corner.allCases, id: \.self) { corner in
+                    ResizeHandle(tint: EtchTheme.selection)
+                        .position(cornerPoint(corner, of: frame))
+                        .gesture(
+                            DragGesture(minimumDistance: 1, coordinateSpace: .global)
+                                .onChanged { value in
+                                    session.resizeSelection(corner: corner, translation: pageTranslation(value.translation), finished: false)
+                                }
+                                .onEnded { value in
+                                    session.resizeSelection(corner: corner, translation: pageTranslation(value.translation), finished: true)
+                                }
+                        )
+                        .accessibilityHidden(true)
+                }
+
                 SelectionActionPalette(
                     onCopy: session.copySelection,
                     onDuplicate: session.duplicateSelection,
                     onDelete: session.deleteSelection,
+                    onScreenshot: { onScreenshot(selection.pageID, selection.bounds.insetBy(dx: -24, dy: -24)) },
                     onCancel: session.endSelection
                 )
-                .position(x: clampedX(frame.midX), y: max(100, frame.minY - 34))
+                .position(x: clampedX(frame.midX), y: max(100, frame.minY - 46))
             }
 
             if let menu = session.menu, let pageID = menu.pageID ?? activePageID {
@@ -126,6 +143,15 @@ struct InkGestureOverlay: View {
         return CGPoint(x: x, y: y)
     }
 
+    private func cornerPoint(_ corner: InkGestureSelection.Corner, of frame: CGRect) -> CGPoint {
+        switch corner {
+        case .topLeft: CGPoint(x: frame.minX, y: frame.minY)
+        case .topRight: CGPoint(x: frame.maxX, y: frame.minY)
+        case .bottomLeft: CGPoint(x: frame.minX, y: frame.maxY)
+        case .bottomRight: CGPoint(x: frame.maxX, y: frame.maxY)
+        }
+    }
+
     private func pageTranslation(_ translation: CGSize) -> CGPoint {
         let scale = max(canvasController.zoomScale, 0.1)
         return CGPoint(x: translation.width / scale, y: translation.height / scale)
@@ -152,11 +178,11 @@ private extension InkGestureProposalKind {
     }
 }
 
-// Dashes that travel along the marks: the ink is waiting for a finger tap, not yet acted on.
+// Dashes that travel along the marks at the width they were drawn: the ink is waiting for a finger tap, not yet acted on.
 private struct MarchingInk: View {
     let paths: [[CGPoint]]
     let tint: Color
-    let filled: Bool
+    let lineWidth: CGFloat
     @State private var phase: CGFloat = 0
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
@@ -168,16 +194,26 @@ private struct MarchingInk: View {
                 line.dropFirst().forEach { path.addLine(to: $0) }
             }
         }
-        ZStack {
-            if filled { path.fill(tint.opacity(0.09)) }
-            path.stroke(tint.opacity(0.18), style: StrokeStyle(lineWidth: 8, lineCap: .round, lineJoin: .round))
-            path.stroke(tint, style: StrokeStyle(lineWidth: 2.5, lineCap: .round, lineJoin: .round, dash: [9, 7], dashPhase: phase))
-        }
-        .animation(.easeOut(duration: 0.16), value: filled)
-        .onAppear {
-            guard !reduceMotion, !InkMotion.isStill else { return }
-            withAnimation(.linear(duration: 0.8).repeatForever(autoreverses: false)) { phase = -32 }
-        }
+        let dash = max(7, lineWidth * 3)
+        path.stroke(tint, style: StrokeStyle(lineWidth: lineWidth, lineCap: .round, lineJoin: .round, dash: [dash, dash * 0.8], dashPhase: phase))
+            .onAppear {
+                guard !reduceMotion, !InkMotion.isStill else { return }
+                withAnimation(.linear(duration: 0.8).repeatForever(autoreverses: false)) { phase = -dash * 1.8 * 2 }
+            }
+    }
+}
+
+// A small dot to see, with a finger-sized area to grab, by Pencil or finger.
+private struct ResizeHandle: View {
+    let tint: Color
+
+    var body: some View {
+        Circle()
+            .fill(Color.white)
+            .overlay { Circle().stroke(tint, lineWidth: 2) }
+            .frame(width: 14, height: 14)
+            .frame(width: 44, height: 44)
+            .contentShape(Rectangle())
     }
 }
 

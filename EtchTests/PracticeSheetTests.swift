@@ -28,6 +28,20 @@ struct PracticeSheetTests {
         }
     }
 
+    @Test func mathExampleIsSolvedWhenCopied() async throws {
+        let harness = GestureHarness()
+        let index = try #require(PracticeSheet.moreRows.firstIndex { $0.title == "Solve math" })
+        harness.pencil(PracticeSheet.moreRows[index].example(PracticeSheet.exampleRect(row: index)))
+        for _ in 0..<160 where harness.session.proposal == nil {
+            try await Task.sleep(for: .milliseconds(25))
+        }
+        guard case .writeAnswer(let answer, _, _) = harness.session.proposal?.proposal.kind else {
+            Issue.record("the 12+7= example offered no answer")
+            return
+        }
+        #expect(answer == "19")
+    }
+
     @Test func circledInkExampleBecomesASelection() async throws {
         let harness = GestureHarness()
         let strokes = PracticeSheet.rows[4].example(PracticeSheet.exampleRect(row: 4))

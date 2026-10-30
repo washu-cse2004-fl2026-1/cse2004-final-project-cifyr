@@ -128,19 +128,6 @@ final class NotebookCanvasController: ObservableObject {
     var activePageID: UUID? { containerView?.activePageID }
     var zoomScale: CGFloat { containerView?.zoomScale ?? 1 }
     var viewportSize: CGSize { containerView?.bounds.size ?? .zero }
-    var canUndo: Bool { containerView?.activeCanvasView?.undoManager?.canUndo == true }
-    var canRedo: Bool { containerView?.activeCanvasView?.undoManager?.canRedo == true }
-
-    func undo() {
-        containerView?.activeCanvasView?.undoManager?.undo()
-        objectWillChange.send()
-    }
-
-    func redo() {
-        containerView?.activeCanvasView?.undoManager?.redo()
-        objectWillChange.send()
-    }
-
     func scrollToPage(id: UUID, animated: Bool = true) {
         containerView?.scrollToPage(id: id, animated: animated)
     }
@@ -187,6 +174,8 @@ struct PagedNotebookCanvasView: UIViewRepresentable {
     var onPencilAction: (UIPencilPreferredAction) -> Void = { _ in }
     var onFingerTap: (UUID?, CGPoint) -> Void = { _, _ in }
     var onEraserTap: (TimeInterval, CGPoint) -> Void = { _, _ in }
+    var history: CanvasHistoryActions = CanvasHistoryActions()
+    var onEdgeSwipe: () -> Void = {}
 
     func makeUIView(context: Context) -> PagedNotebookCanvasContainerView {
         let view = PagedNotebookCanvasContainerView()
@@ -197,6 +186,8 @@ struct PagedNotebookCanvasView: UIViewRepresentable {
         view.onPencilAction = onPencilAction
         view.onFingerTap = onFingerTap
         view.onEraserTap = onEraserTap
+        view.history = history
+        view.onEdgeSwipe = onEdgeSwipe
         view.onViewportChanged = { [weak controller] in controller?.viewport.revision &+= 1 }
         view.update(pages: pages, mode: mode, configuration: configuration)
         controller.containerView = view
@@ -211,9 +202,35 @@ struct PagedNotebookCanvasView: UIViewRepresentable {
         view.onPencilAction = onPencilAction
         view.onFingerTap = onFingerTap
         view.onEraserTap = onEraserTap
+        view.history = history
+        view.onEdgeSwipe = onEdgeSwipe
         view.update(pages: pages, mode: mode, configuration: configuration)
         controller.containerView = view
     }
+}
+
+struct CanvasHistoryActions {
+    var undo: () -> Void = {}
+    var redo: () -> Void = {}
+    var canUndo: () -> Bool = { false }
+    var canRedo: () -> Bool = { false }
+}
+
+// Routes system undo (three-finger swipe, Command-Z) to the editor's history. PencilKit would otherwise keep its own
+// stroke stack that knows nothing of gestures, and the two would restore different drawings.
+@MainActor
+private final class EditorUndoBridge: UndoManager {
+    var actions = CanvasHistoryActions()
+
+    override init() {
+        super.init()
+        disableUndoRegistration()
+    }
+
+    override var canUndo: Bool { actions.canUndo() }
+    override var canRedo: Bool { actions.canRedo() }
+    override func undo() { actions.undo() }
+    override func redo() { actions.redo() }
 }
 
 @MainActor
@@ -246,6 +263,18 @@ final class PagedNotebookCanvasContainerView: UIView {
     var onFingerTap: (UUID?, CGPoint) -> Void = { _, _ in }
     var onEraserTap: (TimeInterval, CGPoint) -> Void = { _, _ in }
     var onViewportChanged: () -> Void = {}
+    var onEdgeSwipe: () -> Void = {}
+    var history = CanvasHistoryActions() {
+        didSet { undoBridge.actions = history }
+    }
+    private let undoBridge = EditorUndoBridge()
+    private var fingerTapRecognizers: [UIGestureRecognizer] = []
+    private var fingerTouchBeganAt: [ObjectIdentifier: TimeInterval] = [:]
+    private var isPencilDown = false
+    private var lastPencilLiftAt: TimeInterval = -.infinity
+    private var scrollUnlockTask: Task<Void, Never>?
+
+    override var undoManager: UndoManager? { undoBridge }
 
     private(set) var activePageID: UUID?
     var zoomScale: CGFloat { scrollView.zoomScale }
@@ -264,7 +293,7 @@ final class PagedNotebookCanvasContainerView: UIView {
         scrollView.alwaysBounceVertical = true
         scrollView.bounces = true
         scrollView.bouncesZoom = false
-        scrollView.decelerationRate = .fast
+        scrollView.decelerationRate = .normal
         scrollView.delaysContentTouches = false
         scrollView.canCancelContentTouches = true
         scrollView.showsHorizontalScrollIndicator = false
@@ -290,10 +319,30 @@ final class PagedNotebookCanvasContainerView: UIView {
         fingerTap.delegate = self
         addGestureRecognizer(fingerTap)
 
+        // Two fingers undo and three redo, as in other iPad note apps.
+        let twoFingerTap = UITapGestureRecognizer(target: self, action: #selector(handleHistoryTap(_:)))
+        twoFingerTap.numberOfTouchesRequired = 2
+        let threeFingerTap = UITapGestureRecognizer(target: self, action: #selector(handleHistoryTap(_:)))
+        threeFingerTap.numberOfTouchesRequired = 3
+        for recognizer in [twoFingerTap, threeFingerTap] {
+            recognizer.allowedTouchTypes = [NSNumber(value: UITouch.TouchType.direct.rawValue)]
+            recognizer.cancelsTouchesInView = false
+            recognizer.delegate = self
+            addGestureRecognizer(recognizer)
+        }
+        fingerTapRecognizers = [fingerTap, twoFingerTap, threeFingerTap]
+
+        let edgeSwipe = UIScreenEdgePanGestureRecognizer(target: self, action: #selector(handleEdgeSwipe(_:)))
+        edgeSwipe.edges = .left
+        edgeSwipe.allowedTouchTypes = [NSNumber(value: UITouch.TouchType.direct.rawValue)]
+        edgeSwipe.delegate = self
+        addGestureRecognizer(edgeSwipe)
+
         // A system double-tap recognizer also fires on short letter strokes like the stem and dot of an "i",
         // so tip taps are judged from their size instead: ink marks in the session, touches here for the eraser.
         let pencilTouches = PencilTouchObserver()
         pencilTouches.delegate = self
+        pencilTouches.onTouchBegan = { [weak self] in self?.pencilTouchBegan() }
         pencilTouches.onTouchEnded = { [weak self] touch in self?.pencilTouchEnded(touch) }
         pencilTouches.onHold = { [weak self] points in self?.pencilHeld(points) }
         pencilTouches.onHoldReleased = { [weak self] in self?.clearHoldPreview() }
@@ -389,27 +438,27 @@ final class PagedNotebookCanvasContainerView: UIView {
 
     func viewRect(for pageRect: CGRect, on pageID: UUID) -> CGRect? {
         guard let surface = pageViews[pageID] else { return nil }
-        return convert(pageRect, from: surface.canvasView)
+        return convert(pageRect, from: surface)
     }
 
     func viewPaths(for pagePaths: [[CGPoint]], on pageID: UUID) -> [[CGPoint]] {
         guard let surface = pageViews[pageID] else { return [] }
-        return pagePaths.map { path in path.map { convert($0, from: surface.canvasView) } }
+        return pagePaths.map { path in path.map { convert($0, from: surface) } }
     }
 
     func pageRect(for viewRect: CGRect, on pageID: UUID) -> CGRect? {
         guard let surface = pageViews[pageID] else { return nil }
-        return surface.canvasView.convert(viewRect, from: self)
+        return surface.convert(viewRect, from: self)
     }
 
     func pagePoint(for viewPoint: CGPoint, on pageID: UUID) -> CGPoint? {
         guard let surface = pageViews[pageID] else { return nil }
-        return surface.canvasView.convert(viewPoint, from: self)
+        return surface.convert(viewPoint, from: self)
     }
 
     func visibleRect(on pageID: UUID) -> CGRect? {
         guard let surface = pageViews[pageID] else { return nil }
-        let visibleInPage = surface.canvasView.convert(bounds, from: self).intersection(surface.canvasView.bounds)
+        let visibleInPage = surface.convert(bounds, from: self).intersection(surface.bounds)
         return visibleInPage.isNull ? nil : visibleInPage
     }
 
@@ -426,16 +475,45 @@ final class PagedNotebookCanvasContainerView: UIView {
         surface.canvasView.delegate = self
         surface.onPencilAction = { [weak self] action in self?.onPencilAction(action) }
         contentView.addSubview(surface)
+        surface.setRenderZoom(scrollView.zoomScale)
         return surface
     }
 
+    // A palm resting while writing lands as a finger touch; any tap the Pencil was used during is the hand, not a tap.
+    private func isPalmTap(_ recognizer: UIGestureRecognizer) -> Bool {
+        let began = fingerTouchBeganAt[ObjectIdentifier(recognizer)] ?? 0
+        let palm = isPencilDown || lastPencilLiftAt >= began - 0.15
+        if palm { logger.debug("Ignoring a finger tap made while the Pencil was writing") }
+        return palm
+    }
+
+    @objc private func handleEdgeSwipe(_ recognizer: UIScreenEdgePanGestureRecognizer) {
+        guard recognizer.state == .changed, recognizer.translation(in: self).x > 40 else { return }
+        logger.info("Swipe from the left edge opens the notebook list")
+        // Toggling ends this swipe so one swipe opens the list once.
+        recognizer.isEnabled = false
+        recognizer.isEnabled = true
+        onEdgeSwipe()
+    }
+
+    @objc private func handleHistoryTap(_ recognizer: UITapGestureRecognizer) {
+        guard recognizer.state == .ended, !isPalmTap(recognizer) else { return }
+        if recognizer.numberOfTouchesRequired == 2 {
+            logger.info("Two-finger tap: undo")
+            history.undo()
+        } else {
+            logger.info("Three-finger tap: redo")
+            history.redo()
+        }
+    }
+
     @objc private func handleFingerTap(_ recognizer: UITapGestureRecognizer) {
-        guard recognizer.state == .ended else { return }
+        guard recognizer.state == .ended, !isPalmTap(recognizer) else { return }
         let location = recognizer.location(in: self)
         for pageID in orderedPageIDs {
             guard let surface = pageViews[pageID] else { continue }
-            let pageLocation = surface.canvasView.convert(location, from: self)
-            guard surface.canvasView.bounds.contains(pageLocation) else { continue }
+            let pageLocation = surface.convert(location, from: self)
+            guard surface.bounds.contains(pageLocation) else { continue }
             onFingerTap(pageID, pageLocation)
             return
         }
@@ -519,6 +597,14 @@ final class PagedNotebookCanvasContainerView: UIView {
         }
         appliedMinimumZoom = minimum
         centerZoomedContent()
+        updateRenderScale()
+    }
+
+    // Pages are far larger than the screen and shown scaled down; PencilKit renders ink for its own zoom, so each
+    // canvas is told the outer zoom. Otherwise 2x tiles get downsampled (grainy) or upsampled (soft).
+    private func updateRenderScale() {
+        let zoom = scrollView.zoomScale
+        pageViews.values.forEach { $0.setRenderZoom(zoom) }
     }
 
     private func updatePageCreationPull() {
@@ -675,6 +761,11 @@ extension PagedNotebookCanvasContainerView: UIScrollViewDelegate {
     func scrollViewDidEndDragging(_ scrollView: UIScrollView, willDecelerate decelerate: Bool) {
         finishPageCreationPull()
     }
+
+    func scrollViewDidEndZooming(_ scrollView: UIScrollView, with view: UIView?, atScale scale: CGFloat) {
+        logger.debug("Zoom settled at \(scale); re-rendering ink at that scale")
+        updateRenderScale()
+    }
 }
 
 extension PagedNotebookCanvasContainerView: PKCanvasViewDelegate {
@@ -719,7 +810,24 @@ extension PagedNotebookCanvasContainerView: PKCanvasViewDelegate {
         }
     }
 
+    // The scroll view stops listening while the Pencil writes, so the resting hand can't drag the page.
+    private func pencilTouchBegan() {
+        isPencilDown = true
+        scrollUnlockTask?.cancel()
+        scrollView.panGestureRecognizer.isEnabled = false
+        scrollView.pinchGestureRecognizer?.isEnabled = false
+    }
+
     private func pencilTouchEnded(_ touch: PencilTouchObserver.Touch) {
+        isPencilDown = false
+        lastPencilLiftAt = touch.endedAt
+        scrollUnlockTask?.cancel()
+        scrollUnlockTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .milliseconds(250))
+            guard let self, !Task.isCancelled, !self.isPencilDown else { return }
+            self.scrollView.panGestureRecognizer.isEnabled = true
+            self.scrollView.pinchGestureRecognizer?.isEnabled = true
+        }
         lastPencilTouch = touch
         // The commit replaces the preview; this only catches a stroke that never commits.
         if !holdPreviewViews.isEmpty || !holdPreviewLayers.isEmpty {
@@ -739,7 +847,7 @@ extension PagedNotebookCanvasContainerView: PKCanvasViewDelegate {
         showHoldFeedback(at: last)
         guard let first = points.first,
               let surface = pageViews.values.first(where: { $0.bounds.contains($0.convert(first, from: self)) }) else { return }
-        let pagePoints = points.map { surface.canvasView.convert($0, from: self) }
+        let pagePoints = points.map { surface.convert($0, from: self) }
         clearHoldPreview()
         if InkShapeRecognizer.isScribble(pagePoints) {
             let content = surface.canvasView.drawing.strokes.map(InkGestureSession.record(for:))
@@ -754,8 +862,8 @@ extension PagedNotebookCanvasContainerView: PKCanvasViewDelegate {
             logger.debug("Previewing a clean \(shape.name, privacy: .public)")
             let outline = shape.outline()
             let path = UIBezierPath()
-            path.move(to: surface.convert(outline[0], from: surface.canvasView))
-            outline.dropFirst().forEach { path.addLine(to: surface.convert($0, from: surface.canvasView)) }
+            path.move(to: outline[0])
+            outline.dropFirst().forEach { path.addLine(to: $0) }
             let preview = CAShapeLayer()
             preview.path = path.cgPath
             preview.fillColor = UIColor.clear.cgColor
@@ -785,7 +893,7 @@ extension PagedNotebookCanvasContainerView: PKCanvasViewDelegate {
             for dx in [-1.5, 0, 1.5] { for dy in [-1.5, 0, 1.5] { ink.draw(at: CGPoint(x: dx, y: dy)) } }
         }
         let ghost = UIImageView(image: dilated)
-        ghost.frame = surface.convert(area, from: surface.canvasView)
+        ghost.frame = area
         ghost.isUserInteractionEnabled = false
         ghost.alpha = 0
         surface.addSubview(ghost)
@@ -841,6 +949,22 @@ extension PagedNotebookCanvasContainerView: PKCanvasViewDelegate {
 }
 
 extension PagedNotebookCanvasContainerView: UIGestureRecognizerDelegate {
+    func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
+        guard fingerTapRecognizers.contains(where: { $0 === gestureRecognizer }) else { return true }
+        // Fingertips measure roughly 8-20 pt; a resting palm or the side of the hand is much larger. Only while
+        // writing, since that's when a hand rests on the glass.
+        if touch.majorRadius > 30, isPencilDown || touch.timestamp - lastPencilLiftAt < 3 {
+            logger.debug("Ignoring a \(touch.majorRadius) pt touch as a resting hand")
+            return false
+        }
+        if isPencilDown { return false }
+        let key = ObjectIdentifier(gestureRecognizer)
+        if gestureRecognizer.numberOfTouches == 0 || fingerTouchBeganAt[key] == nil || gestureRecognizer.state == .possible {
+            fingerTouchBeganAt[key] = touch.timestamp
+        }
+        return true
+    }
+
     func gestureRecognizer(
         _ gestureRecognizer: UIGestureRecognizer,
         shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer
@@ -860,6 +984,7 @@ private final class PencilTouchObserver: UIGestureRecognizer {
         let restingTime: TimeInterval
     }
 
+    var onTouchBegan: () -> Void = {}
     var onTouchEnded: (Touch) -> Void = { _ in }
     var onHold: ([CGPoint]) -> Void = { _ in }
     var onHoldReleased: () -> Void = {}
@@ -891,6 +1016,7 @@ private final class PencilTouchObserver: UIGestureRecognizer {
         points = [lastLocation]
         holdFired = false
         holdTask?.cancel()
+        onTouchBegan()
     }
 
     override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent) {
@@ -935,6 +1061,9 @@ private final class PencilTouchObserver: UIGestureRecognizer {
 
     override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent) {
         holdTask?.cancel()
+        if let touch = touches.first {
+            onTouchEnded(Touch(location: lastLocation, duration: touch.timestamp - startedAt, travel: travel, endedAt: touch.timestamp, restingTime: 0))
+        }
         state = .failed
     }
 }
@@ -1027,6 +1156,9 @@ private final class NotebookPageSurfaceView: UIView, UIPencilInteractionDelegate
         canvasView.minimumZoomScale = 1
         canvasView.maximumZoomScale = 1
         canvasView.contentInset = .zero
+        canvasView.contentInsetAdjustmentBehavior = .never
+        canvasView.showsVerticalScrollIndicator = false
+        canvasView.showsHorizontalScrollIndicator = false
         addSubview(canvasView)
 
         let pencilInteraction = UIPencilInteraction()
@@ -1040,8 +1172,22 @@ private final class NotebookPageSurfaceView: UIView, UIPencilInteractionDelegate
     override func layoutSubviews() {
         super.layoutSubviews()
         paperView.frame = bounds
-        canvasView.frame = bounds
-        canvasView.contentSize = bounds.size
+        layoutCanvas()
+    }
+
+    // The canvas is laid out at `renderZoom` of the page size with PencilKit zoomed to match, then scaled back up to
+    // page size; the outer scroll view's zoom then shows its tiles at one tile pixel per screen pixel.
+    private func layoutCanvas() {
+        let zoom = renderZoom
+        canvasView.transform = .identity
+        canvasView.minimumZoomScale = zoom
+        canvasView.maximumZoomScale = zoom
+        canvasView.zoomScale = zoom
+        canvasView.frame = CGRect(x: 0, y: 0, width: bounds.width * zoom, height: bounds.height * zoom)
+        canvasView.contentSize = canvasView.frame.size
+        canvasView.contentOffset = .zero
+        canvasView.transform = CGAffineTransform(scaleX: 1 / zoom, y: 1 / zoom)
+        canvasView.center = CGPoint(x: bounds.midX, y: bounds.midY)
     }
 
     func update(
@@ -1068,7 +1214,7 @@ private final class NotebookPageSurfaceView: UIView, UIPencilInteractionDelegate
         canvasView.drawingPolicy = configuration.fingerDrawing ? .anyInput : .pencilOnly
         switch configuration.kind {
         case .pen:
-            canvasView.tool = PKInkingTool(.pen, color: configuration.color, width: configuration.width)
+            canvasView.tool = PKInkingTool(DrawingToolConfiguration.penInk, color: configuration.color, width: configuration.width)
         case .highlighter:
             canvasView.tool = PKInkingTool(
                 .marker,
@@ -1080,6 +1226,19 @@ private final class NotebookPageSurfaceView: UIView, UIPencilInteractionDelegate
         case .lasso:
             canvasView.tool = PKLassoTool()
         }
+    }
+
+    private(set) var renderZoom: CGFloat = 1
+
+    // Capped so a page zoomed far in doesn't ask PencilKit for enormous tiles.
+    func setRenderZoom(_ zoom: CGFloat) {
+        let clamped = min(max(zoom, 0.25), 3)
+        guard abs(clamped - renderZoom) > 0.01 else { return }
+        renderZoom = clamped
+        let screenScale = window?.screen.scale ?? traitCollection.displayScale
+        paperView.contentScaleFactor = max(1, screenScale * clamped)
+        paperView.setNeedsDisplay()
+        setNeedsLayout()
     }
 
     func pencilInteractionDidTap(_ interaction: UIPencilInteraction) {

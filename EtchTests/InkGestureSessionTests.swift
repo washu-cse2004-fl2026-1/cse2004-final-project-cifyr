@@ -195,11 +195,13 @@ struct InkGestureSessionTests {
         #expect(harness.session.selection?.strokeIDs.count == copied)
     }
 
-    @Test func pencilTipDoubleTapTogglesEraserAndBack() async throws {
+    @Test func pencilTipTripleTapTogglesEraserAndEraserDoubleTapReturns() async throws {
         let harness = GestureHarness()
         let start = Date()
         harness.pencil([InkGestureSynthesizer.tap(at: CGPoint(x: 300, y: 300), start: start)])
-        harness.pencil([InkGestureSynthesizer.tap(at: CGPoint(x: 304, y: 302), start: start.addingTimeInterval(0.22))])
+        harness.pencil([InkGestureSynthesizer.tap(at: CGPoint(x: 304, y: 302), start: start.addingTimeInterval(0.2))])
+        #expect(harness.tools.tool == .pen, "two taps are not enough")
+        harness.pencil([InkGestureSynthesizer.tap(at: CGPoint(x: 302, y: 299), start: start.addingTimeInterval(0.4))])
         #expect(harness.tools.tool == .eraser)
         #expect(harness.drawing.strokes.isEmpty, "tap dots are not left on the page")
 
@@ -210,16 +212,27 @@ struct InkGestureSessionTests {
         #expect(harness.tools.tool == .pen)
     }
 
-    @Test func aThirdTapAfterADoubleTapLeavesNoDot() async throws {
+    @Test func twoTipTapsStayAsDots() async throws {
         let harness = GestureHarness()
         let start = Date()
         harness.pencil([InkGestureSynthesizer.tap(at: CGPoint(x: 300, y: 300), start: start)])
-        harness.pencil([InkGestureSynthesizer.tap(at: CGPoint(x: 301, y: 300), start: start.addingTimeInterval(0.15))])
-        harness.now += 0.15
-        harness.pencil([InkGestureSynthesizer.tap(at: CGPoint(x: 300, y: 301), start: start.addingTimeInterval(0.3))])
+        harness.pencil([InkGestureSynthesizer.tap(at: CGPoint(x: 301, y: 306), start: start.addingTimeInterval(0.15))])
         harness.session.flushDeferred()
-        #expect(harness.tools.tool == .eraser)
-        #expect(harness.drawing.strokes.isEmpty)
+        #expect(harness.tools.tool == .pen)
+        #expect(harness.drawing.strokes.count == 2)
+        harness.history.undo()
+        #expect(harness.drawing.strokes.isEmpty, "the pair is one writing step")
+    }
+
+    @Test func ellipsisDotsNeverToggle() async throws {
+        let harness = GestureHarness()
+        let start = Date()
+        for index in 0..<3 {
+            harness.pencil([InkGestureSynthesizer.tap(at: CGPoint(x: 300 + CGFloat(index) * 7, y: 300), start: start.addingTimeInterval(Double(index) * 0.15))])
+        }
+        harness.session.flushDeferred()
+        #expect(harness.tools.tool == .pen)
+        #expect(harness.drawing.strokes.count == 3)
     }
 
     @Test func tipBounceIsNotADoubleTap() async throws {
@@ -233,7 +246,7 @@ struct InkGestureSessionTests {
 
     @Test func writingWithDotsNeverTogglesTheEraser() async throws {
         let harness = GestureHarness()
-        for (line, text) in ["hi", "hi ii", "is it in", "mini kiwi", "12.5 pt"].enumerated() {
+        for (line, text) in ["hi", "hi ii", "is it in", "mini kiwi", "12.5 pt", "a = b; c", "x == y;;"].enumerated() {
             for style in InkGestureSynthesizer.Style.all {
                 harness.pencil(InkGestureSynthesizer.handwriting(text, origin: CGPoint(x: 80, y: 120 + CGFloat(line) * 90), style: style))
                 harness.session.flushDeferred()
@@ -248,6 +261,7 @@ struct InkGestureSessionTests {
         let start = Date()
         harness.pencil([InkGestureSynthesizer.tap(at: CGPoint(x: 300, y: 300), start: start)])
         harness.pencil([InkGestureSynthesizer.tap(at: CGPoint(x: 302, y: 300), start: start.addingTimeInterval(0.2))])
+        harness.pencil([InkGestureSynthesizer.tap(at: CGPoint(x: 301, y: 302), start: start.addingTimeInterval(0.4))])
         harness.session.pencilDoubleTapped()
         #expect(harness.tools.tool == .eraser)
     }

@@ -108,7 +108,7 @@ struct GestureWalkthroughSheet: View {
                         number: "05",
                         symbol: "eraser",
                         title: "Switch pen and eraser",
-                        detail: "Tap the Pencil tip twice quickly on one spot to switch to the eraser; do it again to switch back. While writing only tiny taps count, so the dot on an i never switches tools. In eraser mode any quick double tap switches back, and ink it touched is put back. Squeezing or double-tapping the Pencil itself follows your system setting."
+                        detail: "Tap the Pencil tip three times quickly on one spot to switch to the eraser. Two taps are not enough, so an = sign, a ; or the dot on an i never switches tools. In eraser mode two quick taps switch back, and ink they touched is put back. Squeezing or double-tapping the Pencil itself follows your system setting."
                     )
                     GestureWalkthroughCard(
                         number: "06",
@@ -120,7 +120,7 @@ struct GestureWalkthroughSheet: View {
                         number: "07",
                         symbol: "scribble",
                         title: "Scratch out",
-                        detail: "Scribble back and forth over ink, then hold the Pencil still. The ink under it fades out right away; lift to erase it, or keep drawing without lifting to bring it back. Undo also brings it back."
+                        detail: "Scribble back and forth over ink, then hold the Pencil still. The ink under it fades out right away; lift to erase it, or keep drawing without lifting to bring it back. A held scribble on empty paper erases itself. Undo also brings ink back."
                     )
                     GestureWalkthroughCard(
                         number: "08",
@@ -132,13 +132,13 @@ struct GestureWalkthroughSheet: View {
                         number: "09",
                         symbol: "paintpalette",
                         title: "Cycle favorite colors",
-                        detail: "In clear space, draw two short vertical lines: ||. When they turn dashed, tap them to cycle black, red, and blue. Lines that touch your writing are left alone."
+                        detail: "In clear space, draw two short vertical lines: ||. When they turn dashed, tap them to cycle black, red, and blue. Add a third line, |||, to go back to the color you used last. Lines that touch your writing are left alone."
                     )
                     GestureWalkthroughCard(
                         number: "10",
                         symbol: "arrow.left.and.right",
                         title: "Undo and redo",
-                        detail: "Draw a left arrow to undo or a right arrow to redo, in one stroke or as a line plus a head. Tap the dashed arrow with one finger to confirm."
+                        detail: "Use the arrows at the top left, tap the page with two fingers to undo or three to redo, or draw a left or right arrow and tap it. Switching tools is never an undo step, so undo always takes back ink."
                     )
                     GestureWalkthroughCard(
                         number: "11",
@@ -148,6 +148,24 @@ struct GestureWalkthroughSheet: View {
                     )
                     GestureWalkthroughCard(
                         number: "12",
+                        symbol: "equal.square",
+                        title: "Solve math",
+                        detail: "Write a sum such as 12+7 and finish it with =. The = turns dashed with the answer above it; tap it to have the answer written in. Keep writing to ignore it."
+                    )
+                    GestureWalkthroughCard(
+                        number: "13",
+                        symbol: "arrow.up.left.and.arrow.down.right",
+                        title: "Move and resize shapes",
+                        detail: "Tap a drawn shape or line with one finger to select it. Drag inside to move it, or drag a corner dot with the Pencil or a finger to resize it. The line keeps its thickness."
+                    )
+                    GestureWalkthroughCard(
+                        number: "14",
+                        symbol: "sidebar.left",
+                        title: "Switch notebooks",
+                        detail: "Swipe in from the left edge with a finger, or tap the sidebar button, to see every notebook, newest first. Tap one to jump straight to it."
+                    )
+                    GestureWalkthroughCard(
+                        number: "15",
                         symbol: "hand.tap",
                         title: "Confirm with a finger",
                         detail: "Pencil marks propose actions and show as a moving dashed line. A finger tap inside confirms. Tapping elsewhere or writing on keeps the marks as ordinary ink."
@@ -236,12 +254,14 @@ struct SelectionActionPalette: View {
     let onCopy: () -> Void
     let onDuplicate: () -> Void
     let onDelete: () -> Void
+    var onScreenshot: () -> Void = {}
     let onCancel: () -> Void
 
     var body: some View {
         HStack(spacing: 4) {
             paletteButton("Copy", symbol: "doc.on.doc", action: onCopy)
             paletteButton("Duplicate", symbol: "plus.square.on.square", action: onDuplicate)
+            paletteButton("Screenshot", symbol: "camera.viewfinder", action: onScreenshot)
             paletteButton("Delete", symbol: "trash", role: .destructive, action: onDelete)
             Button(action: onCancel) {
                 Image(systemName: "checkmark")

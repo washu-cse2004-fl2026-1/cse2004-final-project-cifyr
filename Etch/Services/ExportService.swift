@@ -102,6 +102,21 @@ enum ExportService {
         return outputURL
     }
 
+    // A picture of one area of a page, paper included, at the screen's pixel density.
+    static func areaImage(page: NotePage, drawing: PKDrawing, assetURL: URL?, rect: CGRect, scale: CGFloat = 2) -> UIImage {
+        let pageBounds = CGRect(origin: .zero, size: page.size.cgSize)
+        let area = rect.intersection(pageBounds).integral
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = scale
+        format.opaque = true
+        return UIGraphicsImageRenderer(size: area.size, format: format).image { context in
+            context.cgContext.translateBy(x: -area.minX, y: -area.minY)
+            context.cgContext.clip(to: area)
+            renderBackground(page: page, assetURL: assetURL, in: context.cgContext, bounds: pageBounds)
+            inkImage(drawing, from: area, scale: scale).draw(in: area)
+        }
+    }
+
     private static func renderBackground(
         page: NotePage,
         assetURL: URL?,

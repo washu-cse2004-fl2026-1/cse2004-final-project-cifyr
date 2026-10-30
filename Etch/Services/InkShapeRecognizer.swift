@@ -146,8 +146,8 @@ enum InkShapeRecognizer {
         guard points.count >= 8, let first = points.first, let last = points.last else { return false }
         let bounds = points.reduce(CGRect.null) { $0.union(CGRect(origin: $1, size: .zero)) }
         let small = min(bounds.width, bounds.height)
-        return small >= 40 && max(bounds.width, bounds.height) / small <= 1.7 &&
-            first.distance(to: last) <= max(18, small * 0.3) &&
+        return small >= 36 && max(bounds.width, bounds.height) / small <= 1.9 &&
+            first.distance(to: last) <= max(24, small * 0.4) &&
             pathLength(points) >= (bounds.width + bounds.height) * 1.2
     }
 
@@ -160,7 +160,7 @@ enum InkShapeRecognizer {
               segment.start.distance(to: segment.end) <= diameter * 2.2 else { return nil }
         let start = segment.start, end = segment.end
         let middle = CGPoint(x: (start.x + end.x) / 2, y: (start.y + end.y) / 2)
-        guard middle.distance(to: CGPoint(x: bounds.midX, y: bounds.midY)) <= diameter * 0.3 else { return nil }
+        guard middle.distance(to: CGPoint(x: bounds.midX, y: bounds.midY)) <= diameter * 0.35 else { return nil }
         switch angle(from: start, to: end) {
         case ..<22.5, 157.5...: return .pen
         case ..<67.5: return .eraser

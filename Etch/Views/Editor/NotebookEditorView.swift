@@ -23,6 +23,7 @@ struct NotebookEditorView: View {
     @State private var exportError: AppError?
     @State private var isAddingPage = false
     @State private var statusMessage: String?
+    @State private var showingSwitcher = false
     @AppStorage("hasCompletedInkGuide") private var hasCompletedInkGuide = false
     @AppStorage(InkGestureTrace.enabledKey) private var gestureDiagnostics = false
 
@@ -52,7 +53,14 @@ struct NotebookEditorView: View {
                 onActivePageChanged: setActivePage,
                 onPencilAction: handlePencilAction,
                 onFingerTap: { pageID, point in Task { await session.fingerTap(pageID: pageID, point: point) } },
-                onEraserTap: { time, location in session.eraserTap(at: time, location: location) }
+                onEraserTap: { time, location in session.eraserTap(at: time, location: location) },
+                history: CanvasHistoryActions(
+                    undo: { session.undo() },
+                    redo: { session.redo() },
+                    canUndo: { history.canUndo },
+                    canRedo: { history.canRedo }
+                ),
+                onEdgeSwipe: { setSwitcher(visible: true) }
             )
             .ignoresSafeArea()
             .accessibilityIdentifier(
@@ -63,8 +71,8 @@ struct NotebookEditorView: View {
             .accessibilityAction(named: "Open ink menu") {
                 session.openMenu(pageID: nil, anchor: CGRect(x: canvasController.viewportSize.width - 82, y: 36, width: 64, height: 56))
             }
-            .accessibilityAction(named: "Undo") { history.undo() }
-            .accessibilityAction(named: "Redo") { history.redo() }
+            .accessibilityAction(named: "Undo") { session.undo() }
+            .accessibilityAction(named: "Redo") { session.redo() }
             .accessibilityAction(named: "Gesture guide") { showingGestureGuide = true }
 
             InkGestureOverlay(
@@ -75,7 +83,8 @@ struct NotebookEditorView: View {
                 activePageID: activePageID ?? orderedPages.first?.id,
                 currentPaper: orderedPages.first(where: { $0.id == (activePageID ?? orderedPages.first?.id) })?.paper,
                 showsNewPage: canvasMode == .pages,
-                onMore: { showingControls = true }
+                onMore: { showingControls = true },
+                onScreenshot: screenshotArea
             )
             .environment(\.colorScheme, .light)
             .ignoresSafeArea()
@@ -113,6 +122,36 @@ struct NotebookEditorView: View {
                     .transition(.move(edge: .bottom).combined(with: .opacity))
             }
 
+            if showingSwitcher {
+                Color.black.opacity(0.12)
+                    .ignoresSafeArea()
+                    .onTapGesture { setSwitcher(visible: false) }
+                    .accessibilityHidden(true)
+                    .transition(.opacity)
+                NotebookSwitcherView(
+                    currentNotebookID: notebookID,
+                    onSwitch: switchNotebook,
+                    onNewNotebook: createAndOpenNotebook,
+                    onLibrary: {
+                        settleGestures()
+                        Task {
+                            await flushAllDrawings()
+                            store.closeNotebook()
+                        }
+                    },
+                    onClose: { setSwitcher(visible: false) }
+                )
+                .padding(.leading, 12)
+                .padding(.vertical, 12)
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
+                .gesture(
+                    DragGesture(minimumDistance: 20).onEnded { value in
+                        if value.translation.width < -60 { setSwitcher(visible: false) }
+                    }
+                )
+                .transition(.move(edge: .leading).combined(with: .opacity))
+            }
+
             if isExporting {
                 ProgressView("Preparing export")
                     .padding(.horizontal, 24)
@@ -144,8 +183,8 @@ struct NotebookEditorView: View {
                 },
                 onAddPage: { Task { await addPage(scrollToNewPage: true) } },
                 onPaper: applyPaper,
-                onUndo: { history.undo() },
-                onRedo: { history.redo() },
+                onUndo: { session.undo() },
+                onRedo: { session.redo() },
                 onImportImage: { importingImage = true },
                 onExportPNG: { Task { await exportPagePNG() } },
                 onExportPDF: { Task { await exportNotebookPDF() } },
@@ -242,16 +281,36 @@ struct NotebookEditorView: View {
     private var minimalChrome: some View {
         HStack(spacing: 8) {
             Button {
-                settleGestures()
-                Task {
-                    await flushAllDrawings()
-                    store.closeNotebook()
-                }
+                setSwitcher(visible: !showingSwitcher)
             } label: {
                 Image(systemName: "sidebar.left")
             }
             .buttonStyle(EtchIconButtonStyle())
-            .accessibilityLabel("Return to library")
+            .accessibilityLabel("Notebooks")
+            .accessibilityHint("Shows every notebook to switch to, and the library")
+            .accessibilityIdentifier("open-switcher")
+
+            Button {
+                session.undo()
+            } label: {
+                Image(systemName: "arrow.uturn.backward")
+            }
+            .buttonStyle(EtchIconButtonStyle())
+            .disabled(!history.canUndo)
+            .opacity(history.canUndo ? 1 : 0.4)
+            .accessibilityLabel("Undo")
+            .accessibilityIdentifier("undo")
+
+            Button {
+                session.redo()
+            } label: {
+                Image(systemName: "arrow.uturn.forward")
+            }
+            .buttonStyle(EtchIconButtonStyle())
+            .disabled(!history.canRedo)
+            .opacity(history.canRedo ? 1 : 0.4)
+            .accessibilityLabel("Redo")
+            .accessibilityIdentifier("redo")
 
             Spacer()
 
@@ -318,6 +377,30 @@ struct NotebookEditorView: View {
             zoomScale: { canvasController.zoomScale },
             visibleRect: { pageID in canvasController.visibleRect(on: pageID) }
         )
+    }
+
+    private func setSwitcher(visible: Bool) {
+        if visible { settleGestures() }
+        withAnimation(reduceMotion ? nil : .snappy(duration: 0.22)) { showingSwitcher = visible }
+    }
+
+    // Saves this notebook's ink before the editor is replaced by the next one.
+    private func switchNotebook(to id: UUID) {
+        settleGestures()
+        Task {
+            await flushAllDrawings()
+            await store.openNotebook(id: id)
+        }
+    }
+
+    private func createAndOpenNotebook() {
+        let number = store.library.notebooks.count + 1
+        Task {
+            await flushAllDrawings()
+            if let id = await store.createNotebook(name: "Notebook \(number)", paper: .ruled) {
+                await store.openNotebook(id: id)
+            }
+        }
     }
 
     private func openPractice() {
@@ -462,6 +545,28 @@ struct NotebookEditorView: View {
             shareURL = try await ExportService.notebookPDF(notebook: notebook, store: store)
         } catch {
             exportError = AppError(title: "PDF export failed", message: error.localizedDescription)
+        }
+    }
+
+    // Copies the picture so it can be pasted anywhere, and offers the share sheet to save or send it.
+    private func screenshotArea(pageID: UUID, rect: CGRect) {
+        guard let page = orderedPages.first(where: { $0.id == pageID }) else { return }
+        let image = ExportService.areaImage(
+            page: page,
+            drawing: drawings[pageID] ?? PKDrawing(),
+            assetURL: assetURLs[pageID],
+            rect: rect
+        )
+        UIPasteboard.general.image = image
+        session.endSelection()
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("Etch Screenshot.png")
+        do {
+            guard let data = image.pngData() else { throw ExportError.couldNotCreatePNG }
+            try data.write(to: url, options: .atomic)
+            shareURL = url
+            showStatus("Screenshot copied")
+        } catch {
+            exportError = AppError(title: "Screenshot failed", message: "Could not write \(url.lastPathComponent): \(error.localizedDescription)")
         }
     }
 

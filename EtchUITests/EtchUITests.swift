@@ -8,7 +8,7 @@ final class EtchUITests: XCTestCase {
 
         XCTAssertTrue(app.otherElements["notebook-pages-workspace"].waitForExistence(timeout: 5))
         XCTAssertTrue(app.descendants(matching: .any)["ink-gesture-guide"].waitForExistence(timeout: 2))
-        XCTAssertTrue(app.buttons["Return to library"].exists)
+        XCTAssertTrue(app.buttons["Notebooks"].exists)
         XCTAssertTrue(app.buttons["Gesture guide"].exists)
         XCTAssertFalse(app.otherElements["CommandCenter"].exists)
         XCTAssertFalse(app.buttons["command-center-button"].exists)
@@ -95,7 +95,7 @@ final class EtchUITests: XCTestCase {
 
         XCTAssertTrue(app.otherElements["notebook-pages-workspace"].waitForExistence(timeout: 5))
         XCTAssertFalse(app.otherElements["notebook-canvas-workspace"].exists)
-        XCTAssertTrue(app.buttons["Return to library"].exists)
+        XCTAssertTrue(app.buttons["Notebooks"].exists)
         XCTAssertFalse(app.buttons["show-controls"].exists)
         XCTAssertFalse(app.buttons["Browse pages"].exists)
         keepScreenshot(of: app, named: "Etch Pages Editor Landscape")
@@ -211,6 +211,53 @@ final class EtchUITests: XCTestCase {
     }
 
     @MainActor
+    func testUndoAndRedoButtonsTakeBackAndRestoreInk() throws {
+        XCUIDevice.shared.orientation = .portrait
+        let app = launchApp(hasCompletedInkGuide: true, fingerDrawing: true)
+        let workspace = app.otherElements["notebook-pages-workspace"]
+        XCTAssertTrue(workspace.waitForExistence(timeout: 5))
+        let undo = app.buttons["undo"]
+        XCTAssertFalse(undo.isEnabled, "nothing to undo on a fresh page")
+
+        let start = workspace.coordinate(withNormalizedOffset: CGVector(dx: 0.3, dy: 0.4))
+        let end = workspace.coordinate(withNormalizedOffset: CGVector(dx: 0.36, dy: 0.47))
+        start.press(forDuration: 0.05, thenDragTo: end, withVelocity: 600, thenHoldForDuration: 0)
+        XCTAssertTrue(waitForValue(containing: "1 strokes", of: workspace))
+        XCTAssertTrue(undo.waitForEnabled(timeout: 3))
+
+        undo.tap()
+        XCTAssertTrue(waitForValue(containing: "0 strokes", of: workspace))
+        app.buttons["redo"].tap()
+        XCTAssertTrue(waitForValue(containing: "1 strokes", of: workspace))
+    }
+
+    @MainActor
+    func testSidebarSwitchesNotebooksWithoutTheLibrary() throws {
+        XCUIDevice.shared.orientation = .portrait
+        let app = launchApp(hasCompletedInkGuide: true)
+        let workspace = app.otherElements["notebook-pages-workspace"]
+        XCTAssertTrue(workspace.waitForExistence(timeout: 5))
+
+        app.buttons["open-switcher"].tap()
+        let switcher = app.descendants(matching: .any)["notebook-switcher"]
+        XCTAssertTrue(switcher.waitForExistence(timeout: 3))
+        let rows = app.buttons.matching(identifier: "switcher-notebook")
+        let before = rows.count
+        app.buttons["switcher-new-notebook"].tap()
+        XCTAssertTrue(switcher.waitForNonExistence(timeout: 3))
+        XCTAssertTrue(workspace.waitForExistence(timeout: 5))
+
+        app.buttons["open-switcher"].tap()
+        XCTAssertTrue(switcher.waitForExistence(timeout: 3))
+        XCTAssertEqual(rows.count, before + 1)
+        keepScreenshot(of: app, named: "Etch Notebook Sidebar")
+        rows.element(boundBy: 1).tap()
+        XCTAssertTrue(switcher.waitForNonExistence(timeout: 3))
+        XCTAssertTrue(workspace.waitForExistence(timeout: 5))
+        XCTAssertFalse(app.staticTexts["Library"].exists)
+    }
+
+    @MainActor
     func testGuideOpensThePracticePage() throws {
         XCUIDevice.shared.orientation = .portrait
         let app = launchApp(hasCompletedInkGuide: true)
@@ -225,7 +272,7 @@ final class EtchUITests: XCTestCase {
         sleep(1)
         keepScreenshot(of: app, named: "Etch Practice Page")
 
-        app.buttons["Return to library"].tap()
+        openLibrary(in: app)
         XCTAssertTrue(app.staticTexts["Practice"].waitForExistence(timeout: 5), "the practice notebook is in the library")
     }
 
@@ -474,9 +521,12 @@ final class EtchUITests: XCTestCase {
 
     @MainActor
     private func openLibrary(in app: XCUIApplication) {
-        let returnButton = app.buttons["Return to library"]
-        XCTAssertTrue(returnButton.waitForExistence(timeout: 5))
-        returnButton.tap()
+        let notebooks = app.buttons["open-switcher"]
+        XCTAssertTrue(notebooks.waitForExistence(timeout: 5))
+        notebooks.tap()
+        let library = app.buttons["switcher-library"]
+        XCTAssertTrue(library.waitForExistence(timeout: 3))
+        library.tap()
         XCTAssertTrue(app.staticTexts["Library"].waitForExistence(timeout: 5))
     }
 
@@ -496,5 +546,12 @@ private extension XCUIElement {
             typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: current.count))
         }
         typeText(text)
+    }
+}
+
+private extension XCUIElement {
+    func waitForEnabled(timeout: TimeInterval) -> Bool {
+        let predicate = NSPredicate(format: "isEnabled == true")
+        return XCTWaiter().wait(for: [XCTNSPredicateExpectation(predicate: predicate, object: self)], timeout: timeout) == .completed
     }
 }
