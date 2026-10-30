@@ -258,6 +258,83 @@ final class EtchUITests: XCTestCase {
     }
 
     @MainActor
+    func testWrittenSumOffersTheAnswerAndWritesIt() throws {
+        XCUIDevice.shared.orientation = .portrait
+        let app = launchApp(hasCompletedInkGuide: true, syntheticGesture: "@write:12+7=")
+        let workspace = app.otherElements["notebook-pages-workspace"]
+        let label = app.buttons["ink-proposal"]
+        XCTAssertTrue(label.waitForExistence(timeout: 10), "an = after a sum should offer the answer")
+        XCTAssertTrue(waitForValue("= 19", of: label), "offered \(label.value ?? "nil")")
+        XCTAssertTrue(waitForValue(containing: "7 strokes", of: workspace), "the sum and the = stay on the page")
+        keepScreenshot(of: app, named: "Etch Math Answer Offered")
+
+        label.tap()
+        XCTAssertTrue(waitForValue(containing: "9 strokes", of: workspace), "1 and 9 are written after the =")
+        keepScreenshot(of: app, named: "Etch Math Answer Written")
+        app.buttons["undo"].tap()
+        XCTAssertTrue(waitForValue(containing: "7 strokes", of: workspace))
+    }
+
+    @MainActor
+    func testTappedShapeResizesFromACornerAndCanBeScreenshotted() throws {
+        XCUIDevice.shared.orientation = .portrait
+        let app = launchApp(hasCompletedInkGuide: true, syntheticGesture: "@square")
+        let workspace = app.otherElements["notebook-pages-workspace"]
+        XCTAssertTrue(waitForValue(containing: "1 strokes", of: workspace, timeout: 8))
+
+        workspace.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+        let selection = app.descendants(matching: .any)["ink-selection"]
+        XCTAssertTrue(selection.waitForExistence(timeout: 3), "a finger tap inside a drawn square selects it")
+        let before = selection.frame
+
+        let corner = app.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: before.maxX, dy: before.maxY))
+        corner.press(forDuration: 0.1, thenDragTo: corner.withOffset(CGVector(dx: 120, dy: 80)))
+        XCTAssertGreaterThan(selection.frame.width, before.width + 80, "dragging the corner widens the shape")
+        XCTAssertGreaterThan(selection.frame.height, before.height + 50)
+        XCTAssertEqual(selection.frame.minX, before.minX, accuracy: 4, "the opposite corner stays put")
+        keepScreenshot(of: app, named: "Etch Resized Square")
+
+        app.buttons["Screenshot"].tap()
+        XCTAssertTrue(app.staticTexts["Screenshot copied"].waitForExistence(timeout: 3))
+        XCTAssertTrue(selection.waitForNonExistence(timeout: 3))
+    }
+
+    @MainActor
+    func testSwipeFromTheLeftEdgeOpensTheNotebookList() throws {
+        XCUIDevice.shared.orientation = .portrait
+        let app = launchApp(hasCompletedInkGuide: true)
+        XCTAssertTrue(app.otherElements["notebook-pages-workspace"].waitForExistence(timeout: 5))
+        let edge = app.coordinate(withNormalizedOffset: CGVector(dx: 0, dy: 0.5)).withOffset(CGVector(dx: 2, dy: 0))
+        edge.press(forDuration: 0.05, thenDragTo: edge.withOffset(CGVector(dx: 260, dy: 0)), withVelocity: 800, thenHoldForDuration: 0)
+        XCTAssertTrue(app.descendants(matching: .any)["notebook-switcher"].waitForExistence(timeout: 3))
+    }
+
+    // Ink is rendered at the page's zoom, so after zooming a new stroke must still land exactly under the finger.
+    @MainActor
+    func testInkLandsUnderTheFingerAfterZoomingIn() throws {
+        XCUIDevice.shared.orientation = .portrait
+        let app = launchApp(hasCompletedInkGuide: true, fingerDrawing: true, zoom: 2)
+        let workspace = app.otherElements["notebook-pages-workspace"]
+        XCTAssertTrue(workspace.waitForExistence(timeout: 5))
+        sleep(1)
+
+        // Slanted rather than level, so it stays ink instead of being offered as the menu line.
+        let start = workspace.coordinate(withNormalizedOffset: CGVector(dx: 0.3, dy: 0.5))
+        let end = workspace.coordinate(withNormalizedOffset: CGVector(dx: 0.7, dy: 0.6))
+        start.press(forDuration: 0.05, thenDragTo: end, withVelocity: 500, thenHoldForDuration: 0)
+        XCTAssertTrue(waitForValue(containing: "1 strokes", of: workspace))
+        sleep(1)
+        let shot = app.screenshot()
+        keepScreenshot(of: app, named: "Etch Zoomed Stroke")
+        let frame = workspace.frame
+        for fraction in [0.4, 0.5, 0.6] {
+            let along = (fraction - 0.3) / 0.4
+            let point = CGPoint(x: frame.minX + frame.width * fraction, y: frame.minY + frame.height * (0.5 + 0.1 * along))
+            XCTAssertTrue(hasInk(near: point, in: shot.image), "no ink under the finger at \(fraction) of the way along")
+        }
+    }
+
+    @MainActor
     func testGuideOpensThePracticePage() throws {
         XCUIDevice.shared.orientation = .portrait
         let app = launchApp(hasCompletedInkGuide: true)
@@ -460,7 +537,8 @@ final class EtchUITests: XCTestCase {
         hasCompletedInkGuide: Bool,
         syntheticGesture: String? = nil,
         root: String? = nil,
-        fingerDrawing: Bool = false
+        fingerDrawing: Bool = false,
+        zoom: Double? = nil
     ) -> XCUIApplication {
         let app = XCUIApplication()
         app.launchEnvironment["ETCH_UI_TEST_ROOT"] = root ?? "EtchUITests-\(UUID().uuidString)"
@@ -468,8 +546,28 @@ final class EtchUITests: XCTestCase {
         app.launchArguments += ["-favoriteColorIndex", "0", "-inkColor", "black", "-penWidth", "7", "-gestureDiagnostics", "YES", "-EtchStillMotion", "YES"]
         if let syntheticGesture { app.launchArguments += ["-EtchSyntheticGesture", syntheticGesture] }
         if fingerDrawing { app.launchArguments += ["-EtchUITestFingerDrawing", "YES"] }
+        if let zoom { app.launchArguments += ["-EtchUITestZoom", "\(zoom)"] }
         app.launch()
         return app
+    }
+
+    // Looks for a dark pixel within a few points of `point` (in screen points) in a screenshot.
+    private func hasInk(near point: CGPoint, in image: UIImage, radius: Int = 8) -> Bool {
+        guard let cgImage = image.cgImage else { return false }
+        let scale = CGFloat(cgImage.width) / image.size.width
+        let size = radius * 2 + 1
+        var pixels = [UInt8](repeating: 255, count: size * size * 4)
+        let drawn = pixels.withUnsafeMutableBytes { buffer -> Bool in
+            guard let context = CGContext(
+                data: buffer.baseAddress, width: size, height: size, bitsPerComponent: 8, bytesPerRow: size * 4,
+                space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+            ) else { return false }
+            let x = point.x * scale - CGFloat(radius), y = CGFloat(cgImage.height) - point.y * scale - CGFloat(radius) - 1
+            context.draw(cgImage, in: CGRect(x: -x, y: -y, width: CGFloat(cgImage.width), height: CGFloat(cgImage.height)))
+            return true
+        }
+        guard drawn else { return false }
+        return stride(from: 0, to: pixels.count, by: 4).contains { pixels[$0] < 90 && pixels[$0 + 1] < 90 && pixels[$0 + 2] < 90 }
     }
 
     // Finds the cream paper along the middle row of a screenshot and returns the empty margin on each side in pixels.

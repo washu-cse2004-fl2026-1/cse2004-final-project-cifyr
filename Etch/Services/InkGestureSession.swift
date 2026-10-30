@@ -522,12 +522,17 @@ final class InkGestureSession: ObservableObject {
         case .writeAnswer(let answer, let origin, let xHeight):
             clearProposal()
             let drawing = environment.drawing(current.pageID)
+            // Written in the ink and width of the "=", so the answer matches the writer's hand.
+            let equals = drawing.strokes.first { current.proposal.triggerStrokeIDs.contains($0.id) }
+            let widths = equals.map { Array($0.path).map(\.size.width).sorted() } ?? []
+            let ink = equals?.ink ?? PKInk(DrawingToolConfiguration.penInk, color: tools.color)
+            let width = widths.isEmpty ? CGFloat(tools.penWidth) : widths[widths.count / 2]
             let strokes = InkGestureSynthesizer.handwriting(
                 answer,
                 origin: origin,
                 style: InkGestureSynthesizer.Style(xHeight: xHeight),
-                ink: PKInk(DrawingToolConfiguration.penInk, color: tools.color),
-                width: CGFloat(tools.penWidth)
+                ink: ink,
+                width: width
             )
             let updated = PKDrawing(strokes: drawing.strokes + strokes)
             environment.applyDrawing(updated, current.pageID)

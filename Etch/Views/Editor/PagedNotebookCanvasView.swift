@@ -570,6 +570,15 @@ final class PagedNotebookCanvasContainerView: UIView {
                 CGPoint(x: -scrollView.contentInset.left, y: -scrollView.contentInset.top),
                 animated: false
             )
+            #if DEBUG
+            // UI tests can't pinch while one finger draws, so they open the page already zoomed in.
+            let testZoom = UserDefaults.standard.double(forKey: "EtchUITestZoom")
+            if testZoom > 0 {
+                scrollView.setZoomScale(min(scrollView.maximumZoomScale, scrollView.minimumZoomScale * testZoom), animated: false)
+                centerZoomedContent()
+                updateRenderScale()
+            }
+            #endif
         }
     }
 

@@ -593,6 +593,18 @@ struct NotebookEditorView: View {
             session.flushDeferred()
             return
         }
+        if words == "@square" {
+            // Centered on screen so a UI test can tap it without knowing the page layout.
+            let visible = canvasController.visibleRect(on: pageID) ?? CGRect(x: 0, y: 0, width: 800, height: 800)
+            let box = CGRect(x: visible.midX - 120, y: visible.midY - 120, width: 240, height: 240)
+            injectSyntheticStroke(InkGestureSynthesizer.polyline([
+                CGPoint(x: box.minX, y: box.minY), CGPoint(x: box.maxX, y: box.minY),
+                CGPoint(x: box.maxX, y: box.maxY), CGPoint(x: box.minX, y: box.maxY), CGPoint(x: box.minX, y: box.minY + 2)
+            ]), pageID: pageID)
+            session.flushDeferred()
+            session.dismissProposal(reason: "test shape")
+            return
+        }
         if words == "@bar" {
             injectSyntheticStroke(
                 InkGestureSynthesizer.loop(around: CGRect(x: 260, y: 420, width: 240, height: 26), padding: 12),

@@ -40,6 +40,8 @@ struct InkMathSessionTests {
 
         await harness.tapProposal()
         #expect(harness.drawing.strokes.count == written.count + InkGestureSynthesizer.handwriting("19", origin: .zero).count)
+        let answerWidth = harness.drawing.strokes.last?.path.first?.size.width
+        #expect(answerWidth == written.last?.path.first?.size.width, "the answer is written at the width of the =")
         harness.history.undo()
         #expect(harness.drawing.strokes.count == written.count)
     }
