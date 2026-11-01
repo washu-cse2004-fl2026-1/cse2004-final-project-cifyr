@@ -1,0 +1,97 @@
+import Foundation
+import PDFKit
+import Testing
+import UIKit
+@testable import Etch
+
+@MainActor
+struct PDFImportTests {
+    private func makeStore() async -> AppStore {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        let store = AppStore(repository: NoteRepository(rootURL: root))
+        await store.load()
+        UserDefaults.standard.removeObject(forKey: AppStore.lastImportFolderKey)
+        return store
+    }
+
+    // A Safari download handed to Etch: a copy in an Inbox folder that Etch owns.
+    private func handedOverPDF(pages: Int, size: CGSize = CGSize(width: 792, height: 612)) throws -> URL {
+        let inbox = FileManager.default.temporaryDirectory.appendingPathComponent("Inbox-\(UUID().uuidString)/Inbox", isDirectory: true)
+        try FileManager.default.createDirectory(at: inbox, withIntermediateDirectories: true)
+        let url = inbox.appendingPathComponent("Lecture 5.pdf")
+        try UIGraphicsPDFRenderer(bounds: CGRect(origin: .zero, size: size)).writePDF(to: url) { context in
+            for _ in 0..<pages { context.beginPage() }
+        }
+        return url
+    }
+
+    @Test func importAsksFirstThenFilesThePDFInTheChosenFolder() async throws {
+        let store = await makeStore()
+        let folder = try #require(await store.createFolder(name: "Biology"))
+        let url = try handedOverPDF(pages: 3)
+
+        let notebooksBefore = store.library.notebooks.count
+        store.preparePDFImport(url, ownsFile: true)
+        let pending = try #require(store.pendingImport, "the folder question comes before anything is imported")
+        #expect(pending.name == "Lecture 5")
+        #expect(pending.pageCount == 3)
+        #expect(store.library.notebooks.count == notebooksBefore)
+
+        let id = try #require(await store.finishPendingImport(name: "Cells", folderID: folder))
+        let notebook = try #require(store.library.notebooks.first { $0.id == id })
+        #expect(notebook.folderID == folder)
+        #expect(notebook.name == "Cells")
+        #expect(notebook.pages.count == 3)
+        #expect(abs(notebook.pages[0].size.height / notebook.pages[0].size.width - 612.0 / 792.0) < 0.01, "pages keep the slide shape")
+        #expect(store.selectedNotebookID == id, "the imported notebook opens")
+        #expect(store.pendingImport == nil)
+        #expect(!FileManager.default.fileExists(atPath: url.path), "the handed-over copy is cleaned up")
+        #expect(store.suggestedImportFolderID == folder, "the next import suggests the same folder")
+    }
+
+    @Test func importCanCreateItsFolder() async throws {
+        let store = await makeStore()
+        store.preparePDFImport(try handedOverPDF(pages: 1), ownsFile: true)
+        let id = try #require(await store.finishPendingImport(name: "Syllabus", folderID: nil, newFolderName: "Chemistry"))
+        let notebook = try #require(store.library.notebooks.first { $0.id == id })
+        let folder = try #require(store.library.folders.first { $0.name == "Chemistry" })
+        #expect(notebook.folderID == folder.id)
+    }
+
+    @Test func importWithoutAFolderDoesNothing() async throws {
+        let store = await makeStore()
+        store.preparePDFImport(try handedOverPDF(pages: 1), ownsFile: true)
+        let before = store.library.notebooks.count
+        #expect(await store.finishPendingImport(name: "Loose", folderID: nil) == nil)
+        #expect(store.library.notebooks.count == before)
+        #expect(store.presentedError?.title == "Choose a folder")
+    }
+
+    @Test func cancellingRemovesTheCopyAndImportsNothing() async throws {
+        let store = await makeStore()
+        let url = try handedOverPDF(pages: 2)
+        let before = store.library.notebooks.count
+        store.preparePDFImport(url, ownsFile: true)
+        store.cancelPendingImport()
+        #expect(store.pendingImport == nil)
+        #expect(store.library.notebooks.count == before)
+        #expect(!FileManager.default.fileExists(atPath: url.path))
+    }
+
+    @Test func aFileThatIsNotAPDFIsRefused() async throws {
+        let store = await makeStore()
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID().uuidString).pdf")
+        try Data("not a pdf".utf8).write(to: url)
+        store.preparePDFImport(url, ownsFile: false)
+        #expect(store.pendingImport == nil)
+        #expect(store.presentedError?.title == "Unsupported PDF")
+        #expect(FileManager.default.fileExists(atPath: url.path), "files Etch doesn't own are left alone")
+    }
+
+    @Test func nestedFoldersShowTheirPath() async throws {
+        let store = await makeStore()
+        let school = try #require(await store.createFolder(name: "School"))
+        let biology = try #require(await store.createFolder(name: "Biology", parentID: school))
+        #expect(store.folderPath(biology) == "School / Biology")
+    }
+}

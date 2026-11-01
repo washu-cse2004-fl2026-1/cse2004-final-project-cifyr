@@ -24,6 +24,10 @@ struct RootView: View {
     @EnvironmentObject private var store: AppStore
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
+    private var pendingImport: Binding<PendingPDFImport?> {
+        Binding(get: { store.pendingImport }, set: { if $0 == nil { store.cancelPendingImport() } })
+    }
+
     var body: some View {
         ZStack {
             EtchTheme.shell.ignoresSafeArea()
@@ -40,6 +44,14 @@ struct RootView: View {
             }
         }
         .animation(reduceMotion ? nil : .easeOut(duration: 0.2), value: store.selectedNotebookID)
+        // PDFs shared from Safari or opened from Files arrive here as a copy in Documents/Inbox.
+        .onOpenURL { url in
+            store.preparePDFImport(url, ownsFile: url.pathComponents.contains("Inbox"))
+        }
+        .sheet(item: pendingImport) { pending in
+            ImportPDFSheet(pending: pending, suggestedFolderID: store.suggestedImportFolderID)
+                .environmentObject(store)
+        }
         .alert(item: $store.presentedError) { error in
             Alert(title: Text(error.title), message: Text(error.message), dismissButton: .default(Text("OK")))
         }

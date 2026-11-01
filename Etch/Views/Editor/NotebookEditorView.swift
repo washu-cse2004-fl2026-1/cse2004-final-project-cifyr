@@ -26,6 +26,10 @@ struct NotebookEditorView: View {
     @State private var statusMessage: String?
     @State private var showingSwitcher = false
     @State private var tourHint: String?
+    #if DEBUG
+    // Counted when ink changes, not on every redraw: UI tests read it, and counting walks every stroke.
+    @State private var strokeCounts: [UUID: Int] = [:]
+    #endif
     @AppStorage("hasCompletedInkGuide") private var hasCompletedInkGuide = false
     @AppStorage(InkGestureTrace.enabledKey) private var gestureDiagnostics = false
     private let logger = Logger(subsystem: "com.cadenwarren.etch", category: "editor")
@@ -160,6 +164,7 @@ struct NotebookEditorView: View {
         }
         #if DEBUG
         .task { await runSyntheticGestureScriptIfRequested() }
+        .task { await runAutoScrollIfRequested() }
         #endif
         .sheet(isPresented: $showingControls) {
             EditorControlsSheet(
@@ -400,8 +405,7 @@ struct NotebookEditorView: View {
         let index = (orderedPages.firstIndex { $0.id == pageID } ?? 0) + 1
         var value = "Page \(index) of \(max(orderedPages.count, 1))"
         #if DEBUG
-        let strokes = drawings.values.reduce(0) { $0 + $1.strokes.count }
-        value += ", \(strokes) strokes"
+        value += ", \(strokeCounts.values.reduce(0, +)) strokes"
         #endif
         return value
     }
@@ -504,6 +508,7 @@ struct NotebookEditorView: View {
 
     private func drawingChanged(pageID: UUID, drawing: PKDrawing) {
         drawings[pageID] = drawing
+        countStrokes(drawing, on: pageID)
         store.scheduleDrawingSave(notebookID: notebookID, pageID: pageID, drawing: drawing)
     }
 
@@ -511,8 +516,15 @@ struct NotebookEditorView: View {
         session.strokeCommitted(pageID: pageID, before: before, after: after, penHold: penHold)
     }
 
+    private func countStrokes(_ drawing: PKDrawing, on pageID: UUID) {
+        #if DEBUG
+        strokeCounts[pageID] = drawing.strokes.count
+        #endif
+    }
+
     private func applyDrawing(_ drawing: PKDrawing, to pageID: UUID) {
         drawings[pageID] = drawing
+        countStrokes(drawing, on: pageID)
         canvasController.applyDrawing(drawing, to: pageID)
         store.scheduleDrawingSave(notebookID: notebookID, pageID: pageID, drawing: drawing)
     }
@@ -581,7 +593,9 @@ struct NotebookEditorView: View {
         let pages = canvasMode == .canvas ? Array(orderedPages.prefix(1)) : orderedPages
         for page in pages {
             if drawings[page.id] == nil {
-                drawings[page.id] = await store.loadDrawing(notebookID: notebookID, pageID: page.id)
+                let drawing = await store.loadDrawing(notebookID: notebookID, pageID: page.id)
+                drawings[page.id] = drawing
+                countStrokes(drawing, on: page.id)
             }
             if let asset = page.backgroundAsset, assetURLs[page.id] == nil {
                 assetURLs[page.id] = await store.assetURL(notebookID: notebookID, asset: asset)
@@ -666,6 +680,15 @@ struct NotebookEditorView: View {
 
     #if DEBUG
     // UI tests pass -EtchSyntheticGesture "<words>" to write and circle synthesized handwriting through the real session and canvas.
+    private func runAutoScrollIfRequested() async {
+        guard UserDefaults.standard.bool(forKey: "EtchAutoScroll") else { return }
+        let opened = ContinuousClock.now
+        while drawings.count < orderedPages.count { try? await Task.sleep(for: .milliseconds(20)) }
+        print("ETCH-PERF opened \(orderedPages.count) pages in \(ContinuousClock.now - opened)")
+        try? await Task.sleep(for: .seconds(3))
+        canvasController.runAutoScroll()
+    }
+
     private func runSyntheticGestureScriptIfRequested() async {
         guard let words = UserDefaults.standard.string(forKey: "EtchSyntheticGesture"), !words.isEmpty else { return }
         try? await Task.sleep(for: .milliseconds(900))

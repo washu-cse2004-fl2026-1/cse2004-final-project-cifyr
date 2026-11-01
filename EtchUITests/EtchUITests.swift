@@ -400,6 +400,34 @@ final class EtchUITests: XCTestCase {
     }
 
     @MainActor
+    func testSharedPDFAsksForAFolderBeforeImporting() throws {
+        XCUIDevice.shared.orientation = .portrait
+        let app = launchApp(hasCompletedInkGuide: true, sampleImport: true)
+        XCTAssertTrue(app.navigationBars["Import PDF"].waitForExistence(timeout: 8))
+        XCTAssertTrue(app.staticTexts["3 pages"].exists)
+        let importButton = app.buttons["import-confirm"]
+        XCTAssertFalse(importButton.isEnabled, "nothing imports until a folder is chosen")
+        keepScreenshot(of: app, named: "Etch Import Asks For Folder")
+
+        let newFolder = app.textFields["import-new-folder"]
+        newFolder.tap()
+        newFolder.typeText("Biology")
+        XCTAssertTrue(importButton.waitForEnabled(timeout: 3))
+        importButton.tap()
+
+        XCTAssertTrue(app.navigationBars["Import PDF"].waitForNonExistence(timeout: 8))
+        let workspace = app.otherElements["notebook-pages-workspace"]
+        XCTAssertTrue(workspace.waitForExistence(timeout: 8))
+        XCTAssertTrue(waitForValue(containing: "of 3", of: workspace), "value: \(workspace.value ?? "nil")")
+        sleep(1)
+        keepScreenshot(of: app, named: "Etch Imported PDF")
+
+        openLibrary(in: app)
+        XCTAssertTrue(app.staticTexts["Cell Biology Slides"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["Biology"].exists || app.staticTexts["Biology"].exists, "the folder was created")
+    }
+
+    @MainActor
     func testGuideOpensThePracticePage() throws {
         XCUIDevice.shared.orientation = .portrait
         let app = launchApp(hasCompletedInkGuide: true)
@@ -603,7 +631,8 @@ final class EtchUITests: XCTestCase {
         syntheticGesture: String? = nil,
         root: String? = nil,
         fingerDrawing: Bool = false,
-        zoom: Double? = nil
+        zoom: Double? = nil,
+        sampleImport: Bool = false
     ) -> XCUIApplication {
         let app = XCUIApplication()
         app.launchEnvironment["ETCH_UI_TEST_ROOT"] = root ?? "EtchUITests-\(UUID().uuidString)"
@@ -612,6 +641,7 @@ final class EtchUITests: XCTestCase {
         if let syntheticGesture { app.launchArguments += ["-EtchSyntheticGesture", syntheticGesture] }
         if fingerDrawing { app.launchArguments += ["-EtchUITestFingerDrawing", "YES"] }
         if let zoom { app.launchArguments += ["-EtchUITestZoom", "\(zoom)"] }
+        if sampleImport { app.launchArguments += ["-EtchSampleImport", "YES"] }
         app.launch()
         return app
     }

@@ -160,6 +160,10 @@ final class NotebookCanvasController: ObservableObject {
         containerView?.applyDrawing(drawing, to: pageID)
         objectWillChange.send()
     }
+
+    #if DEBUG
+    func runAutoScroll() { containerView?.runAutoScroll() }
+    #endif
 }
 
 struct PagedNotebookCanvasView: UIViewRepresentable {
@@ -463,10 +467,8 @@ final class PagedNotebookCanvasContainerView: UIView {
     }
 
     func applyDrawing(_ drawing: PKDrawing, to pageID: UUID) {
-        guard let surface = pageViews[pageID], surface.canvasView.drawing != drawing else { return }
-        surface.isApplyingDrawing = true
-        surface.canvasView.drawing = drawing
-        surface.isApplyingDrawing = false
+        guard let surface = pageViews[pageID], !surface.isShowing(drawing) else { return }
+        surface.setDrawing(drawing)
         onDrawingChanged(pageID, drawing)
     }
 
@@ -614,6 +616,26 @@ final class PagedNotebookCanvasContainerView: UIView {
     private func updateRenderScale() {
         let zoom = scrollView.zoomScale
         pageViews.values.forEach { $0.setRenderZoom(zoom) }
+        updatePictureDetail()
+    }
+
+    // Picture backgrounds near the screen get pixels for the current zoom; far ones let go of theirs.
+    private func updatePictureDetail() {
+        let zoom = scrollView.zoomScale
+        guard zoom > 0 else { return }
+        let screenScale = window?.screen.scale ?? traitCollection.displayScale
+        let visible = CGRect(
+            x: scrollView.contentOffset.x / zoom,
+            y: scrollView.contentOffset.y / zoom,
+            width: scrollView.bounds.width / zoom,
+            height: scrollView.bounds.height / zoom
+        )
+        let near = visible.insetBy(dx: 0, dy: -visible.height)
+        let kept = visible.insetBy(dx: 0, dy: -visible.height * 4)
+        let detail: CGFloat = zoom * screenScale > 1.25 ? 2 : 1
+        for surface in pageViews.values {
+            surface.paperView.pictureScale = surface.frame.intersects(near) ? detail : (surface.frame.intersects(kept) ? 1 : 0)
+        }
     }
 
     private func updatePageCreationPull() {
@@ -750,12 +772,96 @@ final class PagedNotebookCanvasContainerView: UIView {
     }
 }
 
+#if DEBUG
+// Scrolls the whole notebook down and back at a steady finger-like speed, counting frames that miss their deadline.
+extension PagedNotebookCanvasContainerView {
+    @MainActor private final class AutoScrollRun: NSObject {
+        weak var owner: PagedNotebookCanvasContainerView?
+        var link: CADisplayLink?
+        var started: CFTimeInterval = 0
+        var last: CFTimeInterval = 0
+        var intervals: [(actual: CFTimeInterval, expected: CFTimeInterval)] = []
+
+        @objc func step(_ link: CADisplayLink) {
+            guard let owner else { link.invalidate(); return }
+            if started == 0 { started = link.timestamp; last = link.timestamp }
+            intervals.append((link.timestamp - last, link.targetTimestamp - link.timestamp))
+            last = link.timestamp
+            if !owner.autoScrollStep(elapsed: link.timestamp - started) {
+                link.invalidate()
+                report()
+            }
+        }
+
+        func report() {
+            let frames = intervals.dropFirst()
+            let hitches = frames.filter { $0.actual > $0.expected * 1.5 }
+            let hitchTime = hitches.reduce(0) { $0 + ($1.actual - $1.expected) }
+            let duration = frames.reduce(0) { $0 + $1.actual }
+            let worst = frames.map(\.actual).max() ?? 0
+            let line = String(
+                format: "ETCH-PERF frames=%d hitches=%d worst=%.1fms hitchRatio=%.1fms/s duration=%.1fs",
+                frames.count, hitches.count, worst * 1000, duration > 0 ? hitchTime * 1000 / duration : 0, duration
+            )
+            print(line + String(format: " memory=%.0fMB", Self.footprintMB()))
+            Logger(subsystem: "com.cadenwarren.etch", category: "perf").notice("\(line, privacy: .public)")
+        }
+
+        // The number iOS compares against its memory limit when deciding to end an app.
+        static func footprintMB() -> Double {
+            var info = task_vm_info_data_t()
+            var count = mach_msg_type_number_t(MemoryLayout<task_vm_info_data_t>.size / MemoryLayout<natural_t>.size)
+            let result = withUnsafeMutablePointer(to: &info) {
+                $0.withMemoryRebound(to: integer_t.self, capacity: Int(count)) { task_info(mach_task_self_, task_flavor_t(TASK_VM_INFO), $0, &count) }
+            }
+            return result == KERN_SUCCESS ? Double(info.phys_footprint) / 1_048_576 : -1
+        }
+    }
+
+    @MainActor private static var autoScrollRun: AutoScrollRun?
+
+    func runAutoScroll() {
+        let factor = UserDefaults.standard.double(forKey: "EtchAutoScrollZoom")
+        if factor > 0 {
+            scrollView.setZoomScale(min(scrollView.maximumZoomScale, scrollView.minimumZoomScale * factor), animated: false)
+            centerZoomedContent()
+            updateRenderScale()
+            print("ETCH-PERF zoom \(scrollView.zoomScale)")
+        }
+        let run = AutoScrollRun()
+        run.owner = self
+        let link = CADisplayLink(target: run, selector: #selector(AutoScrollRun.step(_:)))
+        run.link = link
+        Self.autoScrollRun = run
+        link.add(to: .main, forMode: .common)
+    }
+
+    // Two passes down and up at 2400 pt/s; returns false when done.
+    fileprivate func autoScrollStep(elapsed: CFTimeInterval) -> Bool {
+        let top = -scrollView.contentInset.top
+        let bottom = max(top, scrollView.contentSize.height - scrollView.bounds.height + scrollView.contentInset.bottom)
+        let span = bottom - top
+        guard span > 0 else { return false }
+        let travelled = CGFloat(elapsed) * 2400
+        guard travelled < span * 4 else {
+            scrollView.setContentOffset(CGPoint(x: scrollView.contentOffset.x, y: top), animated: false)
+            return false
+        }
+        let phase = travelled.truncatingRemainder(dividingBy: span * 2)
+        let y = top + (phase <= span ? phase : span * 2 - phase)
+        scrollView.setContentOffset(CGPoint(x: scrollView.contentOffset.x, y: y), animated: false)
+        return true
+    }
+}
+#endif
+
 extension PagedNotebookCanvasContainerView: UIScrollViewDelegate {
     func viewForZooming(in scrollView: UIScrollView) -> UIView? { contentView }
 
     func scrollViewDidScroll(_ scrollView: UIScrollView) {
         clampNonPageCreationOverscroll()
         updateActivePage()
+        updatePictureDetail()
         updatePageCreationPull()
         onViewportChanged()
     }
@@ -781,7 +887,9 @@ extension PagedNotebookCanvasContainerView: PKCanvasViewDelegate {
     func canvasViewDrawingDidChange(_ canvasView: PKCanvasView) {
         guard let page = pageViews.values.first(where: { $0.canvasView === canvasView }),
               !page.isApplyingDrawing else { return }
-        onDrawingChanged(page.pageID, canvasView.drawing)
+        let drawing = canvasView.drawing
+        page.noteCanvasDrawing(drawing)
+        onDrawingChanged(page.pageID, drawing)
         if !page.isUsingTool, page.drawingAtInteractionStart != nil {
             commitInteraction(on: page, reason: "drawing changed after the Pencil lifted")
         }
@@ -1143,6 +1251,10 @@ private final class NotebookPageSurfaceView: UIView, UIPencilInteractionDelegate
     var isUsingTool = false
     var minimumPageSize = CGSize.zero
     var onPencilAction: (UIPencilPreferredAction) -> Void = { _ in }
+    // What was last handed to PencilKit; every SwiftUI update passes all pages again, and re-applying is costly.
+    private var appliedDrawing: PKDrawing?
+    private var appliedConfiguration: DrawingToolConfiguration?
+    private var appliedChrome: Bool?
 
     init(pageID: UUID) {
         self.pageID = pageID
@@ -1210,16 +1322,19 @@ private final class NotebookPageSurfaceView: UIView, UIPencilInteractionDelegate
         paperView.paper = page.paper
         paperView.asset = page.backgroundAsset
         paperView.assetURL = assetURL
-        paperView.layer.shadowColor = showsPageChrome ? UIColor.black.cgColor : UIColor.clear.cgColor
-        paperView.layer.shadowOpacity = showsPageChrome ? 0.13 : 0
-        paperView.layer.shadowRadius = showsPageChrome ? 18 : 0
-        paperView.layer.shadowOffset = showsPageChrome ? CGSize(width: 0, height: 7) : .zero
-
-        if canvasView.drawing != drawing {
-            isApplyingDrawing = true
-            canvasView.drawing = drawing
-            isApplyingDrawing = false
+        if appliedChrome != showsPageChrome {
+            appliedChrome = showsPageChrome
+            paperView.layer.shadowColor = showsPageChrome ? UIColor.black.cgColor : UIColor.clear.cgColor
+            paperView.layer.shadowOpacity = showsPageChrome ? 0.13 : 0
+            paperView.layer.shadowRadius = showsPageChrome ? 18 : 0
+            paperView.layer.shadowOffset = showsPageChrome ? CGSize(width: 0, height: 7) : .zero
         }
+
+        if appliedDrawing != drawing {
+            setDrawing(drawing)
+        }
+        guard appliedConfiguration != configuration else { return }
+        appliedConfiguration = configuration
         canvasView.drawingPolicy = configuration.fingerDrawing ? .anyInput : .pencilOnly
         switch configuration.kind {
         case .pen:
@@ -1237,6 +1352,20 @@ private final class NotebookPageSurfaceView: UIView, UIPencilInteractionDelegate
         }
     }
 
+    func setDrawing(_ drawing: PKDrawing) {
+        appliedDrawing = drawing
+        isApplyingDrawing = true
+        canvasView.drawing = drawing
+        isApplyingDrawing = false
+    }
+
+    // Ink drawn on the canvas is already there; remembering it stops the next update from setting it again.
+    func noteCanvasDrawing(_ drawing: PKDrawing) {
+        appliedDrawing = drawing
+    }
+
+    func isShowing(_ drawing: PKDrawing) -> Bool { appliedDrawing == drawing }
+
     private(set) var renderZoom: CGFloat = 1
 
     // Capped so a page zoomed far in doesn't ask PencilKit for enormous tiles.
@@ -1244,9 +1373,6 @@ private final class NotebookPageSurfaceView: UIView, UIPencilInteractionDelegate
         let clamped = min(max(zoom, 0.25), 3)
         guard abs(clamped - renderZoom) > 0.01 else { return }
         renderZoom = clamped
-        let screenScale = window?.screen.scale ?? traitCollection.displayScale
-        paperView.contentScaleFactor = max(1, screenScale * clamped)
-        paperView.setNeedsDisplay()
         setNeedsLayout()
     }
 

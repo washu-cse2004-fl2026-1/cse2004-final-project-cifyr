@@ -5,6 +5,14 @@ import PDFKit
 import SwiftUI
 import UniformTypeIdentifiers
 
+struct PendingPDFImport: Identifiable, Equatable {
+    let id = UUID()
+    let url: URL
+    let name: String
+    let pageCount: Int
+    let ownsFile: Bool
+}
+
 @MainActor
 final class AppStore: ObservableObject {
     private static let lastNotebookKey = "Etch.LastOpenedNotebookID"
@@ -12,6 +20,7 @@ final class AppStore: ObservableObject {
     static let practiceNotebookKey = "Etch.PracticeNotebookID"
     static let practiceVersionKey = "Etch.PracticeSheetVersion"
     static let tourNotebookKey = "Etch.TourNotebookID"
+    static let lastImportFolderKey = "Etch.LastImportFolderID"
     @Published private(set) var library = LibrarySnapshot()
     @Published private(set) var notebookPreviews: [UUID: UIImage] = [:]
     @Published var selectedFolderID: UUID?
@@ -20,6 +29,8 @@ final class AppStore: ObservableObject {
     @Published var isLoaded = false
     // Lives here, not in the editor, so the tour carries on when the writer switches notebooks.
     @Published var tour: GestureTourProgress?
+    // A PDF waiting for the writer to pick its folder; every import lands in a folder.
+    @Published var pendingImport: PendingPDFImport?
 
     private let repository: NoteRepository
     private let logger = Logger(subsystem: "com.cadenwarren.etch", category: "app-store")
@@ -71,6 +82,10 @@ final class AppStore: ObservableObject {
             }
             await loadLibraryPreviews()
             logger.info("Library ready with \(self.library.notebooks.count) notebooks")
+            #if DEBUG
+            await seedPerformanceNotebookIfRequested()
+            offerSampleImportIfRequested()
+            #endif
         } catch {
             report("Could not open your library", error)
         }
@@ -102,11 +117,26 @@ final class AppStore: ObservableObject {
         return notebook.id
     }
 
-    func createFolder(name: String, parentID: UUID? = nil) async {
+    @discardableResult
+    func createFolder(name: String, parentID: UUID? = nil) async -> UUID? {
         let cleanName = name.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !cleanName.isEmpty else { return }
-        library.folders.append(NotebookFolder(id: UUID(), name: cleanName, parentID: parentID, createdAt: .now))
+        guard !cleanName.isEmpty else { return nil }
+        let folder = NotebookFolder(id: UUID(), name: cleanName, parentID: parentID, createdAt: .now)
+        library.folders.append(folder)
         await persistLibrary(operation: "create folder \(cleanName)")
+        return folder.id
+    }
+
+    // "School / Biology" for nested folders, so same-named folders can be told apart.
+    func folderPath(_ folderID: UUID) -> String {
+        var names: [String] = []
+        var current = library.folders.first { $0.id == folderID }
+        var seen: Set<UUID> = []
+        while let folder = current, seen.insert(folder.id).inserted {
+            names.insert(folder.name, at: 0)
+            current = folder.parentID.flatMap { parent in library.folders.first { $0.id == parent } }
+        }
+        return names.joined(separator: " / ")
     }
 
     func renameNotebook(id: UUID, name: String) async {
@@ -187,6 +217,89 @@ final class AppStore: ObservableObject {
         logger.info("Created tour notebook \(id.uuidString, privacy: .public)")
         await openNotebook(id: id)
     }
+
+    #if DEBUG
+    // -EtchSampleImport YES hands the app a 3-page PDF the way Safari would, so UI tests can drive the import sheet.
+    private func offerSampleImportIfRequested() {
+        guard UserDefaults.standard.bool(forKey: "EtchSampleImport") else { return }
+        let inbox = FileManager.default.temporaryDirectory.appendingPathComponent("Inbox", isDirectory: true)
+        let url = inbox.appendingPathComponent("Cell Biology Slides.pdf")
+        do {
+            try FileManager.default.createDirectory(at: inbox, withIntermediateDirectories: true)
+            try UIGraphicsPDFRenderer(bounds: CGRect(x: 0, y: 0, width: 792, height: 612)).writePDF(to: url) { context in
+                for number in 1...3 {
+                    context.beginPage()
+                    ("Slide \(number)" as NSString).draw(at: CGPoint(x: 72, y: 72), withAttributes: [.font: UIFont.systemFont(ofSize: 48, weight: .bold)])
+                }
+            }
+            preparePDFImport(url, ownsFile: true)
+        } catch {
+            logger.error("Could not write the sample PDF: \(String(reflecting: error), privacy: .public)")
+        }
+    }
+
+    // -EtchPerfPDFPages N imports an N-page slide deck, the size of a semester's lecture PDF.
+    private func seedPerformancePDF(pages: Int) async {
+        let name = "PDF Test \(pages)"
+        if let existing = library.notebooks.first(where: { $0.name == name }) {
+            await openNotebook(id: existing.id)
+            return
+        }
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("\(name).pdf")
+        do {
+            try UIGraphicsPDFRenderer(bounds: CGRect(x: 0, y: 0, width: 792, height: 612)).writePDF(to: url) { context in
+                for number in 1...pages {
+                    context.beginPage()
+                    UIColor(hue: CGFloat(number % 12) / 12, saturation: 0.3, brightness: 0.95, alpha: 1).setFill()
+                    context.fill(CGRect(x: 0, y: 0, width: 792, height: 110))
+                    ("Lecture slide \(number)" as NSString).draw(at: CGPoint(x: 48, y: 36), withAttributes: [.font: UIFont.systemFont(ofSize: 40, weight: .bold)])
+                    for line in 0..<9 {
+                        ("Point \(line + 1): cells, membranes, transport and signaling" as NSString)
+                            .draw(at: CGPoint(x: 64, y: 150 + CGFloat(line) * 46), withAttributes: [.font: UIFont.systemFont(ofSize: 24)])
+                    }
+                }
+            }
+        } catch {
+            logger.error("Could not write the test PDF: \(String(reflecting: error), privacy: .public)")
+            return
+        }
+        let folder = await createFolder(name: "Perf")
+        guard let id = await importPDF(from: url, name: name, folderID: folder) else { return }
+        await openNotebook(id: id)
+    }
+
+    // -EtchPerfSeed YES opens a long notebook full of writing, with two picture pages, for scroll measurements.
+    private func seedPerformanceNotebookIfRequested() async {
+        let pdfPages = UserDefaults.standard.integer(forKey: "EtchPerfPDFPages")
+        if pdfPages > 0 {
+            await seedPerformancePDF(pages: pdfPages)
+            return
+        }
+        guard UserDefaults.standard.bool(forKey: "EtchPerfSeed") else { return }
+        if let existing = library.notebooks.first(where: { $0.name == "Scroll Test" }) {
+            await openNotebook(id: existing.id)
+            return
+        }
+        guard let id = await createNotebook(name: "Scroll Test", paper: .ruled) else { return }
+        let papers: [PaperStyle] = [.ruled, .grid, .dotted, .blank]
+        for index in 1..<12 { _ = await addPage(to: id, paper: papers[index % papers.count]) }
+        guard let notebookIndex = library.notebooks.firstIndex(where: { $0.id == id }) else { return }
+        for (pageIndex, sheet) in [(3, 0), (7, 1)] {
+            guard let png = PracticeSheet.renderPNG(sheet: sheet),
+                  let filename = try? await repository.saveAsset(png, fileExtension: "png", notebookID: id) else { continue }
+            library.notebooks[notebookIndex].pages[pageIndex].backgroundAsset = PageBackgroundAsset(kind: .image, filename: filename, pageIndex: nil)
+        }
+        await persistLibrary(operation: "seed scroll test")
+        for page in library.notebooks[notebookIndex].pages {
+            let strokes = (0..<30).flatMap { line in
+                InkGestureSynthesizer.handwriting("the quick brown fox jumps over", origin: CGPoint(x: 90, y: 150 + CGFloat(line) * 60))
+            }
+            await saveDrawingImmediately(notebookID: id, pageID: page.id, drawing: PKDrawing(strokes: strokes))
+        }
+        logger.notice("Seeded the scroll test notebook \(id.uuidString, privacy: .public)")
+        await openNotebook(id: id)
+    }
+    #endif
 
     func endTour() {
         logger.info("Tour ended at step \(self.tour?.index ?? -1)")
@@ -323,7 +436,69 @@ final class AppStore: ObservableObject {
         }
     }
 
-    func importPDF(from url: URL) async -> UUID? {
+    // Reads the PDF once to show its name and page count, then asks which folder it belongs in.
+    // `ownsFile` marks a copy handed over by another app (Safari, Files), which is removed once it's used.
+    func preparePDFImport(_ url: URL, ownsFile: Bool) {
+        logger.info("PDF offered for import: \(url.lastPathComponent, privacy: .public), owned copy \(ownsFile)")
+        let didAccess = url.startAccessingSecurityScopedResource()
+        defer { if didAccess { url.stopAccessingSecurityScopedResource() } }
+        guard let document = PDFDocument(url: url), document.pageCount > 0 else {
+            logger.error("PDF at \(url.path, privacy: .public) could not be opened or has no pages")
+            presentedError = AppError(title: "Unsupported PDF", message: "\(url.lastPathComponent) could not be read as a PDF document.")
+            if ownsFile { removeHandedOverFile(url) }
+            return
+        }
+        pendingImport = PendingPDFImport(
+            url: url,
+            name: url.deletingPathExtension().lastPathComponent,
+            pageCount: document.pageCount,
+            ownsFile: ownsFile
+        )
+    }
+
+    var suggestedImportFolderID: UUID? {
+        let remembered = UserDefaults.standard.string(forKey: Self.lastImportFolderKey).flatMap(UUID.init(uuidString:))
+        return [remembered, selectedFolderID].compactMap { $0 }.first { id in library.folders.contains { $0.id == id } }
+    }
+
+    // Imports the waiting PDF into the chosen folder (creating it when `newFolderName` is given) and opens it.
+    @discardableResult
+    func finishPendingImport(name: String, folderID: UUID?, newFolderName: String? = nil) async -> UUID? {
+        guard let pending = pendingImport else { return nil }
+        pendingImport = nil
+        defer { if pending.ownsFile { removeHandedOverFile(pending.url) } }
+        var target = folderID
+        if let newFolderName, !newFolderName.trimmingCharacters(in: .whitespaces).isEmpty {
+            target = await createFolder(name: newFolderName)
+        }
+        guard let target, library.folders.contains(where: { $0.id == target }) else {
+            logger.error("PDF import of \(pending.url.lastPathComponent, privacy: .public) had no folder to go in")
+            presentedError = AppError(title: "Choose a folder", message: "Pick or create a folder for \(pending.name).")
+            return nil
+        }
+        UserDefaults.standard.set(target.uuidString, forKey: Self.lastImportFolderKey)
+        guard let id = await importPDF(from: pending.url, name: name, folderID: target) else { return nil }
+        await openNotebook(id: id)
+        return id
+    }
+
+    func cancelPendingImport() {
+        guard let pending = pendingImport else { return }
+        logger.info("PDF import of \(pending.url.lastPathComponent, privacy: .public) cancelled")
+        pendingImport = nil
+        if pending.ownsFile { removeHandedOverFile(pending.url) }
+    }
+
+    // Other apps hand over a copy in Documents/Inbox; it's ours to clean up once imported or declined.
+    private func removeHandedOverFile(_ url: URL) {
+        do {
+            try FileManager.default.removeItem(at: url)
+        } catch {
+            logger.error("Could not remove the handed-over copy \(url.path, privacy: .public): \(String(reflecting: error), privacy: .public)")
+        }
+    }
+
+    func importPDF(from url: URL, name: String? = nil, folderID: UUID? = nil) async -> UUID? {
         logger.info("Starting PDF import for \(url.lastPathComponent, privacy: .public)")
         let didAccess = url.startAccessingSecurityScopedResource()
         defer { if didAccess { url.stopAccessingSecurityScopedResource() } }
@@ -350,8 +525,9 @@ final class AppStore: ObservableObject {
             }
             let notebook = Notebook(
                 id: notebookID,
-                name: url.deletingPathExtension().lastPathComponent,
-                folderID: selectedFolderID,
+                name: name.flatMap { $0.trimmingCharacters(in: .whitespaces).isEmpty ? nil : $0.trimmingCharacters(in: .whitespaces) }
+                    ?? url.deletingPathExtension().lastPathComponent,
+                folderID: folderID ?? selectedFolderID,
                 kind: .pdf,
                 cover: .sand,
                 layoutMode: .pages,

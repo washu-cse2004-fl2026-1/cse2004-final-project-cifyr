@@ -36,7 +36,7 @@ struct LibraryView: View {
             Task {
                 switch result {
                 case .success(let url):
-                    if let id = await store.importPDF(from: url) { await store.openNotebook(id: id) }
+                    store.preparePDFImport(url, ownsFile: false)
                 case .failure(let error):
                     store.presentedError = AppError(title: "PDF import failed", message: error.localizedDescription)
                 }
