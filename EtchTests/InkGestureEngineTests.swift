@@ -305,3 +305,52 @@ struct InkGestureEngineTests {
         ])
     }
 }
+
+@MainActor
+struct LoopClosureTests {
+    private func content(in rect: CGRect) -> InkGestureStrokeRecord {
+        InkGestureSession.record(for: InkGestureSynthesizer.line(from: CGPoint(x: rect.midX - 20, y: rect.midY), to: CGPoint(x: rect.midX + 20, y: rect.midY + 4)))
+    }
+
+    @Test func bigLoopMayStayOpenByMoreThanASmallOne() {
+        // A 400 pt loop left 10% open: a 124 pt gap, twice the old fixed 64 pt limit.
+        let big = CGRect(x: 100, y: 100, width: 368, height: 368)
+        let bigLoop = InkGestureSession.record(for: InkGestureSynthesizer.loop(around: big, padding: 16, gapFraction: 0.1, wobble: 0.02))
+        let bigEvaluation = InkGestureEnclosureRecognizer.evaluate(enclosure: [bigLoop], content: [content(in: big)])
+        #expect(bigEvaluation.match != nil, "\(bigEvaluation.rejection ?? "")")
+        #expect(bigEvaluation.closureGap > 64)
+
+        // A 60 pt loop left 30% open is a C, not a loop.
+        let small = CGRect(x: 100, y: 100, width: 28, height: 28)
+        let smallLoop = InkGestureSession.record(for: InkGestureSynthesizer.loop(around: small, padding: 16, gapFraction: 0.3, wobble: 0.02))
+        let smallEvaluation = InkGestureEnclosureRecognizer.evaluate(enclosure: [smallLoop], content: [content(in: small)])
+        #expect(smallEvaluation.match == nil)
+        #expect(smallEvaluation.rejection?.hasPrefix("loop open") == true)
+    }
+
+    @Test func permittedGapGrowsWithSize() {
+        let sizes: [CGFloat] = [40, 80, 160, 320, 640]
+        let gaps = sizes.map { InkGestureEnclosureRecognizer.permittedClosureGap(for: CGRect(x: 0, y: 0, width: $0, height: $0)) }
+        #expect(gaps == gaps.sorted() && Set(gaps).count == gaps.count, "\(gaps)")
+        #expect(gaps.last! > 64)
+    }
+
+    @Test func loopThatOvershootsItsStartIsClosed() {
+        // The end runs well past the start, so the ends are far apart even though the loop crossed itself.
+        let rect = CGRect(x: 100, y: 100, width: 168, height: 168)
+        let loop = InkGestureSession.record(for: InkGestureSynthesizer.loop(around: rect, padding: 16, gapFraction: 0, wobble: 0.02, overshoot: 0.18))
+        let evaluation = InkGestureEnclosureRecognizer.evaluate(enclosure: [loop], content: [content(in: rect)])
+        #expect(evaluation.match != nil, "\(evaluation.rejection ?? "")")
+        #expect(evaluation.closureGap < 10)
+    }
+}
+
+@MainActor
+struct LoopSweepTests {
+    @Test func loopsGoAroundAndArrowsDoNot() {
+        let loop = InkGestureSynthesizer.loop(around: CGRect(x: 0, y: 0, width: 300, height: 40), gapFraction: 0.05)
+        let arrow = InkGestureSynthesizer.arrow(from: CGPoint(x: 500, y: 500), to: CGPoint(x: 380, y: 500))
+        #expect(abs(InkGestureEnclosureRecognizer.sweep(InkGestureSession.record(for: loop).points)) > 320)
+        #expect(abs(InkGestureEnclosureRecognizer.sweep(InkGestureSession.record(for: arrow).points)) < 320)
+    }
+}

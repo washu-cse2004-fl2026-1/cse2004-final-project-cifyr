@@ -27,6 +27,7 @@ enum InkColorCatalog {
     }
 
     static var allKeys: [String] { Array(colors.keys) }
+    static var allNames: [String] { colors.values.map(\.name) }
 
     private static let colors: [String: InkNamedColor] = {
         var table: [String: InkNamedColor] = [:]

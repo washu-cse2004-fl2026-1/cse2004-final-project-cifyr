@@ -1,12 +1,13 @@
 import SwiftUI
 
 struct InkGestureGuide: View {
+    let onTour: () -> Void
     let onOpen: () -> Void
     let onDismiss: () -> Void
 
     var body: some View {
-        HStack(spacing: 13) {
-            Button(action: onOpen) {
+        HStack(spacing: 8) {
+            Button(action: onTour) {
                 HStack(spacing: 13) {
                     Image(systemName: "scribble.variable")
                         .font(.system(size: 18, weight: .semibold))
@@ -14,14 +15,24 @@ struct InkGestureGuide: View {
                         .frame(width: 38, height: 38)
                         .background(EtchTheme.accentSoft, in: RoundedRectangle(cornerRadius: 11))
                     VStack(alignment: .leading, spacing: 2) {
-                        Text("Write red, loop it, tap the glow")
+                        Text("New here? Take the tour")
                             .font(.subheadline.weight(.semibold))
-                        Text("Open the complete gesture walkthrough")
+                        Text("Try each gesture once, with a short demo")
                             .font(.caption)
                             .foregroundStyle(EtchTheme.muted)
                     }
+                    Spacer(minLength: 0)
                 }
                 .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Start the guided tour")
+            .accessibilityIdentifier("start-tour")
+
+            Button(action: onOpen) {
+                Image(systemName: "list.bullet")
+                    .frame(width: 44, height: 44)
+                    .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             .accessibilityLabel("Open gesture walkthrough")
@@ -48,6 +59,7 @@ struct InkGestureGuide: View {
 struct GestureWalkthroughSheet: View {
     @Environment(\.dismiss) private var dismiss
     let onComplete: () -> Void
+    var onStartTour: (() -> Void)?
     var onOpenPractice: (() -> Void)?
 
     var body: some View {
@@ -55,6 +67,23 @@ struct GestureWalkthroughSheet: View {
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 14) {
                     walkthroughHeader
+                    if let onStartTour {
+                        Button {
+                            dismiss()
+                            onStartTour()
+                        } label: {
+                            Label("Take the guided tour", systemImage: "hand.point.up.left")
+                                .font(.headline)
+                                .frame(maxWidth: .infinity, minHeight: 44)
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .tint(EtchTheme.accent)
+                        .accessibilityIdentifier("start-tour-from-guide")
+                        Text("One gesture at a time: watch a short demo, then try it on a clean page.")
+                            .font(.footnote)
+                            .foregroundStyle(EtchTheme.muted)
+                            .padding(.bottom, 6)
+                    }
                     if let onOpenPractice {
                         Button {
                             onComplete()
@@ -65,7 +94,7 @@ struct GestureWalkthroughSheet: View {
                                 .font(.headline)
                                 .frame(maxWidth: .infinity, minHeight: 44)
                         }
-                        .buttonStyle(.borderedProminent)
+                        .buttonStyle(.bordered)
                         .tint(EtchTheme.accent)
                         .accessibilityIdentifier("open-practice")
                         Text("Every gesture drawn as an example, with space beside each one to try it.")

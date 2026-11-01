@@ -335,6 +335,71 @@ final class EtchUITests: XCTestCase {
     }
 
     @MainActor
+    func testGuidedTourCompletesStepsFromRealGestures() throws {
+        XCUIDevice.shared.orientation = .portrait
+        let app = launchApp(hasCompletedInkGuide: false, syntheticGesture: "red")
+        // The first notebook gets the scripted word too; let it settle before leaving.
+        XCTAssertTrue(app.buttons["ink-proposal"].waitForExistence(timeout: 10))
+        let start = app.buttons["start-tour"]
+        XCTAssertTrue(start.waitForExistence(timeout: 3))
+        start.tap()
+
+        let title = app.staticTexts["tour-step-title"]
+        XCTAssertTrue(title.waitForExistence(timeout: 5))
+        keepScreenshot(of: app, named: "Etch Tour First Step")
+        // The script writes "red" in the tour notebook, which finishes the writing step, then loops it.
+        XCTAssertTrue(waitForLabel("Loop a word to use it", of: title, timeout: 10), "title: \(title.label)")
+        let proposal = app.buttons["ink-proposal"]
+        XCTAssertTrue(proposal.waitForExistence(timeout: 10))
+        XCTAssertTrue(waitForValue("Tap for red", of: proposal), "proposal read: \(proposal.value ?? "nil")")
+        keepScreenshot(of: app, named: "Etch Tour Loop Step")
+        tapCenter(of: app.descendants(matching: .any)["ink-proposal-glow"], in: app)
+
+        XCTAssertTrue(waitForLabel("Nice, that's it.", of: title, timeout: 3))
+        XCTAssertTrue(waitForLabel("Any color, any size", of: title, timeout: 4))
+        XCTAssertTrue(app.staticTexts["Step 3 of 13"].exists)
+
+        app.buttons["tour-skip"].tap()
+        XCTAssertTrue(waitForLabel("Switch to the eraser", of: title, timeout: 2))
+        app.buttons["tour-back"].tap()
+        XCTAssertTrue(waitForLabel("Any color, any size", of: title, timeout: 2))
+
+        app.buttons["tour-end"].tap()
+        XCTAssertTrue(app.descendants(matching: .any)["gesture-tour"].waitForNonExistence(timeout: 3))
+
+        openLibrary(in: app)
+        XCTAssertTrue(app.staticTexts["Tour"].waitForExistence(timeout: 5), "the tour ran in its own notebook")
+    }
+
+    @MainActor
+    func testGuideStartsTheTourAndTheLastStepIsTheNotebookList() throws {
+        XCUIDevice.shared.orientation = .portrait
+        let app = launchApp(hasCompletedInkGuide: true)
+        let guide = app.buttons["Gesture guide"]
+        XCTAssertTrue(guide.waitForExistence(timeout: 5))
+        guide.tap()
+        let start = app.buttons["start-tour-from-guide"]
+        XCTAssertTrue(start.waitForExistence(timeout: 3))
+        start.tap()
+
+        let title = app.staticTexts["tour-step-title"]
+        XCTAssertTrue(waitForLabel("Write with Pencil", of: title, timeout: 5))
+        for _ in 0..<12 { app.buttons["tour-skip"].tap() }
+        XCTAssertTrue(waitForLabel("Switch notebooks", of: title, timeout: 2))
+        keepScreenshot(of: app, named: "Etch Tour Last Step")
+
+        app.buttons["Notebooks"].tap()
+        XCTAssertTrue(app.descendants(matching: .any)["notebook-switcher"].waitForExistence(timeout: 3))
+        XCTAssertTrue(waitForLabel("You're set", of: title, timeout: 4), "title: \(title.label)")
+        let done = app.buttons["tour-done"]
+        XCTAssertTrue(done.waitForExistence(timeout: 3))
+        keepScreenshot(of: app, named: "Etch Tour Finished")
+        done.tap()
+        XCTAssertTrue(app.descendants(matching: .any)["gesture-tour"].waitForNonExistence(timeout: 3))
+        XCTAssertTrue(app.descendants(matching: .any)["notebook-switcher"].exists, "Done ends the tour without closing the list")
+    }
+
+    @MainActor
     func testGuideOpensThePracticePage() throws {
         XCUIDevice.shared.orientation = .portrait
         let app = launchApp(hasCompletedInkGuide: true)
@@ -606,6 +671,11 @@ final class EtchUITests: XCTestCase {
     }
 
     @MainActor
+    private func waitForLabel(_ expected: String, of element: XCUIElement, timeout: TimeInterval) -> Bool {
+        let predicate = NSPredicate(format: "label == %@", expected)
+        return XCTWaiter().wait(for: [XCTNSPredicateExpectation(predicate: predicate, object: element)], timeout: timeout) == .completed
+    }
+
     private func waitForValue(_ expected: String, of element: XCUIElement, timeout: TimeInterval = 8) -> Bool {
         let predicate = NSPredicate(format: "value == %@", expected)
         return XCTWaiter().wait(for: [expectation(for: predicate, evaluatedWith: element)], timeout: timeout) == .completed

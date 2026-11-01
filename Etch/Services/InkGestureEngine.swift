@@ -62,6 +62,28 @@ enum InkGestureSemanticAction: Equatable, Sendable {
     case menu
 }
 
+enum InkGestureMilestone: Equatable, Sendable {
+    case wrote
+    case command(InkGestureSemanticAction)
+    case toolSwitched(DrawingToolKind)
+    case shapeCleaned
+    case scratchedOut
+    case selected
+    case moved
+    case resized
+    case menuDrawn
+    case colorCycled
+    case answerWritten
+    case undone
+    case redone
+}
+
+// Each event is new even when the same milestone repeats, so observers see every one.
+struct InkGestureMilestoneEvent: Equatable, Sendable {
+    let id = UUID()
+    let milestone: InkGestureMilestone
+}
+
 enum InkGestureParseOutcome: Equatable, Sendable {
     case action(InkGestureSemanticAction, normalized: String)
     case rejected(normalized: String, reason: String)
@@ -83,6 +105,28 @@ enum InkGestureSemanticParser {
         "new page": .newPage, "add page": .newPage, "next page": .newPage,
         "menu": .menu, "tools": .menu
     ]
+
+    // Words worth searching for when the top reading isn't a command. Single letters are left out: alone they match too much.
+    static let searchVocabulary: [String] = {
+        let words = keywords.keys.filter { $0.count >= 3 } + InkColorCatalog.allNames
+        return Array(Set(words)).sorted()
+    }()
+
+    // The top reading when it's a command; otherwise search matches, used only when they all mean the same thing.
+    static func choose(from readings: [String]) -> String? {
+        guard let top = readings.first else { return nil }
+        if parse(top) != nil { return top }
+        let matches = readings.dropFirst().filter { parse($0) != nil }
+        let meanings = Set(matches.compactMap(parse).map(meaning))
+        guard meanings.count == 1, let match = matches.max(by: { $0.count < $1.count }) else { return top.isEmpty ? nil : top }
+        return match
+    }
+
+    // Colors are the same when their ink is, so "navy" and "navy blue" agree.
+    private static func meaning(_ action: InkGestureSemanticAction) -> String {
+        if case .color(let color) = action { return "color \(color.red) \(color.green) \(color.blue)" }
+        return String(describing: action)
+    }
 
     static func parse(_ recognizedText: String) -> InkGestureSemanticAction? {
         if case .action(let action, _) = evaluate(recognizedText) { return action }
@@ -249,11 +293,11 @@ enum InkGestureEnclosureRecognizer {
             evaluation.rejection = "too thin (aspect \(String(format: "%.1f", maximum / max(minimum, 1))))"
             return evaluation
         }
-        guard let first = points.first, let last = points.last else { return evaluation }
+        guard let first = points.first else { return evaluation }
 
         // Gap is checked before wrap-around so a half loop reports "loop open" and can wait for its second stroke.
-        let gap = first.distance(to: last)
-        let permittedGap = min(64, max(minimum * 0.62, pathLength * 0.1))
+        let gap = closureGap(points)
+        let permittedGap = permittedClosureGap(for: bounds)
         evaluation.closureGap = gap
         evaluation.permittedGap = permittedGap
         guard gap <= permittedGap else {
@@ -292,6 +336,51 @@ enum InkGestureEnclosureRecognizer {
         }
         evaluation.match = InkGestureEnclosureMatch(bounds: bounds, selectedStrokeIDs: selected, closureGap: gap)
         return evaluation
+    }
+
+    // Tolerance grows with the loop: a big loop around a paragraph can stay open by much more than a loop around one word.
+    static func permittedClosureGap(for bounds: CGRect) -> CGFloat {
+        let a = bounds.width / 2, b = bounds.height / 2
+        // Ramanujan's ellipse perimeter.
+        let perimeter = CGFloat.pi * (3 * (a + b) - ((3 * a + b) * (a + 3 * b)).squareRoot())
+        return max(22, min(bounds.width, bounds.height) * 0.62, perimeter * 0.17)
+    }
+
+    // How far the loop is from closing. An end that overshoots or crosses back over the start counts as closed.
+    static func closureGap(_ points: [CGPoint]) -> CGFloat {
+        guard let first = points.first, let last = points.last, points.count >= 4 else { return .infinity }
+        let quarter = max(2, points.count / 4)
+        let head = Array(points.prefix(quarter))
+        let tail = Array(points.suffix(quarter))
+        var gap = first.distance(to: last)
+        // Only a path that went all the way around can pass its own start; an arrow's barb folding back can't.
+        guard abs(sweep(points)) >= 320 else { return gap }
+        for (a, b) in zip(head, head.dropFirst()) {
+            gap = min(gap, distanceFromSegment(last, start: a, end: b))
+        }
+        for (a, b) in zip(tail, tail.dropFirst()) {
+            gap = min(gap, distanceFromSegment(first, start: a, end: b))
+        }
+        return gap
+    }
+
+    // Degrees the path turns around the middle of its bounds, measured with the bounds squashed to a square
+    // so long loops around a line of writing count the same as round ones.
+    static func sweep(_ points: [CGPoint]) -> CGFloat {
+        let bounds = points.reduce(CGRect.null) { $0.union(CGRect(origin: $1, size: .zero)) }
+        let halfWidth = max(bounds.width / 2, 1), halfHeight = max(bounds.height / 2, 1)
+        var total: CGFloat = 0
+        var previous: CGFloat?
+        for point in points {
+            let angle = atan2((point.y - bounds.midY) / halfHeight, (point.x - bounds.midX) / halfWidth)
+            if let previous {
+                var step = angle - previous
+                if step > .pi { step -= 2 * .pi } else if step < -.pi { step += 2 * .pi }
+                total += step
+            }
+            previous = angle
+        }
+        return total * 180 / .pi
     }
 
     private static func deduplicated(_ points: [CGPoint]) -> [CGPoint] {

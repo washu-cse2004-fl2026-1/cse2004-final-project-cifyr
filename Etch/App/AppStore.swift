@@ -11,12 +11,15 @@ final class AppStore: ObservableObject {
     private static let lastPageKeyPrefix = "Etch.LastPage."
     static let practiceNotebookKey = "Etch.PracticeNotebookID"
     static let practiceVersionKey = "Etch.PracticeSheetVersion"
+    static let tourNotebookKey = "Etch.TourNotebookID"
     @Published private(set) var library = LibrarySnapshot()
     @Published private(set) var notebookPreviews: [UUID: UIImage] = [:]
     @Published var selectedFolderID: UUID?
     @Published var selectedNotebookID: UUID?
     @Published var presentedError: AppError?
     @Published var isLoaded = false
+    // Lives here, not in the editor, so the tour carries on when the writer switches notebooks.
+    @Published var tour: GestureTourProgress?
 
     private let repository: NoteRepository
     private let logger = Logger(subsystem: "com.cadenwarren.etch", category: "app-store")
@@ -158,6 +161,36 @@ final class AppStore: ObservableObject {
         } else if let id = await createNotebook(name: "Quick Notes", paper: .dotted, cover: .ink, isQuickNote: true) {
             await openNotebook(id: id)
         }
+    }
+
+    // The tour runs in its own notebook, on a clean page, so practice ink never lands in real notes.
+    func startTour() async {
+        tour = GestureTourProgress()
+        let defaults = UserDefaults.standard
+        if let rawID = defaults.string(forKey: Self.tourNotebookKey),
+           let id = UUID(uuidString: rawID),
+           let notebook = library.notebooks.first(where: { $0.id == id }) {
+            if let last = notebook.pages.max(by: { $0.order < $1.order }),
+               !(await loadDrawing(notebookID: id, pageID: last.id)).strokes.isEmpty,
+               let pageID = await addPage(to: id) {
+                setLastPageID(pageID, for: id)
+            }
+            logger.info("Starting the tour in existing notebook \(id.uuidString, privacy: .public)")
+            await openNotebook(id: id)
+            return
+        }
+        guard let id = await createNotebook(name: "Tour", paper: .ruled, cover: .moss) else {
+            logger.error("Could not create the tour notebook; starting the tour in place")
+            return
+        }
+        defaults.set(id.uuidString, forKey: Self.tourNotebookKey)
+        logger.info("Created tour notebook \(id.uuidString, privacy: .public)")
+        await openNotebook(id: id)
+    }
+
+    func endTour() {
+        logger.info("Tour ended at step \(self.tour?.index ?? -1)")
+        tour = nil
     }
 
     // Reopens the practice notebook if it still exists, redrawing its sheets when they've changed.

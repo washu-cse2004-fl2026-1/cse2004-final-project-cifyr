@@ -53,6 +53,8 @@ final class InkGestureSession: ObservableObject {
     @Published private(set) var selection: InkGestureSelection?
     @Published private(set) var lastRejection: String?
     @Published private(set) var menu: InkMenuState?
+    // The last thing the writer finished with a gesture; the guided tour listens to it.
+    @Published private(set) var milestone: InkGestureMilestoneEvent?
 
     let tools: InkToolState
     let history: EditorHistoryController
@@ -122,6 +124,7 @@ final class InkGestureSession: ObservableObject {
         }
         let records = commit.addedStrokes.map(Self.record(for:))
         strokeSerial &+= 1
+        if !records.isEmpty, tools.tool != .eraser { reach(.wrote) }
         logger.debug("Stroke commit on page \(pageID.uuidString, privacy: .public): +\(records.count) -\(commit.removedStrokeIDs.count) \(records.map(Self.describe).joined(separator: " | "), privacy: .public)")
         trace.log("stroke", pageID: pageID, fields: [
             "added": "\(records.count)",
@@ -269,6 +272,7 @@ final class InkGestureSession: ObservableObject {
                 trace.log("scratch-out", pageID: commit.pageID, fields: ["erased": "\(covered.count)"])
                 environment.feedback()
                 environment.showStatus("Erased")
+                reach(.scratchedOut)
                 return true
             }
             // Scribbling and holding is always an erase; over empty paper it takes away only itself.
@@ -286,6 +290,7 @@ final class InkGestureSession: ObservableObject {
         let after = PKDrawing(strokes: commit.after.strokes.map { $0.id == stroke.id ? clean : $0 })
         environment.applyDrawing(after, commit.pageID)
         logger.info("Held stroke snapped to a \(shape.name, privacy: .public)")
+        reach(.shapeCleaned)
         trace.log("shape", pageID: commit.pageID, fields: ["shape": shape.name])
         environment.feedback()
         // The clean shape still counts as a loop or line, so circling words with it works the same.
@@ -428,6 +433,7 @@ final class InkGestureSession: ObservableObject {
         }
         logger.info("Finger tap on a line drawn near writing; opening the menu there")
         trace.log("menu-line-tap", pageID: line.pageID)
+        reach(.menuDrawn)
         let bounds = CGRect(x: min(line.start.x, line.end.x), y: min(line.start.y, line.end.y), width: abs(line.end.x - line.start.x), height: abs(line.end.y - line.start.y))
         openMenu(pageID: line.pageID, anchor: bounds)
         return true
@@ -455,6 +461,7 @@ final class InkGestureSession: ObservableObject {
         trace.log("tap-select", pageID: pageID, fields: ["bounds": Self.describe(hit.stroke.renderBounds)])
         selection = Self.selection(of: [hit.stroke.id], in: drawing, pageID: pageID)
         environment.feedback()
+        reach(.selected)
     }
 
     private static func polygon(_ polygon: [CGPoint], contains point: CGPoint) -> Bool {
@@ -508,6 +515,7 @@ final class InkGestureSession: ObservableObject {
             }
             clearProposal()
             environment.showStatus(tools.colorName)
+            reach(.colorCycled)
         case .previousColor:
             let cleaned = removing(current.proposal.triggerStrokeIDs, from: current.drawingWithGesture)
             environment.applyDrawing(cleaned, current.pageID)
@@ -519,6 +527,7 @@ final class InkGestureSession: ObservableObject {
             }
             clearProposal()
             environment.showStatus(tools.colorName)
+            reach(.colorCycled)
         case .writeAnswer(let answer, let origin, let xHeight):
             clearProposal()
             let drawing = environment.drawing(current.pageID)
@@ -538,10 +547,12 @@ final class InkGestureSession: ObservableObject {
             environment.applyDrawing(updated, current.pageID)
             recordDrawingChange(pageID: current.pageID, before: drawing, after: updated, name: "Write answer")
             logger.info("Wrote the answer \(answer, privacy: .public) as \(strokes.count) strokes")
+            reach(.answerWritten)
         case .undo, .redo:
             environment.applyDrawing(current.beforeGesture, current.pageID)
             clearProposal()
             if case .undo = current.proposal.kind { history.undo() } else { history.redo() }
+            reach(current.proposal.kind == .undo ? .undone : .redone)
             environment.showStatus(current.proposal.kind == .undo ? "Undone" : "Redone")
         case .togglePenEraser:
             environment.applyDrawing(current.beforeGesture, current.pageID)
@@ -569,11 +580,13 @@ final class InkGestureSession: ObservableObject {
         settleForHistory()
         logger.info("Undo \(self.history.newestName ?? "nothing", privacy: .public)")
         history.undo()
+        reach(.undone)
     }
 
     func redo() {
         settleForHistory()
         history.redo()
+        reach(.redone)
     }
 
     private func settleForHistory() {
@@ -645,6 +658,7 @@ final class InkGestureSession: ObservableObject {
         moveBaseIDs = []
         moveTranslation = .zero
         recordDrawingChange(pageID: selection.pageID, before: base, after: moved, name: "Move ink")
+        if translation != .zero { reach(.moved) }
         logger.info("Moved \(movedIDs.count) strokes by \(Self.describe(translation), privacy: .public)")
     }
 
@@ -682,6 +696,7 @@ final class InkGestureSession: ObservableObject {
         resizeBase = nil
         self.selection = Self.selection(of: resizedIDs, in: resized, pageID: selection.pageID)
         recordDrawingChange(pageID: selection.pageID, before: base.drawing, after: resized, name: "Resize ink")
+        reach(.resized)
         logger.info("Resized \(resizedIDs.count) strokes to \(Self.describe(target), privacy: .public)")
     }
 
@@ -895,7 +910,12 @@ final class InkGestureSession: ObservableObject {
         let started = environment.now()
         recognitionTask?.cancel()
         recognitionTask = Task { [weak self] in
-            let text = await recognizer.recognizedText(drawing: after, strokeIDs: match.selectedStrokeIDs)
+            let readings = await recognizer.readings(
+                drawing: after,
+                strokeIDs: match.selectedStrokeIDs,
+                vocabulary: InkGestureSemanticParser.searchVocabulary
+            ) { InkGestureSemanticParser.parse($0) != nil }
+            let text = InkGestureSemanticParser.choose(from: readings)
             guard let self, !Task.isCancelled, self.proposal?.proposal.id == proposalID else { return }
             self.applyRecognition(text, proposalID: proposalID, elapsed: self.environment.now() - started)
         }
@@ -1005,8 +1025,10 @@ final class InkGestureSession: ObservableObject {
         if case .menu = action {
             recordDrawingChange(pageID: proposal.pageID, before: proposal.beforeGesture, after: cleaned, name: "Write")
             openMenu(pageID: proposal.pageID, anchor: proposal.proposal.bounds)
+            reach(.menuDrawn)
             return
         }
+        reach(.command(action))
         apply(action, pageID: proposal.pageID, before: proposal.beforeGesture, after: cleaned, anchor: proposal.proposal.bounds)
     }
 
@@ -1141,6 +1163,7 @@ final class InkGestureSession: ObservableObject {
         clearProposal()
         selection = Self.selection(of: ids, in: cleaned, pageID: proposal.pageID)
         logger.info("Selection started with \(ids.count) strokes")
+        reach(.selected)
     }
 
     func togglePenEraser() {
@@ -1160,6 +1183,11 @@ final class InkGestureSession: ObservableObject {
         tools.tool = newTool
         environment.feedback()
         environment.showStatus(newTool.title)
+        reach(.toolSwitched(newTool))
+    }
+
+    private func reach(_ milestone: InkGestureMilestone) {
+        self.milestone = InkGestureMilestoneEvent(milestone: milestone)
     }
 
     private func recordStateChange(

@@ -1,3 +1,4 @@
+import OSLog
 import PencilKit
 import SwiftUI
 import UniformTypeIdentifiers
@@ -24,8 +25,10 @@ struct NotebookEditorView: View {
     @State private var isAddingPage = false
     @State private var statusMessage: String?
     @State private var showingSwitcher = false
+    @State private var tourHint: String?
     @AppStorage("hasCompletedInkGuide") private var hasCompletedInkGuide = false
     @AppStorage(InkGestureTrace.enabledKey) private var gestureDiagnostics = false
+    private let logger = Logger(subsystem: "com.cadenwarren.etch", category: "editor")
 
     init(notebookID: UUID) {
         self.notebookID = notebookID
@@ -92,22 +95,6 @@ struct NotebookEditorView: View {
             minimalChrome
                 .environment(\.colorScheme, .light)
 
-            if !hasCompletedInkGuide {
-                InkGestureGuide(
-                    onOpen: {
-                        showingGestureGuide = true
-                    },
-                    onDismiss: {
-                        withAnimation(reduceMotion ? nil : .easeOut(duration: 0.16)) {
-                            hasCompletedInkGuide = true
-                        }
-                    }
-                )
-                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
-                .padding(.bottom, 24)
-                .transition(.move(edge: .bottom).combined(with: .opacity))
-                .accessibilityIdentifier("ink-gesture-guide")
-            }
 
             if let statusMessage {
                 Text(statusMessage)
@@ -118,7 +105,7 @@ struct NotebookEditorView: View {
                     .background(EtchTheme.ink, in: Capsule())
                     .shadow(color: .black.opacity(0.12), radius: 14, y: 5)
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
-                    .padding(.bottom, hasCompletedInkGuide ? 24 : 112)
+                    .padding(.bottom, statusBottomPadding)
                     .transition(.move(edge: .bottom).combined(with: .opacity))
             }
 
@@ -152,6 +139,9 @@ struct NotebookEditorView: View {
                 .transition(.move(edge: .leading).combined(with: .opacity))
             }
 
+            // Above the notebook list, so the last tour step can be finished with the list open.
+            onboardingLayer
+
             if isExporting {
                 ProgressView("Preparing export")
                     .padding(.horizontal, 24)
@@ -161,6 +151,13 @@ struct NotebookEditorView: View {
         }
         .task(id: pageLoadKey) { await loadNotebookPages() }
         .onAppear(perform: configureSession)
+        .onChange(of: session.milestone) { _, event in
+            if let event { handleTour(.gesture(event.milestone)) }
+        }
+        .onChange(of: session.lastRejection) { _, rejection in
+            guard store.tour?.step?.explainsMisses == true else { return }
+            tourHint = rejection.flatMap(GestureTour.hint(for:))
+        }
         #if DEBUG
         .task { await runSyntheticGestureScriptIfRequested() }
         #endif
@@ -202,7 +199,11 @@ struct NotebookEditorView: View {
             )
         }
         .sheet(isPresented: $showingGestureGuide) {
-            GestureWalkthroughSheet(onComplete: { hasCompletedInkGuide = true }, onOpenPractice: openPractice)
+            GestureWalkthroughSheet(
+                onComplete: { hasCompletedInkGuide = true },
+                onStartTour: tourStarter,
+                onOpenPractice: openPractice
+            )
         }
         .sheet(isPresented: shareSheetBinding) {
             if let shareURL { ShareSheet(items: [shareURL]) }
@@ -276,6 +277,52 @@ struct NotebookEditorView: View {
 
     private var shareSheetBinding: Binding<Bool> {
         Binding(get: { shareURL != nil }, set: { if !$0 { shareURL = nil } })
+    }
+
+    // The guided tour, or for a first-time writer the banner that offers it.
+    @ViewBuilder
+    private var onboardingLayer: some View {
+        if let tour = store.tour {
+            GestureTourCard(
+                progress: tour,
+                hint: tourHint,
+                onBack: { moveTour { $0.back() } },
+                onSkip: { moveTour { $0.advance() } },
+                onEnd: endTour,
+                onOpenGuide: { showingGestureGuide = true }
+            )
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: showingSwitcher ? .bottomTrailing : .bottom)
+            .padding(.leading, showingSwitcher ? 344 : 0)
+            .padding(.bottom, 20)
+            .transition(.move(edge: .bottom).combined(with: .opacity))
+        } else if !hasCompletedInkGuide {
+            InkGestureGuide(
+                onTour: startTour,
+                onOpen: {
+                    showingGestureGuide = true
+                },
+                onDismiss: {
+                    withAnimation(reduceMotion ? nil : .easeOut(duration: 0.16)) {
+                        hasCompletedInkGuide = true
+                    }
+                }
+            )
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
+            .padding(.bottom, 24)
+            .transition(.move(edge: .bottom).combined(with: .opacity))
+            .accessibilityElement(children: .contain)
+            .accessibilityIdentifier("ink-gesture-guide")
+        }
+    }
+
+    private var tourStarter: (() -> Void)? {
+        guard store.tour == nil else { return nil }
+        return { startTour() }
+    }
+
+    private var statusBottomPadding: CGFloat {
+        if store.tour != nil { return 210 }
+        return hasCompletedInkGuide ? 24 : 112
     }
 
     private var minimalChrome: some View {
@@ -382,6 +429,44 @@ struct NotebookEditorView: View {
     private func setSwitcher(visible: Bool) {
         if visible { settleGestures() }
         withAnimation(reduceMotion ? nil : .snappy(duration: 0.22)) { showingSwitcher = visible }
+        if visible { handleTour(.notebooksOpened) }
+    }
+
+    private func startTour() {
+        settleGestures()
+        tourHint = nil
+        Task {
+            await flushAllDrawings()
+            await store.startTour()
+        }
+    }
+
+    private func endTour() {
+        withAnimation(reduceMotion ? nil : .easeOut(duration: 0.18)) { store.endTour() }
+        hasCompletedInkGuide = true
+    }
+
+    private func moveTour(_ change: (inout GestureTourProgress) -> Void) {
+        guard var tour = store.tour else { return }
+        change(&tour)
+        tourHint = nil
+        withAnimation(reduceMotion ? nil : .snappy(duration: 0.25)) { store.tour = tour }
+    }
+
+    // A finished step shows its check for a moment, then the next step slides in.
+    private func handleTour(_ event: GestureTourEvent) {
+        guard var tour = store.tour, tour.handle(event) else { return }
+        logger.info("Tour step \(tour.step?.id ?? "?", privacy: .public) done by \(String(describing: event), privacy: .public)")
+        withAnimation(reduceMotion ? nil : .snappy(duration: 0.2)) { store.tour = tour }
+        tourHint = nil
+        UINotificationFeedbackGenerator().notificationOccurred(.success)
+        let index = tour.index
+        Task {
+            try? await Task.sleep(for: .seconds(1.2))
+            guard var current = store.tour, current.index == index, current.completed else { return }
+            current.advance()
+            withAnimation(reduceMotion ? nil : .snappy(duration: 0.25)) { store.tour = current }
+        }
     }
 
     // Saves this notebook's ink before the editor is replaced by the next one.
