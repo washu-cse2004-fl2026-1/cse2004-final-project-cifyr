@@ -34,7 +34,11 @@ struct RootView: View {
             if let notebook = store.selectedNotebook {
                 NotebookEditorView(notebookID: notebook.id)
                     .id(notebook.id)
-                    .transition(.opacity.combined(with: .scale(scale: 0.985)))
+                    // Notebooks come forward from slightly behind, like picking one up off a desk.
+                    .transition(.asymmetric(
+                        insertion: .opacity.combined(with: .scale(scale: 0.97)),
+                        removal: .opacity.combined(with: .scale(scale: 1.01))
+                    ))
             } else if store.isLoaded {
                 LibraryView()
                     .transition(.opacity)
@@ -43,7 +47,7 @@ struct RootView: View {
                     .tint(EtchTheme.accent)
             }
         }
-        .animation(reduceMotion ? nil : .easeOut(duration: 0.2), value: store.selectedNotebookID)
+        .animation(reduceMotion ? nil : .spring(response: 0.34, dampingFraction: 0.9), value: store.selectedNotebookID)
         // PDFs shared from Safari or opened from Files arrive here as a copy in Documents/Inbox.
         .onOpenURL { url in
             store.preparePDFImport(url, ownsFile: url.pathComponents.contains("Inbox"))

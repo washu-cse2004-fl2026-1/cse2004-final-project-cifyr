@@ -384,12 +384,15 @@ struct NotebookEditorView: View {
             } label: {
                 ZStack(alignment: .bottomTrailing) {
                     Image(systemName: tools.tool.symbol)
+                        .contentTransition(.symbolEffect(.replace.downUp))
                     Circle()
                         .fill(Color(uiColor: tools.color))
                         .frame(width: 11, height: 11)
                         .overlay { Circle().stroke(Color.white, lineWidth: 1.5) }
                         .offset(x: 3, y: 3)
                 }
+                .animation(reduceMotion ? nil : .snappy(duration: 0.25), value: tools.tool)
+                .animation(reduceMotion ? nil : .easeInOut(duration: 0.25), value: tools.colorName)
             }
             .buttonStyle(EtchIconButtonStyle())
             .accessibilityLabel("Writing controls")
@@ -426,7 +429,8 @@ struct NotebookEditorView: View {
             showStatus: { message in showStatus(message) },
             feedback: { UIImpactFeedbackGenerator(style: .soft).impactOccurred() },
             zoomScale: { canvasController.zoomScale },
-            visibleRect: { pageID in canvasController.visibleRect(on: pageID) }
+            visibleRect: { pageID in canvasController.visibleRect(on: pageID) },
+            dissolveInk: { strokes, pageID in canvasController.dissolveInk(strokes, on: pageID) }
         )
     }
 
@@ -727,6 +731,11 @@ struct NotebookEditorView: View {
         }
         try? await Task.sleep(for: .milliseconds(900))
         injectSyntheticStroke(InkGestureSynthesizer.loop(around: InkGestureSynthesizer.bounds(of: text)), pageID: pageID)
+        // -EtchSyntheticConfirm YES taps the proposal once it's read, for recording the confirm animation.
+        guard UserDefaults.standard.bool(forKey: "EtchSyntheticConfirm") else { return }
+        for _ in 0..<100 where session.proposal?.isReading != false { try? await Task.sleep(for: .milliseconds(30)) }
+        try? await Task.sleep(for: .milliseconds(1200))
+        await session.confirmProposal()
     }
 
     private func injectSyntheticStroke(_ stroke: PKStroke, pageID: UUID) {

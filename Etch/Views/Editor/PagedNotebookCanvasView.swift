@@ -161,6 +161,10 @@ final class NotebookCanvasController: ObservableObject {
         objectWillChange.send()
     }
 
+    func dissolveInk(_ strokes: [PKStroke], on pageID: UUID) {
+        containerView?.dissolveInk(strokes, on: pageID)
+    }
+
     #if DEBUG
     func runAutoScroll() { containerView?.runAutoScroll() }
     #endif
@@ -396,8 +400,11 @@ final class PagedNotebookCanvasContainerView: UIView {
             pageViews.removeValue(forKey: id)?.removeFromSuperview()
         }
 
+        var addedPages: [NotebookPageSurfaceView] = []
         for item in pages {
+            let isNew = pageViews[item.id] == nil
             let surface = pageViews[item.id] ?? makePageSurface(id: item.id)
+            if isNew, currentLayout != nil { addedPages.append(surface) }
             surface.update(
                 page: item.page,
                 drawing: item.drawing,
@@ -420,6 +427,7 @@ final class PagedNotebookCanvasContainerView: UIView {
         if terminalPageChanged {
             lastRequestedTerminalPageID = nil
         }
+        addedPages.forEach(Self.slideIn)
         updateActivePage()
         updatePageCreationPull()
     }
@@ -978,11 +986,17 @@ extension PagedNotebookCanvasContainerView: PKCanvasViewDelegate {
         if let shape = InkShapeRecognizer.shape(for: pagePoints) {
             logger.debug("Previewing a clean \(shape.name, privacy: .public)")
             let outline = shape.outline()
-            let path = UIBezierPath()
-            path.move(to: outline[0])
-            outline.dropFirst().forEach { path.addLine(to: $0) }
             let preview = CAShapeLayer()
-            preview.path = path.cgPath
+            preview.path = Self.path(through: outline)
+            // The rough stroke pulls itself into the clean shape rather than the shape popping in.
+            if !Self.reducesMotion {
+                let morph = CABasicAnimation(keyPath: "path")
+                morph.fromValue = Self.path(through: Self.resampled(pagePoints, count: 120))
+                morph.toValue = Self.path(through: Self.resampled(outline, count: 120))
+                morph.duration = 0.24
+                morph.timingFunction = CAMediaTimingFunction(controlPoints: 0.2, 0.9, 0.3, 1)
+                preview.add(morph, forKey: "morph")
+            }
             preview.fillColor = UIColor.clear.cgColor
             preview.strokeColor = UIColor(EtchTheme.accent).withAlphaComponent(0.75).cgColor
             preview.lineWidth = 3
@@ -990,6 +1004,96 @@ extension PagedNotebookCanvasContainerView: PKCanvasViewDelegate {
             preview.lineJoin = .round
             surface.layer.addSublayer(preview)
             holdPreviewLayers.append(preview)
+        }
+    }
+
+    // A page added at the bottom rises into place. Layer animations leave the frame alone for layout.
+    private static func slideIn(_ surface: NotebookPageSurfaceView) {
+        guard !reducesMotion else { return }
+        let rise = CASpringAnimation(keyPath: "transform.translation.y")
+        rise.fromValue = 90
+        rise.toValue = 0
+        rise.damping = 18
+        rise.stiffness = 170
+        rise.duration = rise.settlingDuration
+        rise.isAdditive = true
+        let fade = CABasicAnimation(keyPath: "opacity")
+        fade.fromValue = 0
+        fade.toValue = 1
+        fade.duration = 0.25
+        surface.layer.add(rise, forKey: "slide-in")
+        surface.layer.add(fade, forKey: "fade-in")
+    }
+
+    static var reducesMotion: Bool { UIAccessibility.isReduceMotionEnabled || InkMotion.isStill }
+
+    private static func path(through points: [CGPoint]) -> CGPath {
+        let path = UIBezierPath()
+        guard let first = points.first else { return path.cgPath }
+        path.move(to: first)
+        points.dropFirst().forEach { path.addLine(to: $0) }
+        return path.cgPath
+    }
+
+    // Evenly spaced points along a polyline, so two shapes can be morphed point for point.
+    static func resampled(_ points: [CGPoint], count: Int) -> [CGPoint] {
+        guard points.count > 1, count > 1 else { return Array(repeating: points.first ?? .zero, count: max(count, 1)) }
+        let lengths = zip(points, points.dropFirst()).map { $0.distance(to: $1) }
+        let total = lengths.reduce(0, +)
+        guard total > 0 else { return Array(repeating: points[0], count: count) }
+        var result: [CGPoint] = []
+        var segment = 0
+        var travelled: CGFloat = 0
+        for index in 0..<count {
+            let target = total * CGFloat(index) / CGFloat(count - 1)
+            while segment < lengths.count - 1, travelled + lengths[segment] < target {
+                travelled += lengths[segment]
+                segment += 1
+            }
+            let t = lengths[segment] > 0 ? min(1, (target - travelled) / lengths[segment]) : 0
+            let a = points[segment], b = points[segment + 1]
+            result.append(CGPoint(x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t))
+        }
+        return result
+    }
+
+    // Command ink lifts slightly, then shrinks into the status message at the bottom, so you see where it went.
+    func dissolveInk(_ strokes: [PKStroke], on pageID: UUID) {
+        guard let surface = pageViews[pageID], !strokes.isEmpty, window != nil else { return }
+        let area = strokes.reduce(CGRect.null) { $0.union($1.renderBounds) }.insetBy(dx: -6, dy: -6)
+        guard !area.isNull, area.width > 0, area.height > 0 else { return }
+        let scale = max(1, (window?.screen.scale ?? 2) * scrollView.zoomScale)
+        var image: UIImage?
+        UITraitCollection(userInterfaceStyle: .light).performAsCurrent {
+            image = PKDrawing(strokes: strokes).image(from: area, scale: scale)
+        }
+        guard let image else { return }
+        let ghost = UIImageView(image: image)
+        ghost.frame = surface.convert(area, to: self)
+        ghost.isUserInteractionEnabled = false
+        ghost.accessibilityElementsHidden = true
+        addSubview(ghost)
+        guard !Self.reducesMotion else {
+            UIView.animate(withDuration: 0.15, animations: { ghost.alpha = 0 }, completion: { _ in ghost.removeFromSuperview() })
+            return
+        }
+        let start = ghost.center
+        let target = CGPoint(x: bounds.midX, y: bounds.maxY - 64)
+        UIView.animateKeyframes(withDuration: 0.5, delay: 0, options: [.calculationModeCubic]) {
+            UIView.addKeyframe(withRelativeStartTime: 0, relativeDuration: 0.25) {
+                ghost.transform = CGAffineTransform(scaleX: 1.06, y: 1.06)
+                ghost.center = CGPoint(x: start.x, y: start.y - 6)
+            }
+            UIView.addKeyframe(withRelativeStartTime: 0.25, relativeDuration: 0.75) {
+                ghost.transform = CGAffineTransform(scaleX: 0.12, y: 0.12)
+                ghost.center = target
+            }
+            UIView.addKeyframe(withRelativeStartTime: 0.45, relativeDuration: 0.55) {
+                ghost.alpha = 0
+            }
+        } completion: { _ in
+            // UIKit calls this on the main thread.
+            MainActor.assumeIsolated { ghost.removeFromSuperview() }
         }
     }
 

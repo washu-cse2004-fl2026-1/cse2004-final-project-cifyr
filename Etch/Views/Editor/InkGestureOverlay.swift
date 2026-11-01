@@ -58,6 +58,7 @@ struct InkGestureOverlay: View {
                 let frame = rect.insetBy(dx: -10, dy: -10)
                 RoundedRectangle(cornerRadius: 10, style: .continuous)
                     .fill(EtchTheme.selection.opacity(0.06))
+                    .transition(.opacity)
                     .overlay { MarchingBorder(tint: EtchTheme.selection) }
                     .contentShape(Rectangle())
                     .frame(width: max(44, frame.width), height: max(44, frame.height))
@@ -77,6 +78,7 @@ struct InkGestureOverlay: View {
 
                 ForEach(InkGestureSelection.Corner.allCases, id: \.self) { corner in
                     ResizeHandle(tint: EtchTheme.selection)
+                        .transition(.scale(scale: 0.2).combined(with: .opacity))
                         .position(cornerPoint(corner, of: frame))
                         .gesture(
                             DragGesture(minimumDistance: 1, coordinateSpace: .global)
@@ -97,6 +99,7 @@ struct InkGestureOverlay: View {
                     onScreenshot: { onScreenshot(selection.pageID, selection.bounds.insetBy(dx: -24, dy: -24)) },
                     onCancel: session.endSelection
                 )
+                .transition(.scale(scale: 0.85, anchor: .bottom).combined(with: .opacity))
                 .position(x: clampedX(frame.midX), y: max(100, frame.minY - 46))
             }
 

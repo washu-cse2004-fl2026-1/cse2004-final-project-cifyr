@@ -44,6 +44,8 @@ final class InkGestureSession: ObservableObject {
         var feedback: () -> Void = {}
         var zoomScale: () -> CGFloat = { 1 }
         var visibleRect: (UUID) -> CGRect? = { _ in nil }
+        // Plays the used-up command ink leaving the page; the strokes are already gone from the drawing.
+        var dissolveInk: ([PKStroke], UUID) -> Void = { _, _ in }
         var now: () -> TimeInterval = { ProcessInfo.processInfo.systemUptime }
     }
 
@@ -459,7 +461,9 @@ final class InkGestureSession: ObservableObject {
         guard let hit = hits.min(by: { $0.area < $1.area }) else { return }
         logger.info("Finger tap selected a drawn object at \(Self.describe(hit.stroke.renderBounds), privacy: .public)")
         trace.log("tap-select", pageID: pageID, fields: ["bounds": Self.describe(hit.stroke.renderBounds)])
-        selection = Self.selection(of: [hit.stroke.id], in: drawing, pageID: pageID)
+        withAnimation(Self.motion(Self.selectionSpring)) {
+            selection = Self.selection(of: [hit.stroke.id], in: drawing, pageID: pageID)
+        }
         environment.feedback()
         reach(.selected)
     }
@@ -506,6 +510,7 @@ final class InkGestureSession: ObservableObject {
             beginSelection(ids, from: current)
         case .cycleColor:
             let cleaned = removing(current.proposal.triggerStrokeIDs, from: current.drawingWithGesture)
+            dissolve(current.proposal.triggerStrokeIDs, of: current)
             environment.applyDrawing(cleaned, current.pageID)
             let oldColor = tools.inkColor
             let newColor = InkNamedColor.palette[(tools.colorIndex + 1) % InkNamedColor.palette.count]
@@ -518,6 +523,7 @@ final class InkGestureSession: ObservableObject {
             reach(.colorCycled)
         case .previousColor:
             let cleaned = removing(current.proposal.triggerStrokeIDs, from: current.drawingWithGesture)
+            dissolve(current.proposal.triggerStrokeIDs, of: current)
             environment.applyDrawing(cleaned, current.pageID)
             let oldColor = tools.inkColor
             let newColor = tools.previousInkColor ?? InkNamedColor.palette[(max(tools.colorIndex, 0) + InkNamedColor.palette.count - 1) % InkNamedColor.palette.count]
@@ -549,12 +555,14 @@ final class InkGestureSession: ObservableObject {
             logger.info("Wrote the answer \(answer, privacy: .public) as \(strokes.count) strokes")
             reach(.answerWritten)
         case .undo, .redo:
+            dissolve(current.proposal.triggerStrokeIDs, of: current)
             environment.applyDrawing(current.beforeGesture, current.pageID)
             clearProposal()
             if case .undo = current.proposal.kind { history.undo() } else { history.redo() }
             reach(current.proposal.kind == .undo ? .undone : .redone)
             environment.showStatus(current.proposal.kind == .undo ? "Undone" : "Redone")
         case .togglePenEraser:
+            dissolve(current.proposal.triggerStrokeIDs, of: current)
             environment.applyDrawing(current.beforeGesture, current.pageID)
             clearProposal()
             togglePenEraser()
@@ -628,9 +636,10 @@ final class InkGestureSession: ObservableObject {
         guard let selection else { return }
         let drawing = environment.drawing(selection.pageID)
         let updated = removing(selection.strokeIDs, from: drawing)
+        environment.dissolveInk(drawing.strokes.filter { selection.strokeIDs.contains($0.id) }, selection.pageID)
         environment.applyDrawing(updated, selection.pageID)
         recordDrawingChange(pageID: selection.pageID, before: drawing, after: updated, name: "Delete ink")
-        self.selection = nil
+        withAnimation(Self.motion(.easeOut(duration: 0.14))) { self.selection = nil }
         environment.showStatus("Deleted")
     }
 
@@ -707,8 +716,10 @@ final class InkGestureSession: ObservableObject {
             resizeBase = nil
             recordDrawingChange(pageID: selection.pageID, before: base.drawing, after: resized, name: "Resize ink")
         }
-        selection = nil
+        withAnimation(Self.motion(.easeOut(duration: 0.14))) { selection = nil }
     }
+
+    private static let selectionSpring = Animation.spring(response: 0.32, dampingFraction: 0.78)
 
     // MARK: Recognition
 
@@ -1020,6 +1031,7 @@ final class InkGestureSession: ObservableObject {
     private func confirmSemantic(_ action: InkGestureSemanticAction, proposal: InkGestureActiveProposal) {
         let removedIDs = proposal.proposal.triggerStrokeIDs.union(proposal.selectedStrokeIDs)
         let cleaned = removing(removedIDs, from: proposal.drawingWithGesture)
+        dissolve(removedIDs, of: proposal)
         environment.applyDrawing(cleaned, proposal.pageID)
         clearProposal()
         if case .menu = action {
@@ -1147,7 +1159,9 @@ final class InkGestureSession: ObservableObject {
             let updated = PKDrawing(strokes: base.strokes + copies)
             environment.applyDrawing(updated, pageID)
             recordDrawingChange(pageID: pageID, before: before, after: updated, name: "Paste ink")
-            selection = Self.selection(of: Set(copies.map(\.id)), in: updated, pageID: pageID)
+            withAnimation(Self.motion(Self.selectionSpring)) {
+                selection = Self.selection(of: Set(copies.map(\.id)), in: updated, pageID: pageID)
+            }
             environment.showStatus("Pasted")
         } catch {
             logger.error("Pasteboard ink could not be decoded (\(data.count) bytes): \(String(reflecting: error), privacy: .public)")
@@ -1161,7 +1175,9 @@ final class InkGestureSession: ObservableObject {
         environment.applyDrawing(cleaned, proposal.pageID)
         recordDrawingChange(pageID: proposal.pageID, before: proposal.beforeGesture, after: cleaned, name: "Select ink")
         clearProposal()
-        selection = Self.selection(of: ids, in: cleaned, pageID: proposal.pageID)
+        withAnimation(Self.motion(Self.selectionSpring)) {
+            selection = Self.selection(of: ids, in: cleaned, pageID: proposal.pageID)
+        }
         logger.info("Selection started with \(ids.count) strokes")
         reach(.selected)
     }
@@ -1184,6 +1200,17 @@ final class InkGestureSession: ObservableObject {
         environment.feedback()
         environment.showStatus(newTool.title)
         reach(.toolSwitched(newTool))
+    }
+
+    // Loops and marks were showing as the moving dashed line, so they leave in that color; written words leave as ink.
+    private func dissolve(_ ids: Set<UUID>, of proposal: InkGestureActiveProposal) {
+        let accent = UIColor(EtchTheme.accent)
+        let strokes = proposal.drawingWithGesture.strokes.compactMap { stroke -> PKStroke? in
+            guard ids.contains(stroke.id) else { return nil }
+            guard proposal.proposal.triggerStrokeIDs.contains(stroke.id) else { return stroke }
+            return PKStroke(ink: PKInk(.pen, color: accent), path: stroke.path, transform: stroke.transform, mask: stroke.mask)
+        }
+        environment.dissolveInk(strokes, proposal.pageID)
     }
 
     private func reach(_ milestone: InkGestureMilestone) {
