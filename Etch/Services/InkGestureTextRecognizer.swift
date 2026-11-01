@@ -31,6 +31,23 @@ actor InkGestureTextRecognizer: InkGestureTextRecognizing {
     private let logger = Logger(subsystem: "com.cadenwarren.etch", category: "text-recognizer")
     // A search match must cover this much of the circled ink, so a command word inside a longer note doesn't count.
     static let searchCoverage = 0.8
+    static let searchStrokeLimit = 40
+    static let searchCandidateLimit = 12
+    static let searchBudget: Duration = .milliseconds(450)
+
+    // Vocabulary words ordered by how few letter edits turn the reading into them; far-off words are dropped.
+    static func nearest(to reading: String, in vocabulary: [String], limit: Int) -> [String] {
+        let read = reading.lowercased().filter(\.isLetter)
+        guard !read.isEmpty else { return [] }
+        let allowed = max(2, read.count / 2)
+        var scored: [(word: String, distance: Int)] = []
+        for word in vocabulary {
+            let distance = InkGestureSemanticParser.editDistance(read, word.lowercased().filter(\.isLetter))
+            if distance <= allowed { scored.append((word, distance)) }
+        }
+        scored.sort { $0.distance != $1.distance ? $0.distance < $1.distance : $0.word < $1.word }
+        return scored.prefix(limit).map(\.word)
+    }
 
     init(preferredLanguages: [Locale.Language]? = nil) {
         recognizer = PKStrokeRecognizer(preferredLanguages: preferredLanguages)
@@ -49,13 +66,30 @@ actor InkGestureTextRecognizer: InkGestureTextRecognizing {
         accepts: @Sendable (String) -> Bool
     ) async -> [String] {
         let centerline = Self.centerline(of: selected(drawing, strokeIDs))
+        #if DEBUG
+        let started = ContinuousClock.now
+        defer { print("ETCH-PERF readings \(centerline.strokes.count) strokes total \(ContinuousClock.now - started)") }
+        #endif
         let top = await read(centerline)
+        #if DEBUG
+        print("ETCH-PERF top read \(top ?? "<nil>") after \(ContinuousClock.now - started)")
+        #endif
         if let top, accepts(top) { return [top] }
+        // Commands are a few short words; a circled paragraph is a selection, so it isn't searched at all.
+        let words = top?.split(whereSeparator: \.isWhitespace).count ?? 0
+        guard centerline.strokes.count <= Self.searchStrokeLimit, (top?.count ?? 0) <= 24, words <= 3 else {
+            return [top ?? ""]
+        }
+        guard let top, !top.isEmpty else { return [] }
         let ids = Set(centerline.strokes.map(\.id))
+        // Each search costs ~120 ms on an iPad Air once a loop holds a couple dozen strokes, so only the words
+        // spelled closest to what was read are tried, within a fixed budget.
+        let candidates = Self.nearest(to: top, in: vocabulary, limit: Self.searchCandidateLimit)
+        let deadline = ContinuousClock.now + Self.searchBudget
         var best: [String] = []
         var bestCoverage = 0.0
-        for word in vocabulary {
-            guard !Task.isCancelled else { break }
+        for word in candidates {
+            guard !Task.isCancelled, ContinuousClock.now < deadline else { break }
             let coverage = await recognizer.coverage(of: word, strokeIDs: ids)
             guard coverage >= Self.searchCoverage else { continue }
             if coverage > bestCoverage {
@@ -65,8 +99,8 @@ actor InkGestureTextRecognizer: InkGestureTextRecognizing {
                 best.append(word)
             }
         }
-        logger.info("Top reading \(top ?? "<nil>", privacy: .public) is not usable; search found \(best, privacy: .public)")
-        return [top ?? ""] + best
+        logger.info("Top reading \(top, privacy: .public) is not usable; search of \(candidates, privacy: .public) found \(best, privacy: .public)")
+        return [top] + best
     }
 
     private func selected(_ drawing: PKDrawing, _ strokeIDs: Set<UUID>) -> [PKStroke] {

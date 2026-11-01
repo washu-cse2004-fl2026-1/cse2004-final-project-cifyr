@@ -22,8 +22,9 @@ enum DrawingToolKind: String, CaseIterable, Identifiable {
 }
 
 struct DrawingToolConfiguration: Equatable {
-    // Fountain pen ink thins and swells with speed and angle, so writing reads as real ink rather than a marker line.
-    static var penInk: PKInkingTool.InkType { .fountainPen }
+    // A fine pressure-sensitive pen: the fountain pen swelled too thick to write small with.
+    static var penInk: PKInkingTool.InkType { .pen }
+    static let defaultPenWidth: Double = 3.5
 
     var kind: DrawingToolKind
     var color: UIColor
@@ -58,8 +59,16 @@ final class InkToolState: ObservableObject {
         let paletteIndex = (defaults.object(forKey: "favoriteColorIndex") as? Int) ?? 0
         inkColor = defaults.string(forKey: "inkColor").flatMap(InkColorCatalog.color(named:))
             ?? InkNamedColor.palette[paletteIndex % InkNamedColor.palette.count]
-        penWidth = (defaults.object(forKey: "penWidth") as? Double) ?? 7
+        var width = (defaults.object(forKey: "penWidth") as? Double) ?? DrawingToolConfiguration.defaultPenWidth
+        // 7 was the old default; anyone still on it never chose it, so they get the finer pen too.
+        if !defaults.bool(forKey: Self.finePenMigrationKey) {
+            if width == 7 { width = DrawingToolConfiguration.defaultPenWidth }
+            defaults.set(true, forKey: Self.finePenMigrationKey)
+        }
+        penWidth = width
     }
+
+    static let finePenMigrationKey = "penWidthFinePenMigrated"
 
     // -1 when the ink is a named color outside the three-color palette.
     var colorIndex: Int {

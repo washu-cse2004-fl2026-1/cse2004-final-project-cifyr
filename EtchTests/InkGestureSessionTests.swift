@@ -391,7 +391,7 @@ struct InkMenuGestureTests {
         harness.history.undo()
         harness.history.undo()
         #expect(harness.tools.colorName == "Black")
-        #expect(harness.tools.penWidth == 7)
+        #expect(harness.tools.penWidth == DrawingToolConfiguration.defaultPenWidth)
         #expect(harness.paper == .blank)
 
         await harness.session.fingerTap(pageID: harness.pageID, point: CGPoint(x: 700, y: 900))

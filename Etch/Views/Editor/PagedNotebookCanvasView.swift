@@ -181,7 +181,7 @@ struct PagedNotebookCanvasView: UIViewRepresentable {
     var onActivePageChanged: (UUID) -> Void = { _ in }
     var onPencilAction: (UIPencilPreferredAction) -> Void = { _ in }
     var onFingerTap: (UUID?, CGPoint) -> Void = { _, _ in }
-    var onEraserTap: (TimeInterval, CGPoint) -> Void = { _, _ in }
+    var onEraserTap: (TimeInterval, CGPoint, InkGestureSession.EraserTapPage?) -> Void = { _, _, _ in }
     var history: CanvasHistoryActions = CanvasHistoryActions()
     var onEdgeSwipe: () -> Void = {}
 
@@ -269,7 +269,7 @@ final class PagedNotebookCanvasContainerView: UIView {
     var onActivePageChanged: (UUID) -> Void = { _ in }
     var onPencilAction: (UIPencilPreferredAction) -> Void = { _ in }
     var onFingerTap: (UUID?, CGPoint) -> Void = { _, _ in }
-    var onEraserTap: (TimeInterval, CGPoint) -> Void = { _, _ in }
+    var onEraserTap: (TimeInterval, CGPoint, InkGestureSession.EraserTapPage?) -> Void = { _, _, _ in }
     var onViewportChanged: () -> Void = {}
     var onEdgeSwipe: () -> Void = {}
     var history = CanvasHistoryActions() {
@@ -963,7 +963,9 @@ extension PagedNotebookCanvasContainerView: PKCanvasViewDelegate {
         }
         guard configuration.kind == .eraser, touch.duration <= 0.3, touch.travel <= 12 else { return }
         logger.debug("Eraser tap at \(touch.location.debugDescription, privacy: .public) lasting \(touch.duration)")
-        onEraserTap(touch.endedAt, touch.location)
+        let page = pageViews.values.first { $0.bounds.contains($0.convert(touch.location, from: self)) }
+            .map { InkGestureSession.EraserTapPage(pageID: $0.pageID, point: $0.convert(touch.location, from: self)) }
+        onEraserTap(touch.endedAt, touch.location, page)
     }
 
     // While the Pencil rests, preview what lifting will do: scribbled ink fades out, a rough shape shows its clean form.
@@ -975,7 +977,8 @@ extension PagedNotebookCanvasContainerView: PKCanvasViewDelegate {
         let pagePoints = points.map { surface.convert($0, from: self) }
         clearHoldPreview()
         if InkShapeRecognizer.isScribble(pagePoints) {
-            let content = surface.canvasView.drawing.strokes.map(InkGestureSession.record(for:))
+            let area = pagePoints.reduce(CGRect.null) { $0.union(CGRect(origin: $1, size: .zero)) }.insetBy(dx: -12, dy: -12)
+            let content = surface.canvasView.drawing.strokes.filter { $0.renderBounds.intersects(area) }.map(InkGestureSession.record(for:))
             let covered = InkShapeRecognizer.strokesScribbled(by: pagePoints, content: content)
             if !covered.isEmpty {
                 logger.debug("Previewing scratch-out of \(covered.count) strokes")

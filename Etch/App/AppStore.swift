@@ -85,6 +85,7 @@ final class AppStore: ObservableObject {
             #if DEBUG
             await seedPerformanceNotebookIfRequested()
             offerSampleImportIfRequested()
+            if UserDefaults.standard.bool(forKey: "EtchOpenPractice") { await openPracticeNotebook() }
             #endif
         } catch {
             report("Could not open your library", error)

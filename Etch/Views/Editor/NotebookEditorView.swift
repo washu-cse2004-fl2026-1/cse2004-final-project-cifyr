@@ -60,7 +60,7 @@ struct NotebookEditorView: View {
                 onActivePageChanged: setActivePage,
                 onPencilAction: handlePencilAction,
                 onFingerTap: { pageID, point in Task { await session.fingerTap(pageID: pageID, point: point) } },
-                onEraserTap: { time, location in session.eraserTap(at: time, location: location) },
+                onEraserTap: { time, location, page in session.eraserTap(at: time, location: location, page: page) },
                 history: CanvasHistoryActions(
                     undo: { session.undo() },
                     redo: { session.redo() },

@@ -103,3 +103,34 @@ struct HandwritingSearchTests {
         #expect(color.key == "teal")
     }
 }
+
+@MainActor
+struct SearchLimitTests {
+    // A circled paragraph is a selection, not a command; searching every command word through it took 21 s on an iPad.
+    @Test func circledParagraphsSkipTheCommandSearch() async {
+        let strokes = (0..<3).flatMap { line in
+            InkGestureSynthesizer.handwriting("the quick brown fox", origin: CGPoint(x: 100, y: 300 + CGFloat(line) * 50))
+        }
+        #expect(strokes.count > InkGestureTextRecognizer.searchStrokeLimit)
+        let started = ContinuousClock.now
+        let readings = await InkGestureTextRecognizer().readings(
+            drawing: PKDrawing(strokes: strokes),
+            strokeIDs: Set(strokes.map(\.id)),
+            vocabulary: InkGestureSemanticParser.searchVocabulary
+        ) { InkGestureSemanticParser.parse($0) != nil }
+        #expect(readings.count == 1, "only the plain reading: \(readings)")
+        #expect(ContinuousClock.now - started < .seconds(3))
+    }
+}
+
+struct NearestCandidateTests {
+    @Test func closestSpellingsComeFirstAndFarWordsAreDropped() {
+        let vocabulary = InkGestureSemanticParser.searchVocabulary
+        #expect(InkGestureTextRecognizer.nearest(to: "tea", in: vocabulary, limit: 12).first == "teal")
+        #expect(InkGestureTextRecognizer.nearest(to: "back", in: vocabulary, limit: 12).prefix(3).contains("black"))
+        #expect(InkGestureTextRecognizer.nearest(to: "clue", in: vocabulary, limit: 12).prefix(3).contains("blue"))
+        #expect(InkGestureTextRecognizer.nearest(to: "forest been", in: vocabulary, limit: 12).contains("forest green"))
+        #expect(InkGestureTextRecognizer.nearest(to: "xyzzyq", in: vocabulary, limit: 12).isEmpty)
+        #expect(InkGestureTextRecognizer.nearest(to: "a", in: vocabulary, limit: 50).count <= 50)
+    }
+}
