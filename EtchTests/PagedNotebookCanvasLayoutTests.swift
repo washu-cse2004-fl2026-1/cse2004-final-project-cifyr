@@ -111,4 +111,26 @@ struct PagedNotebookCanvasLayoutTests {
         #expect(tall.height * 2 * capped <= 8_192)
         #expect(NotebookCanvasLayout.cappedRenderZoom(1.5, pageSize: CGSize(width: 768, height: 1024), screenScale: 2, textureLimit: 16_384) == 1.5, "a normal page keeps its zoom")
     }
+
+    @Test func colorPickerSitsAboveTheTipUnlessThereIsNoRoom() {
+        let area = CGRect(x: 0, y: 24, width: 1024, height: 1342)
+        let count = PencilColorPickerView.inks.count
+        let middle = PencilColorPickerView.frame(for: CGPoint(x: 500, y: 900), in: area, count: count)
+        #expect(middle.maxY < 900, "above the tip, clear of the hand")
+        #expect(abs(middle.midX - 500) < 1)
+        let nearTop = PencilColorPickerView.frame(for: CGPoint(x: 500, y: 80), in: area, count: count)
+        #expect(nearTop.minY > 80, "below the tip near the top")
+        let nearEdge = PencilColorPickerView.frame(for: CGPoint(x: 4, y: 900), in: area, count: count)
+        #expect(nearEdge.minX >= 8, "kept on screen")
+    }
+
+    @MainActor
+    @Test func colorPickerFindsTheSwatchUnderTheTip() {
+        let picker = PencilColorPickerView(colors: PencilColorPickerView.inks, current: .black)
+        picker.frame = CGRect(x: 0, y: 0, width: PencilColorPickerView.cell + 8, height: CGFloat(PencilColorPickerView.inks.count) * PencilColorPickerView.cell + 8)
+        #expect(PencilColorPickerView.inks.count == 6)
+        #expect(picker.cellIndex(at: CGPoint(x: 27, y: 4 + PencilColorPickerView.cell * 1.5)) == 1)
+        #expect(picker.cellIndex(at: CGPoint(x: -10, y: 30)) == 0, "a slightly off slide still counts")
+        #expect(picker.cellIndex(at: CGPoint(x: 27, y: -20)) == nil)
+    }
 }

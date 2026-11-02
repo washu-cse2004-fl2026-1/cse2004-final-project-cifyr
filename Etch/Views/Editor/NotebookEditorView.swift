@@ -82,6 +82,7 @@ struct NotebookEditorView: View {
                 ),
                 onEdgeSwipe: { setSwitcher(visible: true) },
                 onPencilActivity: pencilActivity,
+                onPencilColorPick: pickPencilColor,
                 selectionGrip: selectionGrip(at:),
                 onSelectionDrag: dragSelection
             )
@@ -584,6 +585,12 @@ struct NotebookEditorView: View {
             moveLiftedInk: { transform in canvasController.moveLiftedInk(transform) },
             dropLiftedInk: { canvasController.dropLiftedInk() }
         )
+    }
+
+    // Picked by holding the Pencil still and sliding onto an ink; one undo step, like a menu pick.
+    private func pickPencilColor(_ color: InkNamedColor) {
+        guard let pageID = activePageID ?? orderedPages.first?.id else { return }
+        session.performMenuAction(.color(color), pageID: pageID)
     }
 
     private func selectionGrip(at point: CGPoint) -> SelectionGrip? {

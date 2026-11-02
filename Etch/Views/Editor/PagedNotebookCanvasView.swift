@@ -214,6 +214,7 @@ struct PagedNotebookCanvasView: UIViewRepresentable {
     var history: CanvasHistoryActions = CanvasHistoryActions()
     var onEdgeSwipe: () -> Void = {}
     var onPencilActivity: (Bool) -> Void = { _ in }
+    var onPencilColorPick: (InkNamedColor) -> Void = { _ in }
     var selectionGrip: (CGPoint) -> SelectionGrip? = { _ in nil }
     var onSelectionDrag: (SelectionGrip, CGPoint, Bool) -> Void = { _, _, _ in }
 
@@ -230,6 +231,7 @@ struct PagedNotebookCanvasView: UIViewRepresentable {
         view.onEdgeSwipe = onEdgeSwipe
         view.onPencilActivity = onPencilActivity
         view.selectionGrip = selectionGrip
+        view.onPencilColorPick = onPencilColorPick
         view.onSelectionDrag = onSelectionDrag
         view.onViewportChanged = { [weak controller] in controller?.viewport.revision &+= 1 }
         view.update(pages: pages, mode: mode, configuration: configuration)
@@ -249,6 +251,7 @@ struct PagedNotebookCanvasView: UIViewRepresentable {
         view.onEdgeSwipe = onEdgeSwipe
         view.onPencilActivity = onPencilActivity
         view.selectionGrip = selectionGrip
+        view.onPencilColorPick = onPencilColorPick
         view.onSelectionDrag = onSelectionDrag
         view.update(pages: pages, mode: mode, configuration: configuration)
         controller.containerView = view
@@ -311,6 +314,8 @@ final class PagedNotebookCanvasContainerView: UIView {
     var onViewportChanged: () -> Void = {}
     var onEdgeSwipe: () -> Void = {}
     var onPencilActivity: (Bool) -> Void = { _ in }
+    var onPencilColorPick: (InkNamedColor) -> Void = { _ in }
+    private var colorPicker: PencilColorPickerView?
     // Where the overlay draws the selection's body and handles, in this view's points.
     var selectionGrip: (CGPoint) -> SelectionGrip? = { _ in nil }
     // Translation in page points; `true` once when the finger lifts.
@@ -408,6 +413,8 @@ final class PagedNotebookCanvasContainerView: UIView {
         pencilTouches.onTouchEnded = { [weak self] touch in self?.pencilTouchEnded(touch) }
         pencilTouches.onHold = { [weak self] points in self?.pencilHeld(points) }
         pencilTouches.onHoldReleased = { [weak self] in self?.clearHoldPreview() }
+        pencilTouches.onStillPress = { [weak self] location in self?.showColorPicker(at: location) }
+        pencilTouches.onMoved = { [weak self] location in self?.trackColorPicker(at: location) }
         pencilTouches.holdThreshold = InkGestureSession.holdThreshold
         addGestureRecognizer(pencilTouches)
     }
@@ -573,6 +580,64 @@ final class PagedNotebookCanvasContainerView: UIView {
         } else {
             logger.info("Three-finger tap: redo")
             history.redo()
+        }
+    }
+
+    // Holding the tip still shows the inks above it; sliding onto one and lifting picks it.
+    private func showColorPicker(at location: CGPoint) {
+        guard colorPicker == nil, configuration.kind == .pen || configuration.kind == .highlighter else { return }
+        let picker = PencilColorPickerView(colors: PencilColorPickerView.inks, current: configuration.color)
+        picker.frame = PencilColorPickerView.frame(for: location, in: bounds.inset(by: safeAreaInsets), count: PencilColorPickerView.inks.count)
+        picker.origin = location
+        addSubview(picker)
+        colorPicker = picker
+        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        logger.debug("Color picker shown at \(location.debugDescription, privacy: .public)")
+        if !Self.reducesMotion {
+            picker.alpha = 0
+            picker.transform = CGAffineTransform(scaleX: 0.9, y: 0.9)
+            UIView.animate(withDuration: 0.16, delay: 0, options: [.curveEaseOut]) {
+                picker.alpha = 1
+                picker.transform = .identity
+            }
+        }
+    }
+
+    private func trackColorPicker(at location: CGPoint) {
+        guard let picker = colorPicker else { return }
+        let index = picker.cellIndex(at: picker.convert(location, from: self))
+        if index != nil, !picker.stoppedInk {
+            // The tip has left the page for the picker: drop the stroke PencilKit started.
+            picker.stoppedInk = true
+            for surface in pageViews.values {
+                surface.canvasView.drawingGestureRecognizer.isEnabled = false
+                surface.canvasView.drawingGestureRecognizer.isEnabled = true
+            }
+        }
+        if index != picker.highlighted {
+            picker.highlighted = index
+            if index != nil { UISelectionFeedbackGenerator().selectionChanged() }
+        }
+        // Writing on after a pause moves away from the picker and closes it; the stroke stays.
+        let reach = picker.frame.union(CGRect(origin: picker.origin, size: .zero)).insetBy(dx: -32, dy: -32)
+        if !picker.stoppedInk, !reach.contains(location) { dismissColorPicker() }
+    }
+
+    private func finishColorPicker() {
+        guard let picker = colorPicker else { return }
+        if let index = picker.highlighted {
+            let color = PencilColorPickerView.inks[index]
+            logger.info("Picked \(color.name, privacy: .public) from the Pencil color picker")
+            onPencilColorPick(color)
+        }
+        dismissColorPicker()
+    }
+
+    private func dismissColorPicker() {
+        guard let picker = colorPicker else { return }
+        colorPicker = nil
+        UIView.animate(withDuration: Self.reducesMotion ? 0 : 0.12, animations: { picker.alpha = 0 }) { _ in
+            MainActor.assumeIsolated { picker.removeFromSuperview() }
         }
     }
 
@@ -1092,6 +1157,7 @@ extension PagedNotebookCanvasContainerView: PKCanvasViewDelegate {
     }
 
     private func pencilTouchEnded(_ touch: PencilTouchObserver.Touch) {
+        finishColorPicker()
         isPencilDown = false
         onPencilActivity(false)
         lastPencilLiftAt = touch.endedAt
@@ -1119,7 +1185,7 @@ extension PagedNotebookCanvasContainerView: PKCanvasViewDelegate {
 
     // While the Pencil rests, preview what lifting will do: scribbled ink fades out, a rough shape shows its clean form.
     private func pencilHeld(_ points: [CGPoint]) {
-        guard configuration.kind != .eraser, configuration.kind != .lasso, let last = points.last else { return }
+        guard colorPicker == nil, configuration.kind != .eraser, configuration.kind != .lasso, let last = points.last else { return }
         showHoldFeedback(at: last)
         guard let first = points.first,
               let surface = pageViews.values.first(where: { $0.bounds.contains($0.convert(first, from: self)) }) else { return }
@@ -1378,6 +1444,11 @@ private final class PencilTouchObserver: UIGestureRecognizer {
     var onTouchEnded: (Touch) -> Void = { _ in }
     var onHold: ([CGPoint]) -> Void = { _ in }
     var onHoldReleased: () -> Void = {}
+    // The tip pressed and kept still from the start: the color picker.
+    var onStillPress: (CGPoint) -> Void = { _ in }
+    var onMoved: (CGPoint) -> Void = { _ in }
+    static let stillPressDuration: TimeInterval = 0.5
+    private var stillPressTask: Task<Void, Never>?
     private var points: [CGPoint] = []
     private var holdFired = false
     var holdThreshold: TimeInterval = 0.25
@@ -1406,6 +1477,12 @@ private final class PencilTouchObserver: UIGestureRecognizer {
         points = [lastLocation]
         holdFired = false
         holdTask?.cancel()
+        stillPressTask?.cancel()
+        stillPressTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .seconds(Self.stillPressDuration))
+            guard let self, !Task.isCancelled, self.state == .possible, self.travel < 6 else { return }
+            self.onStillPress(self.lastLocation)
+        }
         onTouchBegan()
     }
 
@@ -1415,6 +1492,8 @@ private final class PencilTouchObserver: UIGestureRecognizer {
         points += (event.coalescedTouches(for: touch) ?? [touch]).map { $0.location(in: view) }
         travel += hypot(location.x - lastLocation.x, location.y - lastLocation.y)
         lastLocation = location
+        if travel >= 6 { stillPressTask?.cancel() }
+        onMoved(location)
         guard hypot(location.x - restAnchor.x, location.y - restAnchor.y) > 4 else { return }
         restAnchor = location
         restStartedAt = touch.timestamp
@@ -1437,6 +1516,7 @@ private final class PencilTouchObserver: UIGestureRecognizer {
 
     override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent) {
         holdTask?.cancel()
+        stillPressTask?.cancel()
         if let touch = touches.first {
             onTouchEnded(Touch(
                 location: lastLocation,
@@ -1451,6 +1531,7 @@ private final class PencilTouchObserver: UIGestureRecognizer {
 
     override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent) {
         holdTask?.cancel()
+        stillPressTask?.cancel()
         if let touch = touches.first {
             onTouchEnded(Touch(location: lastLocation, duration: touch.timestamp - startedAt, travel: travel, endedAt: touch.timestamp, restingTime: 0))
         }
@@ -1696,5 +1777,67 @@ private final class NotebookPageSurfaceView: UIView, UIPencilInteractionDelegate
     @available(iOS 17.5, *)
     func pencilInteraction(_ interaction: UIPencilInteraction, didReceiveTap tap: UIPencilInteraction.Tap) {
         onPencilAction(UIPencilInteraction.preferredTapAction)
+    }
+}
+
+// The inks shown when the Pencil tip is held still: a column over the tip, under it near the top of the screen.
+final class PencilColorPickerView: UIView {
+    static let inks: [InkNamedColor] = [.black, .red, .blue]
+        + ["forest green", "dark orange", "blue violet"].compactMap(InkColorCatalog.color(named:))
+    static let cell: CGFloat = 46
+    static let gap: CGFloat = 22
+
+    var origin: CGPoint = .zero
+    var stoppedInk = false
+    var highlighted: Int? {
+        didSet { updateHighlight() }
+    }
+    private var swatches: [UIView] = []
+
+    init(colors: [InkNamedColor], current: UIColor) {
+        super.init(frame: .zero)
+        isUserInteractionEnabled = false
+        backgroundColor = UIColor(EtchTheme.elevatedPanel)
+        layer.cornerRadius = Self.cell / 2 + 4
+        layer.cornerCurve = .continuous
+        layer.shadowColor = UIColor.black.cgColor
+        layer.shadowOpacity = 0.14
+        layer.shadowRadius = 14
+        layer.shadowOffset = CGSize(width: 0, height: 5)
+        for (index, color) in colors.enumerated() {
+            let swatch = UIView(frame: CGRect(x: 4 + 9, y: 4 + CGFloat(index) * Self.cell + 9, width: Self.cell - 18, height: Self.cell - 18))
+            swatch.backgroundColor = color.uiColor
+            swatch.layer.cornerRadius = (Self.cell - 18) / 2
+            swatch.layer.borderColor = UIColor.white.cgColor
+            swatch.layer.borderWidth = color.uiColor.isEqual(current) ? 3 : 0
+            addSubview(swatch)
+            swatches.append(swatch)
+        }
+        isAccessibilityElement = false
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    // Above the tip so the hand doesn't cover it; below when there isn't room above.
+    static func frame(for tip: CGPoint, in area: CGRect, count: Int) -> CGRect {
+        let size = CGSize(width: cell + 8, height: CGFloat(count) * cell + 8)
+        let x = min(max(tip.x - size.width / 2, area.minX + 8), area.maxX - size.width - 8)
+        let above = tip.y - gap - size.height
+        let y = above >= area.minY + 8 ? above : min(tip.y + gap, area.maxY - size.height - 8)
+        return CGRect(origin: CGPoint(x: x, y: y), size: size)
+    }
+
+    // The swatch under a point in this view's coordinates, generous sideways so a slightly off slide still counts.
+    func cellIndex(at point: CGPoint) -> Int? {
+        guard point.x >= -16, point.x <= bounds.width + 16, point.y >= 4, point.y < bounds.height - 4 else { return nil }
+        let index = Int((point.y - 4) / Self.cell)
+        return swatches.indices.contains(index) ? index : nil
+    }
+
+    private func updateHighlight() {
+        for (index, swatch) in swatches.enumerated() {
+            swatch.transform = index == highlighted ? CGAffineTransform(scaleX: 1.3, y: 1.3) : .identity
+        }
     }
 }

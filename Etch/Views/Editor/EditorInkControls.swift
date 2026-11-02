@@ -159,7 +159,7 @@ struct GestureWalkthroughSheet: View {
                         number: "09",
                         symbol: "paintpalette",
                         title: "Cycle favorite colors",
-                        detail: "In clear space, draw two short vertical lines: ||. When they turn dashed, tap them to cycle black, red, and blue. Add a third line, |||, to step back the other way. Lines that touch your writing are left alone."
+                        detail: "In clear space, draw two short vertical lines: ||. When they turn dashed, tap them to cycle black, red, and blue. Add a third line, |||, to step back the other way. Lines that touch your writing are left alone. Or hold the Pencil still on the page for a moment: inks appear above the tip; slide onto one and lift."
                     )
                     GestureWalkthroughCard(
                         number: "10",
