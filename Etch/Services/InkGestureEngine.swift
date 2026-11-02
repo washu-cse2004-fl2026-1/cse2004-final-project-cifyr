@@ -59,6 +59,7 @@ enum InkGestureSemanticAction: Equatable, Sendable {
     case undo
     case redo
     case newPage
+    case deletePage
     case menu
 }
 
@@ -104,6 +105,7 @@ enum InkGestureSemanticParser {
         "dot": .paper(.dotted), "dots": .paper(.dotted), "dotted": .paper(.dotted),
         "paste": .paste, "undo": .undo, "redo": .redo,
         "new page": .newPage, "add page": .newPage, "next page": .newPage,
+        "delete page": .deletePage, "remove page": .deletePage, "delete this page": .deletePage,
         "menu": .menu, "tools": .menu
     ]
 

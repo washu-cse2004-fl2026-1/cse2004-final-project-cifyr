@@ -537,6 +537,7 @@ struct NotebookEditorView: View {
                 Task { await store.updatePagePaper(notebookID: notebookID, pageID: pageID, paper: paper) }
             },
             addPage: { Task { await addPage(scrollToNewPage: true) } },
+            deletePage: { pageID in Task { await deletePage(pageID) } },
             showStatus: { message in showStatus(message) },
             feedback: { UIImpactFeedbackGenerator(style: .soft).impactOccurred() },
             zoomScale: { canvasController.zoomScale },
@@ -698,6 +699,35 @@ struct NotebookEditorView: View {
             canvasController.scrollToPage(id: newPageID)
         }
         showStatus("New page")
+    }
+
+    private func deletePage(_ pageID: UUID) async {
+        guard orderedPages.count > 1 else {
+            showStatus("A notebook keeps at least one page")
+            return
+        }
+        settleGestures()
+        let drawing = drawings[pageID] ?? PKDrawing()
+        await store.saveDrawingImmediately(notebookID: notebookID, pageID: pageID, drawing: drawing)
+        guard let removed = await store.deletePage(notebookID: notebookID, pageID: pageID) else {
+            showStatus("Couldn't delete this page")
+            return
+        }
+        logger.info("Deleted page \(pageID.uuidString, privacy: .public) at \(removed.index)")
+        if activePageID == pageID {
+            let pages = orderedPages
+            setActivePage(pages[min(removed.index, pages.count - 1)].id)
+        }
+        history.record(name: "Delete page") {
+            Task {
+                await store.restorePage(removed.page, at: removed.index, notebookID: notebookID)
+                drawings[pageID] = drawing
+                showStatus("Page restored")
+            }
+        } redo: {
+            Task { _ = await store.deletePage(notebookID: notebookID, pageID: pageID) }
+        }
+        showStatus("Page deleted")
     }
 
     private func applyPaper(_ paper: PaperStyle) {

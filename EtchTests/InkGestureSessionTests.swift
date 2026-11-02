@@ -300,6 +300,20 @@ struct InkGestureSessionTests {
         #expect(harness.drawing.strokes.allSatisfy { $0.transform.tx == 84 })
     }
 
+    @Test func loopedDeletePageAsksThenDeletesThisPage() async throws {
+        let harness = GestureHarness(recognizer: DelayedRecognizer(text: "delete page", delay: .milliseconds(10)))
+        var deleted: [UUID] = []
+        harness.session.environment.deletePage = { deleted.append($0) }
+        let proposal = await harness.writeAndCircle("delete page")
+        #expect(proposal?.proposal.kind == .semantic(.deletePage))
+        #expect(proposal?.proposal.glow == .destructive, "deleting reads as destructive before the tap")
+        #expect(proposal?.label == "Tap to delete this page")
+        #expect(deleted.isEmpty, "nothing happens until the tap")
+        await harness.tapProposal()
+        #expect(deleted == [harness.pageID])
+        #expect(harness.drawing.strokes.isEmpty, "the command ink leaves")
+    }
+
     @Test func copyThenCircledPastePlacesEditableInk() async throws {
         let harness = GestureHarness()
         await harness.writeAndCircle("hi")

@@ -376,6 +376,45 @@ final class AppStore: ObservableObject {
         return page.id
     }
 
+    // The page's drawing and pictures stay on disk, so restorePage brings it back exactly.
+    func deletePage(notebookID: UUID, pageID: UUID) async -> (page: NotePage, index: Int)? {
+        guard let notebookIndex = library.notebooks.firstIndex(where: { $0.id == notebookID }),
+              let pageIndex = library.notebooks[notebookIndex].pages.firstIndex(where: { $0.id == pageID }) else {
+            logger.error("No page \(pageID.uuidString, privacy: .public) in notebook \(notebookID.uuidString, privacy: .public) to delete")
+            return nil
+        }
+        guard library.notebooks[notebookIndex].pages.count > 1 else {
+            logger.info("Not deleting the only page of notebook \(notebookID.uuidString, privacy: .public)")
+            return nil
+        }
+        let page = library.notebooks[notebookIndex].pages.remove(at: pageIndex)
+        renumberPages(in: notebookIndex)
+        await persistLibrary(operation: "delete page \(pageID.uuidString) at \(pageIndex) in \(notebookID.uuidString)")
+        if pageIndex == 0 { await refreshNotebookPreview(id: notebookID) }
+        return (page, pageIndex)
+    }
+
+    func restorePage(_ page: NotePage, at index: Int, notebookID: UUID) async {
+        guard let notebookIndex = library.notebooks.firstIndex(where: { $0.id == notebookID }) else {
+            logger.error("No notebook \(notebookID.uuidString, privacy: .public) to restore page \(page.id.uuidString, privacy: .public) into")
+            return
+        }
+        guard !library.notebooks[notebookIndex].pages.contains(where: { $0.id == page.id }) else { return }
+        let position = min(max(0, index), library.notebooks[notebookIndex].pages.count)
+        library.notebooks[notebookIndex].pages.insert(page, at: position)
+        renumberPages(in: notebookIndex)
+        await persistLibrary(operation: "restore page \(page.id.uuidString) at \(position) in \(notebookID.uuidString)")
+        if position == 0 { await refreshNotebookPreview(id: notebookID) }
+    }
+
+    private func renumberPages(in notebookIndex: Int) {
+        for pageIndex in library.notebooks[notebookIndex].pages.indices {
+            library.notebooks[notebookIndex].pages[pageIndex].order = pageIndex
+            library.notebooks[notebookIndex].pages[pageIndex].title = "Page \(pageIndex + 1)"
+        }
+        library.notebooks[notebookIndex].updatedAt = .now
+    }
+
     func reorderPages(notebookID: UUID, from offsets: IndexSet, to destination: Int) async {
         guard let index = library.notebooks.firstIndex(where: { $0.id == notebookID }) else { return }
         library.notebooks[index].pages.move(fromOffsets: offsets, toOffset: destination)

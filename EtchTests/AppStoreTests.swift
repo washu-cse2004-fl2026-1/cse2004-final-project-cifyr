@@ -33,6 +33,42 @@ struct AppStoreTests {
         #expect(reloaded.notebooks.first(where: { $0.id == notebookID })?.pages.count == 1)
     }
 
+    @Test func deletedPageComesBackWhereItWas() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        let repository = NoteRepository(rootURL: root)
+        let store = AppStore(repository: repository)
+        await store.load()
+        let notebookID = try #require(await store.createNotebook(name: "Pages", paper: .ruled))
+        _ = await store.addPage(to: notebookID)
+        _ = await store.addPage(to: notebookID)
+        let pages = try #require(store.library.notebooks.first { $0.id == notebookID }?.pages)
+        let middle = pages[1]
+        let ink = PKDrawing(strokes: [InkGestureSynthesizer.line(from: CGPoint(x: 10, y: 10), to: CGPoint(x: 200, y: 40))])
+        await store.saveDrawingImmediately(notebookID: notebookID, pageID: middle.id, drawing: ink)
+
+        let removed = try #require(await store.deletePage(notebookID: notebookID, pageID: middle.id))
+        #expect(removed.index == 1)
+        let afterDelete = try await repository.loadLibrary().notebooks.first { $0.id == notebookID }?.pages
+        #expect(afterDelete?.map(\.id) == [pages[0].id, pages[2].id])
+        #expect(afterDelete?.map(\.title) == ["Page 1", "Page 2"])
+
+        await store.restorePage(removed.page, at: removed.index, notebookID: notebookID)
+        let restored = try await repository.loadLibrary().notebooks.first { $0.id == notebookID }?.pages
+        #expect(restored?.map(\.id) == pages.map(\.id))
+        let drawing = await store.loadDrawing(notebookID: notebookID, pageID: middle.id)
+        #expect(drawing.strokes.count == 1, "the page's ink comes back with it")
+    }
+
+    @Test func aNotebooksOnlyPageIsNotDeleted() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        let store = AppStore(repository: NoteRepository(rootURL: root))
+        await store.load()
+        let notebookID = try #require(await store.createNotebook(name: "Single", paper: .ruled))
+        let only = try #require(store.library.notebooks.first { $0.id == notebookID }?.pages.first)
+        #expect(await store.deletePage(notebookID: notebookID, pageID: only.id) == nil)
+        #expect(store.library.notebooks.first { $0.id == notebookID }?.pages.count == 1)
+    }
+
     @Test func createsCanvasNotebookWithSelectedPaper() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
         let repository = NoteRepository(rootURL: root)

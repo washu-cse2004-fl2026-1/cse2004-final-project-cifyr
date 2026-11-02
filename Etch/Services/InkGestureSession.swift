@@ -51,6 +51,8 @@ final class InkGestureSession: ObservableObject {
         var paper: (UUID) -> PaperStyle = { _ in .blank }
         var setPaper: (PaperStyle, UUID) -> Void = { _, _ in }
         var addPage: () -> Void = {}
+        // Removes the page as one undo step; the editor refuses to remove a notebook's only page.
+        var deletePage: (UUID) -> Void = { _ in }
         var showStatus: (String) -> Void = { _ in }
         var feedback: () -> Void = {}
         var zoomScale: () -> CGFloat = { 1 }
@@ -1183,7 +1185,7 @@ final class InkGestureSession: ObservableObject {
                 triggerStrokeIDs: current.proposal.triggerStrokeIDs,
                 generation: current.proposal.generation,
                 createdAt: environment.now(),
-                glow: .action
+                glow: action == .deletePage ? .destructive : .action
             )
             current.label = Self.label(for: action)
             lastRejection = nil
@@ -1276,7 +1278,7 @@ final class InkGestureSession: ObservableObject {
             environment.visibleRect(pageID) ?? .zero
         }
         switch action {
-        case .undo, .redo, .newPage, .menu, .paste:
+        case .undo, .redo, .newPage, .deletePage, .menu, .paste:
             closeMenu()
         default:
             break
@@ -1361,6 +1363,9 @@ final class InkGestureSession: ObservableObject {
         case .newPage:
             recordDrawingChange(pageID: pageID, before: before, after: cleaned, name: "Write")
             environment.addPage()
+        case .deletePage:
+            recordDrawingChange(pageID: pageID, before: before, after: cleaned, name: "Write")
+            environment.deletePage(pageID)
         case .menu:
             openMenu(pageID: pageID, anchor: anchor)
         }
@@ -1669,6 +1674,7 @@ final class InkGestureSession: ObservableObject {
         case .undo: "Tap to undo"
         case .redo: "Tap to redo"
         case .newPage: "Tap for a new page"
+        case .deletePage: "Tap to delete this page"
         case .menu: "Tap for menu"
         }
     }
