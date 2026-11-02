@@ -112,6 +112,19 @@ enum InkShapeRecognizer {
         return max(reversals(points, along: \.x), reversals(points, along: \.y)) >= 4
     }
 
+    // Many tight passes back and forth, like ////: a deliberate scratch-out that needs no hold. A quick zigzag
+    // (shading, a few passes) still needs the hold.
+    static func isDenseScribble(_ points: [CGPoint]) -> Bool {
+        guard isScribble(points) else { return false }
+        let bounds = points.reduce(CGRect.null) { $0.union(CGRect(origin: $1, size: .zero)) }
+        let alongX = reversals(points, along: \.x), alongY = reversals(points, along: \.y)
+        let (passes, amplitude, advance) = alongY >= alongX
+            ? (alongY + 1, bounds.height, bounds.width)
+            : (alongX + 1, bounds.width, bounds.height)
+        guard passes >= 9, amplitude >= 28 else { return false }
+        return advance / CGFloat(passes) <= amplitude * 0.33
+    }
+
     // Strokes mostly inside the scratch-out that the scribble actually passes over.
     static func strokesScribbled(by scribble: [CGPoint], content: [InkGestureStrokeRecord]) -> Set<UUID> {
         let area = scribble.reduce(CGRect.null) { $0.union(CGRect(origin: $1, size: .zero)) }.insetBy(dx: -8, dy: -8)

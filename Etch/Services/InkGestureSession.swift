@@ -228,6 +228,11 @@ final class InkGestureSession: ObservableObject {
             return
         }
         if records.count == 1, let stroke = commit.addedStrokes.first, tools.tool != .eraser,
+           InkShapeRecognizer.isDenseScribble(Self.finePoints(of: stroke)),
+           scratchOut(stroke, points: Self.finePoints(of: stroke), commit: commit, reason: "Dense scribble", mustCover: true) {
+            return
+        }
+        if records.count == 1, let stroke = commit.addedStrokes.first, tools.tool != .eraser,
            max(penHold, Self.restingTime(of: stroke)) >= Self.holdThreshold,
            handleHeldStroke(stroke, commit: commit) {
             return
@@ -325,19 +330,7 @@ final class InkGestureSession: ObservableObject {
     private func handleHeldStroke(_ stroke: PKStroke, commit: NotebookStrokeCommit) -> Bool {
         let points = Self.finePoints(of: stroke)
         if InkShapeRecognizer.isScribble(points) {
-            let content = strokeRecords(in: commit.before, near: Self.bounds(of: points))
-            let covered = InkShapeRecognizer.strokesScribbled(by: points, content: content)
-            if !covered.isEmpty {
-                let cleaned = removing(covered.union([stroke.id]), from: commit.after)
-                environment.applyDrawing(cleaned, commit.pageID)
-                recordDrawingChange(pageID: commit.pageID, before: commit.before, after: cleaned, name: "Scratch out")
-                logger.info("Held scribble erased \(covered.count) strokes")
-                trace.log("scratch-out", pageID: commit.pageID, fields: ["erased": "\(covered.count)"])
-                environment.feedback()
-                environment.showStatus("Erased")
-                reach(.scratchedOut)
-                return true
-            }
+            if scratchOut(stroke, points: points, commit: commit, reason: "Held scribble") { return true }
             // Scribbling and holding is always an erase; over empty paper it takes away only itself.
             environment.applyDrawing(removing([stroke.id], from: commit.after), commit.pageID)
             logger.info("Held scribble over empty paper removed itself")
@@ -359,6 +352,33 @@ final class InkGestureSession: ObservableObject {
         // The clean shape still counts as a loop or line, so circling words with it works the same.
         let snapped = NotebookStrokeCommit(pageID: commit.pageID, before: commit.before, after: after)
         processSingleInteraction(snapped, records: [Self.record(for: clean)])
+        return true
+    }
+
+    // Erases the ink a scribble passes over. A dense scratch-out with no hold must also mostly cover what it erases, so
+    // tight cursive written across a stray mark never erases it.
+    private func scratchOut(_ stroke: PKStroke, points: [CGPoint], commit: NotebookStrokeCommit, reason: String, mustCover: Bool = false) -> Bool {
+        let area = Self.bounds(of: points)
+        let content = strokeRecords(in: commit.before, near: area)
+        let covered = InkShapeRecognizer.strokesScribbled(by: points, content: content)
+        guard !covered.isEmpty else { return false }
+        if mustCover {
+            let coveredBounds = content.filter { covered.contains($0.id) }.reduce(CGRect.null) { $0.union($1.bounds) }
+            let overlap = coveredBounds.intersection(area)
+            guard !overlap.isNull, overlap.width * overlap.height >= area.width * area.height * 0.4 else {
+                logger.debug("Dense scribble barely covers \(covered.count) strokes; keeping it as ink")
+                return false
+            }
+        }
+        let cleaned = removing(covered.union([stroke.id]), from: commit.after)
+        environment.dissolveInk(commit.before.strokes.filter { covered.contains($0.id) }, commit.pageID)
+        environment.applyDrawing(cleaned, commit.pageID)
+        recordDrawingChange(pageID: commit.pageID, before: commit.before, after: cleaned, name: "Scratch out")
+        logger.info("\(reason, privacy: .public) erased \(covered.count) strokes")
+        trace.log("scratch-out", pageID: commit.pageID, fields: ["erased": "\(covered.count)", "reason": reason])
+        environment.feedback()
+        environment.showStatus("Erased")
+        reach(.scratchedOut)
         return true
     }
 

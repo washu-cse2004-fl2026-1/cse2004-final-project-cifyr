@@ -124,15 +124,49 @@ struct HeldStrokeSessionTests {
         #expect(harness.drawing.strokes.count == kept + InkGestureSynthesizer.handwriting("note", origin: .zero).count)
     }
 
+    // A quick few-pass zigzag is shading until the Pencil rests.
     @Test func scribbleWithoutAHoldIsShading() async throws {
         let harness = GestureHarness()
         harness.pencil(InkGestureSynthesizer.handwriting("note", origin: CGPoint(x: 100, y: 600)))
         harness.session.flushDeferred()
         let before = harness.drawing.strokes.count
-        let zigzag = (0...10).map { CGPoint(x: 96 + CGFloat($0) * 9, y: $0 % 2 == 0 ? 560 : 610) }
+        let zigzag = (0...5).map { CGPoint(x: 96 + CGFloat($0) * 18, y: $0 % 2 == 0 ? 560 : 610) }
         harness.pencil([InkGestureSynthesizer.polyline(zigzag)])
         harness.session.flushDeferred()
         #expect(harness.drawing.strokes.count == before + 1)
+    }
+
+    // Asked for on the iPad: scratching out hard (like ////) deletes at once, no hold.
+    @Test func denseScratchOutErasesWithoutAHold() async throws {
+        let harness = GestureHarness()
+        harness.pencil(InkGestureSynthesizer.handwriting("note", origin: CGPoint(x: 100, y: 600)))
+        harness.session.flushDeferred()
+        harness.pencil(InkGestureSynthesizer.handwriting("keep", origin: CGPoint(x: 100, y: 800)))
+        harness.session.flushDeferred()
+        let kept = harness.drawing.strokes.count - InkGestureSynthesizer.handwriting("note", origin: .zero).count
+        let hatch = (0...14).map { CGPoint(x: 96 + CGFloat($0) * 7, y: $0 % 2 == 0 ? 556 : 612) }
+        harness.pencil([InkGestureSynthesizer.polyline(hatch)])
+        #expect(harness.drawing.strokes.count == kept, "the word and the scratch-out are gone at once")
+        harness.history.undo()
+        #expect(harness.drawing.strokes.count == kept + InkGestureSynthesizer.handwriting("note", origin: .zero).count)
+    }
+
+    @Test func tightCursiveIsNotADenseScribble() {
+        // "mmm" in cursive: humps a letter-width apart, about as tall as they are wide.
+        let cursive = (0...24).map { CGPoint(x: 100 + CGFloat($0) * 9, y: $0 % 2 == 0 ? 220 : 200) }
+        #expect(!InkShapeRecognizer.isDenseScribble(cursive))
+        let hatch = (0...14).map { CGPoint(x: 96 + CGFloat($0) * 7, y: $0 % 2 == 0 ? 556 : 612) }
+        #expect(InkShapeRecognizer.isDenseScribble(hatch))
+    }
+
+    @Test func denseScribbleAcrossAStrayDotKeepsBoth() async throws {
+        let harness = GestureHarness()
+        harness.pencil([InkGestureSynthesizer.tap(at: CGPoint(x: 130, y: 580))])
+        harness.session.flushDeferred()
+        let hatch = (0...14).map { CGPoint(x: 96 + CGFloat($0) * 7, y: $0 % 2 == 0 ? 556 : 612) }
+        harness.pencil([InkGestureSynthesizer.polyline(hatch)])
+        harness.session.flushDeferred()
+        #expect(harness.drawing.strokes.count == 2, "a dot doesn't fill the scribble, so nothing is erased")
     }
 
     @Test func realScribbleFromTheIPadErasesTheWordUnderIt() async throws {
