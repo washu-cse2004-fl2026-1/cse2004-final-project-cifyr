@@ -120,10 +120,10 @@ enum ExportService {
     ) -> UIImage {
         let pageBounds = CGRect(origin: .zero, size: page.size.cgSize)
         let area = rect.intersection(pageBounds).integral
-        let keepsBackground = page.backgroundAsset != nil
+        // Like a screenshot: the paper, its rules or the slide behind the ink come along.
         let format = UIGraphicsImageRendererFormat()
         format.scale = scale
-        format.opaque = outline == nil && keepsBackground
+        format.opaque = outline == nil
         return UIGraphicsImageRenderer(size: area.size, format: format).image { context in
             context.cgContext.translateBy(x: -area.minX, y: -area.minY)
             if let outline, outline.count >= 3 {
@@ -135,7 +135,7 @@ enum ExportService {
             } else {
                 context.cgContext.clip(to: area)
             }
-            if keepsBackground { renderBackground(page: page, assetURL: assetURL, in: context.cgContext, bounds: pageBounds) }
+            renderBackground(page: page, assetURL: assetURL, in: context.cgContext, bounds: pageBounds)
             renderImages(page.images, urls: imageURLs)
             inkImage(drawing, from: area, scale: scale).draw(in: area)
         }

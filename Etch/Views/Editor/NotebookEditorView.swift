@@ -355,7 +355,8 @@ struct NotebookEditorView: View {
             showsNewPage: canvasMode == .pages,
             onMore: { showingControls = true },
             onGuide: { showingGestureGuide = true },
-            onCapture: captureSelection
+            onCapture: captureSelection,
+            onShare: shareSelection
         )
     }
 
@@ -871,8 +872,9 @@ struct NotebookEditorView: View {
 
     // Saves exactly the selected area (the loop's shape when it was looped) as a picture on the page, beside the
     // original, and copies it so it can be pasted into other apps too.
-    private func captureSelection(_ selection: InkGestureSelection) {
-        guard let page = orderedPages.first(where: { $0.id == selection.pageID }) else { return }
+    // The selected area as a picture, cut to the loop's shape when it was looped, with the paper behind it.
+    private func selectionImage(_ selection: InkGestureSelection) -> (image: UIImage, area: CGRect, page: NotePage)? {
+        guard let page = orderedPages.first(where: { $0.id == selection.pageID }) else { return nil }
         let pageBounds = CGRect(origin: .zero, size: page.size.cgSize)
         let outlineBounds = selection.outline.map { points in
             points.reduce(CGRect.null) { $0.union(CGRect(origin: $1, size: .zero)) }
@@ -880,7 +882,7 @@ struct NotebookEditorView: View {
         let area = (outlineBounds ?? selection.bounds.insetBy(dx: -12, dy: -12)).intersection(pageBounds).integral
         guard !area.isNull, area.width >= 4, area.height >= 4 else {
             showStatus("Nothing to capture there")
-            return
+            return nil
         }
         var current = page
         current.images = liveImages[page.id] ?? page.images
@@ -892,6 +894,25 @@ struct NotebookEditorView: View {
             rect: area,
             outline: selection.outline
         )
+        return (image, area, page)
+    }
+
+    private func shareSelection(_ selection: InkGestureSelection) {
+        guard let (image, _, _) = selectionImage(selection) else { return }
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("\(notebook?.name ?? "Etch") capture.png")
+        do {
+            guard let data = image.pngData() else { throw CocoaError(.fileWriteUnknown) }
+            try data.write(to: url, options: .atomic)
+            logger.info("Sharing a \(Int(image.size.width))x\(Int(image.size.height)) capture from \(url.path, privacy: .public)")
+            shareURL = url
+        } catch {
+            logger.error("Writing the capture to share at \(url.path, privacy: .public) failed: \(String(reflecting: error), privacy: .public)")
+            exportError = AppError(title: "Share failed", message: "The selected area couldn't be saved as a picture: \(error.localizedDescription)")
+        }
+    }
+
+    private func captureSelection(_ selection: InkGestureSelection) {
+        guard let (image, area, page) = selectionImage(selection) else { return }
         UIPasteboard.general.image = image
         Task {
             guard let data = image.pngData() else {

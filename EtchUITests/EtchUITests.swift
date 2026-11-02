@@ -412,6 +412,21 @@ final class EtchUITests: XCTestCase {
     }
 
     @MainActor
+    func testShareSendsTheSelectedAreaToOtherApps() throws {
+        XCUIDevice.shared.orientation = .portrait
+        let app = launchApp(hasCompletedInkGuide: true, syntheticGesture: "@square")
+        let workspace = app.otherElements["notebook-pages-workspace"]
+        XCTAssertTrue(waitForValue(containing: "1 strokes", of: workspace, timeout: 8))
+        workspace.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+        let share = app.buttons["Share"]
+        XCTAssertTrue(share.waitForExistence(timeout: 3))
+        share.tap()
+        let sheet = app.otherElements["ActivityListView"]
+        XCTAssertTrue(sheet.waitForExistence(timeout: 6) || app.collectionViews.cells.count > 0, "the share sheet opens")
+        keepScreenshot(of: app, named: "Etch Share Capture")
+    }
+
+    @MainActor
     func testSwipeFromTheLeftEdgeOpensTheNotebookList() throws {
         XCUIDevice.shared.orientation = .portrait
         let app = launchApp(hasCompletedInkGuide: true)

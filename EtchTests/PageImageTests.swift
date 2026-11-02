@@ -129,12 +129,13 @@ struct CaptureRenderTests {
         #expect(alpha(of: cg, x: 2, y: 2) == 0, "the corner is outside the loop")
     }
 
-    @Test func capturesOfPlainPaperKeepOnlyTheInkButPicturePagesKeepTheirPicture() throws {
+    // Asked for on the iPad: captures look like a screenshot, paper and all.
+    @Test func capturesKeepThePaperAndPicturePagesKeepTheirPicture() throws {
         let rect = CGRect(x: 100, y: 100, width: 200, height: 200)
         let line = InkGestureSynthesizer.line(from: CGPoint(x: 120, y: 200), to: CGPoint(x: 280, y: 200))
         let plain = try #require(ExportService.areaImage(page: NotePage.make(order: 0, paper: .ruled), drawing: PKDrawing(strokes: [line]), assetURL: nil, rect: rect, scale: 1).cgImage)
-        #expect(alpha(of: plain, x: 20, y: 20) == 0, "no paper or rules behind the ink")
-        #expect(alpha(of: plain, x: 100, y: 100) > 200, "the ink is there")
+        #expect(alpha(of: plain, x: 20, y: 20) == 255, "the paper is behind the ink")
+        #expect(alpha(of: plain, x: 100, y: 100) == 255, "the ink is there")
 
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)

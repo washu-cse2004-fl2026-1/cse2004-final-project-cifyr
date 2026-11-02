@@ -123,7 +123,7 @@ struct GestureWalkthroughSheet: View {
                         number: "03",
                         symbol: "selection.pin.in.out",
                         title: "Act on existing ink",
-                        detail: "Loop any ink, square or circle, and it's selected at once: drag it with a finger to move it, or choose Copy, Duplicate, Capture, or Delete. Capture saves exactly the looped area as a picture beside it. Tap the selection to let go. Keep writing instead and the loop simply stays as ink. Copied ink stays editable; write paste, loop it, and tap to place it."
+                        detail: "Loop any ink, square or circle, and it's selected at once: drag it with a finger to move it, or choose Copy, Duplicate, Capture, Share, or Delete. Capture saves exactly the looped area, paper and all, as a picture beside it; Share sends that picture to another app. Tap the selection to let go. Keep writing instead and the loop simply stays as ink. Copied ink stays editable; write paste, loop it, and tap to place it."
                     )
                     GestureWalkthroughCard(
                         number: "04",
@@ -282,9 +282,10 @@ struct SelectionActionPalette: View {
     let onDuplicate: () -> Void
     let onDelete: () -> Void
     var onCapture: () -> Void = {}
+    var onShare: () -> Void = {}
 
     // Measured once: the overlay keeps the whole bar on screen and off the tool rail.
-    static let width: CGFloat = 372
+    static let width: CGFloat = 468
     static let height: CGFloat = 50
 
     var body: some View {
@@ -292,6 +293,7 @@ struct SelectionActionPalette: View {
             paletteButton("Copy", symbol: "doc.on.doc", action: onCopy)
             paletteButton("Duplicate", symbol: "plus.square.on.square", action: onDuplicate)
             paletteButton("Capture", symbol: "photo.badge.plus", action: onCapture)
+            paletteButton("Share", symbol: "square.and.arrow.up", action: onShare)
             paletteButton("Delete", symbol: "trash", role: .destructive, action: onDelete)
         }
         .padding(4)

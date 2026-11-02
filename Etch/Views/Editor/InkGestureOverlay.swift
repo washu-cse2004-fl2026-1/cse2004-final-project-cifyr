@@ -15,6 +15,7 @@ struct InkGestureOverlay: View {
     var onMore: () -> Void = {}
     var onGuide: () -> Void = {}
     var onCapture: (InkGestureSelection) -> Void = { _ in }
+    var onShare: (InkGestureSelection) -> Void = { _ in }
 
     var body: some View {
         let _ = viewport.revision
@@ -99,6 +100,11 @@ struct InkGestureOverlay: View {
                         onCapture: {
                             act {
                                 if let adopted = session.selection { onCapture(adopted) }
+                            }
+                        },
+                        onShare: {
+                            act {
+                                if let adopted = session.selection { onShare(adopted) }
                             }
                         }
                     )
