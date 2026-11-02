@@ -36,6 +36,10 @@ struct InkGestureSelection: Equatable {
     enum Corner: CaseIterable, Sendable { case topLeft, topRight, bottomLeft, bottomRight }
 }
 
+enum SelectionDragPhase: Equatable {
+    case began, changed, ended
+}
+
 // The part of a selection a finger grabbed: the body moves it, a corner resizes it.
 enum SelectionGrip: Equatable {
     case body
@@ -115,6 +119,8 @@ final class InkGestureSession: ObservableObject {
     private var strokeSerial: UInt64 = 0
     private var mathTask: Task<Void, Never>?
     private var drag: SelectionDrag?
+    // The page whose selected ink is off it for a drag; saving it then would write the page without that ink.
+    var liftedPageID: UUID? { drag?.pageID }
     private var recordCache: [UUID: InkGestureStrokeRecord] = [:]
 
     // A move or resize in progress. The selected strokes leave the page while a picture of them follows the finger;
@@ -1321,6 +1327,11 @@ final class InkGestureSession: ObservableObject {
 
     // Menu picks reuse the same actions and history as circled words, with no command ink to restore.
     func performMenuAction(_ action: InkGestureSemanticAction, pageID: UUID) {
+        // A pick records the page as it stands; ink still waiting or lifted for a drag must land first, or undoing
+        // the pick would bring back ink that was undone before it.
+        flushDeferred()
+        if proposal != nil { dismissProposal(reason: "menu action") }
+        finishDrag()
         logger.info("Menu action \(String(describing: action), privacy: .public)")
         trace.log("menu-action", pageID: pageID, fields: ["action": String(describing: action)])
         let current = environment.drawing(pageID)

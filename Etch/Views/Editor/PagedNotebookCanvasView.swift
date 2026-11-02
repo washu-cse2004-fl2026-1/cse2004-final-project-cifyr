@@ -216,7 +216,7 @@ struct PagedNotebookCanvasView: UIViewRepresentable {
     var onPencilActivity: (Bool) -> Void = { _ in }
     var onPencilColorPick: (InkNamedColor) -> Void = { _ in }
     var selectionGrip: (CGPoint) -> SelectionGrip? = { _ in nil }
-    var onSelectionDrag: (SelectionGrip, CGPoint, Bool) -> Void = { _, _, _ in }
+    var onSelectionDrag: (SelectionGrip, CGPoint, SelectionDragPhase) -> Void = { _, _, _ in }
 
     func makeUIView(context: Context) -> PagedNotebookCanvasContainerView {
         let view = PagedNotebookCanvasContainerView()
@@ -318,8 +318,8 @@ final class PagedNotebookCanvasContainerView: UIView {
     private var colorPicker: PencilColorPickerView?
     // Where the overlay draws the selection's body and handles, in this view's points.
     var selectionGrip: (CGPoint) -> SelectionGrip? = { _ in nil }
-    // Translation in page points; `true` once when the finger lifts.
-    var onSelectionDrag: (SelectionGrip, CGPoint, Bool) -> Void = { _, _, _ in }
+    // Translation in page points: `.began` once on the first movement, then `.changed`, then `.ended` on lift.
+    var onSelectionDrag: (SelectionGrip, CGPoint, SelectionDragPhase) -> Void = { _, _, _ in }
     private let selectionPress = UILongPressGestureRecognizer()
     private var activeGrip: (grip: SelectionGrip, start: CGPoint, moved: Bool)?
     private var lifted: (pageID: UUID, view: UIImageView?, area: CGRect, images: [UUID: CGRect])?
@@ -657,12 +657,13 @@ final class PagedNotebookCanvasContainerView: UIView {
         case .changed:
             // A finger that barely moves is a tap; the tap recognizer handles it.
             guard active.moved || hypot(delta.x, delta.y) >= 3 else { return }
+            if !active.moved { onSelectionDrag(active.grip, .zero, .began) }
             active.moved = true
             activeGrip = active
-            onSelectionDrag(active.grip, pageDelta, false)
+            onSelectionDrag(active.grip, pageDelta, .changed)
         case .ended, .cancelled, .failed:
             activeGrip = nil
-            if active.moved { onSelectionDrag(active.grip, pageDelta, true) }
+            if active.moved { onSelectionDrag(active.grip, pageDelta, .ended) }
         default:
             break
         }
@@ -1395,7 +1396,9 @@ extension PagedNotebookCanvasContainerView: UIGestureRecognizerDelegate {
             return touch.type != .pencil && !(recentlyWriting && touch.majorRadius > 30)
         }
         if gestureRecognizer === selectionPress {
-            guard activeGrip == nil, touch.type == .direct, !isPencilDown,
+            // Keyed on the recognizer's state, not activeGrip: a press that failed before its action ran leaves the
+            // grip behind, and must not block every later drag.
+            guard selectionPress.state == .possible, touch.type == .direct, !isPencilDown,
                   !(touch.majorRadius > 30 && touch.timestamp - lastPencilLiftAt < 3),
                   let grip = selectionGrip(touch.location(in: self)) else { return false }
             activeGrip = (grip, touch.location(in: self), false)

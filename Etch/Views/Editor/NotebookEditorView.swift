@@ -599,9 +599,14 @@ struct NotebookEditorView: View {
         return InkGestureOverlay.grip(at: point, selectionRect: rect, leftHanded: writingHand == .left, rotates: shown.imageIDs.isEmpty)
     }
 
-    // A finger on looped ink that's still waiting takes it as a selection and drags it in the same motion.
-    private func dragSelection(_ grip: SelectionGrip, translation: CGPoint, finished: Bool) {
-        if session.selection == nil { session.adoptPendingSelection() }
+    // A finger on looped ink that's still waiting takes it as a selection and drags it in the same motion. Only at the
+    // start: a loop drawn while the finger is still moving isn't the one it grabbed.
+    private func dragSelection(_ grip: SelectionGrip, translation: CGPoint, phase: SelectionDragPhase) {
+        if phase == .began {
+            if session.selection == nil { session.adoptPendingSelection() }
+            return
+        }
+        let finished = phase == .ended
         switch grip {
         case .body: session.moveSelection(by: translation, finished: finished)
         case .corner(let corner): session.resizeSelection(corner: corner, translation: translation, finished: finished)
@@ -712,6 +717,8 @@ struct NotebookEditorView: View {
         drawings[pageID] = drawing
         countStrokes(drawing, on: pageID)
         canvasController.applyDrawing(drawing, to: pageID)
+        // Lifted ink is put back (and saved) when the drag ends; a save mid-drag would leave it out.
+        guard session.liftedPageID != pageID else { return }
         store.scheduleDrawingSave(notebookID: notebookID, pageID: pageID, drawing: drawing)
     }
 
@@ -757,20 +764,24 @@ struct NotebookEditorView: View {
             return
         }
         logger.info("Deleted page \(pageID.uuidString, privacy: .public) at \(removed.index)")
-        if activePageID == pageID {
-            let pages = orderedPages
-            setActivePage(pages[min(removed.index, pages.count - 1)].id)
-        }
+        moveOffDeletedPage(pageID, index: removed.index)
         history.record(name: "Delete page") {
             Task {
                 await store.restorePage(removed.page, at: removed.index, notebookID: notebookID)
-                drawings[pageID] = drawing
                 showStatus("Page restored")
             }
         } redo: {
-            Task { _ = await store.deletePage(notebookID: notebookID, pageID: pageID) }
+            Task {
+                guard let again = await store.deletePage(notebookID: notebookID, pageID: pageID) else { return }
+                moveOffDeletedPage(pageID, index: again.index)
+            }
         }
         showStatus("Page deleted")
+    }
+
+    private func moveOffDeletedPage(_ pageID: UUID, index: Int) {
+        guard activePageID == pageID, !orderedPages.isEmpty else { return }
+        setActivePage(orderedPages[min(index, orderedPages.count - 1)].id)
     }
 
     private func applyPaper(_ paper: PaperStyle) {

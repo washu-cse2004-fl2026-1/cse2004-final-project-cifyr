@@ -350,6 +350,37 @@ struct InkGestureSessionTests {
         #expect(InkGestureSession.snappedAngle(0.3) == 0.3)
     }
 
+    // Found in review: a Pencil color pick while a line was still held back recorded the color first, so undoing it
+    // after undoing the line brought the line back.
+    @Test func colorPickWhileInkIsHeldKeepsUndoInOrder() async throws {
+        let harness = GestureHarness()
+        harness.pencil([InkGestureSynthesizer.line(from: CGPoint(x: 300, y: 700), to: CGPoint(x: 520, y: 760))])
+        #expect(harness.session.hasPendingInk)
+        harness.session.performMenuAction(.color(.red), pageID: harness.pageID)
+        #expect(harness.tools.colorName == "Red")
+        harness.history.undo()
+        #expect(harness.tools.colorName == "Black")
+        #expect(harness.drawing.strokes.count == 1)
+        harness.history.undo()
+        #expect(harness.drawing.strokes.isEmpty, "the line goes, and nothing undone comes back")
+    }
+
+    @Test func colorPickDuringADragPlacesTheInkFirst() async throws {
+        let harness = GestureHarness()
+        await harness.writeAndCircle("hello")
+        await harness.tapProposal()
+        let word = harness.drawing.strokes.count
+        harness.session.moveSelection(by: CGPoint(x: 40, y: 0), finished: false)
+        #expect(harness.session.liftedPageID == harness.pageID)
+        harness.session.performMenuAction(.color(.blue), pageID: harness.pageID)
+        #expect(harness.session.liftedPageID == nil)
+        #expect(harness.drawing.strokes.count == word)
+        harness.history.undo()
+        harness.history.undo()
+        #expect(harness.drawing.strokes.count == word, "undoing the color and the move never drops the word")
+        #expect(harness.drawing.strokes.allSatisfy { $0.transform.tx == 0 })
+    }
+
     @Test func copyThenCircledPastePlacesEditableInk() async throws {
         let harness = GestureHarness()
         await harness.writeAndCircle("hi")
