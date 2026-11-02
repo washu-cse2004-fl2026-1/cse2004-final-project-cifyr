@@ -341,19 +341,31 @@ struct ProposalExtensionTests {
         #expect(harness.drawing.strokes.count == InkGestureSynthesizer.handwriting("ok", origin: .zero).count, "the word stays, the dial goes")
     }
 
-    @Test func thirdBarAsksForTheLastColor() async throws {
+    // "|||" is the reverse of "||": one step back along black, red, blue, whatever was used before.
+    @Test func thirdBarStepsBackThroughTheColors() async throws {
         let harness = GestureHarness()
         harness.tools.inkColor = .blue
-        harness.tools.inkColor = .red
+        harness.tools.inkColor = .black
         let start = Date()
         for index in 0..<3 {
             let x = 400 + CGFloat(index) * 22
             harness.pencil([InkGestureSynthesizer.line(from: CGPoint(x: x, y: 600), to: CGPoint(x: x + 1, y: 660), start: start.addingTimeInterval(Double(index) * 0.4))])
         }
         #expect(harness.session.proposal?.proposal.kind == .previousColor)
+        #expect(harness.session.proposal?.label == "Tap for blue")
         await harness.tapProposal()
-        #expect(harness.tools.inkColor == .blue)
+        #expect(harness.tools.inkColor == .blue, "black steps back to blue, the end of the cycle")
         #expect(harness.drawing.strokes.isEmpty)
+    }
+
+    @Test func colorCycleWrapsBothWays() {
+        let harness = GestureHarness()
+        harness.tools.inkColor = .red
+        #expect(harness.tools.cycledColor(by: 1) == .blue)
+        #expect(harness.tools.cycledColor(by: -1) == .black)
+        harness.tools.inkColor = InkColorCatalog.color(named: "forest green")!
+        #expect(harness.tools.cycledColor(by: 1) == .black)
+        #expect(harness.tools.cycledColor(by: -1) == .blue)
     }
 
     @Test func heldScribbleOverEmptyPaperRemovesItself() async throws {

@@ -21,6 +21,16 @@ enum DrawingToolKind: String, CaseIterable, Identifiable {
     var title: String { rawValue.capitalized }
 }
 
+// Controls used while writing go on the other side, under the free hand.
+enum WritingHand: String, CaseIterable, Identifiable {
+    case left
+    case right
+
+    static let storageKey = "writingHand"
+    var id: String { rawValue }
+    var title: String { self == .left ? "Left hand" : "Right hand" }
+}
+
 struct DrawingToolConfiguration: Equatable {
     // A fine pressure-sensitive pen: the fountain pen swelled too thick to write small with.
     static var penInk: PKInkingTool.InkType { .pen }
@@ -41,13 +51,10 @@ final class InkToolState: ObservableObject {
     @Published var previousTool: DrawingToolKind = .pen
     @Published var inkColor: InkNamedColor {
         didSet {
-            if oldValue != inkColor { previousInkColor = oldValue }
             defaults.set(inkColor.key, forKey: "inkColor")
             if let index = InkNamedColor.palette.firstIndex(of: inkColor) { defaults.set(index, forKey: "favoriteColorIndex") }
         }
     }
-    // The ink before the current one, for "|||" (back to the last color).
-    private(set) var previousInkColor: InkNamedColor?
     @Published var penWidth: Double {
         didSet { defaults.set(penWidth, forKey: "penWidth") }
     }
@@ -74,6 +81,14 @@ final class InkToolState: ObservableObject {
     var colorIndex: Int {
         get { InkNamedColor.palette.firstIndex(of: inkColor) ?? -1 }
         set { inkColor = InkNamedColor.palette[max(0, newValue) % InkNamedColor.palette.count] }
+    }
+
+    // One step along black, red, blue: "||" goes forward and "|||" back. A named color outside the three
+    // counts as sitting just before black, so forward lands on black and back on blue.
+    func cycledColor(by step: Int) -> InkNamedColor {
+        let palette = InkNamedColor.palette
+        let base = colorIndex >= 0 ? colorIndex : (step > 0 ? -1 : 0)
+        return palette[((base + step) % palette.count + palette.count) % palette.count]
     }
 
     var color: UIColor { inkColor.uiColor }

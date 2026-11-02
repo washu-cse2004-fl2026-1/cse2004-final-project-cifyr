@@ -56,7 +56,7 @@ enum ExportService {
     static func notebookPDF(notebook: Notebook, store: AppStore) async throws -> URL {
         let safeName = sanitized(notebook.name)
         let outputURL = try await store.repositoryExportURL(filename: "\(safeName).pdf")
-        var payloads: [(NotePage, PKDrawing, URL?)] = []
+        var payloads: [(NotePage, PKDrawing, URL?, [String: URL])] = []
         for page in notebook.pages.sorted(by: { $0.order < $1.order }) {
             let drawing = await store.loadDrawing(notebookID: notebook.id, pageID: page.id)
             let assetURL: URL? = if let asset = page.backgroundAsset {
@@ -64,17 +64,18 @@ enum ExportService {
             } else {
                 nil
             }
-            payloads.append((page, drawing, assetURL))
+            payloads.append((page, drawing, assetURL, await imageURLs(for: page, notebookID: notebook.id, store: store)))
         }
         let firstBounds = notebook.pages.first.map { CGRect(origin: .zero, size: $0.size.cgSize) }
             ?? CGRect(x: 0, y: 0, width: 1536, height: 2048)
         let renderer = UIGraphicsPDFRenderer(bounds: firstBounds)
 
         try renderer.writePDF(to: outputURL) { context in
-            for (page, drawing, assetURL) in payloads {
+            for (page, drawing, assetURL, urls) in payloads {
                 let bounds = CGRect(origin: .zero, size: page.size.cgSize)
                 context.beginPage(withBounds: bounds, pageInfo: [:])
                 renderBackground(page: page, assetURL: assetURL, in: context.cgContext, bounds: bounds)
+                renderImages(page.images, urls: urls)
                 inkImage(drawing, from: bounds, scale: 1).draw(in: bounds)
             }
         }
@@ -89,11 +90,13 @@ enum ExportService {
         } else {
             nil
         }
+        let urls = await imageURLs(for: page, notebookID: notebook.id, store: store)
         let format = UIGraphicsImageRendererFormat()
         format.scale = 1
         format.opaque = true
         let image = UIGraphicsImageRenderer(bounds: bounds, format: format).image { context in
             renderBackground(page: page, assetURL: assetURL, in: context.cgContext, bounds: bounds)
+            renderImages(page.images, urls: urls)
             inkImage(drawing, from: bounds, scale: 1).draw(in: bounds)
         }
         guard let data = image.pngData() else { throw ExportError.couldNotCreatePNG }
@@ -103,18 +106,54 @@ enum ExportService {
     }
 
     // A picture of one area of a page, paper included, at the screen's pixel density.
-    static func areaImage(page: NotePage, drawing: PKDrawing, assetURL: URL?, rect: CGRect, scale: CGFloat = 2) -> UIImage {
+    // A picture of one area of a page: placed images and ink, plus the background when it's a PDF or picture page.
+    // Plain paper is left out so the capture sits on any page without its rules showing through. With `outline`,
+    // only what's inside it is kept, so a loop drawn around something captures exactly that shape.
+    static func areaImage(
+        page: NotePage,
+        drawing: PKDrawing,
+        assetURL: URL?,
+        imageURLs: [String: URL] = [:],
+        rect: CGRect,
+        outline: [CGPoint]? = nil,
+        scale: CGFloat = 2
+    ) -> UIImage {
         let pageBounds = CGRect(origin: .zero, size: page.size.cgSize)
         let area = rect.intersection(pageBounds).integral
+        let keepsBackground = page.backgroundAsset != nil
         let format = UIGraphicsImageRendererFormat()
         format.scale = scale
-        format.opaque = true
+        format.opaque = outline == nil && keepsBackground
         return UIGraphicsImageRenderer(size: area.size, format: format).image { context in
             context.cgContext.translateBy(x: -area.minX, y: -area.minY)
-            context.cgContext.clip(to: area)
-            renderBackground(page: page, assetURL: assetURL, in: context.cgContext, bounds: pageBounds)
+            if let outline, outline.count >= 3 {
+                let shape = UIBezierPath()
+                shape.move(to: outline[0])
+                outline.dropFirst().forEach { shape.addLine(to: $0) }
+                shape.close()
+                shape.addClip()
+            } else {
+                context.cgContext.clip(to: area)
+            }
+            if keepsBackground { renderBackground(page: page, assetURL: assetURL, in: context.cgContext, bounds: pageBounds) }
+            renderImages(page.images, urls: imageURLs)
             inkImage(drawing, from: area, scale: scale).draw(in: area)
         }
+    }
+
+    private static func renderImages(_ images: [PageImage], urls: [String: URL]) {
+        for image in images {
+            guard let url = urls[image.filename], let picture = UIImage(contentsOfFile: url.path) else { continue }
+            picture.draw(in: image.frame)
+        }
+    }
+
+    private static func imageURLs(for page: NotePage, notebookID: UUID, store: AppStore) async -> [String: URL] {
+        var urls: [String: URL] = [:]
+        for image in page.images where urls[image.filename] == nil {
+            urls[image.filename] = await store.imageURL(notebookID: notebookID, filename: image.filename)
+        }
+        return urls
     }
 
     private static func renderBackground(

@@ -18,7 +18,7 @@ enum PracticeSheet {
     }
 
     // Bump when the sheets change so existing practice notebooks get the new pages.
-    static let version = 4
+    static let version = 5
 
     static let pageSize = PageSize.portrait.cgSize
     static let rowHeight: CGFloat = 188
@@ -106,7 +106,7 @@ enum PracticeSheet {
     ]
 
     static let moreRows: [Row] = [
-        Row(title: "Last color", detail: "|| moves to the next color. Add a third bar, |||, to go back to the color you used before.") { rect in
+        Row(title: "Color back", detail: "|| moves forward through black, red, blue. Add a third bar, |||, to step back instead.") { rect in
             (0..<3).map { index in
                 let x = rect.minX + 40 + CGFloat(index) * 26
                 return InkGestureSynthesizer.line(from: CGPoint(x: x, y: rect.midY - 34), to: CGPoint(x: x + 2, y: rect.midY + 34))

@@ -125,13 +125,13 @@ struct GestureWalkthroughSheet: View {
                         number: "03",
                         symbol: "selection.pin.in.out",
                         title: "Act on existing ink",
-                        detail: "Loop any ink, square or circle, and it turns into a moving dashed line. Tap inside to select it: drag it with a finger to move it, or choose Copy, Duplicate, or Delete. Keep writing instead and the loop simply stays as ink. Copied ink stays editable; write paste, loop it, and tap to place it."
+                        detail: "Loop any ink, square or circle, and it turns into a moving dashed line. Tap inside to select it: drag it with a finger to move it, or choose Copy, Duplicate, Capture, or Delete. Capture saves exactly the looped area as a picture beside it. Tap the selection again to let go. Keep writing instead and the loop simply stays as ink. Copied ink stays editable; write paste, loop it, and tap to place it."
                     )
                     GestureWalkthroughCard(
                         number: "04",
                         symbol: "menubar.rectangle",
                         title: "Draw the menu",
-                        detail: "Draw a long straight line and tap it. In open space it turns dashed right away; near writing, tap it within a few seconds. A small menu opens right there with tools, colors, widths, paper, undo, and paste. Tap the page to close it. The tool glyph in the corner opens the same menu."
+                        detail: "Draw a long straight line and tap it. In open space it turns dashed right away; near writing, tap it within a few seconds. A small menu opens right there with tools, colors, widths, paper, undo, and paste. Tap the page to close it. The tool button on the rail opens the same menu beside it."
                     )
                     GestureWalkthroughCard(
                         number: "05",
@@ -161,13 +161,13 @@ struct GestureWalkthroughSheet: View {
                         number: "09",
                         symbol: "paintpalette",
                         title: "Cycle favorite colors",
-                        detail: "In clear space, draw two short vertical lines: ||. When they turn dashed, tap them to cycle black, red, and blue. Add a third line, |||, to go back to the color you used last. Lines that touch your writing are left alone."
+                        detail: "In clear space, draw two short vertical lines: ||. When they turn dashed, tap them to cycle black, red, and blue. Add a third line, |||, to step back the other way. Lines that touch your writing are left alone."
                     )
                     GestureWalkthroughCard(
                         number: "10",
                         symbol: "arrow.left.and.right",
                         title: "Undo and redo",
-                        detail: "Use the arrows at the top left, tap the page with two fingers to undo or three to redo, or draw a left or right arrow and tap it. Switching tools is never an undo step, so undo always takes back ink."
+                        detail: "Use the arrows on the rail under your free hand, tap the page with two fingers to undo or three to redo, or draw a left or right arrow and tap it. Switching tools is never an undo step, so undo always takes back ink."
                     )
                     GestureWalkthroughCard(
                         number: "11",
@@ -185,7 +185,7 @@ struct GestureWalkthroughSheet: View {
                         number: "13",
                         symbol: "arrow.up.left.and.arrow.down.right",
                         title: "Move and resize shapes",
-                        detail: "Tap a drawn shape or line with one finger to select it. Drag inside to move it, or drag a corner dot with the Pencil or a finger to resize it. The line keeps its thickness."
+                        detail: "Tap a drawn shape, line, or captured picture with one finger to select it. Drag inside to move it, or drag a corner dot with the Pencil or a finger to resize it. The line keeps its thickness."
                     )
                     GestureWalkthroughCard(
                         number: "14",
@@ -283,14 +283,14 @@ struct SelectionActionPalette: View {
     let onCopy: () -> Void
     let onDuplicate: () -> Void
     let onDelete: () -> Void
-    var onScreenshot: () -> Void = {}
+    var onCapture: () -> Void = {}
     let onCancel: () -> Void
 
     var body: some View {
         HStack(spacing: 4) {
             paletteButton("Copy", symbol: "doc.on.doc", action: onCopy)
             paletteButton("Duplicate", symbol: "plus.square.on.square", action: onDuplicate)
-            paletteButton("Screenshot", symbol: "camera.viewfinder", action: onScreenshot)
+            paletteButton("Capture", symbol: "camera.viewfinder", action: onCapture)
             paletteButton("Delete", symbol: "trash", role: .destructive, action: onDelete)
             Button(action: onCancel) {
                 Image(systemName: "checkmark")
@@ -344,6 +344,7 @@ struct EditorControlsSheet: View {
     let onShowGuide: () -> Void
     var onShareGestureTrace: () -> Void = {}
     @AppStorage(InkGestureTrace.enabledKey) private var gestureDiagnostics = false
+    @AppStorage(WritingHand.storageKey) private var writingHand = WritingHand.right.rawValue
 
     private let colors = [
         Color(red: 0.07, green: 0.07, blue: 0.07),
@@ -431,6 +432,20 @@ struct EditorControlsSheet: View {
                     Button("Export Current Page", systemImage: "photo.badge.arrow.down", action: onExportPNG)
                     Button("Export Notebook", systemImage: "doc.badge.arrow.up", action: onExportPDF)
                     Button("Show Gesture Guide", systemImage: "questionmark.circle", action: onShowGuide)
+                }
+
+                Section {
+                    Picker("Writing hand", selection: $writingHand) {
+                        ForEach(WritingHand.allCases) { hand in
+                            Text(hand.title).tag(hand.rawValue)
+                        }
+                    }
+                    .pickerStyle(.segmented)
+                    .accessibilityIdentifier("writing-hand-picker")
+                } header: {
+                    Text("Writing hand")
+                } footer: {
+                    Text("Tools, undo and redo sit on the side of your other hand.")
                 }
 
                 Section {

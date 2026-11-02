@@ -9,7 +9,7 @@ struct InkGestureOverlay: View {
     var currentPaper: PaperStyle?
     var showsNewPage = true
     var onMore: () -> Void = {}
-    var onScreenshot: (UUID, CGRect) -> Void = { _, _ in }
+    var onCapture: (InkGestureSelection) -> Void = { _ in }
 
     var body: some View {
         let _ = viewport.revision
@@ -63,6 +63,8 @@ struct InkGestureOverlay: View {
                     .contentShape(Rectangle())
                     .frame(width: max(44, frame.width), height: max(44, frame.height))
                     .position(x: frame.midX, y: frame.midY)
+                    // Tapping what's already selected lets it go, the same as tapping anywhere else.
+                    .onTapGesture { session.endSelection() }
                     .gesture(
                         DragGesture(minimumDistance: 3, coordinateSpace: .global)
                             .onChanged { value in
@@ -96,7 +98,7 @@ struct InkGestureOverlay: View {
                     onCopy: session.copySelection,
                     onDuplicate: session.duplicateSelection,
                     onDelete: session.deleteSelection,
-                    onScreenshot: { onScreenshot(selection.pageID, selection.bounds.insetBy(dx: -24, dy: -24)) },
+                    onCapture: { onCapture(selection) },
                     onCancel: session.endSelection
                 )
                 .transition(.scale(scale: 0.85, anchor: .bottom).combined(with: .opacity))
@@ -115,7 +117,7 @@ struct InkGestureOverlay: View {
                         onMore()
                     }
                 )
-                .position(menuPosition(anchor: anchor))
+                .position(menu.beside ? menuBeside(anchor) : menuPosition(anchor: anchor))
                 .transition(.opacity.combined(with: .scale(scale: 0.96, anchor: .top)))
             }
 
@@ -136,6 +138,16 @@ struct InkGestureOverlay: View {
     }
 
     // Below the drawn bar when it fits, otherwise above it; always fully on screen.
+    // Next to the tool rail, toward the middle of the screen, level with the button that opened it.
+    private func menuBeside(_ anchor: CGRect) -> CGPoint {
+        let size = InkMenuView.size
+        let viewport = canvasController.viewportSize
+        let onLeft = anchor.midX < viewport.width / 2
+        let x = onLeft ? anchor.maxX + 14 + size.width / 2 : anchor.minX - 14 - size.width / 2
+        let y = min(max(anchor.midY, 90 + size.height / 2), max(90 + size.height / 2, viewport.height - size.height / 2 - 24))
+        return CGPoint(x: x, y: y)
+    }
+
     private func menuPosition(anchor: CGRect) -> CGPoint {
         let size = InkMenuView.size
         let viewport = canvasController.viewportSize

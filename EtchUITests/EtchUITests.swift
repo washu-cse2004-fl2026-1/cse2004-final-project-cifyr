@@ -276,7 +276,7 @@ final class EtchUITests: XCTestCase {
     }
 
     @MainActor
-    func testTappedShapeResizesFromACornerAndCanBeScreenshotted() throws {
+    func testTappedShapeResizesFromACornerAndCanBeCaptured() throws {
         XCUIDevice.shared.orientation = .portrait
         let app = launchApp(hasCompletedInkGuide: true, syntheticGesture: "@square")
         let workspace = app.otherElements["notebook-pages-workspace"]
@@ -294,9 +294,58 @@ final class EtchUITests: XCTestCase {
         XCTAssertEqual(selection.frame.minX, before.minX, accuracy: 4, "the opposite corner stays put")
         keepScreenshot(of: app, named: "Etch Resized Square")
 
-        app.buttons["Screenshot"].tap()
-        XCTAssertTrue(app.staticTexts["Screenshot copied"].waitForExistence(timeout: 3))
+        let resized = selection.frame
+        app.buttons["Capture"].tap()
+        XCTAssertTrue(app.staticTexts["Captured"].waitForExistence(timeout: 5))
+        // The capture lands beside the square, already selected, so a drag places it.
+        let placed = predicateWait { selection.exists && abs(selection.frame.minX - resized.minX) > 40 }
+        XCTAssertTrue(placed, "the captured picture is selected next to the original: \(selection.frame) vs \(resized)")
+        sleep(1)
+        keepScreenshot(of: app, named: "Etch Captured Square")
+
+        // The overlay pads the picture's frame by 10 pt; the square's left side sits just inside the picture.
+        let picture = selection.frame.insetBy(dx: 10, dy: 10)
+        // Tapping what's selected lets it go.
+        selection.tap()
         XCTAssertTrue(selection.waitForNonExistence(timeout: 3))
+        let shot = app.screenshot()
+        XCTAssertTrue(hasInk(near: CGPoint(x: picture.minX + 8, y: picture.midY), in: shot.image, radius: 10),
+                      "the picture shows the square's left side at \(picture)")
+    }
+
+    @MainActor
+    func testFirstLaunchAsksForTheWritingHandAndMovesTheRail() throws {
+        XCUIDevice.shared.orientation = .portrait
+        let app = launchApp(hasCompletedInkGuide: true, writingHand: nil)
+        let question = app.descendants(matching: .any)["hand-question"]
+        XCTAssertTrue(question.waitForExistence(timeout: 5))
+        keepScreenshot(of: app, named: "Etch Hand Question")
+        app.buttons["hand-left"].tap()
+        XCTAssertTrue(question.waitForNonExistence(timeout: 3))
+
+        let undo = app.buttons["undo"]
+        let redo = app.buttons["redo"]
+        XCTAssertTrue(undo.waitForExistence(timeout: 3))
+        let width = app.windows.firstMatch.frame.width
+        XCTAssertGreaterThan(undo.frame.midX, width * 0.8, "a left-handed writer gets the rail on the right")
+        XCTAssertGreaterThan(redo.frame.minY, undo.frame.maxY - 2, "undo and redo are stacked, not side by side")
+        XCTAssertEqual(redo.frame.midX, undo.frame.midX, accuracy: 2)
+        keepScreenshot(of: app, named: "Etch Lefty Rail")
+    }
+
+    @MainActor
+    func testRightHandedRailSitsOnTheLeftAndOpensTheMenuBesideIt() throws {
+        XCUIDevice.shared.orientation = .portrait
+        let app = launchApp(hasCompletedInkGuide: true)
+        let controls = app.buttons["Writing controls"]
+        XCTAssertTrue(controls.waitForExistence(timeout: 5))
+        let width = app.windows.firstMatch.frame.width
+        XCTAssertLessThan(controls.frame.midX, width * 0.2)
+        controls.tap()
+        let menu = app.descendants(matching: .any)["ink-menu"]
+        XCTAssertTrue(menu.waitForExistence(timeout: 3))
+        XCTAssertGreaterThan(menu.frame.minX, controls.frame.maxX, "the menu opens beside the rail, not over it")
+        keepScreenshot(of: app, named: "Etch Rail Menu")
     }
 
     @MainActor
@@ -632,7 +681,8 @@ final class EtchUITests: XCTestCase {
         root: String? = nil,
         fingerDrawing: Bool = false,
         zoom: Double? = nil,
-        sampleImport: Bool = false
+        sampleImport: Bool = false,
+        writingHand: String? = "right"
     ) -> XCUIApplication {
         let app = XCUIApplication()
         app.launchEnvironment["ETCH_UI_TEST_ROOT"] = root ?? "EtchUITests-\(UUID().uuidString)"
@@ -642,6 +692,11 @@ final class EtchUITests: XCTestCase {
         if fingerDrawing { app.launchArguments += ["-EtchUITestFingerDrawing", "YES"] }
         if let zoom { app.launchArguments += ["-EtchUITestZoom", "\(zoom)"] }
         if sampleImport { app.launchArguments += ["-EtchSampleImport", "YES"] }
+        if let writingHand {
+            app.launchArguments += ["-writingHand", writingHand]
+        } else {
+            app.launchArguments += ["-EtchResetWritingHand", "YES"]
+        }
         app.launch()
         return app
     }
@@ -680,7 +735,8 @@ final class EtchUITests: XCTestCase {
                 space: CGColorSpaceCreateDeviceRGB(),
                 bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
             ) else { return false }
-            context.draw(cgImage, in: CGRect(x: 0, y: -CGFloat(cgImage.height / 2), width: CGFloat(width), height: CGFloat(cgImage.height)))
+            // A quarter of the way down, above the tool rail, whose light background would read as paper.
+            context.draw(cgImage, in: CGRect(x: 0, y: -CGFloat(cgImage.height * 3 / 4), width: CGFloat(width), height: CGFloat(cgImage.height)))
             return true
         }
         guard drawn else { return nil }
@@ -701,6 +757,15 @@ final class EtchUITests: XCTestCase {
     }
 
     @MainActor
+    private func predicateWait(timeout: TimeInterval = 5, _ condition: @escaping () -> Bool) -> Bool {
+        let deadline = Date().addingTimeInterval(timeout)
+        while Date() < deadline {
+            if condition() { return true }
+            RunLoop.current.run(until: Date().addingTimeInterval(0.2))
+        }
+        return condition()
+    }
+
     private func waitForLabel(_ expected: String, of element: XCUIElement, timeout: TimeInterval) -> Bool {
         let predicate = NSPredicate(format: "label == %@", expected)
         return XCTWaiter().wait(for: [XCTNSPredicateExpectation(predicate: predicate, object: element)], timeout: timeout) == .completed

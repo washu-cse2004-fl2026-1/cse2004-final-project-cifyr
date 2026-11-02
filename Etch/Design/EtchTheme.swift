@@ -162,3 +162,21 @@ struct EtchIconButtonStyle: ButtonStyle {
             .animation(reduceMotion ? nil : .snappy(duration: 0.16), value: configuration.isPressed)
     }
 }
+
+// Buttons inside the tool rail: no circle of their own, a soft fill when pressed or showing an open menu.
+struct RailButtonStyle: ButtonStyle {
+    var selected = false
+    @Environment(\.isEnabled) private var isEnabled
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .font(.system(size: 18, weight: .semibold))
+            .foregroundStyle(EtchTheme.ink.opacity(isEnabled ? 1 : 0.3))
+            .frame(width: 48, height: 48)
+            .background(
+                (configuration.isPressed || selected) ? EtchTheme.accentSoft : Color.clear,
+                in: Circle()
+            )
+            .contentShape(Circle())
+    }
+}

@@ -9,6 +9,12 @@ struct EtchApp: App {
             FileManager.default.temporaryDirectory.appendingPathComponent($0, isDirectory: true)
         }
         _store = StateObject(wrappedValue: AppStore(repository: NoteRepository(rootURL: rootURL)))
+        #if DEBUG
+        // UI tests start as a first-time writer who hasn't said which hand they use.
+        if UserDefaults.standard.bool(forKey: "EtchResetWritingHand") {
+            UserDefaults.standard.removeObject(forKey: WritingHand.storageKey)
+        }
+        #endif
     }
 
     var body: some Scene {

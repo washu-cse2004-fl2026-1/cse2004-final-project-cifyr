@@ -97,6 +97,34 @@ struct NotePage: Identifiable, Codable, Equatable, Sendable {
     var backgroundAsset: PageBackgroundAsset?
     let createdAt: Date
     var updatedAt: Date
+    // Pictures placed on the page (captures), drawn above the paper and under the ink, in page points.
+    var images: [PageImage] = []
+}
+
+// Pages saved before images existed have no "images" key.
+extension NotePage {
+    private enum StoredKeys: String, CodingKey {
+        case id, title, order, paper, size, backgroundAsset, createdAt, updatedAt, images
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: StoredKeys.self)
+        id = try container.decode(UUID.self, forKey: .id)
+        title = try container.decode(String.self, forKey: .title)
+        order = try container.decode(Int.self, forKey: .order)
+        paper = try container.decode(PaperStyle.self, forKey: .paper)
+        size = try container.decode(PageSize.self, forKey: .size)
+        backgroundAsset = try container.decodeIfPresent(PageBackgroundAsset.self, forKey: .backgroundAsset)
+        createdAt = try container.decode(Date.self, forKey: .createdAt)
+        updatedAt = try container.decode(Date.self, forKey: .updatedAt)
+        images = try container.decodeIfPresent([PageImage].self, forKey: .images) ?? []
+    }
+}
+
+struct PageImage: Identifiable, Codable, Equatable, Sendable {
+    let id: UUID
+    var filename: String
+    var frame: CGRect
 }
 
 struct PageSize: Codable, Equatable, Sendable {

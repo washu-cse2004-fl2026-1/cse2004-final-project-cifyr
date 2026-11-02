@@ -394,6 +394,37 @@ final class AppStore: ObservableObject {
         if pageIndex == 0 { await refreshNotebookPreview(id: notebookID) }
     }
 
+    func updatePageImages(notebookID: UUID, pageID: UUID, images: [PageImage]) async {
+        guard let notebookIndex = library.notebooks.firstIndex(where: { $0.id == notebookID }),
+              let pageIndex = library.notebooks[notebookIndex].pages.firstIndex(where: { $0.id == pageID }) else {
+            logger.error("No page \(pageID.uuidString, privacy: .public) in notebook \(notebookID.uuidString, privacy: .public) to place images on")
+            return
+        }
+        library.notebooks[notebookIndex].pages[pageIndex].images = images
+        library.notebooks[notebookIndex].pages[pageIndex].updatedAt = .now
+        library.notebooks[notebookIndex].updatedAt = .now
+        await persistLibrary(operation: "update \(images.count) images on \(pageID.uuidString)")
+    }
+
+    // Stores a captured picture with the notebook; returns its filename, or nil after reporting why it failed.
+    func saveImageAsset(_ png: Data, notebookID: UUID) async -> String? {
+        do {
+            return try await repository.saveAsset(png, fileExtension: "png", notebookID: notebookID)
+        } catch {
+            report("Could not save the captured image", error)
+            return nil
+        }
+    }
+
+    func imageURL(notebookID: UUID, filename: String) async -> URL? {
+        do {
+            return try await repository.assetURL(notebookID: notebookID, filename: filename)
+        } catch {
+            logger.error("Image \(filename, privacy: .public) has no file: \(String(reflecting: error), privacy: .public)")
+            return nil
+        }
+    }
+
     func loadDrawing(notebookID: UUID, pageID: UUID) async -> PKDrawing {
         do {
             guard let data = try await repository.loadDrawing(notebookID: notebookID, pageID: pageID) else {

@@ -21,12 +21,17 @@ struct InkMenuState: Equatable {
     // Page coordinates when pageID is set, otherwise editor view coordinates.
     let pageID: UUID?
     let anchor: CGRect
+    // Opened from the tool rail: the menu sits beside the rail instead of below its anchor.
+    var beside = false
 }
 
 struct InkGestureSelection: Equatable {
     let pageID: UUID
     var strokeIDs: Set<UUID>
+    var imageIDs: Set<UUID> = []
     var bounds: CGRect
+    // The loop that made the selection, in page points, so a capture keeps exactly that shape.
+    var outline: [CGPoint]?
 
     enum Corner: CaseIterable, Sendable { case topLeft, topRight, bottomLeft, bottomRight }
 }
@@ -46,6 +51,9 @@ final class InkGestureSession: ObservableObject {
         var visibleRect: (UUID) -> CGRect? = { _ in nil }
         // Plays the used-up command ink leaving the page; the strokes are already gone from the drawing.
         var dissolveInk: ([PKStroke], UUID) -> Void = { _, _ in }
+        var images: (UUID) -> [PageImage] = { _ in [] }
+        // `persist` is false for the frames of a drag still in progress.
+        var setImages: ([PageImage], UUID, _ persist: Bool) -> Void = { _, _, _ in }
         var now: () -> TimeInterval = { ProcessInfo.processInfo.systemUptime }
     }
 
@@ -86,7 +94,10 @@ final class InkGestureSession: ObservableObject {
     private var moveBase: PKDrawing?
     private var moveBaseIDs: Set<UUID> = []
     private var moveTranslation = CGPoint.zero
-    private var resizeBase: (drawing: PKDrawing, ids: Set<UUID>, bounds: CGRect)?
+    // The selection's loop when a move or resize began, so captures afterwards keep its shape.
+    private var gestureBaseOutline: [CGPoint]?
+    private var resizeBase: (drawing: PKDrawing, ids: Set<UUID>, images: [PageImage], bounds: CGRect)?
+    private var moveBaseImages: [PageImage] = []
     private var recordCache: [UUID: InkGestureStrokeRecord] = [:]
 
     private struct DeferredInteraction {
@@ -237,7 +248,7 @@ final class InkGestureSession: ObservableObject {
     }
 
     // A stroke drawn onto a waiting proposal can turn it into a bigger gesture: a line through a circled word makes the
-    // circle a tool dial, and a third bar after "||" asks for the last color instead of the next.
+    // circle a tool dial, and a third bar after "||" steps back through the colors instead of forward.
     private func extendProposal(_ current: InkGestureActiveProposal, hidden: [PKStroke], with record: InkGestureStrokeRecord, after: PKDrawing) -> Bool {
         let triggers = current.drawingWithGesture.strokes.filter { current.proposal.triggerStrokeIDs.contains($0.id) }
         let combined = Self.merging(hidden, into: after)
@@ -250,10 +261,10 @@ final class InkGestureSession: ObservableObject {
         if current.proposal.kind == .cycleColor,
            let lastBar = triggers.map(Self.record(for:)).max(by: { $0.bounds.midX < $1.bounds.midX }),
            InkGestureClassifier.isColorCycleMark([lastBar, record]), record.bounds.midX > lastBar.bounds.midX {
-            logger.info("Third bar drawn after the color bars; offering the last color")
+            logger.info("Third bar drawn after the color bars; offering the previous color in the cycle")
             setProposal(
                 kind: .previousColor,
-                label: "Tap for \(tools.previousInkColor?.name ?? "last color")",
+                label: "Tap for \(tools.cycledColor(by: -1).name)",
                 bounds: current.proposal.bounds.union(record.bounds),
                 triggerStrokeIDs: current.proposal.triggerStrokeIDs.union([record.id]),
                 selectedStrokeIDs: [],
@@ -494,7 +505,17 @@ final class InkGestureSession: ObservableObject {
             guard onLine || (closed && Self.polygon(points, contains: point)) else { return nil }
             return (stroke, bounds.width * bounds.height)
         }
-        guard let hit = hits.min(by: { $0.area < $1.area }) else { return }
+        guard let hit = hits.min(by: { $0.area < $1.area }) else {
+            // Ink sits above pictures, so a tap only reaches a picture when it missed the ink.
+            guard let image = environment.images(pageID).last(where: { $0.frame.insetBy(dx: -tolerance, dy: -tolerance).contains(point) }) else { return }
+            logger.info("Finger tap selected a placed image at \(Self.describe(image.frame), privacy: .public)")
+            withAnimation(Self.motion(Self.selectionSpring)) {
+                selection = InkGestureSelection(pageID: pageID, strokeIDs: [], imageIDs: [image.id], bounds: image.frame)
+            }
+            environment.feedback()
+            reach(.selected)
+            return
+        }
         logger.info("Finger tap selected a drawn object at \(Self.describe(hit.stroke.renderBounds), privacy: .public)")
         trace.log("tap-select", pageID: pageID, fields: ["bounds": Self.describe(hit.stroke.renderBounds)])
         withAnimation(Self.motion(Self.selectionSpring)) {
@@ -549,7 +570,7 @@ final class InkGestureSession: ObservableObject {
             dissolve(current.proposal.triggerStrokeIDs, of: current)
             environment.applyDrawing(cleaned, current.pageID)
             let oldColor = tools.inkColor
-            let newColor = InkNamedColor.palette[(tools.colorIndex + 1) % InkNamedColor.palette.count]
+            let newColor = tools.cycledColor(by: 1)
             tools.inkColor = newColor
             recordStateChange(name: "Change color", pageID: current.pageID, before: current.beforeGesture, after: cleaned) { [weak self] undo in
                 self?.tools.inkColor = undo ? oldColor : newColor
@@ -562,7 +583,7 @@ final class InkGestureSession: ObservableObject {
             dissolve(current.proposal.triggerStrokeIDs, of: current)
             environment.applyDrawing(cleaned, current.pageID)
             let oldColor = tools.inkColor
-            let newColor = tools.previousInkColor ?? InkNamedColor.palette[(max(tools.colorIndex, 0) + InkNamedColor.palette.count - 1) % InkNamedColor.palette.count]
+            let newColor = tools.cycledColor(by: -1)
             tools.inkColor = newColor
             recordStateChange(name: "Change color", pageID: current.pageID, before: current.beforeGesture, after: cleaned) { [weak self] undo in
                 self?.tools.inkColor = undo ? oldColor : newColor
@@ -645,7 +666,10 @@ final class InkGestureSession: ObservableObject {
     func copySelection() {
         guard let selection else { return }
         let strokes = environment.drawing(selection.pageID).strokes.filter { selection.strokeIDs.contains($0.id) }
-        guard !strokes.isEmpty else { return }
+        guard !strokes.isEmpty else {
+            environment.showStatus("Pictures can't be copied yet")
+            return
+        }
         let drawing = PKDrawing(strokes: strokes)
         var item: [String: Any] = [Self.inkPasteboardType: drawing.dataRepresentation()]
         if let png = Self.lightImage(of: drawing).pngData() { item[UTType.png.identifier] = png }
@@ -657,26 +681,71 @@ final class InkGestureSession: ObservableObject {
     func duplicateSelection() {
         guard let selection else { return }
         let drawing = environment.drawing(selection.pageID)
+        let images = environment.images(selection.pageID)
+        let offset = CGPoint(x: 32, y: 32)
         let copies = drawing.strokes
             .filter { selection.strokeIDs.contains($0.id) }
-            .map { Self.copy($0, translatedBy: CGPoint(x: 32, y: 32)) }
-        guard !copies.isEmpty else { return }
+            .map { Self.copy($0, translatedBy: offset) }
+        let imageCopies = images
+            .filter { selection.imageIDs.contains($0.id) }
+            .map { PageImage(id: UUID(), filename: $0.filename, frame: $0.frame.offsetBy(dx: offset.x, dy: offset.y)) }
+        guard !copies.isEmpty || !imageCopies.isEmpty else { return }
         let updated = PKDrawing(strokes: drawing.strokes + copies)
+        let updatedImages = images + imageCopies
         environment.applyDrawing(updated, selection.pageID)
-        recordDrawingChange(pageID: selection.pageID, before: drawing, after: updated, name: "Duplicate ink")
-        self.selection = Self.selection(of: Set(copies.map(\.id)), in: updated, pageID: selection.pageID)
+        if !imageCopies.isEmpty { environment.setImages(updatedImages, selection.pageID, true) }
+        recordPageChange(pageID: selection.pageID, before: drawing, after: updated, imagesBefore: images, imagesAfter: updatedImages, name: "Duplicate")
+        self.selection = Self.selection(of: Set(copies.map(\.id)), images: Set(imageCopies.map(\.id)), in: updated, placed: updatedImages, pageID: selection.pageID)
         environment.showStatus("Duplicated")
     }
 
     func deleteSelection() {
         guard let selection else { return }
         let drawing = environment.drawing(selection.pageID)
+        let images = environment.images(selection.pageID)
         let updated = removing(selection.strokeIDs, from: drawing)
+        let updatedImages = images.filter { !selection.imageIDs.contains($0.id) }
         environment.dissolveInk(drawing.strokes.filter { selection.strokeIDs.contains($0.id) }, selection.pageID)
         environment.applyDrawing(updated, selection.pageID)
-        recordDrawingChange(pageID: selection.pageID, before: drawing, after: updated, name: "Delete ink")
+        if updatedImages.count != images.count { environment.setImages(updatedImages, selection.pageID, true) }
+        recordPageChange(pageID: selection.pageID, before: drawing, after: updated, imagesBefore: images, imagesAfter: updatedImages, name: "Delete")
         withAnimation(Self.motion(.easeOut(duration: 0.14))) { self.selection = nil }
         environment.showStatus("Deleted")
+    }
+
+    // Puts a captured picture on the page, selected, so one drag takes it wherever it should go.
+    func placeImage(_ image: PageImage, pageID: UUID) {
+        flushDeferred()
+        if proposal != nil { dismissProposal(reason: "image placed") }
+        if selection != nil { endSelection() }
+        let images = environment.images(pageID)
+        let updated = images + [image]
+        environment.setImages(updated, pageID, true)
+        let drawing = environment.drawing(pageID)
+        recordPageChange(pageID: pageID, before: drawing, after: drawing, imagesBefore: images, imagesAfter: updated, name: "Capture")
+        withAnimation(Self.motion(Self.selectionSpring)) {
+            selection = InkGestureSelection(pageID: pageID, strokeIDs: [], imageIDs: [image.id], bounds: image.frame)
+        }
+        logger.info("Placed captured image \(image.filename, privacy: .public) at \(Self.describe(image.frame), privacy: .public)")
+    }
+
+    // Beside the captured area: right if it fits on the page, then left, below, above; otherwise nudged over it.
+    nonisolated static func placement(for size: CGSize, beside area: CGRect, on page: CGSize, gap: CGFloat = 24) -> CGRect {
+        let pageRect = CGRect(origin: .zero, size: page)
+        let candidates = [
+            CGRect(x: area.maxX + gap, y: area.minY, width: size.width, height: size.height),
+            CGRect(x: area.minX - gap - size.width, y: area.minY, width: size.width, height: size.height),
+            CGRect(x: area.minX, y: area.maxY + gap, width: size.width, height: size.height),
+            CGRect(x: area.minX, y: area.minY - gap - size.height, width: size.width, height: size.height)
+        ]
+        if let fit = candidates.first(where: { pageRect.contains($0) }) { return fit }
+        let nudged = CGRect(x: area.minX + gap * 2, y: area.minY + gap * 2, width: size.width, height: size.height)
+        return CGRect(
+            x: min(max(0, nudged.minX), max(0, page.width - size.width)),
+            y: min(max(0, nudged.minY), max(0, page.height - size.height)),
+            width: size.width,
+            height: size.height
+        )
     }
 
     // Translation is in page coordinates; call with `finished: true` once to record a single undo step.
@@ -686,6 +755,8 @@ final class InkGestureSession: ObservableObject {
         if moveBase == nil {
             moveBase = environment.drawing(selection.pageID)
             moveBaseIDs = selection.strokeIDs
+            moveBaseImages = environment.images(selection.pageID)
+            gestureBaseOutline = selection.outline
         }
         guard let base = moveBase else { return }
         moveTranslation = translation
@@ -696,22 +767,34 @@ final class InkGestureSession: ObservableObject {
             movedIDs.insert(copy.id)
             return copy
         })
-        environment.applyDrawing(moved, selection.pageID)
-        self.selection = Self.selection(of: movedIDs, in: moved, pageID: selection.pageID) ?? selection
+        let movedImages = moveBaseImages.map { image in
+            guard selection.imageIDs.contains(image.id) else { return image }
+            return PageImage(id: image.id, filename: image.filename, frame: image.frame.offsetBy(dx: translation.x, dy: translation.y))
+        }
+        if !moveBaseIDs.isEmpty { environment.applyDrawing(moved, selection.pageID) }
+        if !selection.imageIDs.isEmpty { environment.setImages(movedImages, selection.pageID, finished) }
+        let outline = gestureBaseOutline?.map { CGPoint(x: $0.x + translation.x, y: $0.y + translation.y) }
+        var updated = Self.selection(of: movedIDs, images: selection.imageIDs, in: moved, placed: movedImages, pageID: selection.pageID) ?? selection
+        updated.outline = outline
+        self.selection = updated
         guard finished else { return }
+        let baseImages = moveBaseImages
         moveBase = nil
         moveBaseIDs = []
+        moveBaseImages = []
         moveTranslation = .zero
-        recordDrawingChange(pageID: selection.pageID, before: base, after: moved, name: "Move ink")
+        gestureBaseOutline = nil
+        recordPageChange(pageID: selection.pageID, before: base, after: moved, imagesBefore: baseImages, imagesAfter: movedImages, name: "Move")
         if translation != .zero { reach(.moved) }
-        logger.info("Moved \(movedIDs.count) strokes by \(Self.describe(translation), privacy: .public)")
+        logger.info("Moved \(movedIDs.count) strokes and \(selection.imageIDs.count) images by \(Self.describe(translation), privacy: .public)")
     }
 
     // Drags one corner by `translation` (page points); the opposite corner stays put. Line widths are kept, not scaled.
     func resizeSelection(corner: InkGestureSelection.Corner, translation: CGPoint, finished: Bool) {
         guard let selection else { return }
         if resizeBase == nil {
-            resizeBase = (environment.drawing(selection.pageID), selection.strokeIDs, selection.bounds)
+            resizeBase = (environment.drawing(selection.pageID), selection.strokeIDs, environment.images(selection.pageID), selection.bounds)
+            gestureBaseOutline = selection.outline
         }
         guard let base = resizeBase, base.bounds.width >= 1, base.bounds.height >= 1 else { return }
         var minX = base.bounds.minX, maxX = base.bounds.maxX, minY = base.bounds.minY, maxY = base.bounds.maxY
@@ -735,24 +818,56 @@ final class InkGestureSession: ObservableObject {
             resizedIDs.insert(copy.id)
             return copy
         })
-        environment.applyDrawing(resized, selection.pageID)
-        self.selection = InkGestureSelection(pageID: selection.pageID, strokeIDs: resizedIDs, bounds: target)
+        let resizedImages = base.images.map { image in
+            guard selection.imageIDs.contains(image.id) else { return image }
+            return PageImage(id: image.id, filename: image.filename, frame: image.frame.applying(transform))
+        }
+        if !base.ids.isEmpty { environment.applyDrawing(resized, selection.pageID) }
+        if !selection.imageIDs.isEmpty { environment.setImages(resizedImages, selection.pageID, finished) }
+        let outline = gestureBaseOutline?.map { $0.applying(transform) }
+        self.selection = InkGestureSelection(pageID: selection.pageID, strokeIDs: resizedIDs, imageIDs: selection.imageIDs, bounds: target, outline: outline)
         guard finished else { return }
         resizeBase = nil
-        self.selection = Self.selection(of: resizedIDs, in: resized, pageID: selection.pageID)
-        recordDrawingChange(pageID: selection.pageID, before: base.drawing, after: resized, name: "Resize ink")
+        gestureBaseOutline = nil
+        self.selection = Self.selection(of: resizedIDs, images: selection.imageIDs, in: resized, placed: resizedImages, pageID: selection.pageID)
+        self.selection?.outline = outline
+        recordPageChange(pageID: selection.pageID, before: base.drawing, after: resized, imagesBefore: base.images, imagesAfter: resizedImages, name: "Resize")
         reach(.resized)
-        logger.info("Resized \(resizedIDs.count) strokes to \(Self.describe(target), privacy: .public)")
+        logger.info("Resized \(resizedIDs.count) strokes and \(selection.imageIDs.count) images to \(Self.describe(target), privacy: .public)")
     }
 
     func endSelection() {
         if moveBase != nil { moveSelection(by: moveTranslation, finished: true) }
         if let base = resizeBase, let selection {
             let resized = environment.drawing(selection.pageID)
+            let images = environment.images(selection.pageID)
             resizeBase = nil
-            recordDrawingChange(pageID: selection.pageID, before: base.drawing, after: resized, name: "Resize ink")
+            environment.setImages(images, selection.pageID, true)
+            recordPageChange(pageID: selection.pageID, before: base.drawing, after: resized, imagesBefore: base.images, imagesAfter: images, name: "Resize")
         }
         withAnimation(Self.motion(.easeOut(duration: 0.14))) { selection = nil }
+    }
+
+    // One undo step for a change to ink, placed images, or both.
+    @discardableResult
+    private func recordPageChange(
+        pageID: UUID,
+        before: PKDrawing,
+        after: PKDrawing,
+        imagesBefore: [PageImage],
+        imagesAfter: [PageImage],
+        name: String
+    ) -> UUID? {
+        let inkChanged = before.strokes.map(\.id) != after.strokes.map(\.id)
+        let imagesChanged = imagesBefore != imagesAfter
+        guard inkChanged || imagesChanged else { return nil }
+        return history.record(name: name) { [weak self] in
+            if inkChanged { self?.environment.applyDrawing(before, pageID) }
+            if imagesChanged { self?.environment.setImages(imagesBefore, pageID, true) }
+        } redo: { [weak self] in
+            if inkChanged { self?.environment.applyDrawing(after, pageID) }
+            if imagesChanged { self?.environment.setImages(imagesAfter, pageID, true) }
+        }
     }
 
     private static let selectionSpring = Animation.spring(response: 0.32, dampingFraction: 0.78)
@@ -772,6 +887,9 @@ final class InkGestureSession: ObservableObject {
                     before: commit.before,
                     after: commit.after
                 )
+                return
+            }
+            if evaluation.rejection == "no ink inside", proposeImageSelection(loop: record, commit: commit) {
                 return
             }
             if evaluation.rejection == "no ink inside", isMenuBar(evaluation.bounds) {
@@ -810,6 +928,25 @@ final class InkGestureSession: ObservableObject {
         recordDrawingChange(pageID: commit.pageID, before: commit.before, after: commit.after, name: "Write")
     }
 
+    // A loop around pictures with no ink inside still offers to select them.
+    private func proposeImageSelection(loop record: InkGestureStrokeRecord, commit: NotebookStrokeCommit) -> Bool {
+        let polygon = record.points
+        let enclosed = environment.images(commit.pageID).filter { Self.polygon(polygon, contains: CGPoint(x: $0.frame.midX, y: $0.frame.midY)) }
+        guard !enclosed.isEmpty else { return false }
+        logger.info("Loop around \(enclosed.count) placed images; offering to select them")
+        setProposal(
+            kind: .selection([]),
+            label: "Tap to select",
+            bounds: record.bounds,
+            triggerStrokeIDs: [record.id],
+            selectedStrokeIDs: [],
+            pageID: commit.pageID,
+            before: commit.before,
+            after: commit.after
+        )
+        return true
+    }
+
     private func recognizeTwoStrokeGesture(previous: DeferredInteraction, current: NotebookStrokeCommit) -> Bool {
         guard previous.pageID == current.pageID,
               current.addedStrokes.count == 1,
@@ -846,7 +983,7 @@ final class InkGestureSession: ObservableObject {
                 logger.info("Color-cycle bars recognized")
                 setProposal(
                     kind: .cycleColor,
-                    label: "Tap for next color",
+                    label: "Tap for \(tools.cycledColor(by: 1).name)",
                     bounds: records.reduce(into: CGRect.null) { $0 = $0.union($1.bounds) },
                     triggerStrokeIDs: triggerIDs,
                     selectedStrokeIDs: [],
@@ -1102,13 +1239,13 @@ final class InkGestureSession: ObservableObject {
         apply(action, pageID: pageID, before: current, after: current, anchor: anchor)
     }
 
-    func openMenu(pageID: UUID?, anchor: CGRect) {
+    func openMenu(pageID: UUID?, anchor: CGRect, beside: Bool = false) {
         flushDeferred()
         if proposal != nil { dismissProposal(reason: "menu opened") }
         if selection != nil { endSelection() }
         logger.info("Ink menu opened at \(Self.describe(anchor), privacy: .public)")
         trace.log("menu-open", pageID: pageID, fields: ["anchor": Self.describe(anchor)])
-        withAnimation(Self.motion(.snappy(duration: 0.2))) { menu = InkMenuState(pageID: pageID, anchor: anchor) }
+        withAnimation(Self.motion(.snappy(duration: 0.2))) { menu = InkMenuState(pageID: pageID, anchor: anchor, beside: beside) }
         environment.feedback()
     }
 
@@ -1214,11 +1351,23 @@ final class InkGestureSession: ObservableObject {
         environment.applyDrawing(cleaned, proposal.pageID)
         recordDrawingChange(pageID: proposal.pageID, before: proposal.beforeGesture, after: cleaned, name: "Select ink")
         clearProposal()
+        let loop = Self.loopOutline(of: proposal)
+        let images = environment.images(proposal.pageID)
+        let enclosedImages = Set(images.filter { loop.count >= 3 && Self.polygon(loop, contains: CGPoint(x: $0.frame.midX, y: $0.frame.midY)) }.map(\.id))
         withAnimation(Self.motion(Self.selectionSpring)) {
-            selection = Self.selection(of: ids, in: cleaned, pageID: proposal.pageID)
+            selection = Self.selection(of: ids, images: enclosedImages, in: cleaned, placed: images, pageID: proposal.pageID)
+            selection?.outline = loop.count >= 3 ? loop : nil
         }
-        logger.info("Selection started with \(ids.count) strokes")
+        logger.info("Selection started with \(ids.count) strokes and \(enclosedImages.count) images")
         reach(.selected)
+    }
+
+    // The loop's own path, joined in drawing order when it took more than one stroke.
+    private static func loopOutline(of proposal: InkGestureActiveProposal) -> [CGPoint] {
+        proposal.drawingWithGesture.strokes
+            .filter { proposal.proposal.triggerStrokeIDs.contains($0.id) }
+            .sorted { $0.path.creationDate < $1.path.creationDate }
+            .flatMap(finePoints(of:))
     }
 
     func togglePenEraser() {
@@ -1533,10 +1682,17 @@ final class InkGestureSession: ObservableObject {
         )
     }
 
-    private static func selection(of ids: Set<UUID>, in drawing: PKDrawing, pageID: UUID) -> InkGestureSelection? {
-        let bounds = drawing.strokes.filter { ids.contains($0.id) }.reduce(CGRect.null) { $0.union($1.renderBounds) }
+    private static func selection(
+        of ids: Set<UUID>,
+        images imageIDs: Set<UUID> = [],
+        in drawing: PKDrawing,
+        placed images: [PageImage] = [],
+        pageID: UUID
+    ) -> InkGestureSelection? {
+        let inkBounds = drawing.strokes.filter { ids.contains($0.id) }.reduce(CGRect.null) { $0.union($1.renderBounds) }
+        let bounds = images.filter { imageIDs.contains($0.id) }.reduce(inkBounds) { $0.union($1.frame) }
         guard !bounds.isNull else { return nil }
-        return InkGestureSelection(pageID: pageID, strokeIDs: ids, bounds: bounds)
+        return InkGestureSelection(pageID: pageID, strokeIDs: ids, imageIDs: imageIDs, bounds: bounds)
     }
 
     private func removing(_ ids: Set<UUID>, from drawing: PKDrawing) -> PKDrawing {

@@ -1,0 +1,159 @@
+import CoreGraphics
+import Foundation
+import PencilKit
+import Testing
+import UIKit
+@testable import Etch
+
+struct PageImageModelTests {
+    @Test func pagesSavedBeforeImagesStillLoad() throws {
+        let page = NotePage.make(order: 0)
+        var json = try JSONSerialization.jsonObject(with: JSONEncoder().encode(page)) as! [String: Any]
+        json.removeValue(forKey: "images")
+        let decoded = try JSONDecoder().decode(NotePage.self, from: JSONSerialization.data(withJSONObject: json))
+        #expect(decoded.images.isEmpty)
+        #expect(decoded.id == page.id)
+    }
+
+    @Test func imagesRoundTrip() throws {
+        var page = NotePage.make(order: 0)
+        page.images = [PageImage(id: UUID(), filename: "a.png", frame: CGRect(x: 10, y: 20, width: 30, height: 40))]
+        let decoded = try JSONDecoder().decode(NotePage.self, from: JSONEncoder().encode(page))
+        #expect(decoded.images == page.images)
+    }
+
+    @Test func capturesGoBesideTheAreaAndStayOnThePage() {
+        let page = CGSize(width: 1536, height: 2048)
+        let size = CGSize(width: 200, height: 100)
+        #expect(InkGestureSession.placement(for: size, beside: CGRect(x: 100, y: 100, width: 200, height: 100), on: page).minX == 324, "right of it first")
+        #expect(InkGestureSession.placement(for: size, beside: CGRect(x: 1300, y: 100, width: 200, height: 100), on: page).maxX == 1276, "left when the right is full")
+        let wide = CGSize(width: 1400, height: 100)
+        #expect(InkGestureSession.placement(for: wide, beside: CGRect(x: 60, y: 100, width: 1400, height: 100), on: page).minY == 224, "below when neither side fits")
+        let huge = CGSize(width: 1536, height: 2048)
+        let nudged = InkGestureSession.placement(for: huge, beside: CGRect(origin: .zero, size: page), on: page)
+        #expect(CGRect(origin: .zero, size: page).contains(nudged))
+    }
+}
+
+@MainActor
+struct PageImageSessionTests {
+    private func harnessWithImage() -> (GestureHarness, PageImage, () -> [PageImage]) {
+        let harness = GestureHarness()
+        var images: [PageImage] = []
+        harness.session.environment.images = { _ in images }
+        harness.session.environment.setImages = { updated, _, _ in images = updated }
+        let image = PageImage(id: UUID(), filename: "capture.png", frame: CGRect(x: 400, y: 400, width: 200, height: 120))
+        harness.session.placeImage(image, pageID: harness.pageID)
+        return (harness, image, { images })
+    }
+
+    @Test func placedImageIsSelectedAndUndoable() {
+        let (harness, image, images) = harnessWithImage()
+        #expect(images() == [image])
+        #expect(harness.session.selection?.imageIDs == [image.id])
+        harness.session.endSelection()
+        harness.history.undo()
+        #expect(images().isEmpty)
+        harness.history.redo()
+        #expect(images() == [image])
+    }
+
+    @Test func tapSelectsAnImageAndDragMovesIt() async {
+        let (harness, image, images) = harnessWithImage()
+        harness.session.endSelection()
+        await harness.session.fingerTap(pageID: harness.pageID, point: CGPoint(x: 500, y: 460))
+        #expect(harness.session.selection?.imageIDs == [image.id])
+        harness.session.moveSelection(by: CGPoint(x: 40, y: 10), finished: false)
+        harness.session.moveSelection(by: CGPoint(x: 80, y: 20), finished: true)
+        #expect(images().first?.frame.origin == CGPoint(x: 480, y: 420))
+        harness.history.undo()
+        #expect(images().first?.frame.origin == CGPoint(x: 400, y: 400))
+    }
+
+    @Test func resizeAndDeleteWorkOnImages() {
+        let (harness, image, images) = harnessWithImage()
+        harness.session.resizeSelection(corner: .bottomRight, translation: CGPoint(x: 200, y: 120), finished: true)
+        #expect(images().first?.frame == CGRect(x: 400, y: 400, width: 400, height: 240))
+        harness.session.deleteSelection()
+        #expect(images().isEmpty)
+        harness.history.undo()
+        #expect(images().first?.id == image.id)
+    }
+
+    @Test func duplicateMakesASecondImage() {
+        let (harness, _, images) = harnessWithImage()
+        harness.session.duplicateSelection()
+        #expect(images().count == 2)
+        #expect(images()[1].frame.origin == CGPoint(x: 432, y: 432))
+        #expect(harness.session.selection?.imageIDs == [images()[1].id])
+    }
+
+    @Test func loopAroundOnlyAnImageSelectsIt() async {
+        let (harness, image, _) = harnessWithImage()
+        harness.session.endSelection()
+        harness.pencil([InkGestureSynthesizer.loop(around: image.frame, padding: 20)])
+        guard case .selection = harness.session.proposal?.proposal.kind else {
+            Issue.record("a loop around only a picture offers selection, got \(String(describing: harness.session.proposal?.proposal.kind))")
+            return
+        }
+        await harness.tapProposal()
+        #expect(harness.session.selection?.imageIDs == [image.id])
+        #expect((harness.session.selection?.outline?.count ?? 0) > 8, "the loop is kept for capturing its shape")
+    }
+
+    @Test func loopedSelectionKeepsItsOutlineThroughAMove() async {
+        let harness = GestureHarness()
+        await harness.writeAndCircle("hello")
+        await harness.tapProposal()
+        let outline = harness.session.selection?.outline ?? []
+        #expect(outline.count > 8)
+        harness.session.moveSelection(by: CGPoint(x: 50, y: 0), finished: true)
+        let moved = harness.session.selection?.outline ?? []
+        #expect(moved.count == outline.count)
+        #expect(abs((moved.first?.x ?? 0) - (outline.first?.x ?? 0) - 50) < 0.01)
+    }
+}
+
+@MainActor
+struct CaptureRenderTests {
+    @Test func outlinedCaptureIsTransparentOutsideTheLoop() throws {
+        let page = NotePage.make(order: 0)
+        let rect = CGRect(x: 100, y: 100, width: 200, height: 200)
+        let circle = (0..<64).map { index -> CGPoint in
+            let angle = CGFloat(index) / 64 * 2 * .pi
+            return CGPoint(x: 200 + cos(angle) * 100, y: 200 + sin(angle) * 100)
+        }
+        let image = ExportService.areaImage(page: page, drawing: PKDrawing(), assetURL: nil, rect: rect, outline: circle, scale: 1)
+        let cg = try #require(image.cgImage)
+        #expect(cg.width == 200 && cg.height == 200)
+        #expect(alpha(of: cg, x: 2, y: 2) == 0, "the corner is outside the loop")
+    }
+
+    @Test func capturesOfPlainPaperKeepOnlyTheInkButPicturePagesKeepTheirPicture() throws {
+        let rect = CGRect(x: 100, y: 100, width: 200, height: 200)
+        let line = InkGestureSynthesizer.line(from: CGPoint(x: 120, y: 200), to: CGPoint(x: 280, y: 200))
+        let plain = try #require(ExportService.areaImage(page: NotePage.make(order: 0, paper: .ruled), drawing: PKDrawing(strokes: [line]), assetURL: nil, rect: rect, scale: 1).cgImage)
+        #expect(alpha(of: plain, x: 20, y: 20) == 0, "no paper or rules behind the ink")
+        #expect(alpha(of: plain, x: 100, y: 100) > 200, "the ink is there")
+
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let png = folder.appendingPathComponent("slide.png")
+        try UIGraphicsImageRenderer(size: CGSize(width: 64, height: 64)).pngData { context in
+            UIColor.systemTeal.setFill()
+            context.fill(CGRect(x: 0, y: 0, width: 64, height: 64))
+        }.write(to: png)
+        var slidePage = NotePage.make(order: 0)
+        slidePage.backgroundAsset = PageBackgroundAsset(kind: .image, filename: "slide.png", pageIndex: nil)
+        let slide = try #require(ExportService.areaImage(page: slidePage, drawing: PKDrawing(), assetURL: png, rect: rect, scale: 1).cgImage)
+        #expect(alpha(of: slide, x: 20, y: 20) == 255, "the slide behind is part of the capture")
+    }
+
+    private func alpha(of image: CGImage, x: Int, y: Int) -> UInt8 {
+        var pixel = [UInt8](repeating: 0, count: 4)
+        let context = CGContext(data: &pixel, width: 1, height: 1, bitsPerComponent: 8, bytesPerRow: 4,
+                                space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
+        context.draw(image, in: CGRect(x: -x, y: -(image.height - 1 - y), width: image.width, height: image.height))
+        return pixel[3]
+    }
+}

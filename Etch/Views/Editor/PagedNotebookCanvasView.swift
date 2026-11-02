@@ -13,6 +13,9 @@ struct NotebookCanvasPage: Identifiable, Equatable {
     let page: NotePage
     var drawing: PKDrawing
     var assetURL: URL?
+    var imageURLs: [String: URL] = [:]
+    // Frames shown while an image is being dragged, before the move is saved to the page.
+    var liveImages: [PageImage]?
 
     var id: UUID { page.id }
 }
@@ -412,6 +415,7 @@ final class PagedNotebookCanvasContainerView: UIView {
                 configuration: configuration,
                 showsPageChrome: mode == .pages
             )
+            surface.imagesView.update(item.liveImages ?? item.page.images, urls: item.imageURLs)
             pageViews[item.id] = surface
         }
 
@@ -1352,6 +1356,7 @@ private final class PageCreationPullIndicatorView: UIView {
 private final class NotebookPageSurfaceView: UIView, UIPencilInteractionDelegate {
     let pageID: UUID
     let paperView = PaperBackgroundView()
+    let imagesView = PlacedImagesView()
     let canvasView = PKCanvasView()
     var isApplyingDrawing = false
     var drawingAtInteractionStart: PKDrawing?
@@ -1371,6 +1376,7 @@ private final class NotebookPageSurfaceView: UIView, UIPencilInteractionDelegate
 
         paperView.isUserInteractionEnabled = false
         addSubview(paperView)
+        addSubview(imagesView)
 
         // Paper is always light; without this PencilKit inverts dark ink in Dark Mode and black reads as gray.
         overrideUserInterfaceStyle = .light
@@ -1400,6 +1406,7 @@ private final class NotebookPageSurfaceView: UIView, UIPencilInteractionDelegate
     override func layoutSubviews() {
         super.layoutSubviews()
         paperView.frame = bounds
+        imagesView.frame = bounds
         layoutCanvas()
     }
 

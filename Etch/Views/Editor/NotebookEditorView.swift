@@ -26,6 +26,11 @@ struct NotebookEditorView: View {
     @State private var statusMessage: String?
     @State private var showingSwitcher = false
     @State private var tourHint: String?
+    @State private var railToolFrame: CGRect = .zero
+    @AppStorage(WritingHand.storageKey) private var writingHandRaw = ""
+    @State private var imageURLs: [String: URL] = [:]
+    // Image frames ahead of the library: mid-drag frames, and saved ones until the store has them.
+    @State private var liveImages: [UUID: [PageImage]] = [:]
     #if DEBUG
     // Counted when ink changes, not on every redraw: UI tests read it, and counting walks every stroke.
     @State private var strokeCounts: [UUID: Int] = [:]
@@ -75,9 +80,7 @@ struct NotebookEditorView: View {
             )
             .accessibilityValue(workspaceAccessibilityValue)
             // VoiceOver users get every ink glyph as a named action instead of drawing it.
-            .accessibilityAction(named: "Open ink menu") {
-                session.openMenu(pageID: nil, anchor: CGRect(x: canvasController.viewportSize.width - 82, y: 36, width: 64, height: 56))
-            }
+            .accessibilityAction(named: "Open ink menu") { toggleToolMenu() }
             .accessibilityAction(named: "Undo") { session.undo() }
             .accessibilityAction(named: "Redo") { session.redo() }
             .accessibilityAction(named: "Gesture guide") { showingGestureGuide = true }
@@ -91,7 +94,7 @@ struct NotebookEditorView: View {
                 currentPaper: orderedPages.first(where: { $0.id == (activePageID ?? orderedPages.first?.id) })?.paper,
                 showsNewPage: canvasMode == .pages,
                 onMore: { showingControls = true },
-                onScreenshot: screenshotArea
+                onCapture: captureSelection
             )
             .environment(\.colorScheme, .light)
             .ignoresSafeArea()
@@ -252,7 +255,13 @@ struct NotebookEditorView: View {
     private var canvasPages: [NotebookCanvasPage] {
         let pages = canvasMode == .canvas ? Array(orderedPages.prefix(1)) : orderedPages
         return pages.map { page in
-            NotebookCanvasPage(page: page, drawing: drawings[page.id] ?? PKDrawing(), assetURL: assetURLs[page.id])
+            NotebookCanvasPage(
+                page: page,
+                drawing: drawings[page.id] ?? PKDrawing(),
+                assetURL: assetURLs[page.id],
+                imageURLs: imageURLs,
+                liveImages: liveImages[page.id]
+            )
         }
     }
 
@@ -287,7 +296,9 @@ struct NotebookEditorView: View {
     // The guided tour, or for a first-time writer the banner that offers it.
     @ViewBuilder
     private var onboardingLayer: some View {
-        if let tour = store.tour {
+        if writingHand == nil {
+            handQuestion
+        } else if let tour = store.tour {
             GestureTourCard(
                 progress: tour,
                 hint: tourHint,
@@ -330,26 +341,78 @@ struct NotebookEditorView: View {
         return hasCompletedInkGuide ? 24 : 112
     }
 
+    private var writingHand: WritingHand? { WritingHand(rawValue: writingHandRaw) }
+    // The rail goes under the free hand: the left edge for right-handed writers, the right edge for lefties.
+    private var railOnLeft: Bool { writingHand != .left }
+
     private var minimalChrome: some View {
-        HStack(spacing: 8) {
-            Button {
-                setSwitcher(visible: !showingSwitcher)
-            } label: {
-                Image(systemName: "sidebar.left")
+        ZStack {
+            HStack(spacing: 8) {
+                Button {
+                    setSwitcher(visible: !showingSwitcher)
+                } label: {
+                    Image(systemName: "sidebar.left")
+                }
+                .buttonStyle(EtchIconButtonStyle())
+                .accessibilityLabel("Notebooks")
+                .accessibilityHint("Shows every notebook to switch to, and the library")
+                .accessibilityIdentifier("open-switcher")
+
+                Spacer()
+
+                Button {
+                    showingGestureGuide = true
+                } label: {
+                    Image(systemName: "questionmark")
+                }
+                .buttonStyle(EtchIconButtonStyle())
+                .accessibilityLabel("Gesture guide")
             }
-            .buttonStyle(EtchIconButtonStyle())
-            .accessibilityLabel("Notebooks")
-            .accessibilityHint("Shows every notebook to switch to, and the library")
-            .accessibilityIdentifier("open-switcher")
+            .padding(.horizontal, 18)
+            .padding(.top, 12)
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+
+            toolRail
+                .padding(.horizontal, 12)
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: railOnLeft ? .leading : .trailing)
+                .animation(reduceMotion ? nil : .snappy(duration: 0.3), value: railOnLeft)
+        }
+    }
+
+    // Everything reached for mid-sentence, stacked where the free thumb rests: tools, then undo and redo.
+    private var toolRail: some View {
+        VStack(spacing: 2) {
+            Button(action: toggleToolMenu) {
+                ZStack(alignment: .bottomTrailing) {
+                    Image(systemName: tools.tool.symbol)
+                        .contentTransition(.symbolEffect(.replace.downUp))
+                    Circle()
+                        .fill(Color(uiColor: tools.color))
+                        .frame(width: 11, height: 11)
+                        .overlay { Circle().stroke(Color.white, lineWidth: 1.5) }
+                        .offset(x: 4, y: 4)
+                }
+                .animation(reduceMotion ? nil : .snappy(duration: 0.25), value: tools.tool)
+                .animation(reduceMotion ? nil : .easeInOut(duration: 0.25), value: tools.colorName)
+            }
+            .buttonStyle(RailButtonStyle(selected: session.menu?.beside == true))
+            .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { railToolFrame = $0 }
+            .accessibilityLabel("Writing controls")
+            .accessibilityValue("\(tools.tool.title), \(tools.colorName), \(formattedWidth) point")
+
+            Capsule()
+                .fill(EtchTheme.line)
+                .frame(width: 24, height: 1)
+                .padding(.vertical, 3)
+                .accessibilityHidden(true)
 
             Button {
                 session.undo()
             } label: {
                 Image(systemName: "arrow.uturn.backward")
             }
-            .buttonStyle(EtchIconButtonStyle())
+            .buttonStyle(RailButtonStyle())
             .disabled(!history.canUndo)
-            .opacity(history.canUndo ? 1 : 0.4)
             .accessibilityLabel("Undo")
             .accessibilityIdentifier("undo")
 
@@ -358,49 +421,83 @@ struct NotebookEditorView: View {
             } label: {
                 Image(systemName: "arrow.uturn.forward")
             }
-            .buttonStyle(EtchIconButtonStyle())
+            .buttonStyle(RailButtonStyle())
             .disabled(!history.canRedo)
-            .opacity(history.canRedo ? 1 : 0.4)
             .accessibilityLabel("Redo")
             .accessibilityIdentifier("redo")
-
-            Spacer()
-
-            Button {
-                showingGestureGuide = true
-            } label: {
-                Image(systemName: "questionmark")
-            }
-            .buttonStyle(EtchIconButtonStyle())
-            .accessibilityLabel("Gesture guide")
-
-            Button {
-                if session.menu != nil {
-                    session.closeMenu()
-                } else {
-                    let width = canvasController.viewportSize.width
-                    session.openMenu(pageID: nil, anchor: CGRect(x: width - 82, y: 36, width: 64, height: 56))
-                }
-            } label: {
-                ZStack(alignment: .bottomTrailing) {
-                    Image(systemName: tools.tool.symbol)
-                        .contentTransition(.symbolEffect(.replace.downUp))
-                    Circle()
-                        .fill(Color(uiColor: tools.color))
-                        .frame(width: 11, height: 11)
-                        .overlay { Circle().stroke(Color.white, lineWidth: 1.5) }
-                        .offset(x: 3, y: 3)
-                }
-                .animation(reduceMotion ? nil : .snappy(duration: 0.25), value: tools.tool)
-                .animation(reduceMotion ? nil : .easeInOut(duration: 0.25), value: tools.colorName)
-            }
-            .buttonStyle(EtchIconButtonStyle())
-            .accessibilityLabel("Writing controls")
-            .accessibilityValue("\(tools.tool.title), \(tools.colorName), \(formattedWidth) point")
         }
-        .padding(.horizontal, 18)
-        .padding(.top, 12)
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+        .padding(5)
+        .background(.regularMaterial, in: Capsule())
+        .overlay { Capsule().stroke(EtchTheme.line) }
+        .shadow(color: EtchTheme.Elevation.cardColor, radius: EtchTheme.Elevation.cardRadius, y: EtchTheme.Elevation.cardY)
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("tool-rail")
+    }
+
+    private func toggleToolMenu() {
+        if session.menu != nil {
+            session.closeMenu()
+        } else {
+            let anchor = railToolFrame == .zero
+                ? CGRect(x: railOnLeft ? 12 : canvasController.viewportSize.width - 70, y: canvasController.viewportSize.height / 2 - 28, width: 58, height: 56)
+                : railToolFrame
+            session.openMenu(pageID: nil, anchor: anchor, beside: true)
+        }
+    }
+
+    // Asked once, before anything else: which side the rail belongs on.
+    private var handQuestion: some View {
+        ZStack {
+            Color.black.opacity(0.08)
+                .ignoresSafeArea()
+                .accessibilityHidden(true)
+            VStack(spacing: 16) {
+                VStack(spacing: 6) {
+                    Text("Which hand do you write with?")
+                        .font(.title3.weight(.semibold))
+                        .foregroundStyle(EtchTheme.ink)
+                    Text("Your tools, undo and redo go under your other hand, out of the way of your writing.")
+                        .font(.subheadline)
+                        .foregroundStyle(EtchTheme.muted)
+                        .multilineTextAlignment(.center)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                HStack(spacing: 12) {
+                    ForEach(WritingHand.allCases) { hand in
+                        Button {
+                            withAnimation(reduceMotion ? nil : .snappy(duration: 0.3)) { writingHandRaw = hand.rawValue }
+                        } label: {
+                            VStack(spacing: 10) {
+                                Image(systemName: "hand.raised")
+                                    .font(.system(size: 30, weight: .regular))
+                                    .scaleEffect(x: hand == .left ? -1 : 1, y: 1)
+                                Text(hand.title)
+                                    .font(.headline)
+                            }
+                            .foregroundStyle(EtchTheme.ink)
+                            .frame(maxWidth: .infinity, minHeight: 104)
+                            .background(EtchTheme.elevatedPanel, in: RoundedRectangle(cornerRadius: EtchTheme.Radius.panel, style: .continuous))
+                            .overlay { RoundedRectangle(cornerRadius: EtchTheme.Radius.panel, style: .continuous).stroke(EtchTheme.line) }
+                            .contentShape(RoundedRectangle(cornerRadius: EtchTheme.Radius.panel, style: .continuous))
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityIdentifier(hand == .left ? "hand-left" : "hand-right")
+                    }
+                }
+                Text("You can change this later under More.")
+                    .font(.caption)
+                    .foregroundStyle(EtchTheme.muted)
+            }
+            .padding(24)
+            .frame(maxWidth: 440)
+            .background(.regularMaterial, in: RoundedRectangle(cornerRadius: EtchTheme.Radius.card + 6, style: .continuous))
+            .overlay { RoundedRectangle(cornerRadius: EtchTheme.Radius.card + 6, style: .continuous).stroke(EtchTheme.line) }
+            .shadow(color: EtchTheme.Elevation.floatingColor, radius: EtchTheme.Elevation.floatingRadius, y: EtchTheme.Elevation.floatingY)
+            .padding(.horizontal, 24)
+            .accessibilityElement(children: .contain)
+            .accessibilityIdentifier("hand-question")
+        }
+        .transition(.opacity)
     }
 
     private var workspaceAccessibilityValue: String {
@@ -430,7 +527,9 @@ struct NotebookEditorView: View {
             feedback: { UIImpactFeedbackGenerator(style: .soft).impactOccurred() },
             zoomScale: { canvasController.zoomScale },
             visibleRect: { pageID in canvasController.visibleRect(on: pageID) },
-            dissolveInk: { strokes, pageID in canvasController.dissolveInk(strokes, on: pageID) }
+            dissolveInk: { strokes, pageID in canvasController.dissolveInk(strokes, on: pageID) },
+            images: { pageID in liveImages[pageID] ?? orderedPages.first(where: { $0.id == pageID })?.images ?? [] },
+            setImages: { images, pageID, persist in setImages(images, on: pageID, persist: persist) }
         )
     }
 
@@ -601,6 +700,7 @@ struct NotebookEditorView: View {
                 drawings[page.id] = drawing
                 countStrokes(drawing, on: page.id)
             }
+            await loadImageURLs(for: page)
             if let asset = page.backgroundAsset, assetURLs[page.id] == nil {
                 assetURLs[page.id] = await store.assetURL(notebookID: notebookID, asset: asset)
             }
@@ -651,25 +751,55 @@ struct NotebookEditorView: View {
         }
     }
 
-    // Copies the picture so it can be pasted anywhere, and offers the share sheet to save or send it.
-    private func screenshotArea(pageID: UUID, rect: CGRect) {
-        guard let page = orderedPages.first(where: { $0.id == pageID }) else { return }
+    private func loadImageURLs(for page: NotePage) async {
+        for image in page.images where imageURLs[image.filename] == nil {
+            imageURLs[image.filename] = await store.imageURL(notebookID: notebookID, filename: image.filename)
+        }
+    }
+
+    private func setImages(_ images: [PageImage], on pageID: UUID, persist: Bool) {
+        liveImages[pageID] = images
+        guard persist else { return }
+        Task {
+            await store.updatePageImages(notebookID: notebookID, pageID: pageID, images: images)
+            if liveImages[pageID] == images { liveImages[pageID] = nil }
+        }
+    }
+
+    // Saves exactly the selected area (the loop's shape when it was looped) as a picture on the page, beside the
+    // original, and copies it so it can be pasted into other apps too.
+    private func captureSelection(_ selection: InkGestureSelection) {
+        guard let page = orderedPages.first(where: { $0.id == selection.pageID }) else { return }
+        let pageBounds = CGRect(origin: .zero, size: page.size.cgSize)
+        let outlineBounds = selection.outline.map { points in
+            points.reduce(CGRect.null) { $0.union(CGRect(origin: $1, size: .zero)) }
+        }
+        let area = (outlineBounds ?? selection.bounds.insetBy(dx: -12, dy: -12)).intersection(pageBounds).integral
+        guard !area.isNull, area.width >= 4, area.height >= 4 else {
+            showStatus("Nothing to capture there")
+            return
+        }
+        var current = page
+        current.images = liveImages[page.id] ?? page.images
         let image = ExportService.areaImage(
-            page: page,
-            drawing: drawings[pageID] ?? PKDrawing(),
-            assetURL: assetURLs[pageID],
-            rect: rect
+            page: current,
+            drawing: drawings[page.id] ?? PKDrawing(),
+            assetURL: assetURLs[page.id],
+            imageURLs: imageURLs,
+            rect: area,
+            outline: selection.outline
         )
         UIPasteboard.general.image = image
-        session.endSelection()
-        let url = FileManager.default.temporaryDirectory.appendingPathComponent("Etch Screenshot.png")
-        do {
-            guard let data = image.pngData() else { throw ExportError.couldNotCreatePNG }
-            try data.write(to: url, options: .atomic)
-            shareURL = url
-            showStatus("Screenshot copied")
-        } catch {
-            exportError = AppError(title: "Screenshot failed", message: "Could not write \(url.lastPathComponent): \(error.localizedDescription)")
+        Task {
+            guard let data = image.pngData() else {
+                exportError = AppError(title: "Capture failed", message: "The captured area could not be turned into a PNG.")
+                return
+            }
+            guard let filename = await store.saveImageAsset(data, notebookID: notebookID) else { return }
+            imageURLs[filename] = await store.imageURL(notebookID: notebookID, filename: filename)
+            let frame = InkGestureSession.placement(for: area.size, beside: area, on: page.size.cgSize)
+            session.placeImage(PageImage(id: UUID(), filename: filename, frame: frame), pageID: page.id)
+            showStatus("Captured")
         }
     }
 
