@@ -211,8 +211,11 @@ struct FingerOnlyButton<Label: View>: View {
     let action: () -> Void
     var isEnabled = true
     var selected = false
+    // Shown while a finger holds the button, since the button itself is only an icon.
+    var name: String?
     @ViewBuilder let label: () -> Label
     @State private var isPressed = false
+    @State private var showsName = false
 
     var body: some View {
         Button(action: action, label: label)
@@ -220,35 +223,81 @@ struct FingerOnlyButton<Label: View>: View {
             .disabled(!isEnabled)
             .allowsHitTesting(false)
             .overlay {
-                FingerTouchArea(isPressed: $isPressed) {
+                FingerTouchArea(isPressed: $isPressed, onTap: {
                     if isEnabled { action() }
-                }
+                }, onHold: name == nil ? nil : { showsName = $0 })
                 .hoverEffect(.highlight)
             }
+            .overlay(alignment: .top) { HeldName(name: name, shown: showsName) }
     }
 }
 
 extension View {
     // Any control answers fingers only; the Pencil passes through to the page. VoiceOver still activates the control.
-    func fingerOnly(_ action: @escaping () -> Void) -> some View {
-        allowsHitTesting(false)
-            .overlay { FingerTouchArea(isPressed: .constant(false), onTap: action) }
+    // With a name, holding the control shows what it does instead of doing it.
+    func fingerOnly(_ action: @escaping () -> Void, name: String? = nil) -> some View {
+        modifier(FingerOnlyModifier(action: action, name: name, allowsPencil: false))
+    }
+
+    // A tap by finger or Pencil acts; holding shows the name instead.
+    func namedOnHold(_ name: String, action: @escaping () -> Void) -> some View {
+        modifier(FingerOnlyModifier(action: action, name: name, allowsPencil: true))
+    }
+}
+
+private struct FingerOnlyModifier: ViewModifier {
+    let action: () -> Void
+    let name: String?
+    let allowsPencil: Bool
+    @State private var showsName = false
+
+    func body(content: Content) -> some View {
+        content
+            .allowsHitTesting(false)
+            .overlay {
+                FingerTouchArea(isPressed: .constant(false), onTap: action, onHold: name == nil ? nil : { showsName = $0 }, allowsPencil: allowsPencil)
+            }
+            .overlay(alignment: .top) { HeldName(name: name, shown: showsName) }
+    }
+}
+
+// A small label above an icon while it's held, clear of the finger on it.
+private struct HeldName: View {
+    let name: String?
+    let shown: Bool
+
+    var body: some View {
+        if let name, shown {
+            Text(name)
+                .font(.system(size: 13, weight: .semibold))
+                .foregroundStyle(EtchTheme.ink)
+                .fixedSize()
+                .padding(.horizontal, 10)
+                .frame(height: 28)
+                .background(EtchTheme.elevatedPanel, in: Capsule())
+                .shadow(color: EtchTheme.Elevation.floatingColor, radius: 8, y: 2)
+                .offset(y: -40)
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
+        }
     }
 }
 
 private struct FingerTouchArea: UIViewRepresentable {
     @Binding var isPressed: Bool
     let onTap: () -> Void
+    var onHold: ((Bool) -> Void)?
+    var allowsPencil = false
 
     func makeUIView(context: Context) -> UIView {
-        let view = PencilPassthroughView()
+        let view = allowsPencil ? UIView() : PencilPassthroughView()
         view.backgroundColor = .clear
         let press = UILongPressGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.pressed(_:)))
         press.minimumPressDuration = 0
         press.allowedTouchTypes = [
             NSNumber(value: UITouch.TouchType.direct.rawValue),
             NSNumber(value: UITouch.TouchType.indirectPointer.rawValue)
-        ]
+        ] + (allowsPencil ? [NSNumber(value: UITouch.TouchType.pencil.rawValue)] : [])
         view.addGestureRecognizer(press)
         return view
     }
@@ -263,6 +312,8 @@ private struct FingerTouchArea: UIViewRepresentable {
     final class Coordinator: NSObject {
         var parent: FingerTouchArea
         private var began: (time: TimeInterval, point: CGPoint)?
+        private var holdTask: Task<Void, Never>?
+        private var held = false
         init(parent: FingerTouchArea) { self.parent = parent }
 
         // A tap, not a resting thumb: short and nearly still. The rail sits where the free thumb rests.
@@ -277,15 +328,37 @@ private struct FingerTouchArea: UIViewRepresentable {
             case .began:
                 began = (ProcessInfo.processInfo.systemUptime, screenPoint)
                 parent.isPressed = true
+                held = false
+                holdTask?.cancel()
+                if parent.onHold != nil {
+                    holdTask = Task { @MainActor [weak self] in
+                        try? await Task.sleep(for: .milliseconds(400))
+                        guard let self, !Task.isCancelled else { return }
+                        self.held = true
+                        self.parent.onHold?(true)
+                    }
+                }
             case .changed:
                 parent.isPressed = inside
+                if let began, began.point.distance(to: screenPoint) >= 10 { holdTask?.cancel() }
             case .ended:
                 parent.isPressed = false
+                holdTask?.cancel()
                 let isTap = began.map { ProcessInfo.processInfo.systemUptime - $0.time < 0.5 && $0.point.distance(to: screenPoint) < 10 } ?? false
                 began = nil
-                if inside, isTap { parent.onTap() }
+                if held {
+                    held = false
+                    parent.onHold?(false)
+                } else if inside, isTap {
+                    parent.onTap()
+                }
             default:
                 parent.isPressed = false
+                holdTask?.cancel()
+                if held {
+                    held = false
+                    parent.onHold?(false)
+                }
             }
         }
     }

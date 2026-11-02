@@ -72,8 +72,8 @@ struct PageImageSessionTests {
 
     @Test func resizeAndDeleteWorkOnImages() {
         let (harness, image, images) = harnessWithImage()
-        harness.session.resizeSelection(corner: .bottomRight, translation: CGPoint(x: 200, y: 120), finished: true)
-        #expect(images().first?.frame == CGRect(x: 400, y: 400, width: 400, height: 240))
+        harness.session.transformSelection(scale: 2, rotation: 0.4, anchor: CGPoint(x: 400, y: 400), translation: .zero, finished: true)
+        #expect(images().first?.frame == CGRect(x: 400, y: 400, width: 400, height: 240), "pictures scale and never turn")
         harness.session.deleteSelection()
         #expect(images().isEmpty)
         harness.history.undo()

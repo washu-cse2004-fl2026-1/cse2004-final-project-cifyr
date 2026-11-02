@@ -244,25 +244,47 @@ struct PagedNotebookCanvasLayoutTests {
         #expect(NotebookCanvasLayout.cappedRenderZoom(1.5, pageSize: CGSize(width: 768, height: 1024), screenScale: 2, textureLimit: 16_384) == 1.5, "a normal page keeps its zoom")
     }
 
-    @Test func colorPickerSitsAboveTheTipUnlessThereIsNoRoom() {
-        let area = CGRect(x: 0, y: 24, width: 1024, height: 1342)
-        let count = PencilColorPickerView.inks.count
-        let middle = PencilColorPickerView.frame(for: CGPoint(x: 500, y: 900), in: area, count: count)
-        #expect(middle.maxY < 900, "above the tip, clear of the hand")
-        #expect(abs(middle.midX - 500) < 1)
-        let nearTop = PencilColorPickerView.frame(for: CGPoint(x: 500, y: 80), in: area, count: count)
-        #expect(nearTop.minY > 80, "below the tip near the top")
-        let nearEdge = PencilColorPickerView.frame(for: CGPoint(x: 4, y: 900), in: area, count: count)
-        #expect(nearEdge.minX >= 8, "kept on screen")
+    @MainActor
+    @Test func pagesZoomOutPastTheFitButSettleOnItWhenClose() {
+        let fit: CGFloat = 0.5
+        #expect(NotebookCanvasLayout.pageOverviewZoom < 0.5, "several pages fit on screen zoomed out")
+        #expect(NotebookCanvasLayout.settledPageZoom(0.42, fit: fit) == fit, "a little past the fit springs back")
+        #expect(NotebookCanvasLayout.settledPageZoom(0.53, fit: fit) == fit)
+        #expect(NotebookCanvasLayout.settledPageZoom(0.25, fit: fit) == 0.25, "far out stays out")
+        #expect(NotebookCanvasLayout.settledPageZoom(1.2, fit: fit) == 1.2, "zoomed in stays in")
     }
 
     @MainActor
-    @Test func colorPickerFindsTheSwatchUnderTheTip() {
+    @Test func colorPickerPutsTwoInksAboveTheTipAndTwoBelow() {
+        let area = CGRect(x: 0, y: 24, width: 1024, height: 1342)
+        let tip = CGPoint(x: 500, y: 900)
+        let offsets = PencilColorPickerView.offsets(for: tip, in: area)
+        #expect(offsets.count == PencilColorPickerView.inks.count)
+        #expect(offsets.filter { $0 < 0 }.count == 2 && offsets.filter { $0 > 0 }.count == 2)
+        #expect(offsets.allSatisfy { abs($0) >= PencilColorPickerView.cell }, "no slot sits on the tip")
+        let frame = PencilColorPickerView.frame(for: tip, in: area)
+        #expect(frame.minY < 900 && frame.maxY > 900 && abs(frame.midX - 500) < 1)
+        #expect(PencilColorPickerView.offsets(for: CGPoint(x: 500, y: 60), in: area).allSatisfy { $0 > 0 }, "all below near the top")
+        #expect(PencilColorPickerView.offsets(for: CGPoint(x: 500, y: 1340), in: area).allSatisfy { $0 < 0 }, "all above near the bottom")
+        #expect(PencilColorPickerView.frame(for: CGPoint(x: 4, y: 900), in: area).minX >= 8, "kept on screen")
+    }
+
+    @MainActor
+    @Test func colorPickerFindsTheInkASlideReaches() {
+        let area = CGRect(x: 0, y: 24, width: 1024, height: 1342)
+        let tip = CGPoint(x: 500, y: 900)
         let picker = PencilColorPickerView(colors: PencilColorPickerView.inks, current: .black)
-        picker.frame = CGRect(x: 0, y: 0, width: PencilColorPickerView.cell + 8, height: CGFloat(PencilColorPickerView.inks.count) * PencilColorPickerView.cell + 8)
-        #expect(PencilColorPickerView.inks.count == 6)
-        #expect(picker.cellIndex(at: CGPoint(x: 27, y: 4 + PencilColorPickerView.cell * 1.5)) == 1)
-        #expect(picker.cellIndex(at: CGPoint(x: -10, y: 30)) == 0, "a slightly off slide still counts")
-        #expect(picker.cellIndex(at: CGPoint(x: 27, y: -20)) == nil)
+        picker.place(tip: tip, in: area)
+        func index(_ dx: CGFloat, _ dy: CGFloat) -> Int? {
+            picker.cellIndex(at: CGPoint(x: tip.x + dx - picker.frame.minX, y: tip.y + dy - picker.frame.minY))
+        }
+        #expect(index(0, 0) == nil, "lifting without sliding picks nothing")
+        #expect(index(0, 18) == nil)
+        #expect(index(0, -58) == 0)
+        #expect(index(0, -106) == 1)
+        #expect(index(14, 60) == 2, "a slightly off slide still counts")
+        #expect(index(0, 106) == 3)
+        #expect(index(0, 200) == nil)
+        #expect(index(48, 60) == nil, "a stroke drifting sideways is writing, not a pick")
     }
 }

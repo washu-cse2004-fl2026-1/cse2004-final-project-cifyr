@@ -21,7 +21,9 @@ struct LibraryView: View {
         .sheet(item: $sheet) { sheet in
             switch sheet {
             case .newNotebook:
-                NewNotebookSheet(folderID: store.selectedFolderID)
+                NewNotebookSheet(library: store.library, folderInView: store.selectedFolderID) { id in
+                    Task { await store.openNotebook(id: id) }
+                }
             case .newFolder:
                 NameEntrySheet(title: "New Folder", prompt: "Folder name") { name in
                     await store.createFolder(name: name)
@@ -368,167 +370,7 @@ private struct NotebookCard: View {
     }
 }
 
-private struct NewNotebookSheet: View {
-    @Environment(\.dismiss) private var dismiss
-    @EnvironmentObject private var store: AppStore
-    let folderID: UUID?
-    @State private var name = ""
-    @State private var layoutMode = NotebookLayoutMode.pages
-    @State private var paper = PaperStyle.blank
-    @State private var cover = CoverStyle.clay
-
-    var body: some View {
-        NavigationStack {
-            ScrollView {
-                VStack(alignment: .leading, spacing: EtchTheme.Space.xl) {
-                    PaperSample(style: paper)
-                        .frame(height: layoutMode == .canvas ? 190 : 240)
-                        .frame(maxWidth: layoutMode == .canvas ? .infinity : 190)
-                        .frame(maxWidth: .infinity)
-                        .overlay(alignment: .leading) {
-                            EtchTheme.coverColor(cover).frame(width: 7)
-                        }
-                        .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
-                        .shadow(color: .black.opacity(0.1), radius: 14, y: 6)
-                        .animation(.snappy(duration: 0.2), value: layoutMode)
-
-                    VStack(alignment: .leading, spacing: EtchTheme.Space.sm) {
-                        Text("Notebook name")
-                            .font(.headline)
-                        TextField("Untitled Notebook", text: $name)
-                            .textFieldStyle(.roundedBorder)
-                            .textInputAutocapitalization(.words)
-                    }
-
-                    VStack(alignment: .leading, spacing: EtchTheme.Space.sm) {
-                        Text("Format")
-                            .font(.headline)
-                        HStack(spacing: EtchTheme.Space.md) {
-                            ForEach(NotebookLayoutMode.allCases) { mode in
-                                NotebookModeOption(mode: mode, isSelected: layoutMode == mode) {
-                                    layoutMode = mode
-                                }
-                            }
-                        }
-                    }
-
-                    VStack(alignment: .leading, spacing: EtchTheme.Space.sm) {
-                        Text("Paper")
-                            .font(.headline)
-                        HStack(spacing: EtchTheme.Space.sm) {
-                            ForEach(PaperStyle.allCases) { style in
-                                Button {
-                                    paper = style
-                                } label: {
-                                    VStack(spacing: EtchTheme.Space.xs) {
-                                        PaperSample(style: style)
-                                            .frame(height: 82)
-                                        Text(style.title)
-                                            .font(.caption.weight(.medium))
-                                    }
-                                    .padding(6)
-                                    .background(
-                                        paper == style ? EtchTheme.accentSoft : EtchTheme.panel,
-                                        in: RoundedRectangle(cornerRadius: 12, style: .continuous)
-                                    )
-                                    .overlay {
-                                        RoundedRectangle(cornerRadius: 12, style: .continuous)
-                                            .stroke(paper == style ? EtchTheme.accent : EtchTheme.line, lineWidth: paper == style ? 2 : 1)
-                                    }
-                                }
-                                .buttonStyle(.plain)
-                                .accessibilityValue(paper == style ? "Selected" : "")
-                            }
-                        }
-                    }
-
-                    VStack(alignment: .leading, spacing: EtchTheme.Space.sm) {
-                        Text("Spine")
-                            .font(.headline)
-                        HStack(spacing: EtchTheme.Space.md) {
-                            ForEach(CoverStyle.allCases) { style in
-                                Button {
-                                    cover = style
-                                } label: {
-                                    Circle()
-                                        .fill(EtchTheme.coverColor(style))
-                                        .frame(width: 42, height: 42)
-                                        .overlay { if cover == style { Circle().stroke(.white, lineWidth: 3).padding(4) } }
-                                        .overlay { Circle().stroke(EtchTheme.ink.opacity(0.15)) }
-                                }
-                                .buttonStyle(.plain)
-                                .accessibilityLabel(style.rawValue.capitalized + " cover")
-                                .accessibilityValue(cover == style ? "Selected" : "")
-                            }
-                        }
-                    }
-                }
-                .padding(EtchTheme.Space.xl)
-            }
-            .background(EtchTheme.canvas)
-            .navigationTitle("New Notebook")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("Create") {
-                        Task {
-                            if let id = await store.createNotebook(
-                                name: name,
-                                folderID: folderID,
-                                paper: paper,
-                                cover: cover,
-                                layoutMode: layoutMode
-                            ) {
-                                dismiss()
-                                await store.openNotebook(id: id)
-                            }
-                        }
-                    }
-                    .disabled(name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                }
-            }
-        }
-        .presentationDetents([.large])
-    }
-}
-
-private struct NotebookModeOption: View {
-    let mode: NotebookLayoutMode
-    let isSelected: Bool
-    let action: () -> Void
-
-    var body: some View {
-        Button(action: action) {
-            HStack(alignment: .top, spacing: EtchTheme.Space.sm) {
-                Image(systemName: mode.symbol)
-                    .font(.title3.weight(.semibold))
-                    .frame(width: 28)
-                VStack(alignment: .leading, spacing: 3) {
-                    Text(mode.title).font(.headline)
-                    Text(mode.detail)
-                        .font(.caption)
-                        .foregroundStyle(EtchTheme.muted)
-                        .multilineTextAlignment(.leading)
-                }
-                Spacer(minLength: 0)
-            }
-            .foregroundStyle(EtchTheme.ink)
-            .padding(EtchTheme.Space.md)
-            .frame(maxWidth: .infinity, minHeight: 86, alignment: .topLeading)
-            .background(isSelected ? EtchTheme.accentSoft : EtchTheme.panel, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-            .overlay {
-                RoundedRectangle(cornerRadius: 14, style: .continuous)
-                    .stroke(isSelected ? EtchTheme.accent : EtchTheme.line, lineWidth: isSelected ? 2 : 1)
-            }
-        }
-        .buttonStyle(.plain)
-        .accessibilityIdentifier("notebook-layout-\(mode.rawValue)")
-        .accessibilityValue(isSelected ? "Selected" : "")
-    }
-}
-
-private struct PaperSample: View {
+struct PaperSample: View {
     let style: PaperStyle
 
     var body: some View {

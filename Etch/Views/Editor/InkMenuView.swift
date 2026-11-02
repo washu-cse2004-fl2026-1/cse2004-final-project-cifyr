@@ -117,8 +117,10 @@ struct InkMenuView: View {
                 }
                 .contentShape(Rectangle())
         }
-        .buttonStyle(InkMenuButtonStyle())
+        .buttonStyle(.plain)
         .accessibilityLabel(label)
+        // Icons only; holding one names it. The Pencil that drew the menu's bar can pick from it too.
+        .namedOnHold(label, action: action)
         .accessibilityAddTraits(selected ? .isSelected : [])
     }
 
@@ -133,13 +135,5 @@ struct InkMenuView: View {
         case .grid: .grid
         case .dotted: .dotted
         }
-    }
-}
-
-private struct InkMenuButtonStyle: ButtonStyle {
-    func makeBody(configuration: Configuration) -> some View {
-        configuration.label
-            .scaleEffect(configuration.isPressed ? 0.92 : 1)
-            .animation(.snappy(duration: 0.12), value: configuration.isPressed)
     }
 }

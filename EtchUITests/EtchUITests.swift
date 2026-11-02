@@ -64,7 +64,7 @@ final class EtchUITests: XCTestCase {
         XCTAssertEqual(canvas.value as? String, "Selected")
         XCTAssertEqual(pages.value as? String, "")
 
-        let name = app.textFields["Untitled Notebook"]
+        let name = app.textFields["new-notebook-name"]
         XCTAssertTrue(name.exists)
         name.tap()
         name.typeText("Canvas Notes")
@@ -89,7 +89,7 @@ final class EtchUITests: XCTestCase {
         XCTAssertTrue(app.navigationBars["New Notebook"].waitForExistence(timeout: 2))
         XCTAssertEqual(app.buttons["notebook-layout-pages"].value as? String, "Selected")
 
-        let name = app.textFields["Untitled Notebook"]
+        let name = app.textFields["new-notebook-name"]
         name.tap()
         name.typeText("Paged Notes")
         app.buttons["Create"].tap()
@@ -142,7 +142,7 @@ final class EtchUITests: XCTestCase {
 
         let outline = app.descendants(matching: .any)["ink-proposal-glow"]
         XCTAssertTrue(outline.waitForExistence(timeout: 8))
-        // Looped plain ink is ready to drag at once: its box and buttons show without a tap.
+        // Looped plain ink is ready to drag at once: its buttons show without a tap.
         let selection = app.descendants(matching: .any)["ink-selection"]
         XCTAssertTrue(selection.waitForExistence(timeout: 4))
         XCTAssertTrue(app.buttons["Duplicate"].exists)
@@ -242,6 +242,10 @@ final class EtchUITests: XCTestCase {
         let rows = app.buttons.matching(identifier: "switcher-notebook")
         let before = rows.count
         app.buttons["switcher-new-notebook"].tap()
+        // The sidebar asks the same questions as the library: Pages and no folder are already chosen.
+        XCTAssertTrue(app.navigationBars["New Notebook"].waitForExistence(timeout: 3))
+        XCTAssertEqual(app.buttons["notebook-layout-pages"].value as? String, "Selected")
+        app.buttons["new-notebook-create"].tap()
         XCTAssertTrue(switcher.waitForNonExistence(timeout: 3))
         XCTAssertTrue(workspace.waitForExistence(timeout: 5))
 
@@ -316,7 +320,7 @@ final class EtchUITests: XCTestCase {
     }
 
     @MainActor
-    func testTappedShapeResizesFromACornerAndCanBeCaptured() throws {
+    func testTappedShapePinchesLargerAndCanBeCaptured() throws {
         XCUIDevice.shared.orientation = .portrait
         let app = launchApp(hasCompletedInkGuide: true, syntheticGesture: "@square")
         let workspace = app.otherElements["notebook-pages-workspace"]
@@ -327,11 +331,12 @@ final class EtchUITests: XCTestCase {
         XCTAssertTrue(selection.waitForExistence(timeout: 3), "a finger tap inside a drawn square selects it")
         let before = selection.frame
 
-        let corner = app.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: before.maxX, dy: before.maxY))
-        corner.press(forDuration: 0.1, thenDragTo: corner.withOffset(CGVector(dx: 120, dy: 80)))
-        XCTAssertGreaterThan(selection.frame.width, before.width + 80, "dragging the corner widens the shape")
-        XCTAssertGreaterThan(selection.frame.height, before.height + 50)
-        XCTAssertEqual(selection.frame.minX, before.minX, accuracy: 4, "the opposite corner stays put")
+        // No handles or box: two fingers spreading on the selection make it bigger.
+        selection.pinch(withScale: 1.8, velocity: 1)
+        XCTAssertTrue(predicateWait { selection.frame.width > before.width * 1.3 }, "pinching out grows the shape: \(selection.frame) vs \(before)")
+        XCTAssertGreaterThan(selection.frame.height, before.height * 1.3)
+        let workspaceValue = workspace.value as? String ?? ""
+        XCTAssertTrue(workspaceValue.contains("1 strokes"), "the page still holds one stroke: \(workspaceValue)")
         keepScreenshot(of: app, named: "Etch Resized Square")
 
         let resized = selection.frame
@@ -398,10 +403,12 @@ final class EtchUITests: XCTestCase {
         XCTAssertTrue(island.waitForExistence(timeout: 5))
         let before = island.frame
         XCTAssertGreaterThan(before.height, before.width, "upright on the side edge")
-        let grab = island.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+        // Grabbed by the notebooks button: any part of the island carries it.
+        let grab = app.buttons["open-switcher"].coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
         grab.press(forDuration: 0.05, thenDragTo: grab.withOffset(CGVector(dx: 260, dy: -520)), withVelocity: 1600, thenHoldForDuration: 0)
         XCTAssertTrue(predicateWait { island.frame.minY < 120 && island.frame.width > island.frame.height }, "frame: \(island.frame)")
         XCTAssertFalse(app.descendants(matching: .any)["ink-menu"].exists, "throwing the island presses nothing")
+        XCTAssertFalse(app.descendants(matching: .any)["notebook-switcher"].exists, "nor opens the notebooks")
         keepScreenshot(of: app, named: "Etch Island Top")
 
         let undo = app.buttons["undo"]
@@ -412,7 +419,7 @@ final class EtchUITests: XCTestCase {
     }
 
     @MainActor
-    func testRotateHandleTurnsTheSelection() throws {
+    func testTwoFingerTwistTurnsTheSelection() throws {
         XCUIDevice.shared.orientation = .portrait
         let app = launchApp(hasCompletedInkGuide: true, syntheticGesture: "@square")
         let workspace = app.otherElements["notebook-pages-workspace"]
@@ -421,15 +428,9 @@ final class EtchUITests: XCTestCase {
         let selection = app.descendants(matching: .any)["ink-selection"]
         XCTAssertTrue(selection.waitForExistence(timeout: 3))
         let before = selection.frame
-        let origin = app.coordinate(withNormalizedOffset: .zero)
-        let center = CGPoint(x: before.midX, y: before.midY)
-        let handle = CGPoint(x: before.midX, y: before.maxY + 28)
-        let reach = handle.y - center.y
-        // An eighth of a turn: from straight below the center to down and to the left.
-        let target = CGPoint(x: center.x - reach * 0.707, y: center.y + reach * 0.707)
-        origin.withOffset(CGVector(dx: handle.x, dy: handle.y))
-            .press(forDuration: 0.1, thenDragTo: origin.withOffset(CGVector(dx: target.x, dy: target.y)))
-        XCTAssertTrue(predicateWait { selection.frame.width > before.width * 1.3 }, "a turned square is wider: \(selection.frame) vs \(before)")
+        // An eighth of a turn makes a square's box wider.
+        selection.rotate(.pi / 4, withVelocity: 1)
+        XCTAssertTrue(predicateWait { selection.frame.width > before.width * 1.2 }, "a turned square is wider: \(selection.frame) vs \(before)")
         keepScreenshot(of: app, named: "Etch Rotated Square")
     }
 
@@ -504,7 +505,7 @@ final class EtchUITests: XCTestCase {
         openLibrary(in: first)
         first.buttons["New Notebook"].firstMatch.tap()
         first.buttons["notebook-layout-canvas"].tap()
-        let name = first.textFields["Untitled Notebook"]
+        let name = first.textFields["new-notebook-name"]
         name.tap()
         name.typeText("Zoomed Canvas")
         first.buttons["Create"].tap()
@@ -891,7 +892,7 @@ final class EtchUITests: XCTestCase {
         openLibrary(in: app)
         app.buttons["New Notebook"].firstMatch.tap()
         app.buttons["notebook-layout-canvas"].tap()
-        let name = app.textFields["Untitled Notebook"]
+        let name = app.textFields["new-notebook-name"]
         name.tap()
         name.typeText("Canvas Gestures")
         app.buttons["Create"].tap()
@@ -1035,7 +1036,7 @@ final class EtchUITests: XCTestCase {
             XCTAssertTrue(style.waitForExistence(timeout: 3), "\(paper) paper choice")
             style.tap()
         }
-        let name = app.textFields["Untitled Notebook"]
+        let name = app.textFields["new-notebook-name"]
         name.tap()
         name.typeText(title)
         app.buttons["Create"].tap()

@@ -439,7 +439,7 @@ struct TapSelectTests {
         #expect(harness.session.selection == nil)
     }
 
-    @Test func draggingACornerResizesWithoutThickeningTheLine() async throws {
+    @Test func pinchingResizesWithoutThickeningTheLine() async throws {
         let harness = GestureHarness()
         let shape = square()
         harness.pencil([shape])
@@ -448,12 +448,13 @@ struct TapSelectTests {
         await harness.session.fingerTap(pageID: harness.pageID, point: CGPoint(x: 500, y: 450))
         let start = try #require(harness.session.selection?.bounds)
 
-        harness.session.resizeSelection(corner: .bottomRight, translation: CGPoint(x: 100, y: 50), finished: false)
-        harness.session.resizeSelection(corner: .bottomRight, translation: CGPoint(x: 100, y: 50), finished: true)
+        let corner = CGPoint(x: start.minX, y: start.minY)
+        harness.session.transformSelection(scale: 1.5, rotation: 0, anchor: corner, translation: .zero, finished: false)
+        harness.session.transformSelection(scale: 1.5, rotation: 0, anchor: corner, translation: .zero, finished: true)
         let resized = try #require(harness.drawing.strokes.first)
-        #expect(abs(resized.renderBounds.width - (start.width + 100)) <= 6)
-        #expect(abs(resized.renderBounds.height - (start.height + 50)) <= 6)
-        #expect(abs(resized.renderBounds.minX - start.minX) <= 3, "the opposite corner stays put")
+        #expect(abs(resized.renderBounds.width - start.width * 1.5) <= 8)
+        #expect(abs(resized.renderBounds.height - start.height * 1.5) <= 8)
+        #expect(abs(resized.renderBounds.minX - start.minX) <= 4, "the point the fingers landed on stays put")
         #expect(resized.path.first?.size == shape.path.first?.size)
 
         harness.history.undo()

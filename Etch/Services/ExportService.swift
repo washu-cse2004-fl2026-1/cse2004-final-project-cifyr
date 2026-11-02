@@ -1,3 +1,4 @@
+import OSLog
 import PDFKit
 import PencilKit
 import UIKit
@@ -18,6 +19,8 @@ enum ExportError: LocalizedError {
 
 @MainActor
 enum ExportService {
+    private static let logger = Logger(subsystem: "com.cadenwarren.etch", category: "export")
+
     static func firstPagePreview(
         page: NotePage,
         drawing: PKDrawing,
@@ -53,11 +56,29 @@ enum ExportService {
         return image
     }
 
-    static func notebookPDF(notebook: Notebook, store: AppStore) async throws -> URL {
-        let safeName = sanitized(notebook.name)
-        let outputURL = try await store.repositoryExportURL(filename: "\(safeName).pdf")
+    // Page numbers count from 1, like the page labels. A range reaching past either end is clamped to the
+    // notebook's pages, so a stale range still exports something sensible; nil means every page.
+    static func pages(of notebook: Notebook, numbers: ClosedRange<Int>?) -> [NotePage] {
+        let ordered = notebook.pages.sorted { $0.order < $1.order }
+        guard let numbers, !ordered.isEmpty else { return ordered }
+        let lower = min(max(numbers.lowerBound, 1), ordered.count)
+        let upper = min(max(numbers.upperBound, lower), ordered.count)
+        return Array(ordered[(lower - 1)..<upper])
+    }
+
+    static func notebookPDF(notebook: Notebook, pageNumbers: ClosedRange<Int>? = nil, store: AppStore) async throws -> URL {
+        let selected = pages(of: notebook, numbers: pageNumbers)
+        guard let first = selected.first, let last = selected.last else {
+            logger.error("PDF export of \(notebook.id.uuidString, privacy: .public) found no pages for \(String(describing: pageNumbers), privacy: .public)")
+            throw ExportError.missingPage
+        }
+        let suffix = selected.count == notebook.pages.count ? ""
+            : first.id == last.id ? " page \(first.order + 1)"
+            : " pages \(first.order + 1)-\(last.order + 1)"
+        let outputURL = try await store.repositoryExportURL(filename: "\(sanitized(notebook.name))\(suffix).pdf")
+        logger.info("Exporting \(selected.count) of \(notebook.pages.count) pages of \(notebook.id.uuidString, privacy: .public) to \(outputURL.lastPathComponent, privacy: .public)")
         var payloads: [(NotePage, PKDrawing, URL?, [String: URL])] = []
-        for page in notebook.pages.sorted(by: { $0.order < $1.order }) {
+        for page in selected {
             let drawing = await store.loadDrawing(notebookID: notebook.id, pageID: page.id)
             let assetURL: URL? = if let asset = page.backgroundAsset {
                 await store.assetURL(notebookID: notebook.id, asset: asset)
@@ -66,9 +87,7 @@ enum ExportService {
             }
             payloads.append((page, drawing, assetURL, await imageURLs(for: page, notebookID: notebook.id, store: store)))
         }
-        let firstBounds = notebook.pages.first.map { CGRect(origin: .zero, size: $0.size.cgSize) }
-            ?? CGRect(x: 0, y: 0, width: 1536, height: 2048)
-        let renderer = UIGraphicsPDFRenderer(bounds: firstBounds)
+        let renderer = UIGraphicsPDFRenderer(bounds: CGRect(origin: .zero, size: first.size.cgSize))
 
         try renderer.writePDF(to: outputURL) { context in
             for (page, drawing, assetURL, urls) in payloads {

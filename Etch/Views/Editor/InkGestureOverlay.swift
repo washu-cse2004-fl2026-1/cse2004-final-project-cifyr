@@ -60,46 +60,33 @@ struct InkGestureOverlay: View {
                     .position(x: clampedX(rect.midX), y: max(92, rect.minY - 25))
                     .accessibilityIdentifier("ink-proposal")
                     .accessibilityValue(proposal.label)
-                    .transition(.opacity.combined(with: .scale(scale: 0.98)))
                 }
             }
 
-            // A loop around plain ink looks selected right away; the canvas gives fingers the drag and the Pencil the page.
+            // A loop around plain ink is selected right away: the dashed loop stays, fingers move it, the Pencil writes.
             if let selection = session.selection ?? session.pendingSelection,
                let rect = canvasController.viewRect(for: selection.bounds.applying(dragState.transform ?? .identity), on: selection.pageID) {
                 let frame = Self.selectionFrame(for: rect)
                 let dragging = dragState.transform != nil
-                // Solid, unlike the dashed proposal: dashed means "waiting", solid means "yours to move".
-                RoundedRectangle(cornerRadius: EtchTheme.Radius.control, style: .continuous)
-                    .fill(EtchTheme.accent.opacity(0.05))
-                    .overlay {
-                        RoundedRectangle(cornerRadius: EtchTheme.Radius.control, style: .continuous)
-                            .strokeBorder(EtchTheme.accent, lineWidth: 1.5)
-                    }
-                    .transition(.opacity)
+                // A waiting loop is already drawn by the proposal; once it's adopted the selection draws its own.
+                if session.selection != nil {
+                    MarchingInk(
+                        paths: selectionPaths(selection),
+                        tint: EtchTheme.selection,
+                        lineWidth: 2
+                    )
+                    .allowsHitTesting(false)
+                }
+                Color.clear
                     .frame(width: frame.width, height: frame.height)
                     .position(x: frame.midX, y: frame.midY)
                     .allowsHitTesting(false)
                     .accessibilityElement(children: .ignore)
                     .accessibilityIdentifier("ink-selection")
-                    .accessibilityLabel("Selected ink, drag to move")
+                    .accessibilityLabel("Selected ink, drag to move, pinch to resize or turn")
 
-                ForEach(Self.handleCorners(for: frame, leftHanded: isLeftHanded), id: \.self) { corner in
-                    ResizeHandle(tint: EtchTheme.accent)
-                        .transition(.scale(scale: 0.2).combined(with: .opacity))
-                        .position(Self.cornerPoint(corner, of: frame))
-                        .allowsHitTesting(false)
-                        .accessibilityHidden(true)
-                }
-
-                if selection.imageIDs.isEmpty {
-                    RotateHandle(tint: EtchTheme.accent)
-                        .position(Self.rotateHandlePoint(of: frame))
-                        .allowsHitTesting(false)
-                        .accessibilityHidden(true)
-                }
-
-                if !dragging {
+                // While the loop is still being read it may turn out to be a command, so the buttons wait for that.
+                if !dragging, session.proposal?.isReading != true {
                     SelectionActionPalette(
                         onCopy: { act(session.copySelection) },
                         onDuplicate: { act(session.duplicateSelection) },
@@ -115,7 +102,6 @@ struct InkGestureOverlay: View {
                             }
                         }
                     )
-                    .transition(.scale(scale: 0.85, anchor: .bottom).combined(with: .opacity))
                     .position(palettePosition(for: frame))
                 }
             }
@@ -159,8 +145,6 @@ struct InkGestureOverlay: View {
         }
     }
 
-    private var isLeftHanded: Bool { writingHand == WritingHand.left.rawValue }
-
     // A button on a loop that's still waiting makes it a real selection first.
     private func act(_ action: () -> Void) {
         session.adoptPendingSelection()
@@ -174,29 +158,24 @@ struct InkGestureOverlay: View {
         return CGRect(x: padded.midX - width / 2, y: padded.midY - height / 2, width: width, height: height)
     }
 
-    // Four corners have room on a big selection; on a small one their 44 pt targets would cover the whole thing and a
-    // drag meant to move would resize, so only the corner nearest the Pencil hand gets a handle.
-    static func handleCorners(for frame: CGRect, leftHanded: Bool) -> [InkGestureSelection.Corner] {
-        guard min(frame.width, frame.height) < 120 else { return InkGestureSelection.Corner.allCases }
-        return [leftHanded ? .bottomLeft : .bottomRight]
-    }
-
-    // Centered under the box, clear of the buttons above it.
-    static func rotateHandlePoint(of frame: CGRect) -> CGPoint {
-        CGPoint(x: frame.midX, y: frame.maxY + InkGestureSession.rotateHandleOffset - 14)
-    }
-
-    // What a finger touching `point` grabs: a handle within its 44 pt target first, then the box itself.
-    static func grip(at point: CGPoint, selectionRect rect: CGRect, leftHanded: Bool, rotates: Bool = false) -> SelectionGrip? {
-        let frame = selectionFrame(for: rect)
-        if rotates, rotateHandlePoint(of: frame).distance(to: point) <= 22 { return .rotate }
-        for corner in handleCorners(for: frame, leftHanded: leftHanded) where cornerPoint(corner, of: frame).distance(to: point) <= 22 {
-            return .corner(corner)
+    // The loop that made the selection, moved with the drag; a selection made another way gets its box.
+    private func selectionPaths(_ selection: InkGestureSelection) -> [[CGPoint]] {
+        let transform = dragState.transform ?? .identity
+        let outline = selection.outline.map { $0.map { $0.applying(transform) } }
+        if let outline, outline.count >= 3 {
+            return canvasController.viewPaths(for: [outline + [outline[0]]], on: selection.pageID)
         }
-        return frame.contains(point) ? .body : nil
+        let box = selection.bounds.insetBy(dx: -10, dy: -10)
+        let corners = [CGPoint(x: box.minX, y: box.minY), CGPoint(x: box.maxX, y: box.minY), CGPoint(x: box.maxX, y: box.maxY), CGPoint(x: box.minX, y: box.maxY), CGPoint(x: box.minX, y: box.minY)]
+        return canvasController.viewPaths(for: [corners.map { $0.applying(transform) }], on: selection.pageID)
     }
 
-    // Above the selection, clear of the top handles' targets; below when there's no room. Always fully on screen and
+    // Where a finger grabs the selection: anywhere inside its box.
+    static func grabs(_ point: CGPoint, selectionRect rect: CGRect) -> Bool {
+        selectionFrame(for: rect).contains(point)
+    }
+
+    // Above the selection; below when there's no room. Always fully on screen and
     // off the tool rail.
     private func palettePosition(for frame: CGRect) -> CGPoint {
         let viewport = canvasController.viewportSize
@@ -240,15 +219,6 @@ struct InkGestureOverlay: View {
         let above = anchor.minY - 14 - size.height / 2
         let y = above - size.height / 2 >= 90 ? above : min(anchor.maxY + 14 + size.height / 2, viewport.height - size.height / 2 - 24)
         return CGPoint(x: x, y: y)
-    }
-
-    static func cornerPoint(_ corner: InkGestureSelection.Corner, of frame: CGRect) -> CGPoint {
-        switch corner {
-        case .topLeft: CGPoint(x: frame.minX, y: frame.minY)
-        case .topRight: CGPoint(x: frame.maxX, y: frame.minY)
-        case .bottomLeft: CGPoint(x: frame.minX, y: frame.maxY)
-        case .bottomRight: CGPoint(x: frame.maxX, y: frame.maxY)
-        }
     }
 
     private func clampedX(_ x: CGFloat) -> CGFloat {
@@ -296,36 +266,6 @@ private struct MarchingInk: View {
             }
     }
 }
-
-// Turns the selection: a round arrow on a short stem below the box.
-private struct RotateHandle: View {
-    let tint: Color
-
-    var body: some View {
-        Image(systemName: "arrow.clockwise")
-            .font(.system(size: 12, weight: .bold))
-            .foregroundStyle(tint)
-            .frame(width: 26, height: 26)
-            .background(Circle().fill(Color.white))
-            .overlay { Circle().stroke(tint, lineWidth: 1.5) }
-            .frame(width: 44, height: 44)
-    }
-}
-
-// A small dot to see, with a finger-sized area to grab, by Pencil or finger.
-private struct ResizeHandle: View {
-    let tint: Color
-
-    var body: some View {
-        Circle()
-            .fill(Color.white)
-            .overlay { Circle().stroke(tint, lineWidth: 2) }
-            .frame(width: 14, height: 14)
-            .frame(width: 44, height: 44)
-            .contentShape(Rectangle())
-    }
-}
-
 
 enum InkMotion {
     // UI tests wait for the app to go idle, which never happens while dashes keep moving.

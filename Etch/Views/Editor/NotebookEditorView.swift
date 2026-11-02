@@ -21,6 +21,7 @@ struct NotebookEditorView: View {
     @State private var importingImage = false
     @State private var shareURL: URL?
     @State private var isExporting = false
+    @State private var exportingNotebook = false
     @State private var exportError: AppError?
     @State private var isAddingPage = false
     @State private var statusMessage: String?
@@ -73,7 +74,7 @@ struct NotebookEditorView: View {
                 onActivePageChanged: setActivePage,
                 onPencilAction: handlePencilAction,
                 onFingerTap: { pageID, point in Task { await session.fingerTap(pageID: pageID, point: point) } },
-                onEraserTap: { time, location, page in session.eraserTap(at: time, location: location, page: page) },
+                onEraserTap: { time, began, location, page in session.eraserTap(at: time, began: began, location: location, page: page) },
                 history: CanvasHistoryActions(
                     undo: { session.undo() },
                     redo: { session.redo() },
@@ -83,8 +84,9 @@ struct NotebookEditorView: View {
                 onEdgeSwipe: { setSwitcher(visible: true) },
                 onPencilActivity: pencilActivity,
                 onPencilColorPick: pickPencilColor,
-                selectionGrip: selectionGrip(at:),
-                onSelectionDrag: dragSelection
+                selectionContains: selectionContains(_:),
+                onSelectionDrag: dragSelection,
+                onSelectionPinch: pinchSelection
             )
             .ignoresSafeArea()
             .accessibilityIdentifier(
@@ -121,7 +123,6 @@ struct NotebookEditorView: View {
                 NotebookSwitcherView(
                     currentNotebookID: notebookID,
                     onSwitch: switchNotebook,
-                    onNewNotebook: createAndOpenNotebook,
                     onLibrary: {
                         settleGestures()
                         Task {
@@ -129,7 +130,8 @@ struct NotebookEditorView: View {
                             store.closeNotebook()
                         }
                     },
-                    onClose: { setSwitcher(visible: false) }
+                    onClose: { setSwitcher(visible: false) },
+                    prepareExport: flushAllDrawings
                 )
                 .padding(.leading, 12)
                 .padding(.vertical, 12)
@@ -190,7 +192,13 @@ struct NotebookEditorView: View {
                 onRedo: { session.redo() },
                 onImportImage: { importingImage = true },
                 onExportPNG: { Task { await exportPagePNG() } },
-                onExportPDF: { Task { await exportNotebookPDF() } },
+                onExportPDF: {
+                    showingControls = false
+                    Task { @MainActor in
+                        try? await Task.sleep(for: .milliseconds(220))
+                        exportingNotebook = true
+                    }
+                },
                 onShowGuide: {
                     showingControls = false
                     Task { @MainActor in
@@ -213,6 +221,9 @@ struct NotebookEditorView: View {
         }
         .sheet(isPresented: shareSheetBinding) {
             if let shareURL { ShareSheet(items: [shareURL]) }
+        }
+        .sheet(isPresented: $exportingNotebook) {
+            if let notebook { NotebookExportSheet(notebook: notebook, currentPageID: activePageID, prepare: flushAllDrawings) }
         }
         .fileImporter(isPresented: $importingImage, allowedContentTypes: [.image]) { result in
             Task {
@@ -417,14 +428,14 @@ struct NotebookEditorView: View {
     private var island: some View {
         let layout = islandEdge.isVertical ? AnyLayout(VStackLayout(spacing: 2)) : AnyLayout(HStackLayout(spacing: 2))
         return layout {
-            FingerOnlyButton(action: { setSwitcher(visible: !showingSwitcher) }, selected: showingSwitcher) {
+            FingerOnlyButton(action: { setSwitcher(visible: !showingSwitcher) }, selected: showingSwitcher, name: "Notebooks") {
                 Image(systemName: "sidebar.left")
             }
             .accessibilityLabel("Notebooks")
             .accessibilityHint("Shows every notebook to switch to, and the library")
             .accessibilityIdentifier("open-switcher")
 
-            FingerOnlyButton(action: toggleToolMenu, selected: session.menu?.beside == true) {
+            FingerOnlyButton(action: toggleToolMenu, selected: session.menu?.beside == true, name: "Pens and paper") {
                 ZStack(alignment: .bottomTrailing) {
                     Image(systemName: tools.tool.symbol)
                         .contentTransition(.symbolEffect(.replace.downUp))
@@ -443,7 +454,7 @@ struct NotebookEditorView: View {
 
             // An endless canvas is easy to get lost on; this flies back to the ink.
             if canvasMode == .canvas {
-                FingerOnlyButton(action: { canvasController.recenter() }) {
+                FingerOnlyButton(action: { canvasController.recenter() }, name: "Recenter") {
                     Image(systemName: "scope")
                 }
                 .accessibilityLabel("Recenter")
@@ -458,7 +469,7 @@ struct NotebookEditorView: View {
                 .accessibilityHidden(true)
 
             // Enabled while a stroke is still held back for a possible gesture, so a tap right after writing undoes it.
-            FingerOnlyButton(action: { session.undo() }, isEnabled: history.canUndo || session.hasPendingInk) {
+            FingerOnlyButton(action: { session.undo() }, isEnabled: history.canUndo || session.hasPendingInk, name: "Undo") {
                 Image(systemName: "arrow.uturn.backward")
             }
             .accessibilityLabel("Undo")
@@ -466,7 +477,7 @@ struct NotebookEditorView: View {
 
             // Redo appears only after an undo; most of the time there's nothing to redo, and it would sit greyed out.
             if history.canRedo {
-                FingerOnlyButton(action: { session.redo() }) {
+                FingerOnlyButton(action: { session.redo() }, name: "Redo") {
                     Image(systemName: "arrow.uturn.forward")
                 }
                 .accessibilityLabel("Redo")
@@ -603,25 +614,37 @@ struct NotebookEditorView: View {
         session.performMenuAction(.color(color), pageID: pageID)
     }
 
-    private func selectionGrip(at point: CGPoint) -> SelectionGrip? {
+    private func selectionContains(_ point: CGPoint) -> Bool {
         guard let shown = session.selection ?? session.pendingSelection,
-              let rect = canvasController.viewRect(for: shown.bounds, on: shown.pageID) else { return nil }
-        return InkGestureOverlay.grip(at: point, selectionRect: rect, leftHanded: writingHand == .left, rotates: shown.imageIDs.isEmpty)
+              let rect = canvasController.viewRect(for: shown.bounds, on: shown.pageID) else { return false }
+        return InkGestureOverlay.grabs(point, selectionRect: rect)
     }
 
     // A finger on looped ink that's still waiting takes it as a selection and drags it in the same motion. Only at the
     // start: a loop drawn while the finger is still moving isn't the one it grabbed.
-    private func dragSelection(_ grip: SelectionGrip, translation: CGPoint, phase: SelectionDragPhase) {
+    private func dragSelection(translation: CGPoint, phase: SelectionDragPhase) {
         if phase == .began {
             if session.selection == nil { session.adoptPendingSelection() }
             return
         }
-        let finished = phase == .ended
-        switch grip {
-        case .body: session.moveSelection(by: translation, finished: finished)
-        case .corner(let corner): session.resizeSelection(corner: corner, translation: translation, finished: finished)
-        case .rotate: session.rotateSelection(handleTranslation: translation, finished: finished)
+        session.moveSelection(by: translation, finished: phase == .ended)
+    }
+
+    private func pinchSelection(_ pinch: SelectionPinch, phase: SelectionDragPhase) {
+        if phase == .began {
+            if session.selection == nil { session.adoptPendingSelection() }
+            return
         }
+        guard let selection = session.selection,
+              let anchor = canvasController.pagePoint(for: pinch.anchor, pageID: selection.pageID) else { return }
+        let zoom = max(canvasController.zoomScale, 0.1)
+        session.transformSelection(
+            scale: pinch.scale,
+            rotation: pinch.rotation,
+            anchor: anchor,
+            translation: CGPoint(x: pinch.translation.x / zoom, y: pinch.translation.y / zoom),
+            finished: phase == .ended
+        )
     }
 
     private func setSwitcher(visible: Bool) {
@@ -680,16 +703,6 @@ struct NotebookEditorView: View {
         Task {
             await flushAllDrawings()
             await store.openNotebook(id: id)
-        }
-    }
-
-    private func createAndOpenNotebook() {
-        let number = store.library.notebooks.count + 1
-        Task {
-            await flushAllDrawings()
-            if let id = await store.createNotebook(name: "Notebook \(number)", paper: .ruled) {
-                await store.openNotebook(id: id)
-            }
         }
     }
 
@@ -868,19 +881,6 @@ struct NotebookEditorView: View {
             )
         } catch {
             exportError = AppError(title: "PNG export failed", message: error.localizedDescription)
-        }
-    }
-
-    private func exportNotebookPDF() async {
-        guard let notebook else { return }
-        isExporting = true
-        showingControls = false
-        defer { isExporting = false }
-        do {
-            await flushAllDrawings()
-            shareURL = try await ExportService.notebookPDF(notebook: notebook, store: store)
-        } catch {
-            exportError = AppError(title: "PDF export failed", message: error.localizedDescription)
         }
     }
 

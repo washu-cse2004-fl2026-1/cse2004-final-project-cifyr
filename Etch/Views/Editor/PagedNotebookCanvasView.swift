@@ -179,6 +179,15 @@ struct NotebookCanvasLayout: Equatable {
         pageSizes.map { minimumZoomScale(viewportSize: viewportSize, pageSize: $0) }.min() ?? 1
     }
 
+    // Pages zoom out past the fit to see several at once, down to this share of it.
+    static let pageOverviewZoom: CGFloat = 0.3
+
+    // A pinch let go near the fit settles on it, so the page wants to sit full screen; further out it stays put.
+    static func settledPageZoom(_ scale: CGFloat, fit: CGFloat) -> CGFloat {
+        guard fit > 0 else { return scale }
+        return scale >= fit * 0.75 && scale <= fit * 1.08 ? fit : scale
+    }
+
     static func pageCreationPullProgress(
         contentOffsetY: CGFloat,
         viewportHeight: CGFloat,
@@ -279,13 +288,14 @@ struct PagedNotebookCanvasView: UIViewRepresentable {
     var onActivePageChanged: (UUID) -> Void = { _ in }
     var onPencilAction: (UIPencilPreferredAction) -> Void = { _ in }
     var onFingerTap: (UUID?, CGPoint) -> Void = { _, _ in }
-    var onEraserTap: (TimeInterval, CGPoint, InkGestureSession.EraserTapPage?) -> Void = { _, _, _ in }
+    var onEraserTap: (TimeInterval, TimeInterval, CGPoint, InkGestureSession.EraserTapPage?) -> Void = { _, _, _, _ in }
     var history: CanvasHistoryActions = CanvasHistoryActions()
     var onEdgeSwipe: () -> Void = {}
     var onPencilActivity: (Bool) -> Void = { _ in }
     var onPencilColorPick: (InkNamedColor) -> Void = { _ in }
-    var selectionGrip: (CGPoint) -> SelectionGrip? = { _ in nil }
-    var onSelectionDrag: (SelectionGrip, CGPoint, SelectionDragPhase) -> Void = { _, _, _ in }
+    var selectionContains: (CGPoint) -> Bool = { _ in false }
+    var onSelectionDrag: (CGPoint, SelectionDragPhase) -> Void = { _, _ in }
+    var onSelectionPinch: (SelectionPinch, SelectionDragPhase) -> Void = { _, _ in }
 
     func makeUIView(context: Context) -> PagedNotebookCanvasContainerView {
         let view = PagedNotebookCanvasContainerView()
@@ -299,9 +309,10 @@ struct PagedNotebookCanvasView: UIViewRepresentable {
         view.history = history
         view.onEdgeSwipe = onEdgeSwipe
         view.onPencilActivity = onPencilActivity
-        view.selectionGrip = selectionGrip
+        view.selectionContains = selectionContains
         view.onPencilColorPick = onPencilColorPick
         view.onSelectionDrag = onSelectionDrag
+        view.onSelectionPinch = onSelectionPinch
         view.onViewportChanged = { [weak controller] in controller?.viewport.revision &+= 1 }
         view.update(pages: pages, mode: mode, configuration: configuration)
         controller.containerView = view
@@ -319,9 +330,10 @@ struct PagedNotebookCanvasView: UIViewRepresentable {
         view.history = history
         view.onEdgeSwipe = onEdgeSwipe
         view.onPencilActivity = onPencilActivity
-        view.selectionGrip = selectionGrip
+        view.selectionContains = selectionContains
         view.onPencilColorPick = onPencilColorPick
         view.onSelectionDrag = onSelectionDrag
+        view.onSelectionPinch = onSelectionPinch
         view.update(pages: pages, mode: mode, configuration: configuration)
         controller.containerView = view
     }
@@ -353,7 +365,7 @@ private final class EditorUndoBridge: UndoManager {
 
 @MainActor
 final class PagedNotebookCanvasContainerView: UIView {
-    private let scrollView = UIScrollView()
+    private let scrollView = NotebookScrollView()
     private let contentView = NotebookContentView()
     private var pageViews: [UUID: NotebookPageSurfaceView] = [:]
     // Canvas mode: the page points the scroll view can currently reach, and the zoom the page opens at.
@@ -366,6 +378,8 @@ final class PagedNotebookCanvasContainerView: UIView {
     private var currentLayout: NotebookCanvasLayout?
     private var pageSizes: [CGSize] = []
     private var appliedMinimumZoom: CGFloat?
+    // The zoom that shows one whole page; the canvas's opening zoom in canvas mode.
+    private var pageFitZoom: CGFloat { appliedMinimumZoom ?? scrollView.minimumZoomScale }
     private var lastRequestedTerminalPageID: UUID?
     private var previousActivePageID: UUID?
     private var pageCreationPullProgress: CGFloat = 0
@@ -383,18 +397,22 @@ final class PagedNotebookCanvasContainerView: UIView {
     var onActivePageChanged: (UUID) -> Void = { _ in }
     var onPencilAction: (UIPencilPreferredAction) -> Void = { _ in }
     var onFingerTap: (UUID?, CGPoint) -> Void = { _, _ in }
-    var onEraserTap: (TimeInterval, CGPoint, InkGestureSession.EraserTapPage?) -> Void = { _, _, _ in }
+    var onEraserTap: (TimeInterval, TimeInterval, CGPoint, InkGestureSession.EraserTapPage?) -> Void = { _, _, _, _ in }
     var onViewportChanged: () -> Void = {}
     var onEdgeSwipe: () -> Void = {}
     var onPencilActivity: (Bool) -> Void = { _ in }
     var onPencilColorPick: (InkNamedColor) -> Void = { _ in }
     private var colorPicker: PencilColorPickerView?
-    // Where the overlay draws the selection's body and handles, in this view's points.
-    var selectionGrip: (CGPoint) -> SelectionGrip? = { _ in nil }
+    // Whether a point in this view's points is on the selection the overlay draws.
+    var selectionContains: (CGPoint) -> Bool = { _ in false }
     // Translation in page points: `.began` once on the first movement, then `.changed`, then `.ended` on lift.
-    var onSelectionDrag: (SelectionGrip, CGPoint, SelectionDragPhase) -> Void = { _, _, _ in }
+    var onSelectionDrag: (CGPoint, SelectionDragPhase) -> Void = { _, _ in }
+    var onSelectionPinch: (SelectionPinch, SelectionDragPhase) -> Void = { _, _ in }
     private let selectionPress = UILongPressGestureRecognizer()
-    private var activeGrip: (grip: SelectionGrip, start: CGPoint, moved: Bool)?
+    private let selectionPinch = UIPinchGestureRecognizer()
+    private let selectionRotation = UIRotationGestureRecognizer()
+    private var activeGrip: (start: CGPoint, moved: Bool)?
+    private var activePinch: (anchor: CGPoint, last: CGPoint, began: Bool)?
     private var lifted: (pageID: UUID, view: UIImageView?, area: CGRect, images: [UUID: CGRect])?
     var history = CanvasHistoryActions() {
         didSet { undoBridge.actions = history }
@@ -407,6 +425,8 @@ final class PagedNotebookCanvasContainerView: UIView {
     private var scrollUnlockTask: Task<Void, Never>?
 
     override var undoManager: UndoManager? { undoBridge }
+    // Three- and four-finger taps are Etch's undo and redo; the system's three-finger gestures would undo a second time.
+    override var editingInteractionConfiguration: UIEditingInteractionConfiguration { .none }
 
     private(set) var activePageID: UUID?
     var zoomScale: CGFloat { scrollView.zoomScale }
@@ -451,18 +471,18 @@ final class PagedNotebookCanvasContainerView: UIView {
         fingerTap.delegate = self
         addGestureRecognizer(fingerTap)
 
-        // Two fingers undo and three redo, as in other iPad note apps.
-        let twoFingerTap = UITapGestureRecognizer(target: self, action: #selector(handleHistoryTap(_:)))
-        twoFingerTap.numberOfTouchesRequired = 2
+        // Three fingers undo and four redo; two-finger touches are pinches, and a pinch that barely moves reads as a tap.
         let threeFingerTap = UITapGestureRecognizer(target: self, action: #selector(handleHistoryTap(_:)))
         threeFingerTap.numberOfTouchesRequired = 3
-        for recognizer in [twoFingerTap, threeFingerTap] {
+        let fourFingerTap = UITapGestureRecognizer(target: self, action: #selector(handleHistoryTap(_:)))
+        fourFingerTap.numberOfTouchesRequired = 4
+        for recognizer in [threeFingerTap, fourFingerTap] {
             recognizer.allowedTouchTypes = [NSNumber(value: UITouch.TouchType.direct.rawValue)]
             recognizer.cancelsTouchesInView = false
             recognizer.delegate = self
             addGestureRecognizer(recognizer)
         }
-        fingerTapRecognizers = [fingerTap, twoFingerTap, threeFingerTap]
+        fingerTapRecognizers = [fingerTap, threeFingerTap, fourFingerTap]
 
         // A finger on a selection grabs it on touch-down, so a drag moves it from the first point with no slop.
         selectionPress.addTarget(self, action: #selector(handleSelectionPress(_:)))
@@ -471,6 +491,13 @@ final class PagedNotebookCanvasContainerView: UIView {
         selectionPress.allowedTouchTypes = [NSNumber(value: UITouch.TouchType.direct.rawValue)]
         selectionPress.delegate = self
         addGestureRecognizer(selectionPress)
+        scrollView.pinchBelongsElsewhere = { [weak self] point in self?.selectionContains(point) ?? false }
+        for recognizer in [selectionPinch, selectionRotation] as [UIGestureRecognizer] {
+            recognizer.addTarget(self, action: #selector(handleSelectionPinch(_:)))
+            recognizer.allowedTouchTypes = [NSNumber(value: UITouch.TouchType.direct.rawValue)]
+            recognizer.delegate = self
+            addGestureRecognizer(recognizer)
+        }
 
         let edgeSwipe = UIScreenEdgePanGestureRecognizer(target: self, action: #selector(handleEdgeSwipe(_:)))
         edgeSwipe.edges = .left
@@ -501,7 +528,7 @@ final class PagedNotebookCanvasContainerView: UIView {
         let resized = currentLayout != nil && scrollView.frame.size != bounds.size && scrollView.frame.size != .zero
         let anchorPageID = resized ? activePageID : nil
         let anchorCenter = resized ? visibleContentCenter(zoomScale: scrollView.zoomScale) : nil
-        let wasAtMinimumZoom = abs(scrollView.zoomScale - scrollView.minimumZoomScale) < 0.01
+        let wasAtMinimumZoom = abs(scrollView.zoomScale - pageFitZoom) < 0.01
         // Assigning even an identical frame makes UIKit snap the offset back, which cancels the pull-to-add overscroll mid-drag.
         if scrollView.frame != bounds { scrollView.frame = bounds }
         pageCreationIndicator.frame = CGRect(
@@ -653,21 +680,20 @@ final class PagedNotebookCanvasContainerView: UIView {
 
     @objc private func handleHistoryTap(_ recognizer: UITapGestureRecognizer) {
         guard recognizer.state == .ended, !isPalmTap(recognizer) else { return }
-        if recognizer.numberOfTouchesRequired == 2 {
-            logger.info("Two-finger tap: undo")
+        if recognizer.numberOfTouchesRequired == 3 {
+            logger.info("Three-finger tap: undo")
             history.undo()
         } else {
-            logger.info("Three-finger tap: redo")
+            logger.info("Four-finger tap: redo")
             history.redo()
         }
     }
 
-    // Holding the tip still shows the inks above it; sliding onto one and lifting picks it.
+    // Holding the tip still for a moment shows four inks above and below it; sliding onto one and lifting picks it.
     private func showColorPicker(at location: CGPoint) {
         guard colorPicker == nil, configuration.kind == .pen || configuration.kind == .highlighter else { return }
         let picker = PencilColorPickerView(colors: PencilColorPickerView.inks, current: configuration.color)
-        picker.frame = PencilColorPickerView.frame(for: location, in: bounds.inset(by: safeAreaInsets), count: PencilColorPickerView.inks.count)
-        picker.origin = location
+        picker.place(tip: location, in: bounds.inset(by: safeAreaInsets))
         addSubview(picker)
         colorPicker = picker
         UIImpactFeedbackGenerator(style: .light).impactOccurred()
@@ -675,7 +701,7 @@ final class PagedNotebookCanvasContainerView: UIView {
         if !Self.reducesMotion {
             picker.alpha = 0
             picker.transform = CGAffineTransform(scaleX: 0.9, y: 0.9)
-            UIView.animate(withDuration: 0.16, delay: 0, options: [.curveEaseOut]) {
+            UIView.animate(withDuration: 0.08, delay: 0, options: [.curveEaseOut]) {
                 picker.alpha = 1
                 picker.transform = .identity
             }
@@ -734,17 +760,58 @@ final class PagedNotebookCanvasContainerView: UIView {
                 pan.isEnabled = !isPencilDown
             }
         case .changed:
-            // A finger that barely moves is a tap; the tap recognizer handles it.
-            guard active.moved || hypot(delta.x, delta.y) >= 3 else { return }
-            if !active.moved { onSelectionDrag(active.grip, .zero, .began) }
+            // A finger that barely moves is a tap; the tap recognizer handles it. A second finger turns it into a pinch.
+            guard activePinch == nil, active.moved || hypot(delta.x, delta.y) >= 3 else { return }
+            if !active.moved { onSelectionDrag(.zero, .began) }
             active.moved = true
             activeGrip = active
-            onSelectionDrag(active.grip, pageDelta, .changed)
+            onSelectionDrag(pageDelta, .changed)
         case .ended, .cancelled, .failed:
             activeGrip = nil
-            if active.moved { onSelectionDrag(active.grip, pageDelta, .ended) }
+            if active.moved, activePinch == nil { onSelectionDrag(pageDelta, .ended) }
         default:
             break
+        }
+    }
+
+    // Pinch and rotation report together as one transform about where the two fingers first landed.
+    @objc private func handleSelectionPinch(_ recognizer: UIGestureRecognizer) {
+        let states = [selectionPinch.state, selectionRotation.state]
+        logger.debug("Selection pinch \(self.selectionPinch.state.rawValue)/\(self.selectionRotation.state.rawValue) scale \(self.selectionPinch.scale) turn \(self.selectionRotation.rotation) touches \(recognizer.numberOfTouches)")
+        let live = states.contains { $0 == .began || $0 == .changed }
+        if live, activePinch == nil {
+            // A one-finger drag already under way is placed first, so it becomes its own undo step.
+            if let active = activeGrip, active.moved {
+                let location = selectionPress.location(in: self)
+                let zoom = max(scrollView.zoomScale, 0.1)
+                onSelectionDrag(CGPoint(x: (location.x - active.start.x) / zoom, y: (location.y - active.start.y) / zoom), .ended)
+            }
+            activeGrip = nil
+            let start = recognizer.location(in: self)
+            activePinch = (start, start, false)
+            for pan in [scrollView.panGestureRecognizer, scrollView.pinchGestureRecognizer].compactMap({ $0 }) {
+                pan.isEnabled = false
+                pan.isEnabled = !isPencilDown
+            }
+        }
+        guard var pinch = activePinch else { return }
+        // Fingers rarely lift together; once one is up, the midpoint is where both last were, not the one left down.
+        if recognizer.numberOfTouches >= 2 { pinch.last = recognizer.location(in: self) }
+        let location = pinch.last
+        let state = SelectionPinch(
+            scale: selectionPinch.state == .possible ? 1 : selectionPinch.scale,
+            rotation: selectionRotation.state == .possible ? 0 : selectionRotation.rotation,
+            anchor: pinch.anchor,
+            translation: CGPoint(x: location.x - pinch.anchor.x, y: location.y - pinch.anchor.y)
+        )
+        if live {
+            if !pinch.began { onSelectionPinch(state, .began) }
+            pinch.began = true
+            activePinch = pinch
+            onSelectionPinch(state, .changed)
+        } else {
+            activePinch = nil
+            if pinch.began { onSelectionPinch(state, .ended) }
         }
     }
 
@@ -945,7 +1012,7 @@ final class PagedNotebookCanvasContainerView: UIView {
         applyZoomLimitsIfNeeded()
 
         let restoredZoom = !hadLayout
-            ? scrollView.minimumZoomScale
+            ? pageFitZoom
             : min(scrollView.maximumZoomScale, max(scrollView.minimumZoomScale, previousZoom))
         scrollView.setZoomScale(restoredZoom, animated: false)
         if hadLayout {
@@ -976,7 +1043,7 @@ final class PagedNotebookCanvasContainerView: UIView {
             // Relative to the opening zoom, as pages are to their fit; the center lets a test start anywhere on the canvas.
             showCanvas(center: testCenter ?? visibleCanvasCenter, zoom: canvasHomeZoom * (testZoom > 0 ? testZoom : 1))
         } else {
-            scrollView.setZoomScale(min(scrollView.maximumZoomScale, scrollView.minimumZoomScale * testZoom), animated: false)
+            scrollView.setZoomScale(min(scrollView.maximumZoomScale, pageFitZoom * testZoom), animated: false)
             centerZoomedContent()
         }
         updateRenderScale()
@@ -1009,11 +1076,10 @@ final class PagedNotebookCanvasContainerView: UIView {
         )
         guard appliedMinimumZoom != minimum else { return }
 
-        let previousMinimum = scrollView.minimumZoomScale
-        let wasAtMinimum = appliedMinimumZoom == nil || abs(scrollView.zoomScale - previousMinimum) < 0.01
-        scrollView.minimumZoomScale = minimum
+        let wasAtFit = appliedMinimumZoom.map { abs(scrollView.zoomScale - $0) < 0.01 } ?? true
+        scrollView.minimumZoomScale = minimum * NotebookCanvasLayout.pageOverviewZoom
         scrollView.maximumZoomScale = max(4, minimum)
-        if wasAtMinimum || scrollView.zoomScale < minimum {
+        if wasAtFit || scrollView.zoomScale < scrollView.minimumZoomScale {
             scrollView.zoomScale = minimum
         }
         appliedMinimumZoom = minimum
@@ -1256,7 +1322,7 @@ extension PagedNotebookCanvasContainerView {
     func runAutoScroll() {
         let factor = UserDefaults.standard.double(forKey: "EtchAutoScrollZoom")
         if factor > 0 {
-            scrollView.setZoomScale(min(scrollView.maximumZoomScale, scrollView.minimumZoomScale * factor), animated: false)
+            scrollView.setZoomScale(min(scrollView.maximumZoomScale, pageFitZoom * factor), animated: false)
             centerZoomedContent()
             updateRenderScale()
             print("ETCH-PERF zoom \(scrollView.zoomScale)")
@@ -1336,6 +1402,15 @@ extension PagedNotebookCanvasContainerView: UIScrollViewDelegate {
 
     func scrollViewDidEndZooming(_ scrollView: UIScrollView, with view: UIView?, atScale scale: CGFloat) {
         guard scrollView === self.scrollView else { return }
+        if mode == .pages {
+            let settled = NotebookCanvasLayout.settledPageZoom(scale, fit: pageFitZoom)
+            if settled != scale {
+                logger.debug("Pinch let go at \(scale), near the page fit; settling on \(settled)")
+                scrollView.setZoomScale(settled, animated: !Self.reducesMotion)
+                if Self.reducesMotion { updateRenderScale() }
+                return
+            }
+        }
         logger.debug("Zoom settled at \(scale); re-rendering ink at that scale")
         updateRenderScale()
     }
@@ -1408,7 +1483,7 @@ extension PagedNotebookCanvasContainerView: PKCanvasViewDelegate {
         logger.debug("Eraser tap at \(touch.location.debugDescription, privacy: .public) lasting \(touch.duration)")
         let page = pageViews.values.first { $0.bounds.contains($0.convert(touch.location, from: self)) }
             .map { InkGestureSession.EraserTapPage(pageID: $0.pageID, point: $0.convert(touch.location, from: self)) }
-        onEraserTap(touch.endedAt, touch.location, page)
+        onEraserTap(touch.endedAt, touch.endedAt - touch.duration, touch.location, page)
     }
 
     // While the Pencil rests, preview what lifting will do: scribbled ink fades out, a rough shape shows its clean form.
@@ -1616,25 +1691,36 @@ extension PagedNotebookCanvasContainerView: PKCanvasViewDelegate {
 }
 
 extension PagedNotebookCanvasContainerView: UIGestureRecognizerDelegate {
+    // iPads report majorRadius in steps of about 10.4 pt, and a firmly pressed fingertip can read 31; a resting palm
+    // reads larger.
+    static let palmRadius: CGFloat = 42
+
     func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
         if gestureRecognizer is UIScreenEdgePanGestureRecognizer {
             // A palm drifting off the edge mid-word shouldn't pull out the notebook list.
             let recentlyWriting = isPencilDown || touch.timestamp - lastPencilLiftAt < 3
-            return touch.type != .pencil && !(recentlyWriting && touch.majorRadius > 30)
+            return touch.type != .pencil && !(recentlyWriting && touch.majorRadius > Self.palmRadius)
         }
         if gestureRecognizer === selectionPress {
             // Keyed on the recognizer's state, not activeGrip: a press that failed before its action ran leaves the
             // grip behind, and must not block every later drag.
             guard selectionPress.state == .possible, touch.type == .direct, !isPencilDown,
-                  !(touch.majorRadius > 30 && touch.timestamp - lastPencilLiftAt < 3),
-                  let grip = selectionGrip(touch.location(in: self)) else { return false }
-            activeGrip = (grip, touch.location(in: self), false)
+                  !(touch.majorRadius > Self.palmRadius && touch.timestamp - lastPencilLiftAt < 3),
+                  selectionContains(touch.location(in: self)) else { return false }
+            activeGrip = (touch.location(in: self), false)
             return true
         }
+        if gestureRecognizer === selectionPinch || gestureRecognizer === selectionRotation {
+            // Both fingers have to be on the selection, or on it while the first is already holding it.
+            // A third finger is a three-finger tap for undo, not part of the pinch.
+            guard gestureRecognizer.numberOfTouches < 2 else { return false }
+            let accepts = touch.type == .direct && !isPencilDown && (activeGrip != nil || activePinch != nil || selectionContains(touch.location(in: self)))
+            logger.debug("Selection \(gestureRecognizer === self.selectionPinch ? "pinch" : "rotation", privacy: .public) \(accepts ? "takes" : "skips", privacy: .public) a touch at \(touch.location(in: self).debugDescription, privacy: .public)")
+            return accepts
+        }
         guard fingerTapRecognizers.contains(where: { $0 === gestureRecognizer }) else { return true }
-        // Fingertips measure roughly 8-20 pt; a resting palm or the side of the hand is much larger. Only while
-        // writing, since that's when a hand rests on the glass.
-        if touch.majorRadius > 30, isPencilDown || touch.timestamp - lastPencilLiftAt < 3 {
+        // Only while writing, since that's when a hand rests on the glass.
+        if touch.majorRadius > Self.palmRadius, isPencilDown || touch.timestamp - lastPencilLiftAt < 3 {
             logger.debug("Ignoring a \(touch.majorRadius) pt touch as a resting hand")
             return false
         }
@@ -1651,9 +1737,11 @@ extension PagedNotebookCanvasContainerView: UIGestureRecognizerDelegate {
         shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer
     ) -> Bool {
         // Holding a selection excludes scrolling and zooming, but taps on it still go through.
-        if gestureRecognizer === selectionPress || otherGestureRecognizer === selectionPress {
-            let other = gestureRecognizer === selectionPress ? otherGestureRecognizer : gestureRecognizer
-            return fingerTapRecognizers.contains { $0 === other } || other is PencilTouchObserver
+        let selectionRecognizers: [UIGestureRecognizer] = [selectionPress, selectionPinch, selectionRotation]
+        let mine = selectionRecognizers.contains { $0 === gestureRecognizer }
+        if mine || selectionRecognizers.contains(where: { $0 === otherGestureRecognizer }) {
+            let other = mine ? otherGestureRecognizer : gestureRecognizer
+            return selectionRecognizers.contains { $0 === other } || fingerTapRecognizers.contains { $0 === other } || other is PencilTouchObserver
         }
         return true
     }
@@ -1677,7 +1765,8 @@ private final class PencilTouchObserver: UIGestureRecognizer {
     // The tip pressed and kept still from the start: the color picker.
     var onStillPress: (CGPoint) -> Void = { _ in }
     var onMoved: (CGPoint) -> Void = { _ in }
-    static let stillPressDuration: TimeInterval = 0.5
+    // Short, so hold, slide and lift fit in half a second; writing never rests this long without moving at its start.
+    static let stillPressDuration: TimeInterval = 0.25
     private var stillPressTask: Task<Void, Never>?
     private var points: [CGPoint] = []
     private var holdFired = false
@@ -1880,7 +1969,27 @@ private final class PageCreationPullIndicatorView: UIView {
 @MainActor
 // PencilKit pops its own edit menu (Select All, Insert Space) on taps that belong to Etch's gestures; Etch has its own
 // selection and menu, so the canvas offers none.
-private final class EtchCanvasView: PKCanvasView {
+// Two fingers landing together on a selection pinch the selection, so the page's zoom stands aside for them.
+final class NotebookScrollView: UIScrollView {
+    var pinchBelongsElsewhere: (CGPoint) -> Bool = { _ in false }
+
+    override func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
+        if gestureRecognizer === pinchGestureRecognizer, pinchBelongsElsewhere(gestureRecognizer.location(in: superview)) {
+            return false
+        }
+        return super.gestureRecognizerShouldBegin(gestureRecognizer)
+    }
+}
+
+final class EtchCanvasView: PKCanvasView {
+    // PencilKit's own taps open "Select All / Insert Space" from a subview; Etch selects with loops instead.
+    static let systemTapNames: Set<String> = [
+        "com.apple.PencilKit.progressiveTaps",
+        "com.apple.PencilKit.longPressToSelectToken",
+        "com.apple.PencilKit.modifySelection",
+        "com.apple.PencilKit.noOpTap"
+    ]
+
     override func canPerformAction(_ action: Selector, withSender sender: Any?) -> Bool { false }
 
     override func addInteraction(_ interaction: UIInteraction) {
@@ -1890,7 +1999,29 @@ private final class EtchCanvasView: PKCanvasView {
 
     override func didMoveToWindow() {
         super.didMoveToWindow()
-        interactions.filter { $0 is UIEditMenuInteraction }.forEach(removeInteraction)
+        suppressSystemMenus()
+    }
+
+    override func didAddSubview(_ subview: UIView) {
+        super.didAddSubview(subview)
+        suppressSystemMenus()
+    }
+
+    func suppressSystemMenus() {
+        var removed = 0
+        func walk(_ view: UIView) {
+            for interaction in view.interactions where interaction is UIEditMenuInteraction {
+                view.removeInteraction(interaction)
+                removed += 1
+            }
+            for recognizer in view.gestureRecognizers ?? [] where recognizer.isEnabled && Self.systemTapNames.contains(recognizer.name ?? "") {
+                recognizer.isEnabled = false
+                removed += 1
+            }
+            view.subviews.forEach(walk)
+        }
+        walk(self)
+        if removed > 0 { Logger(subsystem: "com.cadenwarren.etch", category: "canvas").debug("Turned off \(removed) PencilKit menu interactions and taps") }
     }
 }
 
@@ -2130,10 +2261,11 @@ private final class NotebookPageSurfaceView: UIView, UIPencilInteractionDelegate
 
 // The inks shown when the Pencil tip is held still: a column over the tip, under it near the top of the screen.
 final class PencilColorPickerView: UIView {
-    static let inks: [InkNamedColor] = [.black, .red, .blue]
-        + ["forest green", "dark orange", "blue violet"].compactMap(InkColorCatalog.color(named:))
-    static let cell: CGFloat = 46
-    static let gap: CGFloat = 22
+    // Nearest the tip first: black and blue above it, red and green below.
+    static let inks: [InkNamedColor] = [.black, .blue, .red] + ["forest green"].compactMap(InkColorCatalog.color(named:))
+    static let cell: CGFloat = 44
+    // Center of each ink's slot from the tip, so the slide is short and straight up or down.
+    static let offsets: [CGFloat] = [-58, -106, 58, 106]
 
     var origin: CGPoint = .zero
     var stoppedInk = false
@@ -2141,23 +2273,22 @@ final class PencilColorPickerView: UIView {
         didSet { updateHighlight() }
     }
     private var swatches: [UIView] = []
+    private var slotCenters: [CGPoint] = []
 
     init(colors: [InkNamedColor], current: UIColor) {
         super.init(frame: .zero)
         isUserInteractionEnabled = false
-        backgroundColor = UIColor(EtchTheme.elevatedPanel)
-        layer.cornerRadius = Self.cell / 2 + 4
-        layer.cornerCurve = .continuous
-        layer.shadowColor = UIColor.black.cgColor
-        layer.shadowOpacity = 0.14
-        layer.shadowRadius = 14
-        layer.shadowOffset = CGSize(width: 0, height: 5)
         for (index, color) in colors.enumerated() {
-            let swatch = UIView(frame: CGRect(x: 4 + 9, y: 4 + CGFloat(index) * Self.cell + 9, width: Self.cell - 18, height: Self.cell - 18))
+            let swatch = UIView(frame: CGRect(x: 0, y: 0, width: Self.cell - 12, height: Self.cell - 12))
             swatch.backgroundColor = color.uiColor
-            swatch.layer.cornerRadius = (Self.cell - 18) / 2
+            swatch.layer.cornerRadius = (Self.cell - 12) / 2
             swatch.layer.borderColor = UIColor.white.cgColor
-            swatch.layer.borderWidth = color.uiColor.isEqual(current) ? 3 : 0
+            swatch.layer.borderWidth = color.uiColor.isEqual(current) ? 3 : 2
+            swatch.layer.shadowColor = UIColor.black.cgColor
+            swatch.layer.shadowOpacity = 0.22
+            swatch.layer.shadowRadius = 6
+            swatch.layer.shadowOffset = CGSize(width: 0, height: 2)
+            swatch.tag = index
             addSubview(swatch)
             swatches.append(swatch)
         }
@@ -2167,25 +2298,40 @@ final class PencilColorPickerView: UIView {
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
-    // Above the tip so the hand doesn't cover it; below when there isn't room above.
-    static func frame(for tip: CGPoint, in area: CGRect, count: Int) -> CGRect {
-        let size = CGSize(width: cell + 8, height: CGFloat(count) * cell + 8)
-        let x = min(max(tip.x - size.width / 2, area.minX + 8), area.maxX - size.width - 8)
-        let above = tip.y - gap - size.height
-        let y = above >= area.minY + 8 ? above : min(tip.y + gap, area.maxY - size.height - 8)
-        return CGRect(origin: CGPoint(x: x, y: y), size: size)
+    // Slot centers from the tip: two above and two below, or all four on one side when the tip is too close to an edge.
+    static func offsets(for tip: CGPoint, in area: CGRect) -> [CGFloat] {
+        let oneSide: [CGFloat] = [58, 106, 154, 202]
+        let far = (offsets.map(abs).max() ?? 0) + cell / 2
+        if tip.y - far < area.minY + 8 { return oneSide }
+        if tip.y + far > area.maxY - 8 { return oneSide.map { -$0 } }
+        return offsets
     }
 
-    // The swatch under a point in this view's coordinates, generous sideways so a slightly off slide still counts.
+    static func frame(for tip: CGPoint, in area: CGRect) -> CGRect {
+        let ys = offsets(for: tip, in: area)
+        let top = min(ys.min() ?? 0, 0) - cell / 2, bottom = max(ys.max() ?? 0, 0) + cell / 2
+        let x = min(max(tip.x - cell / 2, area.minX + 8), area.maxX - cell - 8)
+        return CGRect(x: x, y: tip.y + top, width: cell, height: bottom - top)
+    }
+
+    func place(tip: CGPoint, in area: CGRect) {
+        origin = tip
+        frame = Self.frame(for: tip, in: area)
+        slotCenters = Self.offsets(for: tip, in: area).map { CGPoint(x: bounds.midX, y: tip.y - frame.minY + $0) }
+        for (swatch, center) in zip(swatches, slotCenters) { swatch.center = center }
+    }
+
+    // The ink a point in this view's coordinates is on; nothing near the tip itself, so lifting without sliding
+    // picks nothing.
     func cellIndex(at point: CGPoint) -> Int? {
-        guard point.x >= -16, point.x <= bounds.width + 16, point.y >= 4, point.y < bounds.height - 4 else { return nil }
-        let index = Int((point.y - 4) / Self.cell)
-        return swatches.indices.contains(index) ? index : nil
+        // Narrow sideways: a slide to an ink goes straight up or down, while a letter started after a pause drifts sideways.
+        guard point.x >= -14, point.x <= bounds.width + 14 else { return nil }
+        return slotCenters.indices.first { abs(point.y - slotCenters[$0].y) <= Self.cell / 2 + 2 }
     }
 
     private func updateHighlight() {
         for (index, swatch) in swatches.enumerated() {
-            swatch.transform = index == highlighted ? CGAffineTransform(scaleX: 1.3, y: 1.3) : .identity
+            swatch.transform = index == highlighted ? CGAffineTransform(scaleX: 1.35, y: 1.35) : .identity
         }
     }
 }

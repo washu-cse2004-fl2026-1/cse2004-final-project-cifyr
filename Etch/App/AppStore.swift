@@ -119,6 +119,37 @@ final class AppStore: ObservableObject {
         return notebook.id
     }
 
+    // The new-notebook sheet's choices: makes the new folder first when one was named, then the notebook inside it.
+    @discardableResult
+    func createNotebook(from form: NewNotebookForm) async -> UUID? {
+        var folderID: UUID?
+        switch form.folder {
+        case .none:
+            folderID = nil
+        case .existing(let id):
+            guard library.folders.contains(where: { $0.id == id }) else {
+                logger.error("New notebook \(form.resolvedName, privacy: .public) chose folder \(id.uuidString, privacy: .public), which no longer exists")
+                presentedError = AppError(title: "Folder is gone", message: "Pick another folder for \(form.resolvedName).")
+                return nil
+            }
+            folderID = id
+        case .new:
+            guard let created = await createFolder(name: form.trimmedNewFolderName) else {
+                logger.error("New notebook \(form.resolvedName, privacy: .public) asked for a folder with an empty name")
+                return nil
+            }
+            folderID = created
+        }
+        logger.info("New notebook form: \(form.resolvedName, privacy: .public), \(form.layoutMode.rawValue, privacy: .public), folder \(folderID?.uuidString ?? "none", privacy: .public)")
+        return await createNotebook(
+            name: form.resolvedName,
+            folderID: folderID,
+            paper: form.paper,
+            cover: form.cover,
+            layoutMode: form.layoutMode
+        )
+    }
+
     @discardableResult
     func createFolder(name: String, parentID: UUID? = nil) async -> UUID? {
         let cleanName = name.trimmingCharacters(in: .whitespacesAndNewlines)

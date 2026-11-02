@@ -64,7 +64,7 @@ enum GestureTour {
         GestureTourStep(
             id: "move",
             title: "Move or resize it",
-            instruction: "Tap the box with one finger, then drag it. Drag a corner dot to resize.",
+            instruction: "Tap the box with one finger, then drag it. Pinch it with two fingers to resize or turn it.",
             demo: TourDemo(marks: [
                 .ink(TourDemo.cleanBox, .writing),
                 .fingerTap(CGPoint(x: 70, y: 32)),
@@ -111,7 +111,7 @@ enum GestureTour {
         GestureTourStep(
             id: "undo",
             title: "Undo",
-            instruction: "Tap the page with two fingers, or use undo on the rail. Three fingers redo.",
+            instruction: "Tap the page with three fingers, or use undo on the island. Four fingers redo.",
             demo: TourDemo(marks: [.fingerTap(CGPoint(x: 100, y: 60), fingers: 2)])
         ) { $0 == .gesture(.undone) || $0 == .gesture(.command(.undo)) },
         GestureTourStep(

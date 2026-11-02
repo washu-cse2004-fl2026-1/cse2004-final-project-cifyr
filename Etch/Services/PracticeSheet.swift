@@ -18,7 +18,7 @@ enum PracticeSheet {
     }
 
     // Bump when the sheets change so existing practice notebooks get the new pages.
-    static let version = 7
+    static let version = 8
 
     static let pageSize = PageSize.portrait.cgSize
     static let rowHeight: CGFloat = 188
@@ -109,7 +109,7 @@ enum PracticeSheet {
         Row(title: "Solve math", detail: "Write a sum and finish with =. Tap the dashed = and Etch writes the answer.") { rect in
             InkGestureSynthesizer.handwriting("12+7=", origin: CGPoint(x: rect.minX + 30, y: rect.midY + style.xHeight * 0.7), style: style)
         },
-        Row(title: "Resize a shape", detail: "Tap a drawn shape with one finger to select it, then drag a corner dot with a finger.") { rect in
+        Row(title: "Resize a shape", detail: "Tap a drawn shape with one finger to select it, then pinch it with two fingers.") { rect in
             let small = CGRect(x: rect.minX + 20, y: rect.midY - 25, width: 50, height: 50)
             let large = CGRect(x: rect.minX + 190, y: rect.minY + 4, width: 170, height: rect.height - 8)
             return [small, large].map { box in
@@ -119,7 +119,7 @@ enum PracticeSheet {
                 ])
             } + [InkGestureSynthesizer.arrow(from: CGPoint(x: rect.minX + 90, y: rect.midY), to: CGPoint(x: rect.minX + 170, y: rect.midY))]
         },
-        Row(title: "Undo with fingers", detail: "Tap the page with two fingers to undo, three to redo. Undo on the rail does the same.") { rect in
+        Row(title: "Undo with fingers", detail: "Tap the page with three fingers to undo, four to redo. Undo on the island does the same.") { rect in
             [0, 1].map { index in
                 InkGestureSynthesizer.loop(around: CGRect(origin: CGPoint(x: rect.minX + 60 + CGFloat(index) * 54, y: rect.midY), size: .zero), padding: 16, gapFraction: 0, wobble: 0, width: 3)
             }

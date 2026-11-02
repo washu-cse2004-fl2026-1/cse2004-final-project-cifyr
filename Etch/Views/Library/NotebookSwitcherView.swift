@@ -8,9 +8,11 @@ struct NotebookSwitcherView: View {
     @AppStorage(SwitcherFolderMemory.storageKey) private var folderMemoryRaw = ""
     let currentNotebookID: UUID
     let onSwitch: (UUID) -> Void
-    let onNewNotebook: () -> Void
     let onLibrary: () -> Void
     let onClose: () -> Void
+    // Saves the open notebook's pending ink before an export reads it from disk.
+    let prepareExport: () async -> Void
+    @State private var sheet: SwitcherSheet?
 
     var body: some View {
         VStack(alignment: .leading, spacing: EtchTheme.Space.sm) {
@@ -34,17 +36,15 @@ struct NotebookSwitcherView: View {
                 .accessibilityIdentifier("switcher-library")
             }
 
-            Button(action: onNewNotebook) {
-                Label("New notebook", systemImage: "plus")
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(EtchTheme.accent)
-                    .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
-                    .padding(.horizontal, 12)
-                    // An action, not a state: no fill, so it can't be mistaken for the selected notebook below.
-                    .contentShape(Rectangle())
+            HStack(spacing: 0) {
+                actionButton("New notebook", systemImage: "plus") { sheet = .newNotebook }
+                    .accessibilityIdentifier("switcher-new-notebook")
+                if let current = store.library.notebooks.first(where: { $0.id == currentNotebookID }) {
+                    actionButton("Export", systemImage: "square.and.arrow.up") { sheet = .export(current) }
+                        .accessibilityLabel("Export \(current.name)")
+                        .accessibilityIdentifier("switcher-export-current")
+                }
             }
-            .buttonStyle(.plain)
-            .accessibilityIdentifier("switcher-new-notebook")
 
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 6) {
@@ -77,6 +77,38 @@ struct NotebookSwitcherView: View {
         .etchFloatingCard()
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("notebook-switcher")
+        .sheet(item: $sheet) { sheet in
+            switch sheet {
+            case .newNotebook:
+                NewNotebookSheet(library: store.library, folderInView: currentFolderID) { id in onSwitch(id) }
+                    .environmentObject(store)
+            case .export(let notebook):
+                NotebookExportSheet(
+                    notebook: notebook,
+                    currentPageID: store.lastPageID(for: notebook.id),
+                    prepare: notebook.id == currentNotebookID ? prepareExport : {}
+                )
+                .environmentObject(store)
+            }
+        }
+    }
+
+    // The sidebar has no folder of its own in view; the open notebook's folder is where the writer is.
+    private var currentFolderID: UUID? {
+        store.library.notebooks.first { $0.id == currentNotebookID }?.folderID
+    }
+
+    private func actionButton(_ title: String, systemImage: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Label(title, systemImage: systemImage)
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(EtchTheme.accent)
+                .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                .padding(.horizontal, 12)
+                // An action, not a state: no fill, so it can't be mistaken for the selected notebook below.
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
     }
 
     private var items: [SwitcherItem] {
@@ -95,7 +127,11 @@ struct NotebookSwitcherView: View {
             row(for: notebook)
         }
         .buttonStyle(.plain)
+        .contextMenu {
+            Button { sheet = .export(notebook) } label: { Label("Export", systemImage: "square.and.arrow.up") }
+        }
         .accessibilityIdentifier("switcher-notebook")
+        .accessibilityAction(named: "Export") { sheet = .export(notebook) }
         .accessibilityLabel(notebook.name)
         .accessibilityAddTraits(notebook.id == currentNotebookID ? .isSelected : [])
     }
@@ -209,6 +245,18 @@ struct SwitcherSection: Identifiable, Equatable {
         switch kind {
         case .folder: return "Folder \(title), \(count)"
         case .all, .recent, .unfiled: return "\(title), \(count)"
+        }
+    }
+}
+
+private enum SwitcherSheet: Identifiable {
+    case newNotebook
+    case export(Notebook)
+
+    var id: String {
+        switch self {
+        case .newNotebook: "new-notebook"
+        case .export(let notebook): "export-\(notebook.id.uuidString)"
         }
     }
 }

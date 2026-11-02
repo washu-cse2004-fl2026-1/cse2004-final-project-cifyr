@@ -234,11 +234,12 @@ struct InkGestureSessionTests {
         await harness.tapProposal()
         harness.session.moveSelection(by: CGPoint(x: 100, y: 0), finished: true)
         let moved = try #require(harness.session.selection)
-        harness.session.resizeSelection(corner: .bottomRight, translation: CGPoint(x: 50, y: 20), finished: false)
-        harness.session.resizeSelection(corner: .bottomRight, translation: CGPoint(x: 100, y: 40), finished: true)
+        let corner = CGPoint(x: moved.bounds.minX, y: moved.bounds.minY)
+        harness.session.transformSelection(scale: 1.2, rotation: 0, anchor: corner, translation: .zero, finished: false)
+        harness.session.transformSelection(scale: 1.5, rotation: 0, anchor: corner, translation: .zero, finished: true)
         let resized = try #require(harness.session.selection)
-        #expect(abs(resized.bounds.minX - moved.bounds.minX) < 3, "the opposite corner stays put")
-        #expect(resized.bounds.width > moved.bounds.width + 80)
+        #expect(abs(resized.bounds.minX - moved.bounds.minX) < 3, "the point the fingers landed on stays put")
+        #expect(resized.bounds.width > moved.bounds.width * 1.4)
         #expect(harness.drawing.strokes.count == moved.strokeIDs.count)
 
         harness.history.undo()
@@ -325,17 +326,16 @@ struct InkGestureSessionTests {
         #expect(!harness.session.hasPendingInk)
     }
 
-    @Test func rotatingTheHandleAQuarterTurnTurnsTheInk() async throws {
+    @Test func twistingTwoFingersAQuarterTurnTurnsTheInk() async throws {
         let harness = GestureHarness()
         await harness.writeAndCircle("hello")
         await harness.tapProposal()
         let selection = try #require(harness.session.selection)
         let before = harness.drawing.strokes.reduce(CGRect.null) { $0.union($1.renderBounds) }
         let center = CGPoint(x: selection.bounds.midX, y: selection.bounds.midY)
-        let reach = selection.bounds.maxY + InkGestureSession.rotateHandleOffset - center.y
-        // The handle starts straight below the center; dragging it to straight left is a quarter turn.
-        harness.session.rotateSelection(handleTranslation: CGPoint(x: -reach * 0.7, y: -reach * 0.3), finished: false)
-        harness.session.rotateSelection(handleTranslation: CGPoint(x: -reach, y: -reach + 3), finished: true)
+        harness.session.transformSelection(scale: 1, rotation: 0.6, anchor: center, translation: .zero, finished: false)
+        // Slightly short of a quarter turn: it snaps.
+        harness.session.transformSelection(scale: 1, rotation: .pi / 2 - 0.04, anchor: center, translation: .zero, finished: true)
         let after = harness.drawing.strokes.reduce(CGRect.null) { $0.union($1.renderBounds) }
         #expect(abs(after.width - before.height) < 6 && abs(after.height - before.width) < 6, "\(before) turned into \(after)")
         #expect(abs(after.midX - before.midX) < 3 && abs(after.midY - before.midY) < 3, "it turns about its center")
@@ -343,6 +343,20 @@ struct InkGestureSessionTests {
         harness.history.undo()
         let undone = harness.drawing.strokes.reduce(CGRect.null) { $0.union($1.renderBounds) }
         #expect(abs(undone.width - before.width) < 1 && abs(undone.height - before.height) < 1, "one undo takes back the turn")
+    }
+
+    @Test func pinchingMovesWithTheFingersAndKeepsAUsableSize() async throws {
+        let harness = GestureHarness()
+        await harness.writeAndCircle("hello")
+        await harness.tapProposal()
+        let selection = try #require(harness.session.selection)
+        let center = CGPoint(x: selection.bounds.midX, y: selection.bounds.midY)
+        harness.session.transformSelection(scale: 1, rotation: 0, anchor: center, translation: CGPoint(x: 60, y: -30), finished: true)
+        let moved = try #require(harness.session.selection)
+        #expect(abs(moved.bounds.midX - center.x - 60) < 3 && abs(moved.bounds.midY - center.y + 30) < 3)
+        harness.session.transformSelection(scale: 0.001, rotation: 0, anchor: center, translation: .zero, finished: true)
+        let shrunk = try #require(harness.session.selection)
+        #expect(max(shrunk.bounds.width, shrunk.bounds.height) >= 10, "never pinched down to nothing")
     }
 
     @Test func rotationSnapsToEighthTurnsOnlyWhenClose() {

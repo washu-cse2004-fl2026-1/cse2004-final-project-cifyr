@@ -1,0 +1,118 @@
+import Foundation
+import PDFKit
+import PencilKit
+import Testing
+import UIKit
+@testable import Etch
+
+@MainActor
+struct NotebookExportTests {
+    private func makeStore() async -> AppStore {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        let store = AppStore(repository: NoteRepository(rootURL: root))
+        await store.load()
+        return store
+    }
+
+    private func notebook(pages: Int, in store: AppStore) async throws -> Notebook {
+        let id = try #require(await store.createNotebook(name: "Lab Notes", paper: .ruled))
+        for _ in 1..<pages { _ = await store.addPage(to: id) }
+        return try #require(store.library.notebooks.first { $0.id == id })
+    }
+
+    private func pageCount(of url: URL) throws -> Int {
+        try #require(PDFDocument(url: url), "\(url.lastPathComponent) is a readable PDF").pageCount
+    }
+
+    @Test func exportsEveryPageByDefault() async throws {
+        let store = await makeStore()
+        let notebook = try await notebook(pages: 5, in: store)
+
+        let url = try await ExportService.notebookPDF(notebook: notebook, store: store)
+
+        #expect(try pageCount(of: url) == 5)
+        #expect(url.lastPathComponent == "Lab Notes.pdf")
+    }
+
+    @Test func exportsOneChosenPage() async throws {
+        let store = await makeStore()
+        let notebook = try await notebook(pages: 5, in: store)
+
+        let url = try await ExportService.notebookPDF(notebook: notebook, pageNumbers: 3...3, store: store)
+
+        #expect(try pageCount(of: url) == 1)
+        #expect(url.lastPathComponent == "Lab Notes page 3.pdf")
+    }
+
+    @Test func exportsARangeOfPagesInOrder() async throws {
+        let store = await makeStore()
+        let notebook = try await notebook(pages: 5, in: store)
+        let ordered = notebook.pages.sorted { $0.order < $1.order }
+
+        let url = try await ExportService.notebookPDF(notebook: notebook, pageNumbers: 2...4, store: store)
+
+        #expect(try pageCount(of: url) == 3)
+        #expect(url.lastPathComponent == "Lab Notes pages 2-4.pdf")
+        #expect(ExportService.pages(of: notebook, numbers: 2...4).map(\.id) == Array(ordered[1...3]).map(\.id))
+    }
+
+    @Test func rangesPastEitherEndAreClamped() async throws {
+        let store = await makeStore()
+        let notebook = try await notebook(pages: 4, in: store)
+        let ordered = notebook.pages.sorted { $0.order < $1.order }
+
+        #expect(ExportService.pages(of: notebook, numbers: 0...2).map(\.id) == Array(ordered[0...1]).map(\.id))
+        #expect(ExportService.pages(of: notebook, numbers: 3...99).map(\.id) == Array(ordered[2...3]).map(\.id))
+        #expect(ExportService.pages(of: notebook, numbers: 9...12).map(\.id) == [ordered[3].id], "a range wholly past the end gives the last page")
+        #expect(ExportService.pages(of: notebook, numbers: -5...0).map(\.id) == [ordered[0].id])
+        #expect(ExportService.pages(of: notebook, numbers: nil).count == 4)
+
+        let url = try await ExportService.notebookPDF(notebook: notebook, pageNumbers: 2...40, store: store)
+        #expect(try pageCount(of: url) == 3)
+    }
+
+    @Test func optionsKeepTheRangeInOrderAndInsideTheNotebook() {
+        var options = NotebookExportOptions(pageCount: 6, currentPage: 4)
+        #expect(options.pageNumbers == 1...6)
+        #expect(!options.allowsPNG)
+        #expect(options.effectiveFormat == .pdf)
+
+        options.scope = .current
+        #expect(options.pageNumbers == 4...4)
+        #expect(options.allowsPNG)
+        options.format = .png
+        #expect(options.effectiveFormat == .png)
+
+        options.scope = .range
+        options.setFrom(3)
+        #expect(options.pageNumbers == 3...6)
+        #expect(options.effectiveFormat == .pdf, "PNG falls back to PDF once more than one page is chosen")
+        options.setTo(2)
+        #expect(options.pageNumbers == 2...2, "To below From pulls From down with it")
+        options.setFrom(5)
+        #expect(options.pageNumbers == 5...5, "From above To pushes To up with it")
+        options.setTo(40)
+        #expect(options.pageNumbers == 5...6)
+        options.setFrom(-3)
+        #expect(options.pageNumbers == 1...6)
+    }
+
+    @Test func optionsClampAStaleCurrentPage() {
+        let options = NotebookExportOptions(pageCount: 3, currentPage: 9)
+        #expect(options.currentPage == 3)
+        #expect(NotebookExportOptions(pageCount: 3, currentPage: nil).currentPage == nil)
+        #expect(NotebookExportOptions(pageCount: 1, currentPage: nil).allowsPNG)
+    }
+
+    @Test func exportsOnePageAsPNG() async throws {
+        let store = await makeStore()
+        let notebook = try await notebook(pages: 3, in: store)
+        let page = try #require(ExportService.pages(of: notebook, numbers: 2...2).first)
+
+        let url = try await ExportService.pagePNG(notebook: notebook, page: page, drawing: PKDrawing(), store: store)
+
+        let image = try #require(UIImage(contentsOfFile: url.path))
+        #expect(image.size == page.size.cgSize)
+        #expect(url.lastPathComponent == "Lab Notes-page-2.png")
+    }
+}

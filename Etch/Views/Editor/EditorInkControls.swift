@@ -159,13 +159,13 @@ struct GestureWalkthroughSheet: View {
                         number: "09",
                         symbol: "paintpalette",
                         title: "Cycle favorite colors",
-                        detail: "In clear space, draw two short vertical lines: ||. When they turn dashed, tap them to cycle black, red, and blue. Add a third line, |||, to step back the other way. Lines that touch your writing are left alone. Or hold the Pencil still on the page for a moment: inks appear above the tip; slide onto one and lift."
+                        detail: "In clear space, draw two short vertical lines: ||. When they turn dashed, tap them to cycle black, red, and blue. Add a third line, |||, to step back the other way. Lines that touch your writing are left alone. Or press the Pencil on the page and hold it still for a quarter second: four inks appear, two above the tip and two below; slide onto one and lift."
                     )
                     GestureWalkthroughCard(
                         number: "10",
                         symbol: "arrow.left.and.right",
                         title: "Undo and redo",
-                        detail: "Use undo on the rail under your free hand (redo appears below it after an undo), tap the page with two fingers to undo or three to redo. Switching tools is never an undo step, so undo always takes back ink."
+                        detail: "Use undo on the island (redo appears beside it after an undo), or tap the page with three fingers to undo or four to redo. Switching tools is never an undo step, so undo always takes back ink."
                     )
                     GestureWalkthroughCard(
                         number: "11",
@@ -183,7 +183,7 @@ struct GestureWalkthroughSheet: View {
                         number: "13",
                         symbol: "arrow.up.left.and.arrow.down.right",
                         title: "Move and resize shapes",
-                        detail: "Tap a drawn shape, line, or captured picture with one finger to select it. Drag inside to move it, drag a corner dot with a finger to resize it, or drag the round arrow below it to turn it. The line keeps its thickness."
+                        detail: "Tap a drawn shape, line, or captured picture with one finger to select it. Drag it with one finger to move it, or pinch and twist with two fingers to resize and turn it. The line keeps its thickness."
                     )
                     GestureWalkthroughCard(
                         number: "14",
@@ -284,8 +284,8 @@ struct SelectionActionPalette: View {
     var onCapture: () -> Void = {}
     var onShare: () -> Void = {}
 
-    // Measured once: the overlay keeps the whole bar on screen and off the tool rail.
-    static let width: CGFloat = 468
+    // Five 44 pt icons and the padding: the overlay keeps the whole bar on screen and off the island.
+    static let width: CGFloat = 236
     static let height: CGFloat = 50
 
     var body: some View {
@@ -306,16 +306,17 @@ struct SelectionActionPalette: View {
         role: ButtonRole? = nil,
         action: @escaping () -> Void
     ) -> some View {
+        // Icons only; holding one shows its name.
         Button(role: role, action: action) {
-            Label(title, systemImage: symbol)
-                .font(.system(size: 13, weight: .semibold))
-                .padding(.horizontal, 12)
-                .frame(height: 42)
+            Image(systemName: symbol)
+                .font(.system(size: 17, weight: .medium))
+                .frame(width: 44, height: 42)
                 .contentShape(Capsule())
         }
         .buttonStyle(.plain)
         .foregroundStyle(role == .destructive ? EtchTheme.destructive : EtchTheme.ink)
-        .fingerOnly(action)
+        .accessibilityLabel(title)
+        .fingerOnly(action, name: title)
     }
 }
 

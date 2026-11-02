@@ -32,19 +32,19 @@ struct InkGestureSelection: Equatable {
     var bounds: CGRect
     // The loop that made the selection, in page points, so a capture keeps exactly that shape.
     var outline: [CGPoint]?
-
-    enum Corner: CaseIterable, Sendable { case topLeft, topRight, bottomLeft, bottomRight }
 }
 
 enum SelectionDragPhase: Equatable {
     case began, changed, ended
 }
 
-// The part of a selection a finger grabbed: the body moves it, a corner resizes it.
-enum SelectionGrip: Equatable {
-    case body
-    case corner(InkGestureSelection.Corner)
-    case rotate
+// Two fingers on a selection, in view points: how far they've spread and turned, where they first landed, and how far
+// their midpoint has travelled.
+struct SelectionPinch: Equatable {
+    var scale: CGFloat
+    var rotation: CGFloat
+    var anchor: CGPoint
+    var translation: CGPoint
 }
 
 // Owns the write -> gesture -> glow -> tap loop so it can run without UIKit and be driven by synthetic strokes in tests.
@@ -111,7 +111,7 @@ final class InkGestureSession: ObservableObject {
     private var generation: UInt64 = 0
     private var lastToggleAt: TimeInterval = -.infinity
     private var suppressTapMarksUntil: TimeInterval = -.infinity
-    private var lastEraserTap: (time: TimeInterval, location: CGPoint, page: EraserTapPage?)?
+    private var lastEraserTap: (time: TimeInterval, began: TimeInterval, location: CGPoint, page: EraserTapPage?)?
     private var recentErasures: [(time: TimeInterval, pageID: UUID, before: PKDrawing, after: PKDrawing, entry: UUID?)] = []
     private var revertErasuresUntil: TimeInterval = -.infinity
     // A long line drawn near writing doesn't show a proposal, but a finger tap on it soon after still opens the menu.
@@ -421,14 +421,14 @@ final class InkGestureSession: ObservableObject {
 
     // A short Pencil touch in eraser mode, in view points. Eraser taps can't be confused with writing,
     // so they get looser limits than pen taps, and ink the two taps themselves erased comes back.
-    func eraserTap(at time: TimeInterval, location: CGPoint, page: EraserTapPage? = nil) {
+    func eraserTap(at time: TimeInterval, began: TimeInterval? = nil, location: CGPoint, page: EraserTapPage? = nil) {
         guard tools.tool == .eraser else { return }
         guard let previous = lastEraserTap,
               InkGestureClassifier.isQuickDoubleTap([
                   InkGestureTapRecord(location: previous.location, timestamp: previous.time),
                   InkGestureTapRecord(location: location, timestamp: time)
               ], maximumInterval: 0.5, maximumDistance: 32) else {
-            lastEraserTap = (time, location, page)
+            lastEraserTap = (time, began ?? time - 0.3, location, page)
             return
         }
         lastEraserTap = nil
@@ -439,15 +439,15 @@ final class InkGestureSession: ObservableObject {
         }
         logger.info("Two eraser taps \(Self.describe(previous.location), privacy: .public) -> \(Self.describe(location), privacy: .public); switching back")
         trace.log("double-tap", fields: ["from": tools.tool.rawValue])
-        restoreErasures(near: [previous.page, page].compactMap { $0 })
+        restoreErasures(near: [previous.page, page].compactMap { $0 }, since: previous.began)
         togglePenEraser()
     }
 
-    // Puts back strokes the taps erased. Without tap positions (older callers), everything erased just now comes back.
-    private func restoreErasures(near taps: [EraserTapPage]) {
+    // Puts back strokes the taps erased. Erasing finished before the first tap began stays erased, even under the taps.
+    private func restoreErasures(near taps: [EraserTapPage], since firstTapBegan: TimeInterval) {
         let now = environment.now()
         revertErasuresUntil = now + 0.4
-        let erasures = recentErasures.filter { now - $0.time <= 1.2 }
+        let erasures = recentErasures.filter { now - $0.time <= 1.2 && $0.time >= firstTapBegan - 0.02 }
         recentErasures.removeAll()
         let reach = 18 / max(environment.zoomScale(), 0.1)
         func touchedByTap(_ stroke: PKStroke, on pageID: UUID) -> Bool {
@@ -577,18 +577,14 @@ final class InkGestureSession: ObservableObject {
             // Ink sits above pictures, so a tap only reaches a picture when it missed the ink.
             guard let image = environment.images(pageID).last(where: { $0.frame.insetBy(dx: -tolerance, dy: -tolerance).contains(point) }) else { return }
             logger.info("Finger tap selected a placed image at \(Self.describe(image.frame), privacy: .public)")
-            withAnimation(Self.motion(Self.selectionSpring)) {
-                selection = InkGestureSelection(pageID: pageID, strokeIDs: [], imageIDs: [image.id], bounds: image.frame)
-            }
+            selection = InkGestureSelection(pageID: pageID, strokeIDs: [], imageIDs: [image.id], bounds: image.frame)
             environment.feedback()
             reach(.selected)
             return
         }
         logger.info("Finger tap selected a drawn object at \(Self.describe(hit.stroke.renderBounds), privacy: .public)")
         trace.log("tap-select", pageID: pageID, fields: ["bounds": Self.describe(hit.stroke.renderBounds)])
-        withAnimation(Self.motion(Self.selectionSpring)) {
-            selection = Self.selection(of: [hit.stroke.id], in: drawing, pageID: pageID)
-        }
+        selection = Self.selection(of: [hit.stroke.id], in: drawing, pageID: pageID)
         environment.feedback()
         reach(.selected)
     }
@@ -780,7 +776,7 @@ final class InkGestureSession: ObservableObject {
         environment.applyDrawing(updated, selection.pageID)
         if updatedImages.count != images.count { environment.setImages(updatedImages, selection.pageID, true) }
         recordPageChange(pageID: selection.pageID, before: drawing, after: updated, imagesBefore: images, imagesAfter: updatedImages, name: "Delete")
-        withAnimation(Self.motion(.easeOut(duration: 0.14))) { self.selection = nil }
+        self.selection = nil
         environment.showStatus("Deleted")
     }
 
@@ -794,9 +790,7 @@ final class InkGestureSession: ObservableObject {
         environment.setImages(updated, pageID, true)
         let drawing = environment.drawing(pageID)
         recordPageChange(pageID: pageID, before: drawing, after: drawing, imagesBefore: images, imagesAfter: updated, name: "Capture")
-        withAnimation(Self.motion(Self.selectionSpring)) {
-            selection = InkGestureSelection(pageID: pageID, strokeIDs: [], imageIDs: [image.id], bounds: image.frame)
-        }
+        selection = InkGestureSelection(pageID: pageID, strokeIDs: [], imageIDs: [image.id], bounds: image.frame)
         logger.info("Placed captured image \(image.filename, privacy: .public) at \(Self.describe(image.frame), privacy: .public)")
     }
 
@@ -831,52 +825,26 @@ final class InkGestureSession: ObservableObject {
         logger.info("Moved \(placed?.strokes.count ?? 0) strokes and \(selection.imageIDs.count) images by \(Self.describe(translation), privacy: .public)")
     }
 
-    // Drags one corner by `translation` (page points); the opposite corner stays put. Line widths are kept, not scaled.
-    func resizeSelection(corner: InkGestureSelection.Corner, translation: CGPoint, finished: Bool) {
+    // Two fingers on a selection scale and turn it about where they first landed (`anchor`) and carry it by
+    // `translation`, all in page points. Turns snap to 45 degree steps when close; placed images only scale and move.
+    func transformSelection(scale: CGFloat, rotation: CGFloat, anchor: CGPoint, translation: CGPoint, finished: Bool) {
         guard let selection else { return }
         let base = currentDrag(named: "Resize", reshapes: true, for: selection)
-        guard base.bounds.width >= 1, base.bounds.height >= 1 else { return }
-        var minX = base.bounds.minX, maxX = base.bounds.maxX, minY = base.bounds.minY, maxY = base.bounds.maxY
-        switch corner {
-        case .topLeft: minX += translation.x; minY += translation.y
-        case .topRight: maxX += translation.x; minY += translation.y
-        case .bottomLeft: minX += translation.x; maxY += translation.y
-        case .bottomRight: maxX += translation.x; maxY += translation.y
-        }
-        let minimum: CGFloat = 12
-        if maxX - minX < minimum { if corner == .topLeft || corner == .bottomLeft { minX = maxX - minimum } else { maxX = minX + minimum } }
-        if maxY - minY < minimum { if corner == .topLeft || corner == .topRight { minY = maxY - minimum } else { maxY = minY + minimum } }
-        let target = CGRect(x: minX, y: minY, width: maxX - minX, height: maxY - minY)
-        let transform = CGAffineTransform(translationX: -base.bounds.minX, y: -base.bounds.minY)
-            .concatenating(CGAffineTransform(scaleX: target.width / base.bounds.width, y: target.height / base.bounds.height))
-            .concatenating(CGAffineTransform(translationX: target.minX, y: target.minY))
+        guard base.bounds.width >= 1 || base.bounds.height >= 1 else { return }
+        // Never smaller than 12 points across, so the ink can still be grabbed.
+        let smallest = 12 / max(base.bounds.width, base.bounds.height, 12)
+        let factor = min(max(scale, smallest), 20)
+        let angle = selection.imageIDs.isEmpty ? Self.snappedAngle(rotation) : 0
+        let transform = CGAffineTransform(translationX: -anchor.x, y: -anchor.y)
+            .concatenating(CGAffineTransform(scaleX: factor, y: factor))
+            .concatenating(CGAffineTransform(rotationAngle: angle))
+            .concatenating(CGAffineTransform(translationX: anchor.x + translation.x, y: anchor.y + translation.y))
         updateDrag(base, transform: transform)
         guard finished else { return }
         let placed = finishDrag()
         reach(.resized)
-        logger.info("Resized \(placed?.strokes.count ?? 0) strokes and \(selection.imageIDs.count) images to \(Self.describe(target), privacy: .public)")
+        logger.info("Pinched \(placed?.strokes.count ?? 0) strokes and \(selection.imageIDs.count) images: scale \(factor), \(Int((angle * 180 / .pi).rounded())) degrees, moved \(Self.describe(translation), privacy: .public)")
     }
-
-    // Turns the selection about its center as the handle below it is dragged; snaps to 45 degree steps when close.
-    // The handle sits 42 view points under the box, so `translation` is how far it moved, in page points.
-    func rotateSelection(handleTranslation translation: CGPoint, finished: Bool) {
-        guard let selection, selection.imageIDs.isEmpty else { return }
-        let base = currentDrag(named: "Rotate", reshapes: true, for: selection)
-        let center = CGPoint(x: base.bounds.midX, y: base.bounds.midY)
-        let handle = CGPoint(x: center.x, y: base.bounds.maxY + Self.rotateHandleOffset / max(environment.zoomScale(), 0.1))
-        let start = atan2(handle.y - center.y, handle.x - center.x)
-        let end = atan2(handle.y + translation.y - center.y, handle.x + translation.x - center.x)
-        let angle = Self.snappedAngle(end - start)
-        let transform = CGAffineTransform(translationX: -center.x, y: -center.y)
-            .concatenating(CGAffineTransform(rotationAngle: angle))
-            .concatenating(CGAffineTransform(translationX: center.x, y: center.y))
-        updateDrag(base, transform: transform)
-        guard finished else { return }
-        let placed = finishDrag()
-        logger.info("Rotated \(placed?.strokes.count ?? 0) strokes by \(Int((angle * 180 / .pi).rounded())) degrees")
-    }
-
-    static let rotateHandleOffset: CGFloat = 42
 
     nonisolated static func snappedAngle(_ radians: CGFloat) -> CGFloat {
         let step = CGFloat.pi / 4
@@ -886,7 +854,7 @@ final class InkGestureSession: ObservableObject {
 
     func endSelection() {
         finishDrag()
-        withAnimation(Self.motion(.easeOut(duration: 0.14))) { selection = nil }
+        selection = nil
     }
 
     // Makes the waiting loop a real selection, as a tap on it would, so a finger drag or button acts at once.
@@ -978,8 +946,9 @@ final class InkGestureSession: ObservableObject {
         return (drag.pageID, placed)
     }
 
+    // Ready while the handwriting is still being read, so a finger can grab the loop the moment it's drawn.
     private func refreshPendingSelection() {
-        guard let current = proposal, !current.isReading, case .selection(let ids) = current.proposal.kind else {
+        guard let current = proposal, case .selection(let ids) = current.proposal.kind else {
             pendingSelection = nil
             return
         }
@@ -1017,7 +986,6 @@ final class InkGestureSession: ObservableObject {
         }
     }
 
-    private static let selectionSpring = Animation.spring(response: 0.32, dampingFraction: 0.78)
 
     // MARK: Recognition
 
@@ -1252,7 +1220,7 @@ final class InkGestureSession: ObservableObject {
             current.label = "Tap to select"
             lastRejection = "Read \"\(text ?? "")\": \(reason)"
         }
-        withAnimation(Self.motion(.easeOut(duration: 0.14))) { proposal = current }
+        proposal = current
     }
 
     private func setProposal(
@@ -1278,33 +1246,31 @@ final class InkGestureSession: ObservableObject {
         let glow: InkGestureGlow = if case .selection = kind { .selection } else { .action }
         logger.info("Proposal \(String(describing: kind), privacy: .public) at \(Self.describe(bounds), privacy: .public)")
         trace.log("propose", pageID: pageID, fields: ["kind": String(describing: kind), "bounds": Self.describe(bounds)])
-        withAnimation(Self.motion(.easeOut(duration: 0.16))) {
-            proposal = InkGestureActiveProposal(
-                proposal: InkGestureProposal(
-                    kind: kind,
-                    bounds: bounds,
-                    triggerStrokeIDs: triggerStrokeIDs,
-                    generation: generation,
-                    createdAt: environment.now(),
-                    glow: glow
-                ),
-                pageID: pageID,
-                selectedStrokeIDs: selectedStrokeIDs,
-                beforeGesture: before,
-                drawingWithGesture: after,
-                label: label,
-                isReading: isReading,
-                outline: outline,
-                outlineWidth: outlineWidth
-            )
-        }
+        proposal = InkGestureActiveProposal(
+            proposal: InkGestureProposal(
+                kind: kind,
+                bounds: bounds,
+                triggerStrokeIDs: triggerStrokeIDs,
+                generation: generation,
+                createdAt: environment.now(),
+                glow: glow
+            ),
+            pageID: pageID,
+            selectedStrokeIDs: selectedStrokeIDs,
+            beforeGesture: before,
+            drawingWithGesture: after,
+            label: label,
+            isReading: isReading,
+            outline: outline,
+            outlineWidth: outlineWidth
+        )
         environment.feedback()
     }
 
     private func clearProposal() {
         recognitionTask?.cancel()
         recognitionTask = nil
-        withAnimation(Self.motion(.easeOut(duration: 0.12))) { proposal = nil }
+        proposal = nil
     }
 
     // MARK: Actions
@@ -1448,9 +1414,7 @@ final class InkGestureSession: ObservableObject {
             let updated = PKDrawing(strokes: base.strokes + copies)
             environment.applyDrawing(updated, pageID)
             recordDrawingChange(pageID: pageID, before: before, after: updated, name: "Paste ink")
-            withAnimation(Self.motion(Self.selectionSpring)) {
-                selection = Self.selection(of: Set(copies.map(\.id)), in: updated, pageID: pageID)
-            }
+            selection = Self.selection(of: Set(copies.map(\.id)), in: updated, pageID: pageID)
             environment.showStatus("Pasted")
         } catch {
             logger.error("Pasteboard ink could not be decoded (\(data.count) bytes): \(String(reflecting: error), privacy: .public)")
@@ -1467,10 +1431,8 @@ final class InkGestureSession: ObservableObject {
         let loop = Self.loopOutline(of: proposal)
         let images = environment.images(proposal.pageID)
         let enclosedImages = Self.images(images, enclosedBy: loop)
-        withAnimation(Self.motion(Self.selectionSpring)) {
-            selection = Self.selection(of: ids, images: enclosedImages, in: cleaned, placed: images, pageID: proposal.pageID)
-            selection?.outline = loop.count >= 3 ? loop : nil
-        }
+        selection = Self.selection(of: ids, images: enclosedImages, in: cleaned, placed: images, pageID: proposal.pageID)
+        selection?.outline = loop.count >= 3 ? loop : nil
         logger.info("Selection started with \(ids.count) strokes and \(enclosedImages.count) images")
         reach(.selected)
     }
