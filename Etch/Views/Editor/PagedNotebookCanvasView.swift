@@ -1489,11 +1489,27 @@ private final class PageCreationPullIndicatorView: UIView {
 }
 
 @MainActor
+// PencilKit pops its own edit menu (Select All, Insert Space) on taps that belong to Etch's gestures; Etch has its own
+// selection and menu, so the canvas offers none.
+private final class EtchCanvasView: PKCanvasView {
+    override func canPerformAction(_ action: Selector, withSender sender: Any?) -> Bool { false }
+
+    override func addInteraction(_ interaction: UIInteraction) {
+        guard !(interaction is UIEditMenuInteraction) else { return }
+        super.addInteraction(interaction)
+    }
+
+    override func didMoveToWindow() {
+        super.didMoveToWindow()
+        interactions.filter { $0 is UIEditMenuInteraction }.forEach(removeInteraction)
+    }
+}
+
 private final class NotebookPageSurfaceView: UIView, UIPencilInteractionDelegate {
     let pageID: UUID
     let paperView = PaperBackgroundView()
     let imagesView = PlacedImagesView()
-    let canvasView = PKCanvasView()
+    let canvasView: PKCanvasView = EtchCanvasView()
     var isApplyingDrawing = false
     var drawingAtInteractionStart: PKDrawing?
     var isUsingTool = false
@@ -1614,7 +1630,7 @@ private final class NotebookPageSurfaceView: UIView, UIPencilInteractionDelegate
         isApplyingDrawing = false
         // A touch still open (one that erased nothing stays open) would otherwise report this change as the writer's.
         if let start = drawingAtInteractionStart {
-            drawingAtInteractionStart = Self.rebased(start, from: shown, to: drawing)
+            drawingAtInteractionStart = Self.rebased(start, from: shown, to: canvasView.drawing)
         }
     }
 

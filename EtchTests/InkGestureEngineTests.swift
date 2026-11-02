@@ -142,7 +142,7 @@ struct InkGestureEngineTests {
         #expect(color.key == key)
     }
 
-    @Test(arguments: [("p", InkGestureTool.pen), ("P", .pen), ("e", .eraser), ("h", .marker), ("pencil", .pen)])
+    @Test(arguments: [("p", InkGestureTool.pen), ("P", .pen), ("e", .eraser), ("pencil", .pen)])
     func readsSingleLetterTools(_ input: String, tool: InkGestureTool) {
         #expect(InkGestureSemanticParser.parse(input) == .tool(tool))
     }

@@ -94,7 +94,8 @@ enum InkGestureSemanticParser {
     private static let keywords: [String: InkGestureSemanticAction] = [
         "pen": .tool(.pen), "pens": .tool(.pen), "pencil": .tool(.pen), "p": .tool(.pen),
         "eraser": .tool(.eraser), "erase": .tool(.eraser), "erasers": .tool(.eraser), "e": .tool(.eraser),
-        "marker": .tool(.marker), "markers": .tool(.marker), "h": .tool(.marker), "m": .tool(.marker),
+        // No "m" or "h" for marker: a zigzag scribble reads as either.
+        "marker": .tool(.marker), "markers": .tool(.marker),
         "highlighter": .tool(.marker), "highlight": .tool(.marker),
         "blank": .paper(.blank), "plain": .paper(.blank),
         "line": .paper(.ruled), "lines": .paper(.ruled), "lined": .paper(.ruled),
@@ -113,10 +114,12 @@ enum InkGestureSemanticParser {
     }()
 
     // The top reading when it's a command; otherwise search matches, used only when they all mean the same thing.
+    // Ink that reads as no text at all is never a command, and a match must be about as long as what was read: a
+    // two-letter scrawl can't be "highlighter".
     static func choose(from readings: [String]) -> String? {
-        guard let top = readings.first else { return nil }
+        guard let top = readings.first, !top.trimmingCharacters(in: .whitespaces).isEmpty else { return nil }
         if parse(top) != nil { return top }
-        let matches = readings.dropFirst().filter { parse($0) != nil }
+        let matches = readings.dropFirst().filter { parse($0) != nil && $0.count <= top.count * 2 + 1 }
         let meanings = Set(matches.compactMap(parse).map(meaning))
         guard meanings.count == 1, let match = matches.max(by: { $0.count < $1.count }) else { return top.isEmpty ? nil : top }
         return match

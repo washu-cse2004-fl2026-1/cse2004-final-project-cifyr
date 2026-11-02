@@ -35,6 +35,11 @@ struct CommandChoiceTests {
         #expect(InkGestureSemanticParser.choose(from: ["bak", "black", "blank"]) == "bak")
         #expect(InkGestureSemanticParser.choose(from: ["hello"]) == "hello")
         #expect(InkGestureSemanticParser.choose(from: [""]) == nil)
+        // A zigzag circled on the iPad offered "Tap for highlighter".
+        #expect(InkGestureSemanticParser.choose(from: ["", "highlighter"]) == nil, "no text read means no command")
+        #expect(InkGestureSemanticParser.parse(InkGestureSemanticParser.choose(from: ["mw", "highlighter"]) ?? "") == nil)
+        #expect(InkGestureSemanticParser.parse("m") == nil)
+        #expect(InkGestureSemanticParser.parse("h") == nil)
     }
 
     @Test func vocabularyHasColorsWithSpacesButNoSingleLetters() {
