@@ -16,10 +16,17 @@ struct NotebookSwitcherView: View {
                     .font(.title3.weight(.semibold))
                     .foregroundStyle(EtchTheme.ink)
                 Spacer()
+                // Flat inside the panel: only top-level surfaces float.
                 Button(action: onLibrary) {
                     Image(systemName: "square.grid.2x2")
+                        .font(.system(size: 15, weight: .semibold))
+                        .foregroundStyle(EtchTheme.ink)
+                        .frame(width: 36, height: 36)
+                        .background(EtchTheme.panel, in: Circle())
+                        .frame(width: 44, height: 44)
+                        .contentShape(Circle())
                 }
-                .buttonStyle(EtchIconButtonStyle())
+                .buttonStyle(.plain)
                 .accessibilityLabel("Open the library")
                 .accessibilityIdentifier("switcher-library")
             }

@@ -423,6 +423,7 @@ struct GestureTourCard: View {
     let onSkip: () -> Void
     let onEnd: () -> Void
     let onOpenGuide: () -> Void
+    @State private var firstStepNextShown = InkMotion.isStill
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -452,9 +453,13 @@ struct GestureTourCard: View {
                                     .foregroundStyle(EtchTheme.muted)
                                     .accessibilityIdentifier("tour-back")
                             }
-                            Button(progress.index == GestureTour.steps.count - 1 ? "Finish" : "Next", action: onSkip)
-                                .foregroundStyle(EtchTheme.accent)
-                                .accessibilityIdentifier("tour-skip")
+                            // Step 1 is the gesture everything else builds on, so Next waits for an attempt or 10 s.
+                            if progress.index > 0 || hint != nil || firstStepNextShown {
+                                Button(progress.index == GestureTour.steps.count - 1 ? "Finish" : "Next", action: onSkip)
+                                    .foregroundStyle(EtchTheme.accent)
+                                    .accessibilityIdentifier("tour-skip")
+                                    .transition(.opacity)
+                            }
                             Button(action: onEnd) {
                                 Image(systemName: "xmark")
                                     .font(.system(size: 13, weight: .semibold))
@@ -516,6 +521,11 @@ struct GestureTourCard: View {
         }
         .padding(16)
         .etchFloatingCard()
+        .task(id: progress.index) {
+            guard progress.index == 0, !firstStepNextShown else { return }
+            try? await Task.sleep(for: .seconds(10))
+            withAnimation(.easeOut(duration: 0.3)) { firstStepNextShown = true }
+        }
         .padding(.horizontal, 16)
         .frame(maxWidth: 600)
         .accessibilityElement(children: .contain)

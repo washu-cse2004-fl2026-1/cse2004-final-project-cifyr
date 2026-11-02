@@ -95,7 +95,7 @@ struct ImportPDFSheet: View {
                 } header: {
                     Text("Folder")
                 } footer: {
-                    Text(folders.isEmpty ? "Name a folder for this PDF. Every notebook lives in one." : "Pick where this PDF goes, or name a new folder.")
+                    Text(folders.isEmpty ? "Name a folder for this PDF to import it." : "Pick a folder for this PDF, or name a new one.")
                 }
             }
             .scrollContentBackground(.hidden)

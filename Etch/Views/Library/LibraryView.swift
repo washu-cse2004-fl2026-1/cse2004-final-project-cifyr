@@ -102,7 +102,7 @@ struct LibraryView: View {
                     sheet = .newFolder
                 } label: {
                     Label("New Folder", systemImage: "folder.badge.plus")
-                        .foregroundStyle(EtchTheme.accent)
+                        .foregroundStyle(EtchTheme.ink)
                 }
             }
         }
@@ -136,13 +136,13 @@ struct LibraryView: View {
                     header
 
                     // Recent only earns its space once it is not just a copy of the full list.
-                    if !filteredRecent.isEmpty && searchText.isEmpty && store.selectedFolderID == nil &&
-                        filteredNotebooks.count > filteredRecent.count + 1 {
+                    if showsRecent {
                         notebookSection(title: "Recent", notebooks: filteredRecent, compact: true)
                     }
 
+                    // The title above already names the list; a second "Notebooks" only appears to separate it from Recent.
                     notebookSection(
-                        title: "Notebooks",
+                        title: showsRecent ? "Notebooks" : "",
                         notebooks: filteredNotebooks,
                         compact: false
                     )
@@ -160,8 +160,15 @@ struct LibraryView: View {
             ToolbarItemGroup(placement: .topBarTrailing) {
                 Button {
                     importingPDF = true
-                } label: { Label("Import PDF", systemImage: "square.and.arrow.down") }
-                    .labelStyle(.titleAndIcon)
+                } label: {
+                    // Text as well as the icon: it's the only door to PDF import.
+                    HStack(spacing: 6) {
+                        Image(systemName: "square.and.arrow.down")
+                        Text("Import PDF")
+                    }
+                    .font(.system(size: 15, weight: .semibold))
+                }
+                .accessibilityLabel("Import PDF")
             }
         }
     }
@@ -187,9 +194,11 @@ struct LibraryView: View {
     @ViewBuilder
     private func notebookSection(title: String, notebooks: [Notebook], compact: Bool) -> some View {
         VStack(alignment: .leading, spacing: EtchTheme.Space.sm) {
-            Text(title)
-                .font(.subheadline.weight(.semibold))
-                .foregroundStyle(EtchTheme.muted)
+            if !title.isEmpty {
+                Text(title)
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(EtchTheme.muted)
+            }
 
             if notebooks.isEmpty {
                 ContentUnavailableView {
@@ -256,6 +265,11 @@ struct LibraryView: View {
 
     private var filteredRecent: [Notebook] {
         Array(store.recentNotebooks.prefix(4))
+    }
+
+    private var showsRecent: Bool {
+        !filteredRecent.isEmpty && searchText.isEmpty && store.selectedFolderID == nil &&
+            filteredNotebooks.count > filteredRecent.count + 1
     }
 
     private func contentPadding(for width: CGFloat) -> CGFloat {

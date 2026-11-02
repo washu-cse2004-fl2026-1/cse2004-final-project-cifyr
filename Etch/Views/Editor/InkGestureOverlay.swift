@@ -6,6 +6,8 @@ struct InkGestureOverlay: View {
     let canvasController: NotebookCanvasController
     let showsDiagnostics: Bool
     @AppStorage(WritingHand.storageKey) private var writingHand = ""
+    // The menu's real size, so placement keeps it clear of the rail whatever it holds.
+    @State private var menuSize = InkMenuView.size
     var activePageID: UUID?
     var currentPaper: PaperStyle?
     var showsNewPage = true
@@ -126,6 +128,7 @@ struct InkGestureOverlay: View {
                         onMore()
                     }
                 )
+                .onGeometryChange(for: CGSize.self) { $0.size } action: { menuSize = $0 }
                 // Mirrored for left-handed writers, so pen, marker and eraser sit next to the right-side rail.
                 .environment(\.layoutDirection, writingHand == WritingHand.left.rawValue ? .rightToLeft : .leftToRight)
                 .position(menu.beside ? menuBeside(anchor) : menuPosition(anchor: anchor))
@@ -172,16 +175,17 @@ struct InkGestureOverlay: View {
 
     // Next to the tool rail, toward the middle of the screen, level with the button that opened it.
     private func menuBeside(_ anchor: CGRect) -> CGPoint {
-        let size = InkMenuView.size
+        let size = menuSize
         let viewport = canvasController.viewportSize
         let onLeft = anchor.midX < viewport.width / 2
-        let x = onLeft ? anchor.maxX + 14 + size.width / 2 : anchor.minX - 14 - size.width / 2
+        // The anchor is the tool button; the rail capsule extends 5 pt past it, then a 12 pt gap.
+        let x = onLeft ? anchor.maxX + 17 + size.width / 2 : anchor.minX - 17 - size.width / 2
         let y = min(max(anchor.midY, 90 + size.height / 2), max(90 + size.height / 2, viewport.height - size.height / 2 - 24))
         return CGPoint(x: x, y: y)
     }
 
     private func menuPosition(anchor: CGRect) -> CGPoint {
-        let size = InkMenuView.size
+        let size = menuSize
         let viewport = canvasController.viewportSize
         // Clear of the tool rail on the free-hand side.
         let lefty = writingHand == WritingHand.left.rawValue

@@ -223,6 +223,7 @@ struct FingerOnlyButton<Label: View>: View {
                 FingerTouchArea(isPressed: $isPressed) {
                     if isEnabled { action() }
                 }
+                .hoverEffect(.highlight)
             }
     }
 }
@@ -232,11 +233,14 @@ private struct FingerTouchArea: UIViewRepresentable {
     let onTap: () -> Void
 
     func makeUIView(context: Context) -> UIView {
-        let view = UIView()
+        let view = PencilPassthroughView()
         view.backgroundColor = .clear
         let press = UILongPressGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.pressed(_:)))
         press.minimumPressDuration = 0
-        press.allowedTouchTypes = [NSNumber(value: UITouch.TouchType.direct.rawValue)]
+        press.allowedTouchTypes = [
+            NSNumber(value: UITouch.TouchType.direct.rawValue),
+            NSNumber(value: UITouch.TouchType.indirectPointer.rawValue)
+        ]
         view.addGestureRecognizer(press)
         return view
     }
@@ -250,22 +254,36 @@ private struct FingerTouchArea: UIViewRepresentable {
     @MainActor
     final class Coordinator: NSObject {
         var parent: FingerTouchArea
+        private var began: (time: TimeInterval, point: CGPoint)?
         init(parent: FingerTouchArea) { self.parent = parent }
 
+        // A tap, not a resting thumb: short and nearly still. The rail sits where the free thumb rests.
         @objc func pressed(_ recognizer: UILongPressGestureRecognizer) {
             guard let view = recognizer.view else { return }
-            let inside = view.bounds.insetBy(dx: -12, dy: -12).contains(recognizer.location(in: view))
+            let point = recognizer.location(in: view)
+            let inside = view.bounds.insetBy(dx: -12, dy: -12).contains(point)
             switch recognizer.state {
             case .began:
+                began = (ProcessInfo.processInfo.systemUptime, point)
                 parent.isPressed = true
             case .changed:
                 parent.isPressed = inside
             case .ended:
                 parent.isPressed = false
-                if inside { parent.onTap() }
+                let isTap = began.map { ProcessInfo.processInfo.systemUptime - $0.time < 0.5 && $0.point.distance(to: point) < 10 } ?? false
+                began = nil
+                if inside, isTap { parent.onTap() }
             default:
                 parent.isPressed = false
             }
         }
+    }
+}
+
+// Lets a Pencil touch fall through to the page under the rail, so a line can start there; fingers still land.
+private final class PencilPassthroughView: UIView {
+    override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
+        if event?.allTouches?.contains(where: { $0.type == .pencil && $0.phase == .began }) == true { return nil }
+        return super.hitTest(point, with: event)
     }
 }

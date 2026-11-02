@@ -103,6 +103,8 @@ struct InkMenuView: View {
     ) -> some View {
         Button(action: action) {
             content()
+                // The menu may be laid out right to left for lefties; its icons keep their own direction.
+                .environment(\.layoutDirection, .leftToRight)
                 .font(.system(size: 17, weight: .medium))
                 .foregroundStyle(EtchTheme.ink)
                 .frame(width: 44, height: 44)
