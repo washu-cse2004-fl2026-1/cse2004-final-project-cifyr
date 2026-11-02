@@ -589,7 +589,7 @@ struct NotebookEditorView: View {
     private func selectionGrip(at point: CGPoint) -> SelectionGrip? {
         guard let shown = session.selection ?? session.pendingSelection,
               let rect = canvasController.viewRect(for: shown.bounds, on: shown.pageID) else { return nil }
-        return InkGestureOverlay.grip(at: point, selectionRect: rect, leftHanded: writingHand == .left)
+        return InkGestureOverlay.grip(at: point, selectionRect: rect, leftHanded: writingHand == .left, rotates: shown.imageIDs.isEmpty)
     }
 
     // A finger on looped ink that's still waiting takes it as a selection and drags it in the same motion.
@@ -598,6 +598,7 @@ struct NotebookEditorView: View {
         switch grip {
         case .body: session.moveSelection(by: translation, finished: finished)
         case .corner(let corner): session.resizeSelection(corner: corner, translation: translation, finished: finished)
+        case .rotate: session.rotateSelection(handleTranslation: translation, finished: finished)
         }
     }
 

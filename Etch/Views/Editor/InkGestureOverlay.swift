@@ -92,6 +92,13 @@ struct InkGestureOverlay: View {
                         .accessibilityHidden(true)
                 }
 
+                if selection.imageIDs.isEmpty {
+                    RotateHandle(tint: EtchTheme.accent)
+                        .position(Self.rotateHandlePoint(of: frame))
+                        .allowsHitTesting(false)
+                        .accessibilityHidden(true)
+                }
+
                 if !dragging {
                     SelectionActionPalette(
                         onCopy: { act(session.copySelection) },
@@ -174,9 +181,15 @@ struct InkGestureOverlay: View {
         return [leftHanded ? .bottomLeft : .bottomRight]
     }
 
+    // Centered under the box, clear of the buttons above it.
+    static func rotateHandlePoint(of frame: CGRect) -> CGPoint {
+        CGPoint(x: frame.midX, y: frame.maxY + InkGestureSession.rotateHandleOffset - 14)
+    }
+
     // What a finger touching `point` grabs: a handle within its 44 pt target first, then the box itself.
-    static func grip(at point: CGPoint, selectionRect rect: CGRect, leftHanded: Bool) -> SelectionGrip? {
+    static func grip(at point: CGPoint, selectionRect rect: CGRect, leftHanded: Bool, rotates: Bool = false) -> SelectionGrip? {
         let frame = selectionFrame(for: rect)
+        if rotates, rotateHandlePoint(of: frame).distance(to: point) <= 22 { return .rotate }
         for corner in handleCorners(for: frame, leftHanded: leftHanded) where cornerPoint(corner, of: frame).distance(to: point) <= 22 {
             return .corner(corner)
         }
@@ -281,6 +294,21 @@ private struct MarchingInk: View {
                 guard !reduceMotion, !InkMotion.isStill else { return }
                 withAnimation(.linear(duration: 0.8).repeatForever(autoreverses: false)) { phase = -dash * 1.8 * 2 }
             }
+    }
+}
+
+// Turns the selection: a round arrow on a short stem below the box.
+private struct RotateHandle: View {
+    let tint: Color
+
+    var body: some View {
+        Image(systemName: "arrow.clockwise")
+            .font(.system(size: 12, weight: .bold))
+            .foregroundStyle(tint)
+            .frame(width: 26, height: 26)
+            .background(Circle().fill(Color.white))
+            .overlay { Circle().stroke(tint, lineWidth: 1.5) }
+            .frame(width: 44, height: 44)
     }
 }
 

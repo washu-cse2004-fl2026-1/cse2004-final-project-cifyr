@@ -183,7 +183,7 @@ struct GestureWalkthroughSheet: View {
                         number: "13",
                         symbol: "arrow.up.left.and.arrow.down.right",
                         title: "Move and resize shapes",
-                        detail: "Tap a drawn shape, line, or captured picture with one finger to select it. Drag inside to move it, or drag a corner dot with a finger to resize it. The line keeps its thickness."
+                        detail: "Tap a drawn shape, line, or captured picture with one finger to select it. Drag inside to move it, drag a corner dot with a finger to resize it, or drag the round arrow below it to turn it. The line keeps its thickness."
                     )
                     GestureWalkthroughCard(
                         number: "14",

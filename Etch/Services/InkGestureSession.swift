@@ -40,6 +40,7 @@ struct InkGestureSelection: Equatable {
 enum SelectionGrip: Equatable {
     case body
     case corner(InkGestureSelection.Corner)
+    case rotate
 }
 
 // Owns the write -> gesture -> glow -> tap loop so it can run without UIKit and be driven by synthetic strokes in tests.
@@ -848,6 +849,33 @@ final class InkGestureSession: ObservableObject {
         let placed = finishDrag()
         reach(.resized)
         logger.info("Resized \(placed?.strokes.count ?? 0) strokes and \(selection.imageIDs.count) images to \(Self.describe(target), privacy: .public)")
+    }
+
+    // Turns the selection about its center as the handle below it is dragged; snaps to 45 degree steps when close.
+    // The handle sits 42 view points under the box, so `translation` is how far it moved, in page points.
+    func rotateSelection(handleTranslation translation: CGPoint, finished: Bool) {
+        guard let selection, selection.imageIDs.isEmpty else { return }
+        let base = currentDrag(named: "Rotate", reshapes: true, for: selection)
+        let center = CGPoint(x: base.bounds.midX, y: base.bounds.midY)
+        let handle = CGPoint(x: center.x, y: base.bounds.maxY + Self.rotateHandleOffset / max(environment.zoomScale(), 0.1))
+        let start = atan2(handle.y - center.y, handle.x - center.x)
+        let end = atan2(handle.y + translation.y - center.y, handle.x + translation.x - center.x)
+        let angle = Self.snappedAngle(end - start)
+        let transform = CGAffineTransform(translationX: -center.x, y: -center.y)
+            .concatenating(CGAffineTransform(rotationAngle: angle))
+            .concatenating(CGAffineTransform(translationX: center.x, y: center.y))
+        updateDrag(base, transform: transform)
+        guard finished else { return }
+        let placed = finishDrag()
+        logger.info("Rotated \(placed?.strokes.count ?? 0) strokes by \(Int((angle * 180 / .pi).rounded())) degrees")
+    }
+
+    static let rotateHandleOffset: CGFloat = 42
+
+    nonisolated static func snappedAngle(_ radians: CGFloat) -> CGFloat {
+        let step = CGFloat.pi / 4
+        let nearest = (radians / step).rounded() * step
+        return abs(radians - nearest) < 5 * .pi / 180 ? nearest : radians
     }
 
     func endSelection() {

@@ -325,6 +325,31 @@ struct InkGestureSessionTests {
         #expect(!harness.session.hasPendingInk)
     }
 
+    @Test func rotatingTheHandleAQuarterTurnTurnsTheInk() async throws {
+        let harness = GestureHarness()
+        await harness.writeAndCircle("hello")
+        await harness.tapProposal()
+        let selection = try #require(harness.session.selection)
+        let before = harness.drawing.strokes.reduce(CGRect.null) { $0.union($1.renderBounds) }
+        let center = CGPoint(x: selection.bounds.midX, y: selection.bounds.midY)
+        let reach = selection.bounds.maxY + InkGestureSession.rotateHandleOffset - center.y
+        // The handle starts straight below the center; dragging it to straight left is a quarter turn.
+        harness.session.rotateSelection(handleTranslation: CGPoint(x: -reach * 0.7, y: -reach * 0.3), finished: false)
+        harness.session.rotateSelection(handleTranslation: CGPoint(x: -reach, y: -reach + 3), finished: true)
+        let after = harness.drawing.strokes.reduce(CGRect.null) { $0.union($1.renderBounds) }
+        #expect(abs(after.width - before.height) < 6 && abs(after.height - before.width) < 6, "\(before) turned into \(after)")
+        #expect(abs(after.midX - before.midX) < 3 && abs(after.midY - before.midY) < 3, "it turns about its center")
+
+        harness.history.undo()
+        let undone = harness.drawing.strokes.reduce(CGRect.null) { $0.union($1.renderBounds) }
+        #expect(abs(undone.width - before.width) < 1 && abs(undone.height - before.height) < 1, "one undo takes back the turn")
+    }
+
+    @Test func rotationSnapsToEighthTurnsOnlyWhenClose() {
+        #expect(InkGestureSession.snappedAngle(.pi / 2 - 0.05) == .pi / 2)
+        #expect(InkGestureSession.snappedAngle(0.3) == 0.3)
+    }
+
     @Test func copyThenCircledPastePlacesEditableInk() async throws {
         let harness = GestureHarness()
         await harness.writeAndCircle("hi")

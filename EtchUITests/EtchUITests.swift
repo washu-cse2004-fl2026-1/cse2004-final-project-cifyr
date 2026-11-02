@@ -412,6 +412,28 @@ final class EtchUITests: XCTestCase {
     }
 
     @MainActor
+    func testRotateHandleTurnsTheSelection() throws {
+        XCUIDevice.shared.orientation = .portrait
+        let app = launchApp(hasCompletedInkGuide: true, syntheticGesture: "@square")
+        let workspace = app.otherElements["notebook-pages-workspace"]
+        XCTAssertTrue(waitForValue(containing: "1 strokes", of: workspace, timeout: 8))
+        workspace.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+        let selection = app.descendants(matching: .any)["ink-selection"]
+        XCTAssertTrue(selection.waitForExistence(timeout: 3))
+        let before = selection.frame
+        let origin = app.coordinate(withNormalizedOffset: .zero)
+        let center = CGPoint(x: before.midX, y: before.midY)
+        let handle = CGPoint(x: before.midX, y: before.maxY + 28)
+        let reach = handle.y - center.y
+        // An eighth of a turn: from straight below the center to down and to the left.
+        let target = CGPoint(x: center.x - reach * 0.707, y: center.y + reach * 0.707)
+        origin.withOffset(CGVector(dx: handle.x, dy: handle.y))
+            .press(forDuration: 0.1, thenDragTo: origin.withOffset(CGVector(dx: target.x, dy: target.y)))
+        XCTAssertTrue(predicateWait { selection.frame.width > before.width * 1.3 }, "a turned square is wider: \(selection.frame) vs \(before)")
+        keepScreenshot(of: app, named: "Etch Rotated Square")
+    }
+
+    @MainActor
     func testShareSendsTheSelectedAreaToOtherApps() throws {
         XCUIDevice.shared.orientation = .portrait
         let app = launchApp(hasCompletedInkGuide: true, syntheticGesture: "@square")
