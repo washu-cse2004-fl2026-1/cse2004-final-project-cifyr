@@ -103,4 +103,12 @@ struct PagedNotebookCanvasLayoutTests {
         #expect(resting == 0)
         #expect(pulled == 0.5)
     }
+
+    // A grown canvas page at 2x zoom on a 2x screen asked PencilKit for a texture past the GPU limit.
+    @Test func renderZoomKeepsTheCanvasTextureUnderTheGPULimit() {
+        let tall = CGSize(width: 1536, height: 6144)
+        let capped = NotebookCanvasLayout.cappedRenderZoom(2, pageSize: tall, screenScale: 2, textureLimit: 8_192)
+        #expect(tall.height * 2 * capped <= 8_192)
+        #expect(NotebookCanvasLayout.cappedRenderZoom(1.5, pageSize: CGSize(width: 768, height: 1024), screenScale: 2, textureLimit: 16_384) == 1.5, "a normal page keeps its zoom")
+    }
 }

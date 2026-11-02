@@ -44,6 +44,20 @@ struct NotebookCanvasLayout: Equatable {
     let pageFrames: [CGRect]
     let contentSize: CGSize
 
+    // PencilKit backs the whole canvas with one Metal texture. Past the GPU's size limit live ink lands in the wrong
+    // place (the simulator aborts), which a tall, grown canvas page reaches at modest zoom; ink just renders softer.
+    static func cappedRenderZoom(_ zoom: CGFloat, pageSize: CGSize, screenScale: CGFloat, textureLimit: CGFloat = textureLimit) -> CGFloat {
+        let longest = max(pageSize.width, pageSize.height) * max(screenScale, 1)
+        guard longest > 0 else { return zoom }
+        return min(zoom, textureLimit / longest)
+    }
+
+    #if targetEnvironment(simulator)
+    static let textureLimit: CGFloat = 8_192 - 64
+    #else
+    static let textureLimit: CGFloat = 16_384 - 64
+    #endif
+
     static let horizontalPadding: CGFloat = 56
     static let verticalPadding: CGFloat = 56
     static let pageGap: CGFloat = 44
@@ -418,6 +432,9 @@ final class PagedNotebookCanvasContainerView: UIView {
         )
         applyZoomLimitsIfNeeded()
         centerZoomedContent()
+        #if DEBUG
+        applyTestZoomOnce()
+        #endif
         if resized {
             logger.info("Viewport resized to \(self.bounds.width)x\(self.bounds.height); keeping page \(anchorPageID?.uuidString ?? "none", privacy: .public)")
             if wasAtMinimumZoom, let anchorPageID {
@@ -695,22 +712,31 @@ final class PagedNotebookCanvasContainerView: UIView {
             restoreVisibleCenter(previousCenter, zoomScale: restoredZoom)
         }
         centerZoomedContent()
+        // Growing the canvas passed through the minimum zoom; ink must render at the zoom it came back to.
+        updateRenderScale()
         if !hadLayout {
             scrollView.setContentOffset(
                 CGPoint(x: -scrollView.contentInset.left, y: -scrollView.contentInset.top),
                 animated: false
             )
-            #if DEBUG
-            // UI tests can't pinch while one finger draws, so they open the page already zoomed in.
-            let testZoom = UserDefaults.standard.double(forKey: "EtchUITestZoom")
-            if testZoom > 0 {
-                scrollView.setZoomScale(min(scrollView.maximumZoomScale, scrollView.minimumZoomScale * testZoom), animated: false)
-                centerZoomedContent()
-                updateRenderScale()
-            }
-            #endif
         }
     }
+
+    #if DEBUG
+    private var testZoomApplied = false
+
+    // UI tests can't pinch while one finger draws, so they open the page already zoomed in. Applied once the zoom
+    // limits exist, which in canvas mode is only after the first layout with real bounds.
+    private func applyTestZoomOnce() {
+        let testZoom = UserDefaults.standard.double(forKey: "EtchUITestZoom")
+        guard !testZoomApplied, testZoom > 0, currentLayout?.pageFrames.isEmpty == false, appliedMinimumZoom != nil else { return }
+        testZoomApplied = true
+        scrollView.setZoomScale(min(scrollView.maximumZoomScale, scrollView.minimumZoomScale * testZoom), animated: false)
+        centerZoomedContent()
+        updateRenderScale()
+        logger.debug("UI test zoom applied: \(self.scrollView.zoomScale)")
+    }
+    #endif
 
     private func configureFingerInput() {
         scrollView.panGestureRecognizer.minimumNumberOfTouches = configuration.fingerDrawing ? 2 : 1
@@ -1565,7 +1591,7 @@ private final class NotebookPageSurfaceView: UIView, UIPencilInteractionDelegate
     // The canvas is laid out at `renderZoom` of the page size with PencilKit zoomed to match, then scaled back up to
     // page size; the outer scroll view's zoom then shows its tiles at one tile pixel per screen pixel.
     private func layoutCanvas() {
-        let zoom = renderZoom
+        let zoom = NotebookCanvasLayout.cappedRenderZoom(renderZoom, pageSize: bounds.size, screenScale: window?.screen.scale ?? traitCollection.displayScale)
         canvasView.transform = .identity
         canvasView.minimumZoomScale = zoom
         canvasView.maximumZoomScale = zoom
@@ -1653,6 +1679,7 @@ private final class NotebookPageSurfaceView: UIView, UIPencilInteractionDelegate
     func isShowing(_ drawing: PKDrawing) -> Bool { appliedDrawing == drawing }
 
     private(set) var renderZoom: CGFloat = 1
+
 
     // Capped so a page zoomed far in doesn't ask PencilKit for enormous tiles.
     func setRenderZoom(_ zoom: CGFloat) {

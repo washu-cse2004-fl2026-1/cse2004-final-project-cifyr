@@ -433,6 +433,52 @@ final class EtchUITests: XCTestCase {
         XCTAssertTrue(workspace.value.map { "\($0)".contains(", 1 strokes") } ?? false, "nothing undone comes back: \(workspace.value ?? "nil")")
     }
 
+    // Reported on the iPad: zoomed into a canvas notebook, ink landed well away from the tip. The canvas asked PencilKit
+    // for a texture past the GPU limit (the simulator aborted on the first stroke).
+    @MainActor
+    func testInkLandsUnderTheFingerInAZoomedCanvas() throws {
+        XCUIDevice.shared.orientation = .portrait
+        let root = "EtchUITests-\(UUID().uuidString)"
+        let first = launchApp(hasCompletedInkGuide: true, root: root, fingerDrawing: true)
+        XCTAssertTrue(first.otherElements["notebook-pages-workspace"].waitForExistence(timeout: 5))
+        openLibrary(in: first)
+        first.buttons["New Notebook"].firstMatch.tap()
+        first.buttons["notebook-layout-canvas"].tap()
+        let name = first.textFields["Untitled Notebook"]
+        name.tap()
+        name.typeText("Zoomed Canvas")
+        first.buttons["Create"].tap()
+        XCTAssertTrue(first.otherElements["notebook-canvas-workspace"].waitForExistence(timeout: 5))
+        sleep(1)
+        first.terminate()
+
+        let app = launchApp(hasCompletedInkGuide: true, root: root, fingerDrawing: true, zoom: 3)
+        let workspace = app.otherElements["notebook-canvas-workspace"]
+        XCTAssertTrue(workspace.waitForExistence(timeout: 8))
+        sleep(2)
+        let frame = workspace.frame
+        let strokes: [(CGVector, CGVector)] = [
+            (CGVector(dx: 0.30, dy: 0.50), CGVector(dx: 0.70, dy: 0.60)),
+            (CGVector(dx: 0.25, dy: 0.25), CGVector(dx: 0.55, dy: 0.33)),
+            (CGVector(dx: 0.35, dy: 0.72), CGVector(dx: 0.65, dy: 0.80))
+        ]
+        for (index, stroke) in strokes.enumerated() {
+            workspace.coordinate(withNormalizedOffset: stroke.0)
+                .press(forDuration: 0.05, thenDragTo: workspace.coordinate(withNormalizedOffset: stroke.1), withVelocity: 400, thenHoldForDuration: 0)
+            XCTAssertTrue(waitForValue(containing: "\(index + 1) strokes", of: workspace), "value: \(workspace.value ?? "nil")")
+            sleep(1)
+            let shot = XCUIScreen.main.screenshot().image
+            for along in [0.25, 0.5, 0.75] {
+                let point = CGPoint(
+                    x: frame.minX + frame.width * (stroke.0.dx + (stroke.1.dx - stroke.0.dx) * along),
+                    y: frame.minY + frame.height * (stroke.0.dy + (stroke.1.dy - stroke.0.dy) * along)
+                )
+                XCTAssertTrue(hasInk(near: point, in: shot, radius: 10), "stroke \(index + 1): no ink under the finger at \(along)")
+            }
+        }
+        keepScreenshot(of: app, named: "Etch Zoomed Canvas Strokes")
+    }
+
     // Ink is rendered at the page's zoom, so after zooming a new stroke must still land exactly under the finger.
     @MainActor
     func testInkLandsUnderTheFingerAfterZoomingIn() throws {
