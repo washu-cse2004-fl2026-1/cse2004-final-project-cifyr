@@ -1478,10 +1478,26 @@ private final class NotebookPageSurfaceView: UIView, UIPencilInteractionDelegate
     }
 
     func setDrawing(_ drawing: PKDrawing) {
+        let shown = canvasView.drawing
         appliedDrawing = drawing
         isApplyingDrawing = true
         canvasView.drawing = drawing
         isApplyingDrawing = false
+        // A touch still open (one that erased nothing stays open) would otherwise report this change as the writer's.
+        if let start = drawingAtInteractionStart {
+            drawingAtInteractionStart = Self.rebased(start, from: shown, to: drawing)
+        }
+    }
+
+    // Applies the app's change (shown -> drawing) to a touch's starting drawing, keeping what the touch itself did.
+    static func rebased(_ start: PKDrawing, from shown: PKDrawing, to drawing: PKDrawing) -> PKDrawing {
+        if start.strokes.map(\.id) == shown.strokes.map(\.id) { return drawing }
+        let shownIDs = Set(shown.strokes.map(\.id))
+        let drawingIDs = Set(drawing.strokes.map(\.id))
+        let kept = start.strokes.filter { !shownIDs.contains($0.id) || drawingIDs.contains($0.id) }
+        let keptIDs = Set(kept.map(\.id))
+        let added = drawing.strokes.filter { !shownIDs.contains($0.id) && !keptIDs.contains($0.id) }
+        return PKDrawing(strokes: kept + added)
     }
 
     // Ink drawn on the canvas is already there; remembering it stops the next update from setting it again.

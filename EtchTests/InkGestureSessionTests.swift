@@ -176,6 +176,76 @@ struct InkGestureSessionTests {
         #expect(harness.drawing.strokes.allSatisfy { $0.transform.tx == 0 }, "undo walks back move, duplicate and delete")
     }
 
+    // A drag the system cancels never sends its end; ink written after it must not be wiped by the old page.
+    @Test func writingAfterAnInterruptedMoveKeepsTheNewInk() async throws {
+        let harness = GestureHarness()
+        await harness.writeAndCircle("hello")
+        await harness.tapProposal()
+        let word = harness.drawing.strokes.count
+        harness.session.moveSelection(by: CGPoint(x: 60, y: 0), finished: false)
+
+        let later = InkGestureSynthesizer.handwriting("ok", origin: CGPoint(x: 120, y: 900))
+        let laterIDs = Set(later.map(\.id))
+        harness.pencil(later)
+        harness.session.flushDeferred()
+        #expect(harness.session.selection == nil)
+        #expect(laterIDs.isSubset(of: Set(harness.drawing.strokes.map(\.id))), "the new writing stays")
+        #expect(harness.drawing.strokes.count == word + later.count)
+        #expect(harness.drawing.strokes.filter { !laterIDs.contains($0.id) }.allSatisfy { $0.transform.tx == 60 }, "the word stays where it was dragged")
+
+        for _ in 0..<later.count where harness.drawing.strokes.contains(where: { laterIDs.contains($0.id) }) {
+            harness.history.undo()
+        }
+        #expect(!harness.drawing.strokes.contains { laterIDs.contains($0.id) })
+        #expect(harness.drawing.strokes.allSatisfy { $0.transform.tx == 60 }, "undoing the writing leaves the move")
+        harness.history.undo()
+        #expect(harness.drawing.strokes.count == word)
+        #expect(harness.drawing.strokes.allSatisfy { $0.transform.tx == 0 }, "the next undo puts the word back")
+    }
+
+    @Test func dragOnANewSelectionStartsFromThePageAsItIsNow() async throws {
+        let harness = GestureHarness()
+        await harness.writeAndCircle("hello")
+        await harness.tapProposal()
+        let first = try #require(harness.session.selection)
+        harness.session.moveSelection(by: CGPoint(x: 40, y: 0), finished: false)
+        harness.session.endSelection()
+
+        let other = InkGestureSynthesizer.handwriting("cat", origin: CGPoint(x: 120, y: 700))
+        harness.pencil(other)
+        harness.session.flushDeferred()
+        harness.pencil([InkGestureSynthesizer.loop(around: InkGestureSynthesizer.bounds(of: other))])
+        await harness.waitForRecognition()
+        await harness.tapProposal()
+        let second = try #require(harness.session.selection)
+        #expect(second.strokeIDs.isDisjoint(with: first.strokeIDs))
+        harness.session.moveSelection(by: CGPoint(x: 0, y: 50), finished: false)
+        harness.session.moveSelection(by: CGPoint(x: 0, y: 90), finished: true)
+
+        let moved = harness.drawing.strokes.filter { $0.transform.ty == 90 }
+        #expect(moved.count == other.count, "only the second word moves")
+        #expect(harness.drawing.strokes.filter { $0.transform.tx == 40 }.count == first.strokeIDs.count, "the first word stays where it was left")
+        #expect(harness.drawing.strokes.count == first.strokeIDs.count + other.count)
+    }
+
+    @Test func resizeAfterAMoveScalesFromTheMovedPlace() async throws {
+        let harness = GestureHarness()
+        await harness.writeAndCircle("hello")
+        await harness.tapProposal()
+        harness.session.moveSelection(by: CGPoint(x: 100, y: 0), finished: true)
+        let moved = try #require(harness.session.selection)
+        harness.session.resizeSelection(corner: .bottomRight, translation: CGPoint(x: 50, y: 20), finished: false)
+        harness.session.resizeSelection(corner: .bottomRight, translation: CGPoint(x: 100, y: 40), finished: true)
+        let resized = try #require(harness.session.selection)
+        #expect(abs(resized.bounds.minX - moved.bounds.minX) < 3, "the opposite corner stays put")
+        #expect(resized.bounds.width > moved.bounds.width + 80)
+        #expect(harness.drawing.strokes.count == moved.strokeIDs.count)
+
+        harness.history.undo()
+        let undone = harness.drawing.strokes.reduce(CGRect.null) { $0.union($1.renderBounds) }
+        #expect(abs(undone.width - moved.bounds.width) < 1, "one undo takes back the whole resize")
+    }
+
     @Test func copyThenCircledPastePlacesEditableInk() async throws {
         let harness = GestureHarness()
         await harness.writeAndCircle("hi")

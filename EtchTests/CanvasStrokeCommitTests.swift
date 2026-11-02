@@ -41,6 +41,45 @@ struct CanvasStrokeCommitTests {
         #expect(fixture.commits.count == 1)
     }
 
+    // An eraser tap on blank paper leaves its touch open; a move or delete after it must not read as the writer's.
+    @Test func changeMadeAfterATouchThatChangedNothingIsNotClaimedByTheNextStroke() async throws {
+        let fixture = CanvasFixture()
+        let original = InkGestureSynthesizer.line(from: CGPoint(x: 400, y: 400), to: CGPoint(x: 500, y: 420))
+        fixture.container.applyDrawing(PKDrawing(strokes: [original]), to: fixture.pageID)
+        fixture.container.canvasViewDidBeginUsingTool(fixture.canvas)
+        fixture.container.canvasViewDidEndUsingTool(fixture.canvas)
+
+        let moved = PKStroke(ink: original.ink, path: original.path, transform: CGAffineTransform(translationX: 80, y: 0), mask: nil)
+        fixture.container.applyDrawing(PKDrawing(strokes: [moved]), to: fixture.pageID)
+        fixture.container.canvasViewDidBeginUsingTool(fixture.canvas)
+        #expect(fixture.commits.isEmpty, "the move is not a stroke")
+        fixture.addStrokeAsPencilKitWould()
+        fixture.container.canvasViewDidEndUsingTool(fixture.canvas)
+
+        let commit = try #require(fixture.commits.last)
+        let change = NotebookStrokeCommit(pageID: fixture.pageID, before: commit.before, after: commit.after)
+        #expect(change.addedStrokes.count == 1, "only the new stroke was written")
+        #expect(change.removedStrokeIDs.isEmpty, "the moved stroke's old copy was not erased by the writer")
+        #expect(commit.before.strokes.map(\.id) == [moved.id])
+    }
+
+    @Test func strokeErasedMidTouchSurvivesAChangeAppliedDuringTheTouch() async throws {
+        let fixture = CanvasFixture()
+        let erased = InkGestureSynthesizer.line(from: CGPoint(x: 100, y: 400), to: CGPoint(x: 200, y: 420))
+        let kept = InkGestureSynthesizer.line(from: CGPoint(x: 100, y: 600), to: CGPoint(x: 200, y: 620))
+        fixture.container.applyDrawing(PKDrawing(strokes: [erased, kept]), to: fixture.pageID)
+        fixture.container.canvasViewDidBeginUsingTool(fixture.canvas)
+        fixture.canvas.drawing = PKDrawing(strokes: [kept])
+        let added = InkGestureSynthesizer.tap(at: CGPoint(x: 700, y: 700))
+        fixture.container.applyDrawing(PKDrawing(strokes: [kept, added]), to: fixture.pageID)
+        fixture.container.canvasViewDidEndUsingTool(fixture.canvas)
+
+        let commit = try #require(fixture.commits.last)
+        let change = NotebookStrokeCommit(pageID: fixture.pageID, before: commit.before, after: commit.after)
+        #expect(change.removedStrokeIDs == [erased.id], "the writer's erase is still theirs")
+        #expect(change.addedStrokes.isEmpty, "ink the app added mid-touch is not the writer's")
+    }
+
     @Test func touchThatNeverChangesTheDrawingCommitsNothing() async throws {
         let fixture = CanvasFixture()
         fixture.container.canvasViewDidBeginUsingTool(fixture.canvas)
@@ -54,10 +93,12 @@ struct CanvasStrokeCommitTests {
 private final class CanvasFixture {
     let container = PagedNotebookCanvasContainerView(frame: CGRect(x: 0, y: 0, width: 1024, height: 1366))
     let canvas: PKCanvasView
+    let pageID: UUID
     var commits: [(before: PKDrawing, after: PKDrawing)] = []
 
     init() {
         let page = NotePage.make(order: 0)
+        pageID = page.id
         container.update(
             pages: [NotebookCanvasPage(page: page, drawing: PKDrawing(), assetURL: nil)],
             mode: .pages,

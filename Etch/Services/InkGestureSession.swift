@@ -91,14 +91,22 @@ final class InkGestureSession: ObservableObject {
     private var recentLine: (pageID: UUID, strokeID: UUID, start: CGPoint, end: CGPoint, time: TimeInterval, entry: UUID?)?
     private var strokeSerial: UInt64 = 0
     private var mathTask: Task<Void, Never>?
-    private var moveBase: PKDrawing?
-    private var moveBaseIDs: Set<UUID> = []
-    private var moveTranslation = CGPoint.zero
-    // The selection's loop when a move or resize began, so captures afterwards keep its shape.
-    private var gestureBaseOutline: [CGPoint]?
-    private var resizeBase: (drawing: PKDrawing, ids: Set<UUID>, images: [PageImage], bounds: CGRect)?
-    private var moveBaseImages: [PageImage] = []
+    private var drag: SelectionDrag?
     private var recordCache: [UUID: InkGestureStrokeRecord] = [:]
+
+    // What a move or resize started from. Each frame rewrites only the selected strokes on the page as it is now, so
+    // ink written mid-drag survives and a drag the system cancels (no end event) can't later put back an old page.
+    private struct SelectionDrag {
+        let name: String
+        let pageID: UUID
+        let originals: [PKStroke]
+        // The same strokes as they stand on the page now; moved strokes get fresh IDs every frame.
+        var liveIDs: [UUID]
+        let imageFrames: [UUID: CGRect]
+        let bounds: CGRect
+        // The selection's loop when the drag began, so captures afterwards keep its shape.
+        let outline: [CGPoint]?
+    }
 
     private struct DeferredInteraction {
         enum Kind { case tapOrBar, tapPair, openArc, arrowShaft, controlPart }
@@ -171,7 +179,11 @@ final class InkGestureSession: ObservableObject {
                 commit = NotebookStrokeCommit(pageID: pageID, before: Self.merging(hidden, into: before), after: Self.merging(hidden, into: after))
             }
         }
-        if selection != nil { endSelection() }
+        if selection != nil {
+            // A drag left open is measured against the page before this stroke, which gets its own undo step.
+            if drag?.pageID == pageID { finishDrag(on: commit.before) }
+            endSelection()
+        }
         if menu != nil { closeMenu() }
 
         if let deferred {
@@ -680,6 +692,7 @@ final class InkGestureSession: ObservableObject {
 
     func duplicateSelection() {
         guard let selection else { return }
+        finishDrag()
         let drawing = environment.drawing(selection.pageID)
         let images = environment.images(selection.pageID)
         let offset = CGPoint(x: 32, y: 32)
@@ -701,6 +714,7 @@ final class InkGestureSession: ObservableObject {
 
     func deleteSelection() {
         guard let selection else { return }
+        finishDrag()
         let drawing = environment.drawing(selection.pageID)
         let images = environment.images(selection.pageID)
         let updated = removing(selection.strokeIDs, from: drawing)
@@ -752,51 +766,23 @@ final class InkGestureSession: ObservableObject {
     // Moved strokes get fresh IDs because PKCanvasView does not redraw a stroke whose transform changed under the same ID.
     func moveSelection(by translation: CGPoint, finished: Bool) {
         guard let selection else { return }
-        if moveBase == nil {
-            moveBase = environment.drawing(selection.pageID)
-            moveBaseIDs = selection.strokeIDs
-            moveBaseImages = environment.images(selection.pageID)
-            gestureBaseOutline = selection.outline
-        }
-        guard let base = moveBase else { return }
-        moveTranslation = translation
-        var movedIDs: Set<UUID> = []
-        let moved = PKDrawing(strokes: base.strokes.map { stroke in
-            guard moveBaseIDs.contains(stroke.id) else { return stroke }
-            let copy = Self.copy(stroke, translatedBy: translation)
-            movedIDs.insert(copy.id)
-            return copy
-        })
-        let movedImages = moveBaseImages.map { image in
-            guard selection.imageIDs.contains(image.id) else { return image }
-            return PageImage(id: image.id, filename: image.filename, frame: image.frame.offsetBy(dx: translation.x, dy: translation.y))
-        }
-        if !moveBaseIDs.isEmpty { environment.applyDrawing(moved, selection.pageID) }
-        if !selection.imageIDs.isEmpty { environment.setImages(movedImages, selection.pageID, finished) }
-        let outline = gestureBaseOutline?.map { CGPoint(x: $0.x + translation.x, y: $0.y + translation.y) }
-        var updated = Self.selection(of: movedIDs, images: selection.imageIDs, in: moved, placed: movedImages, pageID: selection.pageID) ?? selection
-        updated.outline = outline
+        let base = currentDrag(named: "Move", for: selection)
+        let shift = CGAffineTransform(translationX: translation.x, y: translation.y)
+        let result = applyDrag(base, transform: shift, reshapes: false, persist: finished)
+        var updated = Self.selection(of: result.ids, images: selection.imageIDs, in: result.drawing, placed: result.images, pageID: selection.pageID) ?? selection
+        updated.outline = base.outline?.map { $0.applying(shift) }
         self.selection = updated
         guard finished else { return }
-        let baseImages = moveBaseImages
-        moveBase = nil
-        moveBaseIDs = []
-        moveBaseImages = []
-        moveTranslation = .zero
-        gestureBaseOutline = nil
-        recordPageChange(pageID: selection.pageID, before: base, after: moved, imagesBefore: baseImages, imagesAfter: movedImages, name: "Move")
+        finishDrag()
         if translation != .zero { reach(.moved) }
-        logger.info("Moved \(movedIDs.count) strokes and \(selection.imageIDs.count) images by \(Self.describe(translation), privacy: .public)")
+        logger.info("Moved \(result.ids.count) strokes and \(selection.imageIDs.count) images by \(Self.describe(translation), privacy: .public)")
     }
 
     // Drags one corner by `translation` (page points); the opposite corner stays put. Line widths are kept, not scaled.
     func resizeSelection(corner: InkGestureSelection.Corner, translation: CGPoint, finished: Bool) {
         guard let selection else { return }
-        if resizeBase == nil {
-            resizeBase = (environment.drawing(selection.pageID), selection.strokeIDs, environment.images(selection.pageID), selection.bounds)
-            gestureBaseOutline = selection.outline
-        }
-        guard let base = resizeBase, base.bounds.width >= 1, base.bounds.height >= 1 else { return }
+        let base = currentDrag(named: "Resize", for: selection)
+        guard base.bounds.width >= 1, base.bounds.height >= 1 else { return }
         var minX = base.bounds.minX, maxX = base.bounds.maxX, minY = base.bounds.minY, maxY = base.bounds.maxY
         switch corner {
         case .topLeft: minX += translation.x; minY += translation.y
@@ -811,41 +797,99 @@ final class InkGestureSession: ObservableObject {
         let transform = CGAffineTransform(translationX: -base.bounds.minX, y: -base.bounds.minY)
             .concatenating(CGAffineTransform(scaleX: target.width / base.bounds.width, y: target.height / base.bounds.height))
             .concatenating(CGAffineTransform(translationX: target.minX, y: target.minY))
-        var resizedIDs: Set<UUID> = []
-        let resized = PKDrawing(strokes: base.drawing.strokes.map { stroke in
-            guard base.ids.contains(stroke.id) else { return stroke }
-            let copy = Self.reshaped(stroke, by: transform)
-            resizedIDs.insert(copy.id)
-            return copy
-        })
-        let resizedImages = base.images.map { image in
-            guard selection.imageIDs.contains(image.id) else { return image }
-            return PageImage(id: image.id, filename: image.filename, frame: image.frame.applying(transform))
+        let result = applyDrag(base, transform: transform, reshapes: true, persist: finished)
+        let outline = base.outline?.map { $0.applying(transform) }
+        if finished {
+            self.selection = Self.selection(of: result.ids, images: selection.imageIDs, in: result.drawing, placed: result.images, pageID: selection.pageID)
+        } else {
+            self.selection = InkGestureSelection(pageID: selection.pageID, strokeIDs: result.ids, imageIDs: selection.imageIDs, bounds: target)
         }
-        if !base.ids.isEmpty { environment.applyDrawing(resized, selection.pageID) }
-        if !selection.imageIDs.isEmpty { environment.setImages(resizedImages, selection.pageID, finished) }
-        let outline = gestureBaseOutline?.map { $0.applying(transform) }
-        self.selection = InkGestureSelection(pageID: selection.pageID, strokeIDs: resizedIDs, imageIDs: selection.imageIDs, bounds: target, outline: outline)
-        guard finished else { return }
-        resizeBase = nil
-        gestureBaseOutline = nil
-        self.selection = Self.selection(of: resizedIDs, images: selection.imageIDs, in: resized, placed: resizedImages, pageID: selection.pageID)
         self.selection?.outline = outline
-        recordPageChange(pageID: selection.pageID, before: base.drawing, after: resized, imagesBefore: base.images, imagesAfter: resizedImages, name: "Resize")
+        guard finished else { return }
+        finishDrag()
         reach(.resized)
-        logger.info("Resized \(resizedIDs.count) strokes and \(selection.imageIDs.count) images to \(Self.describe(target), privacy: .public)")
+        logger.info("Resized \(result.ids.count) strokes and \(selection.imageIDs.count) images to \(Self.describe(target), privacy: .public)")
     }
 
     func endSelection() {
-        if moveBase != nil { moveSelection(by: moveTranslation, finished: true) }
-        if let base = resizeBase, let selection {
-            let resized = environment.drawing(selection.pageID)
-            let images = environment.images(selection.pageID)
-            resizeBase = nil
-            environment.setImages(images, selection.pageID, true)
-            recordPageChange(pageID: selection.pageID, before: base.drawing, after: resized, imagesBefore: base.images, imagesAfter: images, name: "Resize")
-        }
+        finishDrag()
         withAnimation(Self.motion(.easeOut(duration: 0.14))) { selection = nil }
+    }
+
+    // Continues the drag already under way on this selection; anything else left open is recorded and replaced.
+    private func currentDrag(named name: String, for selection: InkGestureSelection) -> SelectionDrag {
+        if let drag, drag.name == name, drag.pageID == selection.pageID,
+           Set(drag.liveIDs) == selection.strokeIDs, Set(drag.imageFrames.keys) == selection.imageIDs {
+            return drag
+        }
+        finishDrag()
+        let drawing = environment.drawing(selection.pageID)
+        let originals = drawing.strokes.filter { selection.strokeIDs.contains($0.id) }
+        let frames = Dictionary(
+            environment.images(selection.pageID).filter { selection.imageIDs.contains($0.id) }.map { ($0.id, $0.frame) },
+            uniquingKeysWith: { first, _ in first }
+        )
+        let started = SelectionDrag(
+            name: name,
+            pageID: selection.pageID,
+            originals: originals,
+            liveIDs: originals.map(\.id),
+            imageFrames: frames,
+            bounds: selection.bounds,
+            outline: selection.outline
+        )
+        drag = started
+        return started
+    }
+
+    private func applyDrag(
+        _ base: SelectionDrag,
+        transform: CGAffineTransform,
+        reshapes: Bool,
+        persist: Bool
+    ) -> (drawing: PKDrawing, images: [PageImage], ids: Set<UUID>) {
+        let drawing = environment.drawing(base.pageID)
+        let onPage = Set(drawing.strokes.map(\.id))
+        // Strokes erased mid-drag stay erased.
+        let pairs = zip(base.liveIDs, base.originals).filter { onPage.contains($0.0) }
+        var replacements: [UUID: PKStroke] = [:]
+        for (liveID, original) in pairs {
+            replacements[liveID] = reshapes ? Self.reshaped(original, by: transform) : Self.copy(original, transformedBy: transform)
+        }
+        let updated = PKDrawing(strokes: drawing.strokes.map { replacements[$0.id] ?? $0 })
+        let images = environment.images(base.pageID).map { image in
+            guard let frame = base.imageFrames[image.id] else { return image }
+            return PageImage(id: image.id, filename: image.filename, frame: frame.applying(transform))
+        }
+        if !replacements.isEmpty { environment.applyDrawing(updated, base.pageID) }
+        if !base.imageFrames.isEmpty { environment.setImages(images, base.pageID, persist) }
+        let liveIDs = pairs.compactMap { replacements[$0.0]?.id }
+        drag = SelectionDrag(
+            name: base.name,
+            pageID: base.pageID,
+            originals: pairs.map(\.1),
+            liveIDs: liveIDs,
+            imageFrames: base.imageFrames,
+            bounds: base.bounds,
+            outline: base.outline
+        )
+        return (updated, images, Set(liveIDs))
+    }
+
+    // One undo step for the whole drag, measured against the page as it is now so later ink isn't rolled back with it.
+    private func finishDrag(on page: PKDrawing? = nil) {
+        guard let drag else { return }
+        self.drag = nil
+        let after = page ?? environment.drawing(drag.pageID)
+        let originals = Dictionary(zip(drag.liveIDs, drag.originals), uniquingKeysWith: { first, _ in first })
+        let before = PKDrawing(strokes: after.strokes.map { originals[$0.id] ?? $0 })
+        let imagesAfter = environment.images(drag.pageID)
+        let imagesBefore = imagesAfter.map { image in
+            guard let frame = drag.imageFrames[image.id] else { return image }
+            return PageImage(id: image.id, filename: image.filename, frame: frame)
+        }
+        if !drag.imageFrames.isEmpty { environment.setImages(imagesAfter, drag.pageID, true) }
+        recordPageChange(pageID: drag.pageID, before: before, after: after, imagesBefore: imagesBefore, imagesAfter: imagesAfter, name: drag.name)
     }
 
     // One undo step for a change to ink, placed images, or both.
@@ -1672,10 +1716,14 @@ final class InkGestureSession: ObservableObject {
     }
 
     private static func copy(_ stroke: PKStroke, translatedBy offset: CGPoint) -> PKStroke {
+        copy(stroke, transformedBy: CGAffineTransform(translationX: offset.x, y: offset.y))
+    }
+
+    private static func copy(_ stroke: PKStroke, transformedBy transform: CGAffineTransform) -> PKStroke {
         PKStroke(
             ink: stroke.ink,
             path: stroke.path,
-            transform: stroke.transform.concatenating(CGAffineTransform(translationX: offset.x, y: offset.y)),
+            transform: stroke.transform.concatenating(transform),
             mask: stroke.mask,
             randomSeed: stroke.randomSeed,
             id: UUID()
