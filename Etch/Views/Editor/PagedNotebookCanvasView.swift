@@ -168,6 +168,18 @@ final class NotebookCanvasController: ObservableObject {
         containerView?.dissolveInk(strokes, on: pageID)
     }
 
+    func liftInk(_ strokes: [PKStroke], images: [UUID: CGRect], on pageID: UUID) {
+        containerView?.liftInk(strokes, images: images, on: pageID)
+    }
+
+    func moveLiftedInk(_ transform: CGAffineTransform) {
+        containerView?.moveLiftedInk(transform)
+    }
+
+    func dropLiftedInk() {
+        containerView?.dropLiftedInk()
+    }
+
     #if DEBUG
     func runAutoScroll() { containerView?.runAutoScroll() }
     #endif
@@ -188,6 +200,8 @@ struct PagedNotebookCanvasView: UIViewRepresentable {
     var history: CanvasHistoryActions = CanvasHistoryActions()
     var onEdgeSwipe: () -> Void = {}
     var onPencilActivity: (Bool) -> Void = { _ in }
+    var selectionGrip: (CGPoint) -> SelectionGrip? = { _ in nil }
+    var onSelectionDrag: (SelectionGrip, CGPoint, Bool) -> Void = { _, _, _ in }
 
     func makeUIView(context: Context) -> PagedNotebookCanvasContainerView {
         let view = PagedNotebookCanvasContainerView()
@@ -201,6 +215,8 @@ struct PagedNotebookCanvasView: UIViewRepresentable {
         view.history = history
         view.onEdgeSwipe = onEdgeSwipe
         view.onPencilActivity = onPencilActivity
+        view.selectionGrip = selectionGrip
+        view.onSelectionDrag = onSelectionDrag
         view.onViewportChanged = { [weak controller] in controller?.viewport.revision &+= 1 }
         view.update(pages: pages, mode: mode, configuration: configuration)
         controller.containerView = view
@@ -218,6 +234,8 @@ struct PagedNotebookCanvasView: UIViewRepresentable {
         view.history = history
         view.onEdgeSwipe = onEdgeSwipe
         view.onPencilActivity = onPencilActivity
+        view.selectionGrip = selectionGrip
+        view.onSelectionDrag = onSelectionDrag
         view.update(pages: pages, mode: mode, configuration: configuration)
         controller.containerView = view
     }
@@ -279,6 +297,13 @@ final class PagedNotebookCanvasContainerView: UIView {
     var onViewportChanged: () -> Void = {}
     var onEdgeSwipe: () -> Void = {}
     var onPencilActivity: (Bool) -> Void = { _ in }
+    // Where the overlay draws the selection's body and handles, in this view's points.
+    var selectionGrip: (CGPoint) -> SelectionGrip? = { _ in nil }
+    // Translation in page points; `true` once when the finger lifts.
+    var onSelectionDrag: (SelectionGrip, CGPoint, Bool) -> Void = { _, _, _ in }
+    private let selectionPress = UILongPressGestureRecognizer()
+    private var activeGrip: (grip: SelectionGrip, start: CGPoint, moved: Bool)?
+    private var lifted: (pageID: UUID, view: UIImageView?, area: CGRect, images: [UUID: CGRect])?
     var history = CanvasHistoryActions() {
         didSet { undoBridge.actions = history }
     }
@@ -346,6 +371,14 @@ final class PagedNotebookCanvasContainerView: UIView {
             addGestureRecognizer(recognizer)
         }
         fingerTapRecognizers = [fingerTap, twoFingerTap, threeFingerTap]
+
+        // A finger on a selection grabs it on touch-down, so a drag moves it from the first point with no slop.
+        selectionPress.addTarget(self, action: #selector(handleSelectionPress(_:)))
+        selectionPress.minimumPressDuration = 0
+        selectionPress.allowableMovement = .greatestFiniteMagnitude
+        selectionPress.allowedTouchTypes = [NSNumber(value: UITouch.TouchType.direct.rawValue)]
+        selectionPress.delegate = self
+        addGestureRecognizer(selectionPress)
 
         let edgeSwipe = UIScreenEdgePanGestureRecognizer(target: self, action: #selector(handleEdgeSwipe(_:)))
         edgeSwipe.edges = .left
@@ -522,6 +555,84 @@ final class PagedNotebookCanvasContainerView: UIView {
         } else {
             logger.info("Three-finger tap: redo")
             history.redo()
+        }
+    }
+
+    @objc private func handleSelectionPress(_ recognizer: UILongPressGestureRecognizer) {
+        guard var active = activeGrip else { return }
+        let location = recognizer.location(in: self)
+        let delta = CGPoint(x: location.x - active.start.x, y: location.y - active.start.y)
+        let zoom = max(scrollView.zoomScale, 0.1)
+        let pageDelta = CGPoint(x: delta.x / zoom, y: delta.y / zoom)
+        switch recognizer.state {
+        case .began:
+            // The page must not scroll under a finger that's holding the selection.
+            for pan in [scrollView.panGestureRecognizer, scrollView.pinchGestureRecognizer].compactMap({ $0 }) {
+                pan.isEnabled = false
+                pan.isEnabled = !isPencilDown
+            }
+        case .changed:
+            // A finger that barely moves is a tap; the tap recognizer handles it.
+            guard active.moved || hypot(delta.x, delta.y) >= 3 else { return }
+            active.moved = true
+            activeGrip = active
+            onSelectionDrag(active.grip, pageDelta, false)
+        case .ended, .cancelled, .failed:
+            activeGrip = nil
+            if active.moved { onSelectionDrag(active.grip, pageDelta, true) }
+        default:
+            break
+        }
+    }
+
+    // The selected ink leaves the page as one picture that follows the finger, so a drag never re-renders the drawing.
+    func liftInk(_ strokes: [PKStroke], images: [UUID: CGRect], on pageID: UUID) {
+        if lifted != nil { dropLiftedInk() }
+        guard let surface = pageViews[pageID] else { return }
+        let area = strokes.reduce(CGRect.null) { $0.union($1.renderBounds) }.insetBy(dx: -4, dy: -4)
+        var floating: UIImageView?
+        if !strokes.isEmpty, !area.isNull, area.width > 0, area.height > 0 {
+            // Sharp at the current zoom, capped so a big selection doesn't make a huge bitmap.
+            let wanted = (window?.screen.scale ?? 2) * max(scrollView.zoomScale, 1)
+            let scale = max(1, min(wanted, 4096 / max(area.width, area.height)))
+            var image: UIImage?
+            UITraitCollection(userInterfaceStyle: .light).performAsCurrent {
+                image = PKDrawing(strokes: strokes).image(from: area, scale: scale)
+            }
+            let view = UIImageView(image: image)
+            view.bounds = CGRect(origin: .zero, size: area.size)
+            view.center = CGPoint(x: area.midX, y: area.midY)
+            view.isUserInteractionEnabled = false
+            view.accessibilityElementsHidden = true
+            surface.addSubview(view)
+            floating = view
+        }
+        lifted = (pageID, floating, area, images)
+        logger.debug("Lifted \(strokes.count) strokes and \(images.count) images for a drag")
+    }
+
+    func moveLiftedInk(_ transform: CGAffineTransform) {
+        guard let lifted, let surface = pageViews[lifted.pageID] else { return }
+        if let view = lifted.view {
+            // center' = t(center) with the linear part as the view transform equals t applied to every point.
+            view.center = CGPoint(x: lifted.area.midX, y: lifted.area.midY).applying(transform)
+            view.transform = CGAffineTransform(a: transform.a, b: transform.b, c: transform.c, d: transform.d, tx: 0, ty: 0)
+        }
+        if !lifted.images.isEmpty {
+            surface.imagesView.setLiveFrames(lifted.images.mapValues { $0.applying(transform) })
+        }
+    }
+
+    func dropLiftedInk() {
+        guard let lifted else { return }
+        self.lifted = nil
+        pageViews[lifted.pageID]?.imagesView.setLiveFrames([:])
+        guard let view = lifted.view else { return }
+        // PencilKit draws the placed strokes a frame or two later; the picture stays until they're there.
+        UIView.animate(withDuration: 0.1, delay: 0.12, options: [.curveEaseOut]) {
+            view.alpha = 0
+        } completion: { _ in
+            MainActor.assumeIsolated { view.removeFromSuperview() }
         }
     }
 
@@ -1189,6 +1300,13 @@ extension PagedNotebookCanvasContainerView: UIGestureRecognizerDelegate {
             let recentlyWriting = isPencilDown || touch.timestamp - lastPencilLiftAt < 3
             return touch.type != .pencil && !(recentlyWriting && touch.majorRadius > 30)
         }
+        if gestureRecognizer === selectionPress {
+            guard activeGrip == nil, touch.type == .direct, !isPencilDown,
+                  !(touch.majorRadius > 30 && touch.timestamp - lastPencilLiftAt < 3),
+                  let grip = selectionGrip(touch.location(in: self)) else { return false }
+            activeGrip = (grip, touch.location(in: self), false)
+            return true
+        }
         guard fingerTapRecognizers.contains(where: { $0 === gestureRecognizer }) else { return true }
         // Fingertips measure roughly 8-20 pt; a resting palm or the side of the hand is much larger. Only while
         // writing, since that's when a hand rests on the glass.
@@ -1208,7 +1326,12 @@ extension PagedNotebookCanvasContainerView: UIGestureRecognizerDelegate {
         _ gestureRecognizer: UIGestureRecognizer,
         shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer
     ) -> Bool {
-        true
+        // Holding a selection excludes scrolling and zooming, but taps on it still go through.
+        if gestureRecognizer === selectionPress || otherGestureRecognizer === selectionPress {
+            let other = gestureRecognizer === selectionPress ? otherGestureRecognizer : gestureRecognizer
+            return fingerTapRecognizers.contains { $0 === other } || other is PencilTouchObserver
+        }
+        return true
     }
 }
 

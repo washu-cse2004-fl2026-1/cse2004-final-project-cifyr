@@ -246,6 +246,60 @@ struct InkGestureSessionTests {
         #expect(abs(undone.width - moved.bounds.width) < 1, "one undo takes back the whole resize")
     }
 
+    // A loop around plain ink is ready for a finger right away: no tap first, and the drag moves it in one motion.
+    @Test func loopedPlainInkCanBeDraggedWithoutATap() async throws {
+        let harness = GestureHarness()
+        await harness.writeAndCircle("hello")
+        let pending = try #require(harness.session.pendingSelection)
+        #expect(harness.session.selection == nil)
+        let word = harness.drawing.strokes.count
+
+        #expect(harness.session.adoptPendingSelection())
+        harness.session.moveSelection(by: CGPoint(x: 50, y: 20), finished: true)
+        #expect(harness.session.proposal == nil)
+        #expect(harness.drawing.strokes.count == word, "the loop leaves; the word stays")
+        #expect(harness.drawing.strokes.allSatisfy { $0.transform.tx == 50 && $0.transform.ty == 20 })
+        #expect(abs((harness.session.selection?.bounds.minX ?? 0) - (pending.bounds.minX + 50)) < 0.5)
+    }
+
+    @Test func writingPastALoopKeepsItAsInk() async throws {
+        let harness = GestureHarness()
+        await harness.writeAndCircle("hello")
+        #expect(harness.session.pendingSelection != nil)
+        let withHiddenLoop = harness.drawing.strokes.count
+        harness.pencil(InkGestureSynthesizer.handwriting("ok", origin: CGPoint(x: 120, y: 700)))
+        harness.session.flushDeferred()
+        #expect(harness.session.pendingSelection == nil)
+        #expect(harness.session.selection == nil)
+        #expect(harness.drawing.strokes.count > withHiddenLoop + 1, "the loop came back as ink beside the new writing")
+    }
+
+    // The page is rewritten once when the drag starts and once when it ends, never per frame.
+    @Test func dragFramesOnlyMoveTheLiftedPicture() async throws {
+        let harness = GestureHarness()
+        await harness.writeAndCircle("hello")
+        await harness.tapProposal()
+        var pageWrites = 0, lifts = 0, moves = 0, drops = 0
+        let apply = harness.session.environment.applyDrawing
+        harness.session.environment.applyDrawing = { drawing, pageID in pageWrites += 1; apply(drawing, pageID) }
+        harness.session.environment.liftInk = { _, _, _ in lifts += 1 }
+        harness.session.environment.moveLiftedInk = { _ in moves += 1 }
+        harness.session.environment.dropLiftedInk = { drops += 1 }
+
+        for step in 1...20 {
+            harness.session.moveSelection(by: CGPoint(x: CGFloat(step) * 4, y: 0), finished: false)
+        }
+        #expect(pageWrites == 1, "lifting the strokes off the page")
+        #expect(lifts == 1)
+        #expect(moves == 20)
+        #expect(harness.session.dragState.transform?.tx == 80)
+        harness.session.moveSelection(by: CGPoint(x: 84, y: 0), finished: true)
+        #expect(pageWrites == 2, "placing them back once")
+        #expect(drops == 1)
+        #expect(harness.session.dragState.transform == nil)
+        #expect(harness.drawing.strokes.allSatisfy { $0.transform.tx == 84 })
+    }
+
     @Test func copyThenCircledPastePlacesEditableInk() async throws {
         let harness = GestureHarness()
         await harness.writeAndCircle("hi")
@@ -438,16 +492,25 @@ struct InkGestureSessionTests {
 
 @MainActor
 struct InkMenuGestureTests {
-    @Test func drawingAnEmptyBarOffersTheMenu() async throws {
+    // Only a single line asks for the menu; a box drawn around something (or nothing) is just a box.
+    @Test func drawingAnEmptyBoxDoesNotOfferTheMenu() async throws {
         let harness = GestureHarness()
         harness.pencil([InkGestureSynthesizer.loop(around: CGRect(x: 200, y: 300, width: 220, height: 24), padding: 12)])
-        #expect(harness.session.proposal?.proposal.kind == .semantic(.menu), "\(harness.session.lastRejection ?? "")")
+        harness.session.flushDeferred()
+        #expect(harness.session.proposal?.proposal.kind != .semantic(.menu))
+        #expect(harness.drawing.strokes.count == 1, "the box stays as ink")
+    }
+
+    @Test func menuPicksApplyAndUndo() async throws {
+        let harness = GestureHarness()
+        harness.pencil([InkGestureSynthesizer.line(from: CGPoint(x: 300, y: 700), to: CGPoint(x: 710, y: 704))])
+        harness.session.flushDeferred()
         #expect(harness.session.proposal?.label == "Tap for menu")
 
         await harness.tapProposal()
         let menu = try #require(harness.session.menu)
         #expect(menu.pageID == harness.pageID)
-        #expect(harness.drawing.strokes.isEmpty, "the drawn bar is command ink")
+        #expect(harness.drawing.strokes.isEmpty, "the drawn line is command ink")
 
         harness.session.performMenuAction(.color(.red), pageID: harness.pageID)
         harness.session.performMenuAction(.width(12), pageID: harness.pageID)

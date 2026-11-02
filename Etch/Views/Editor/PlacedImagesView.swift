@@ -17,6 +17,14 @@ final class PlacedImagesView: UIView {
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
+    // Frames a drag shows before the move is saved; while set they win over the saved ones.
+    private var liveFrames: [UUID: CGRect] = [:]
+
+    func setLiveFrames(_ frames: [UUID: CGRect]) {
+        liveFrames = frames
+        for (id, frame) in frames { views[id]?.frame = frame }
+    }
+
     func update(_ images: [PageImage], urls: [String: URL]) {
         let ids = Set(images.map(\.id))
         for (id, view) in views where !ids.contains(id) {
@@ -26,7 +34,8 @@ final class PlacedImagesView: UIView {
         }
         for (index, image) in images.enumerated() {
             let view = views[image.id] ?? makeView(for: image.id)
-            if view.frame != image.frame { view.frame = image.frame }
+            let frame = liveFrames[image.id] ?? image.frame
+            if view.frame != frame { view.frame = frame }
             if subviews.firstIndex(of: view) != index { insertSubview(view, at: index) }
             guard view.image == nil, loading[image.id] == nil, let url = urls[image.filename] else { continue }
             load(url, filename: image.filename, into: view, id: image.id)

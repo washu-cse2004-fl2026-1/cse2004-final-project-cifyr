@@ -76,7 +76,9 @@ struct NotebookEditorView: View {
                     canRedo: { history.canRedo }
                 ),
                 onEdgeSwipe: { setSwitcher(visible: true) },
-                onPencilActivity: pencilActivity
+                onPencilActivity: pencilActivity,
+                selectionGrip: selectionGrip(at:),
+                onSelectionDrag: dragSelection
             )
             .ignoresSafeArea()
             .accessibilityIdentifier(
@@ -92,6 +94,7 @@ struct NotebookEditorView: View {
             InkGestureOverlay(
                 session: session,
                 viewport: canvasController.viewport,
+                dragState: session.dragState,
                 canvasController: canvasController,
                 showsDiagnostics: gestureDiagnostics,
                 activePageID: activePageID ?? orderedPages.first?.id,
@@ -540,8 +543,26 @@ struct NotebookEditorView: View {
             visibleRect: { pageID in canvasController.visibleRect(on: pageID) },
             dissolveInk: { strokes, pageID in canvasController.dissolveInk(strokes, on: pageID) },
             images: { pageID in liveImages[pageID] ?? orderedPages.first(where: { $0.id == pageID })?.images ?? [] },
-            setImages: { images, pageID, persist in setImages(images, on: pageID, persist: persist) }
+            setImages: { images, pageID, persist in setImages(images, on: pageID, persist: persist) },
+            liftInk: { strokes, images, pageID in canvasController.liftInk(strokes, images: images, on: pageID) },
+            moveLiftedInk: { transform in canvasController.moveLiftedInk(transform) },
+            dropLiftedInk: { canvasController.dropLiftedInk() }
         )
+    }
+
+    private func selectionGrip(at point: CGPoint) -> SelectionGrip? {
+        guard let shown = session.selection ?? session.pendingSelection,
+              let rect = canvasController.viewRect(for: shown.bounds, on: shown.pageID) else { return nil }
+        return InkGestureOverlay.grip(at: point, selectionRect: rect, leftHanded: writingHand == .left)
+    }
+
+    // A finger on looped ink that's still waiting takes it as a selection and drags it in the same motion.
+    private func dragSelection(_ grip: SelectionGrip, translation: CGPoint, finished: Bool) {
+        if session.selection == nil { session.adoptPendingSelection() }
+        switch grip {
+        case .body: session.moveSelection(by: translation, finished: finished)
+        case .corner(let corner): session.resizeSelection(corner: corner, translation: translation, finished: finished)
+        }
     }
 
     private func setSwitcher(visible: Bool) {
@@ -865,11 +886,8 @@ struct NotebookEditorView: View {
             session.dismissProposal(reason: "test shape")
             return
         }
-        if words == "@bar" {
-            injectSyntheticStroke(
-                InkGestureSynthesizer.loop(around: CGRect(x: 260, y: 420, width: 240, height: 26), padding: 12),
-                pageID: pageID
-            )
+        if words == "@line" {
+            injectSyntheticStroke(InkGestureSynthesizer.line(from: CGPoint(x: 240, y: 430), to: CGPoint(x: 560, y: 433)), pageID: pageID)
             return
         }
         let text = InkGestureSynthesizer.handwriting(words, origin: CGPoint(x: 220, y: 320))

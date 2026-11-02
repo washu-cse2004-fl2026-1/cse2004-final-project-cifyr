@@ -141,16 +141,13 @@ final class EtchUITests: XCTestCase {
 
         let outline = app.descendants(matching: .any)["ink-proposal-glow"]
         XCTAssertTrue(outline.waitForExistence(timeout: 8))
-        Thread.sleep(forTimeInterval: 1.6)
-        XCTAssertEqual(outline.label, "Looped ink, tap to select")
-        XCTAssertTrue(waitForValue("Tap to select", of: app.buttons["ink-proposal"]), "every dashed loop says what a tap does")
-        keepScreenshot(of: app, named: "Etch Circled Ink Outline")
-        tapCenter(of: outline, in: app)
-
+        // Looped plain ink is ready to drag at once: its box and buttons show without a tap.
         let selection = app.descendants(matching: .any)["ink-selection"]
-        XCTAssertTrue(selection.waitForExistence(timeout: 3))
+        XCTAssertTrue(selection.waitForExistence(timeout: 4))
         XCTAssertTrue(app.buttons["Duplicate"].exists)
         XCTAssertTrue(app.buttons["Delete"].exists)
+        XCTAssertFalse(app.buttons["ink-proposal"].exists, "the buttons replace the tap label")
+        keepScreenshot(of: app, named: "Etch Circled Ink Outline")
         let before = selection.frame
         let start = selection.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
         start.press(forDuration: 0.15, thenDragTo: start.withOffset(CGVector(dx: 140, dy: 90)))
@@ -162,9 +159,9 @@ final class EtchUITests: XCTestCase {
     }
 
     @MainActor
-    func testDrawnBarOpensMenuThatSwitchesQuickly() throws {
+    func testDrawnLineOpensMenuThatSwitchesQuickly() throws {
         XCUIDevice.shared.orientation = .portrait
-        let app = launchApp(hasCompletedInkGuide: true, syntheticGesture: "@bar")
+        let app = launchApp(hasCompletedInkGuide: true, syntheticGesture: "@line")
 
         let label = app.buttons["ink-proposal"]
         XCTAssertTrue(label.waitForExistence(timeout: 8))

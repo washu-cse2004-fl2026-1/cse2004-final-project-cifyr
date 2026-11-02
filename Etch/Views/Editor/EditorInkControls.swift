@@ -313,6 +313,7 @@ struct SelectionActionPalette: View {
         }
         .buttonStyle(.plain)
         .foregroundStyle(role == .destructive ? EtchTheme.destructive : EtchTheme.ink)
+        .fingerOnly(action)
     }
 }
 

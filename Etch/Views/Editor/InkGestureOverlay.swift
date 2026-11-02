@@ -3,6 +3,7 @@ import SwiftUI
 struct InkGestureOverlay: View {
     @ObservedObject var session: InkGestureSession
     @ObservedObject var viewport: NotebookCanvasViewport
+    @ObservedObject var dragState: SelectionDragState
     let canvasController: NotebookCanvasController
     let showsDiagnostics: Bool
     @AppStorage(WritingHand.storageKey) private var writingHand = ""
@@ -36,8 +37,8 @@ struct InkGestureOverlay: View {
                     .accessibilityIdentifier("ink-proposal-glow")
                     .accessibilityLabel(proposal.proposal.kind.isSelection ? "Looped ink, tap to select" : proposal.label)
 
-                // Every dashed line says what a tap will do, including "Tap to select" on plain ink.
-                if !proposal.isReading {
+                // Every dashed line says what a tap will do; looped plain ink shows its selection and buttons instead.
+                if !proposal.isReading, session.pendingSelection == nil {
                     Button {
                         Task { await session.confirmProposal() }
                     } label: {
@@ -61,10 +62,12 @@ struct InkGestureOverlay: View {
                 }
             }
 
-            if let selection = session.selection,
-               let rect = canvasController.viewRect(for: selection.bounds, on: selection.pageID) {
-                let frame = rect.insetBy(dx: -14, dy: -14)
-                // Solid, unlike the dashed proposal: dashed means "waiting for a tap", solid means "yours to move".
+            // A loop around plain ink looks selected right away; the canvas gives fingers the drag and the Pencil the page.
+            if let selection = session.selection ?? session.pendingSelection,
+               let rect = canvasController.viewRect(for: selection.bounds.applying(dragState.transform ?? .identity), on: selection.pageID) {
+                let frame = Self.selectionFrame(for: rect)
+                let dragging = dragState.transform != nil
+                // Solid, unlike the dashed proposal: dashed means "waiting", solid means "yours to move".
                 RoundedRectangle(cornerRadius: EtchTheme.Radius.control, style: .continuous)
                     .fill(EtchTheme.accent.opacity(0.05))
                     .overlay {
@@ -72,48 +75,35 @@ struct InkGestureOverlay: View {
                             .strokeBorder(EtchTheme.accent, lineWidth: 1.5)
                     }
                     .transition(.opacity)
-                    .contentShape(Rectangle())
-                    .frame(width: max(44, frame.width), height: max(44, frame.height))
+                    .frame(width: frame.width, height: frame.height)
                     .position(x: frame.midX, y: frame.midY)
-                    // Tapping what's already selected lets it go, the same as tapping anywhere else.
-                    .onTapGesture { session.endSelection() }
-                    .gesture(
-                        DragGesture(minimumDistance: 3, coordinateSpace: .global)
-                            .onChanged { value in
-                                session.moveSelection(by: pageTranslation(value.translation), finished: false)
-                            }
-                            .onEnded { value in
-                                session.moveSelection(by: pageTranslation(value.translation), finished: true)
-                            }
-                    )
+                    .allowsHitTesting(false)
                     .accessibilityElement(children: .ignore)
                     .accessibilityIdentifier("ink-selection")
                     .accessibilityLabel("Selected ink, drag to move")
 
-                ForEach(handleCorners(for: frame), id: \.self) { corner in
+                ForEach(Self.handleCorners(for: frame, leftHanded: isLeftHanded), id: \.self) { corner in
                     ResizeHandle(tint: EtchTheme.accent)
                         .transition(.scale(scale: 0.2).combined(with: .opacity))
-                        .position(cornerPoint(corner, of: frame))
-                        .gesture(
-                            DragGesture(minimumDistance: 1, coordinateSpace: .global)
-                                .onChanged { value in
-                                    session.resizeSelection(corner: corner, translation: pageTranslation(value.translation), finished: false)
-                                }
-                                .onEnded { value in
-                                    session.resizeSelection(corner: corner, translation: pageTranslation(value.translation), finished: true)
-                                }
-                        )
+                        .position(Self.cornerPoint(corner, of: frame))
+                        .allowsHitTesting(false)
                         .accessibilityHidden(true)
                 }
 
-                SelectionActionPalette(
-                    onCopy: session.copySelection,
-                    onDuplicate: session.duplicateSelection,
-                    onDelete: session.deleteSelection,
-                    onCapture: { onCapture(selection) }
-                )
-                .transition(.scale(scale: 0.85, anchor: .bottom).combined(with: .opacity))
-                .position(palettePosition(for: frame))
+                if !dragging {
+                    SelectionActionPalette(
+                        onCopy: { act(session.copySelection) },
+                        onDuplicate: { act(session.duplicateSelection) },
+                        onDelete: { act(session.deleteSelection) },
+                        onCapture: {
+                            act {
+                                if let adopted = session.selection { onCapture(adopted) }
+                            }
+                        }
+                    )
+                    .transition(.scale(scale: 0.85, anchor: .bottom).combined(with: .opacity))
+                    .position(palettePosition(for: frame))
+                }
             }
 
             if let menu = session.menu, let pageID = menu.pageID ?? activePageID {
@@ -151,12 +141,35 @@ struct InkGestureOverlay: View {
         }
     }
 
-    // Above the drawn line when it fits, otherwise below it; always fully on screen.
+    private var isLeftHanded: Bool { writingHand == WritingHand.left.rawValue }
+
+    // A button on a loop that's still waiting makes it a real selection first.
+    private func act(_ action: () -> Void) {
+        session.adoptPendingSelection()
+        action()
+    }
+
+    // The selection's box in view points: 14 pt clear of the ink, never smaller than a fingertip.
+    static func selectionFrame(for rect: CGRect) -> CGRect {
+        let padded = rect.insetBy(dx: -14, dy: -14)
+        let width = max(44, padded.width), height = max(44, padded.height)
+        return CGRect(x: padded.midX - width / 2, y: padded.midY - height / 2, width: width, height: height)
+    }
+
     // Four corners have room on a big selection; on a small one their 44 pt targets would cover the whole thing and a
     // drag meant to move would resize, so only the corner nearest the Pencil hand gets a handle.
-    private func handleCorners(for frame: CGRect) -> [InkGestureSelection.Corner] {
+    static func handleCorners(for frame: CGRect, leftHanded: Bool) -> [InkGestureSelection.Corner] {
         guard min(frame.width, frame.height) < 120 else { return InkGestureSelection.Corner.allCases }
-        return [writingHand == WritingHand.left.rawValue ? .bottomLeft : .bottomRight]
+        return [leftHanded ? .bottomLeft : .bottomRight]
+    }
+
+    // What a finger touching `point` grabs: a handle within its 44 pt target first, then the box itself.
+    static func grip(at point: CGPoint, selectionRect rect: CGRect, leftHanded: Bool) -> SelectionGrip? {
+        let frame = selectionFrame(for: rect)
+        for corner in handleCorners(for: frame, leftHanded: leftHanded) where cornerPoint(corner, of: frame).distance(to: point) <= 22 {
+            return .corner(corner)
+        }
+        return frame.contains(point) ? .body : nil
     }
 
     // Above the selection, clear of the top handles' targets; below when there's no room. Always fully on screen and
@@ -198,18 +211,13 @@ struct InkGestureOverlay: View {
         return CGPoint(x: x, y: y)
     }
 
-    private func cornerPoint(_ corner: InkGestureSelection.Corner, of frame: CGRect) -> CGPoint {
+    static func cornerPoint(_ corner: InkGestureSelection.Corner, of frame: CGRect) -> CGPoint {
         switch corner {
         case .topLeft: CGPoint(x: frame.minX, y: frame.minY)
         case .topRight: CGPoint(x: frame.maxX, y: frame.minY)
         case .bottomLeft: CGPoint(x: frame.minX, y: frame.maxY)
         case .bottomRight: CGPoint(x: frame.maxX, y: frame.maxY)
         }
-    }
-
-    private func pageTranslation(_ translation: CGSize) -> CGPoint {
-        let scale = max(canvasController.zoomScale, 0.1)
-        return CGPoint(x: translation.width / scale, y: translation.height / scale)
     }
 
     private func clampedX(_ x: CGFloat) -> CGFloat {

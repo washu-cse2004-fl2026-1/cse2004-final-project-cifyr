@@ -228,6 +228,14 @@ struct FingerOnlyButton<Label: View>: View {
     }
 }
 
+extension View {
+    // Any control answers fingers only; the Pencil passes through to the page. VoiceOver still activates the control.
+    func fingerOnly(_ action: @escaping () -> Void) -> some View {
+        allowsHitTesting(false)
+            .overlay { FingerTouchArea(isPressed: .constant(false), onTap: action) }
+    }
+}
+
 private struct FingerTouchArea: UIViewRepresentable {
     @Binding var isPressed: Bool
     let onTap: () -> Void
