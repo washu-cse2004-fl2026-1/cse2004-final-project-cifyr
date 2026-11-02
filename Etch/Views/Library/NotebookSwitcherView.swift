@@ -1,8 +1,11 @@
+import OSLog
 import SwiftUI
 
 // Arc-style sidebar that slides over the page: every notebook one tap away, most recent first, without leaving the page.
 struct NotebookSwitcherView: View {
     @EnvironmentObject private var store: AppStore
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @AppStorage(SwitcherFolderMemory.storageKey) private var folderMemoryRaw = ""
     let currentNotebookID: UUID
     let onSwitch: (UUID) -> Void
     let onNewNotebook: () -> Void
@@ -44,17 +47,25 @@ struct NotebookSwitcherView: View {
             .accessibilityIdentifier("switcher-new-notebook")
 
             ScrollView {
-                LazyVStack(spacing: 6) {
-                    ForEach(notebooks) { notebook in
-                        Button {
-                            if notebook.id == currentNotebookID { onClose() } else { onSwitch(notebook.id) }
-                        } label: {
-                            row(for: notebook)
+                LazyVStack(alignment: .leading, spacing: 6) {
+                    // One flat ForEach with per-section ids: a notebook shown in Recent and in its folder
+                    // must not share an identity, or the lazy stack leaves one copy blank.
+                    ForEach(items) { item in
+                        switch item {
+                        case .header(let section, let expanded):
+                            if section.kind == .recent {
+                                Text(section.title)
+                                    .font(.footnote.weight(.semibold))
+                                    .foregroundStyle(EtchTheme.muted)
+                                    .padding(.horizontal, 12)
+                                    .padding(.top, 4)
+                                    .accessibilityAddTraits(.isHeader)
+                            } else {
+                                folderHeader(for: section, expanded: expanded)
+                            }
+                        case .notebook(_, let notebook):
+                            notebookButton(for: notebook)
                         }
-                        .buttonStyle(.plain)
-                        .accessibilityIdentifier("switcher-notebook")
-                        .accessibilityLabel(notebook.name)
-                        .accessibilityAddTraits(notebook.id == currentNotebookID ? .isSelected : [])
                     }
                 }
             }
@@ -68,10 +79,61 @@ struct NotebookSwitcherView: View {
         .accessibilityIdentifier("notebook-switcher")
     }
 
-    private var notebooks: [Notebook] {
-        store.library.notebooks.sorted {
-            ($0.lastOpenedAt ?? $0.updatedAt) > ($1.lastOpenedAt ?? $1.updatedAt)
+    private var items: [SwitcherItem] {
+        let memory = SwitcherFolderMemory(encoded: folderMemoryRaw)
+        return NotebookSwitcherGrouping.sections(for: store.library).flatMap { section -> [SwitcherItem] in
+            let expanded = memory.isExpanded(section, currentNotebookID: currentNotebookID)
+            let header: [SwitcherItem] = section.kind == .all ? [] : [.header(section, expanded: expanded)]
+            return header + (expanded ? section.notebooks.map { .notebook(sectionID: section.id, $0) } : [])
         }
+    }
+
+    private func notebookButton(for notebook: Notebook) -> some View {
+        Button {
+            if notebook.id == currentNotebookID { onClose() } else { onSwitch(notebook.id) }
+        } label: {
+            row(for: notebook)
+        }
+        .buttonStyle(.plain)
+        .accessibilityIdentifier("switcher-notebook")
+        .accessibilityLabel(notebook.name)
+        .accessibilityAddTraits(notebook.id == currentNotebookID ? .isSelected : [])
+    }
+
+    private func folderHeader(for section: SwitcherSection, expanded: Bool) -> some View {
+        Button {
+            var memory = SwitcherFolderMemory(encoded: folderMemoryRaw)
+            memory.set(!expanded, for: section.id)
+            withAnimation(reduceMotion || InkMotion.isStill ? nil : .snappy(duration: 0.22)) {
+                folderMemoryRaw = memory.encoded
+            }
+        } label: {
+            HStack(spacing: 8) {
+                Image(systemName: "chevron.right")
+                    .font(.caption.weight(.bold))
+                    .foregroundStyle(EtchTheme.muted)
+                    .rotationEffect(.degrees(expanded ? 90 : 0))
+                Text(section.title)
+                    .font(.footnote.weight(.semibold))
+                    .foregroundStyle(EtchTheme.ink)
+                    .lineLimit(1)
+                    // Nested paths keep both ends readable: "School / … / Biology".
+                    .truncationMode(.middle)
+                Spacer(minLength: 8)
+                Text("\(section.notebooks.count)")
+                    .font(.caption)
+                    .monospacedDigit()
+                    .foregroundStyle(EtchTheme.muted)
+            }
+            .padding(.horizontal, 12)
+            .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(section.accessibilityLabel)
+        .accessibilityValue(expanded ? "expanded" : "collapsed")
+        .accessibilityAddTraits(.isHeader)
+        .accessibilityIdentifier("switcher-folder")
     }
 
     private func row(for notebook: Notebook) -> some View {
@@ -109,5 +171,150 @@ struct NotebookSwitcherView: View {
             in: RoundedRectangle(cornerRadius: EtchTheme.Radius.control, style: .continuous)
         )
         .contentShape(Rectangle())
+    }
+}
+
+// One group in the switcher. Notebooks inside are most recent first.
+struct SwitcherSection: Identifiable, Equatable {
+    enum Kind: Equatable {
+        // A library without folders: the plain list, no headers.
+        case all
+        case recent
+        case folder(UUID)
+        case unfiled
+    }
+
+    let kind: Kind
+    let title: String
+    let notebooks: [Notebook]
+
+    var id: String {
+        switch kind {
+        case .all: "all"
+        case .recent: "recent"
+        case .folder(let id): id.uuidString
+        case .unfiled: "unfiled"
+        }
+    }
+
+    var isCollapsible: Bool {
+        switch kind {
+        case .all, .recent: false
+        case .folder, .unfiled: true
+        }
+    }
+
+    var accessibilityLabel: String {
+        let count = notebooks.count == 1 ? "1 notebook" : "\(notebooks.count) notebooks"
+        switch kind {
+        case .folder: return "Folder \(title), \(count)"
+        case .all, .recent, .unfiled: return "\(title), \(count)"
+        }
+    }
+}
+
+private enum SwitcherItem: Identifiable {
+    case header(SwitcherSection, expanded: Bool)
+    case notebook(sectionID: String, Notebook)
+
+    var id: String {
+        switch self {
+        case .header(let section, _): "header-\(section.id)"
+        case .notebook(let sectionID, let notebook): "\(sectionID)-\(notebook.id.uuidString)"
+        }
+    }
+}
+
+enum NotebookSwitcherGrouping {
+    static let recentLimit = 3
+
+    // Recent, then each folder that holds notebooks (by full path, so nested folders sit under their parent),
+    // then notebooks without a folder. A notebook in Recent also stays in its folder.
+    static func sections(for library: LibrarySnapshot, recentLimit: Int = recentLimit) -> [SwitcherSection] {
+        let byRecency = library.notebooks.sorted(by: isMoreRecent)
+        let folderIDs = Set(library.folders.map(\.id))
+        var filed: [UUID: [Notebook]] = [:]
+        var unfiled: [Notebook] = []
+        for notebook in byRecency {
+            // A notebook whose folder is gone shows as unfiled rather than vanishing.
+            if let folderID = notebook.folderID, folderIDs.contains(folderID) {
+                filed[folderID, default: []].append(notebook)
+            } else {
+                unfiled.append(notebook)
+            }
+        }
+        guard !filed.isEmpty else {
+            return byRecency.isEmpty ? [] : [SwitcherSection(kind: .all, title: "", notebooks: byRecency)]
+        }
+
+        var sections: [SwitcherSection] = []
+        let recent = byRecency.filter { $0.lastOpenedAt != nil }.prefix(recentLimit)
+        if !recent.isEmpty {
+            sections.append(SwitcherSection(kind: .recent, title: "Recent", notebooks: Array(recent)))
+        }
+        let folders = filed.keys
+            .map { (id: $0, path: library.folderPath($0)) }
+            .sorted { lhs, rhs in
+                let order = lhs.path.localizedStandardCompare(rhs.path)
+                return order == .orderedSame ? lhs.id.uuidString < rhs.id.uuidString : order == .orderedAscending
+            }
+        for folder in folders {
+            sections.append(SwitcherSection(kind: .folder(folder.id), title: folder.path, notebooks: filed[folder.id] ?? []))
+        }
+        if !unfiled.isEmpty {
+            sections.append(SwitcherSection(kind: .unfiled, title: "Not in a folder", notebooks: unfiled))
+        }
+        return sections
+    }
+
+    static func isMoreRecent(_ lhs: Notebook, _ rhs: Notebook) -> Bool {
+        let left = lhs.lastOpenedAt ?? lhs.updatedAt
+        let right = rhs.lastOpenedAt ?? rhs.updatedAt
+        return left == right ? lhs.id.uuidString < rhs.id.uuidString : left > right
+    }
+}
+
+// Which switcher folders the writer opened or closed on this device. A folder never touched follows the default:
+// open only when it holds the current notebook.
+struct SwitcherFolderMemory: Equatable {
+    static let storageKey = "Etch.SwitcherFolderExpansion"
+    private static let logger = Logger(subsystem: "com.cadenwarren.etch", category: "notebook-switcher")
+
+    private(set) var choices: [String: Bool]
+
+    init(choices: [String: Bool] = [:]) {
+        self.choices = choices
+    }
+
+    init(encoded: String) {
+        guard !encoded.isEmpty else {
+            choices = [:]
+            return
+        }
+        do {
+            choices = try JSONDecoder().decode([String: Bool].self, from: Data(encoded.utf8))
+        } catch {
+            // A damaged value only costs the remembered folders; fall back to the defaults.
+            Self.logger.error("Could not read switcher folder state \(encoded, privacy: .public): \(String(reflecting: error), privacy: .public)")
+            choices = [:]
+        }
+    }
+
+    var encoded: String {
+        do {
+            return String(decoding: try JSONEncoder().encode(choices), as: UTF8.self)
+        } catch {
+            Self.logger.error("Could not save switcher folder state for \(choices.count) folders: \(String(reflecting: error), privacy: .public)")
+            return ""
+        }
+    }
+
+    func isExpanded(_ section: SwitcherSection, currentNotebookID: UUID) -> Bool {
+        guard section.isCollapsible else { return true }
+        return choices[section.id] ?? section.notebooks.contains { $0.id == currentNotebookID }
+    }
+
+    mutating func set(_ expanded: Bool, for sectionID: String) {
+        choices[sectionID] = expanded
     }
 }

@@ -255,6 +255,48 @@ final class EtchUITests: XCTestCase {
     }
 
     @MainActor
+    func testSidebarGroupsNotebooksByFolder() throws {
+        XCUIDevice.shared.orientation = .portrait
+        let app = launchApp(hasCompletedInkGuide: true, sampleImport: true)
+        XCTAssertTrue(app.navigationBars["Import PDF"].waitForExistence(timeout: 8))
+        let newFolder = app.textFields["import-new-folder"]
+        newFolder.tap()
+        newFolder.typeText("Biology")
+        let importButton = app.buttons["import-confirm"]
+        XCTAssertTrue(importButton.waitForEnabled(timeout: 3))
+        importButton.tap()
+        let workspace = app.otherElements["notebook-pages-workspace"]
+        XCTAssertTrue(workspace.waitForExistence(timeout: 8))
+
+        app.buttons["open-switcher"].tap()
+        XCTAssertTrue(app.descendants(matching: .any)["notebook-switcher"].waitForExistence(timeout: 3))
+        XCTAssertTrue(app.staticTexts["Recent"].exists)
+        let folders = app.buttons.matching(identifier: "switcher-folder")
+        let biology = folders["Folder Biology, 1 notebook"]
+        XCTAssertTrue(biology.exists, "headers: \(folders.allElementsBoundByIndex.map(\.label))")
+        XCTAssertEqual(biology.value as? String, "expanded", "the current notebook's folder starts open")
+        let unfiled = folders["Not in a folder, 1 notebook"]
+        XCTAssertTrue(unfiled.exists)
+        sleep(1)
+        keepScreenshot(of: app, named: "Etch Notebook Sidebar Folders")
+
+        // The unfiled group's state is remembered per device, so only check that a tap flips it.
+        let rows = app.buttons.matching(identifier: "switcher-notebook")
+        let wasExpanded = unfiled.value as? String == "expanded"
+        let before = rows.count
+        unfiled.tap()
+        XCTAssertEqual(unfiled.value as? String, wasExpanded ? "collapsed" : "expanded")
+        XCTAssertEqual(rows.count, before + (wasExpanded ? -1 : 1))
+        if wasExpanded { unfiled.tap() }
+        sleep(1)
+        keepScreenshot(of: app, named: "Etch Notebook Sidebar Folders Expanded")
+
+        rows["My First Notebook"].firstMatch.tap()
+        XCTAssertTrue(app.descendants(matching: .any)["notebook-switcher"].waitForNonExistence(timeout: 3))
+        XCTAssertTrue(workspace.waitForExistence(timeout: 5))
+    }
+
+    @MainActor
     func testWrittenSumOffersTheAnswerAndWritesIt() throws {
         XCUIDevice.shared.orientation = .portrait
         let app = launchApp(hasCompletedInkGuide: true, syntheticGesture: "@write:12+7=")

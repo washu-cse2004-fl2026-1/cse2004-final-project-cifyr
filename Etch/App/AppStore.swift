@@ -131,14 +131,7 @@ final class AppStore: ObservableObject {
 
     // "School / Biology" for nested folders, so same-named folders can be told apart.
     func folderPath(_ folderID: UUID) -> String {
-        var names: [String] = []
-        var current = library.folders.first { $0.id == folderID }
-        var seen: Set<UUID> = []
-        while let folder = current, seen.insert(folder.id).inserted {
-            names.insert(folder.name, at: 0)
-            current = folder.parentID.flatMap { parent in library.folders.first { $0.id == parent } }
-        }
-        return names.joined(separator: " / ")
+        library.folderPath(folderID)
     }
 
     func renameNotebook(id: UUID, name: String) async {
