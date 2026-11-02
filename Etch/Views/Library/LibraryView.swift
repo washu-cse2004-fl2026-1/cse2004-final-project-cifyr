@@ -64,7 +64,7 @@ struct LibraryView: View {
                 Button {
                     store.selectedFolderID = nil
                 } label: {
-                    Label("All Notes", systemImage: "square.grid.2x2")
+                    Label("Notebooks", systemImage: "square.grid.2x2")
                 }
                 .listRowBackground(store.selectedFolderID == nil ? EtchTheme.accentSoft : Color.clear)
 
@@ -142,7 +142,7 @@ struct LibraryView: View {
                     }
 
                     notebookSection(
-                        title: store.selectedFolderID == nil ? "All notebooks" : "Notebooks",
+                        title: "Notebooks",
                         notebooks: filteredNotebooks,
                         compact: false
                     )

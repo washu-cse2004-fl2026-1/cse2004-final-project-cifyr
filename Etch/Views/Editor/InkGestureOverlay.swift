@@ -61,10 +61,10 @@ struct InkGestureOverlay: View {
 
             if let selection = session.selection,
                let rect = canvasController.viewRect(for: selection.bounds, on: selection.pageID) {
-                let frame = rect.insetBy(dx: -10, dy: -10)
+                let frame = rect.insetBy(dx: -14, dy: -14)
                 // Solid, unlike the dashed proposal: dashed means "waiting for a tap", solid means "yours to move".
                 RoundedRectangle(cornerRadius: EtchTheme.Radius.control, style: .continuous)
-                    .fill(EtchTheme.accentSoft.opacity(0.35))
+                    .fill(EtchTheme.accent.opacity(0.05))
                     .overlay {
                         RoundedRectangle(cornerRadius: EtchTheme.Radius.control, style: .continuous)
                             .strokeBorder(EtchTheme.accent, lineWidth: 1.5)
@@ -126,6 +126,8 @@ struct InkGestureOverlay: View {
                         onMore()
                     }
                 )
+                // Mirrored for left-handed writers, so pen, marker and eraser sit next to the right-side rail.
+                .environment(\.layoutDirection, writingHand == WritingHand.left.rawValue ? .rightToLeft : .leftToRight)
                 .position(menu.beside ? menuBeside(anchor) : menuPosition(anchor: anchor))
                 .transition(.opacity.combined(with: .scale(scale: 0.96, anchor: .top)))
             }
@@ -181,8 +183,11 @@ struct InkGestureOverlay: View {
     private func menuPosition(anchor: CGRect) -> CGPoint {
         let size = InkMenuView.size
         let viewport = canvasController.viewportSize
-        let halfWidth = size.width / 2 + 16
-        let x = min(max(anchor.midX, halfWidth), max(halfWidth, viewport.width - halfWidth))
+        // Clear of the tool rail on the free-hand side.
+        let lefty = writingHand == WritingHand.left.rawValue
+        let minX = size.width / 2 + (lefty ? 16 : 82)
+        let maxX = viewport.width - size.width / 2 - (lefty ? 82 : 16)
+        let x = min(max(anchor.midX, minX), max(minX, maxX))
         // Above the line first: the writing hand's palm rests below and to the side of where it just drew.
         let above = anchor.minY - 14 - size.height / 2
         let y = above - size.height / 2 >= 90 ? above : min(anchor.maxY + 14 + size.height / 2, viewport.height - size.height / 2 - 24)

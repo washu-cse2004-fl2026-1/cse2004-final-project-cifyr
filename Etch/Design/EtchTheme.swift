@@ -163,13 +163,9 @@ struct EtchIconButtonStyle: ButtonStyle {
             .font(.system(size: 17, weight: .semibold))
             .foregroundStyle(selected ? EtchTheme.onAccent : EtchTheme.ink)
             .frame(width: 44, height: 44)
-            .background(
-                selected
-                    ? EtchTheme.accentFill
-                    : EtchTheme.elevatedPanel.opacity(configuration.isPressed ? 0.72 : 0.94)
-            )
-            .clipShape(Circle())
-            .overlay { Circle().stroke(EtchTheme.line) }
+            .background(selected ? EtchTheme.accentFill : Color.clear, in: Circle())
+            .etchFloating(Circle())
+            .opacity(configuration.isPressed ? 0.75 : 1)
             .scaleEffect(configuration.isPressed && !reduceMotion ? 0.96 : 1)
             .animation(reduceMotion ? nil : .snappy(duration: 0.16), value: configuration.isPressed)
     }
@@ -206,5 +202,70 @@ struct EtchPrimaryButtonStyle: ButtonStyle {
             .background(EtchTheme.accentFill.opacity(configuration.isPressed ? 0.8 : 1), in: Capsule())
             .opacity(isEnabled ? 1 : 0.4)
             .contentShape(Capsule())
+    }
+}
+
+// Makes a control respond to fingers only: the Pencil writes, the finger acts, so a Pencil landing on a button
+// mid-sentence can never press it. Keeps the wrapped view's look and VoiceOver action.
+struct FingerOnlyButton<Label: View>: View {
+    let action: () -> Void
+    var isEnabled = true
+    var selected = false
+    @ViewBuilder let label: () -> Label
+    @State private var isPressed = false
+
+    var body: some View {
+        Button(action: action, label: label)
+            .buttonStyle(RailButtonStyle(selected: selected || isPressed))
+            .disabled(!isEnabled)
+            .allowsHitTesting(false)
+            .overlay {
+                FingerTouchArea(isPressed: $isPressed) {
+                    if isEnabled { action() }
+                }
+            }
+    }
+}
+
+private struct FingerTouchArea: UIViewRepresentable {
+    @Binding var isPressed: Bool
+    let onTap: () -> Void
+
+    func makeUIView(context: Context) -> UIView {
+        let view = UIView()
+        view.backgroundColor = .clear
+        let press = UILongPressGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.pressed(_:)))
+        press.minimumPressDuration = 0
+        press.allowedTouchTypes = [NSNumber(value: UITouch.TouchType.direct.rawValue)]
+        view.addGestureRecognizer(press)
+        return view
+    }
+
+    func updateUIView(_ view: UIView, context: Context) {
+        context.coordinator.parent = self
+    }
+
+    func makeCoordinator() -> Coordinator { Coordinator(parent: self) }
+
+    @MainActor
+    final class Coordinator: NSObject {
+        var parent: FingerTouchArea
+        init(parent: FingerTouchArea) { self.parent = parent }
+
+        @objc func pressed(_ recognizer: UILongPressGestureRecognizer) {
+            guard let view = recognizer.view else { return }
+            let inside = view.bounds.insetBy(dx: -12, dy: -12).contains(recognizer.location(in: view))
+            switch recognizer.state {
+            case .began:
+                parent.isPressed = true
+            case .changed:
+                parent.isPressed = inside
+            case .ended:
+                parent.isPressed = false
+                if inside { parent.onTap() }
+            default:
+                parent.isPressed = false
+            }
+        }
     }
 }

@@ -303,8 +303,8 @@ final class EtchUITests: XCTestCase {
         sleep(1)
         keepScreenshot(of: app, named: "Etch Captured Square")
 
-        // The overlay pads the picture's frame by 10 pt; the square's left side sits just inside the picture.
-        let picture = selection.frame.insetBy(dx: 10, dy: 10)
+        // The overlay pads the picture's frame by 14 pt; the square's left side sits just inside the picture.
+        let picture = selection.frame.insetBy(dx: 14, dy: 14)
         // Tapping what's selected lets it go.
         selection.tap()
         XCTAssertTrue(selection.waitForNonExistence(timeout: 3))
@@ -656,7 +656,7 @@ final class EtchUITests: XCTestCase {
         app.staticTexts["Physics"].firstMatch.tap()
         XCTAssertTrue(app.staticTexts["Lab Notes"].waitForExistence(timeout: 3), "moved notebook shows inside its folder")
 
-        app.buttons["All Notes"].tap()
+        app.buttons["Notebooks"].firstMatch.tap()
         let search = app.searchFields.firstMatch
         search.tap()
         search.typeText("zzz")

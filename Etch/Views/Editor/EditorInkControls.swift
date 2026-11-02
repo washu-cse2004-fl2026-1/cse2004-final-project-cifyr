@@ -29,13 +29,13 @@ struct InkGestureGuide: View {
             .accessibilityLabel("Start the guided tour")
             .accessibilityIdentifier("start-tour")
 
-            Button(action: onOpen) {
-                Image(systemName: "list.bullet")
-                    .frame(width: 44, height: 44)
-                    .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel("Gestures")
+            Button("Gestures", action: onOpen)
+                .font(.system(size: 15, weight: .semibold))
+                .foregroundStyle(EtchTheme.accent)
+                .padding(.horizontal, 8)
+                .frame(minHeight: 44)
+                .contentShape(Rectangle())
+                .buttonStyle(.plain)
 
             Button(action: onDismiss) {
                 Image(systemName: "xmark")
@@ -151,9 +151,9 @@ struct GestureWalkthroughSheet: View {
                     )
                     GestureWalkthroughCard(
                         number: "08",
-                        symbol: "circle.slash",
+                        symbol: "dial.low",
                         title: "Tool dial",
-                        detail: "Draw a circle and a straight line through it, in either order, then tap it. A flat line picks the pen, a \\ slant the eraser, a | line the highlighter, and a / slant undoes."
+                        detail: "Draw a loop and a straight line through it, in either order, then tap it. A flat line picks the pen, a \\ slant the eraser, a | line the highlighter, and a / slant undoes."
                     )
                     GestureWalkthroughCard(
                         number: "09",
@@ -165,7 +165,7 @@ struct GestureWalkthroughSheet: View {
                         number: "10",
                         symbol: "arrow.left.and.right",
                         title: "Undo and redo",
-                        detail: "Use the arrows on the rail under your free hand, tap the page with two fingers to undo or three to redo, or draw a left or right arrow and tap it. Switching tools is never an undo step, so undo always takes back ink."
+                        detail: "Use undo on the rail under your free hand (redo appears below it after an undo), tap the page with two fingers to undo or three to redo, or draw a left or right arrow and tap it. Switching tools is never an undo step, so undo always takes back ink."
                     )
                     GestureWalkthroughCard(
                         number: "11",
@@ -425,7 +425,7 @@ struct EditorControlsSheet: View {
                     Button("Add Image as Page", systemImage: "photo", action: onImportImage)
                     Button("Export Current Page", systemImage: "photo.badge.arrow.down", action: onExportPNG)
                     Button("Export Notebook", systemImage: "doc.badge.arrow.up", action: onExportPDF)
-                    Button("Show Gesture Guide", systemImage: "questionmark.circle", action: onShowGuide)
+                    Button("Gestures", systemImage: "questionmark.circle", action: onShowGuide)
                 }
 
                 Section {

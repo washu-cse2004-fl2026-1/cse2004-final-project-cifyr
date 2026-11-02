@@ -370,13 +370,15 @@ struct NotebookEditorView: View {
             .padding(.top, 12)
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
 
-            toolRail
-                .opacity(isWriting ? 0.35 : 1)
-                // A Pencil landing on the rail mid-sentence writes on the page instead of pressing undo.
-                .allowsHitTesting(!isWriting)
-                .animation(reduceMotion ? nil : .easeOut(duration: 0.2), value: isWriting)
-                .padding(.horizontal, 12)
-                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: railOnLeft ? .leading : .trailing)
+            GeometryReader { proxy in
+                toolRail
+                    .opacity(isWriting ? 0.35 : 1)
+                    .animation(reduceMotion ? nil : .easeOut(duration: 0.2), value: isWriting)
+                    .padding(.horizontal, 12)
+                    // The top is pinned just above center so redo appearing grows the rail down, never moving undo.
+                    .padding(.top, max(80, proxy.size.height / 2 - 58))
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: railOnLeft ? .topLeading : .topTrailing)
+            }
                 .animation(reduceMotion ? nil : .snappy(duration: 0.3), value: railOnLeft)
         }
     }
@@ -384,7 +386,7 @@ struct NotebookEditorView: View {
     // Everything reached for mid-sentence, stacked where the free thumb rests: tools, then undo and redo.
     private var toolRail: some View {
         VStack(spacing: 2) {
-            Button(action: toggleToolMenu) {
+            FingerOnlyButton(action: toggleToolMenu, selected: session.menu?.beside == true) {
                 ZStack(alignment: .bottomTrailing) {
                     Image(systemName: tools.tool.symbol)
                         .contentTransition(.symbolEffect(.replace.downUp))
@@ -397,7 +399,6 @@ struct NotebookEditorView: View {
                 .animation(reduceMotion ? nil : .snappy(duration: 0.25), value: tools.tool)
                 .animation(reduceMotion ? nil : .easeInOut(duration: 0.25), value: tools.colorName)
             }
-            .buttonStyle(RailButtonStyle(selected: session.menu?.beside == true))
             .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { railToolFrame = $0 }
             .accessibilityLabel("Writing controls")
             .accessibilityValue("\(tools.tool.title), \(tools.colorName), \(formattedWidth) point")
@@ -408,24 +409,17 @@ struct NotebookEditorView: View {
                 .padding(.vertical, 3)
                 .accessibilityHidden(true)
 
-            Button {
-                session.undo()
-            } label: {
+            FingerOnlyButton(action: { session.undo() }, isEnabled: history.canUndo) {
                 Image(systemName: "arrow.uturn.backward")
             }
-            .buttonStyle(RailButtonStyle())
-            .disabled(!history.canUndo)
             .accessibilityLabel("Undo")
             .accessibilityIdentifier("undo")
 
             // Redo appears only after an undo; most of the time there's nothing to redo, and it would sit greyed out.
             if history.canRedo {
-                Button {
-                    session.redo()
-                } label: {
+                FingerOnlyButton(action: { session.redo() }) {
                     Image(systemName: "arrow.uturn.forward")
                 }
-                .buttonStyle(RailButtonStyle())
                 .accessibilityLabel("Redo")
                 .accessibilityIdentifier("redo")
                 .transition(.scale(scale: 0.6, anchor: .top).combined(with: .opacity))
@@ -473,7 +467,7 @@ struct NotebookEditorView: View {
                     Text("Which hand do you write with?")
                         .font(.title3.weight(.semibold))
                         .foregroundStyle(EtchTheme.ink)
-                    Text("Your tools, undo and redo go under your other hand, out of the way of your writing.")
+                    Text("Your tools and undo go under your other hand, out of the way of your writing.")
                         .font(.subheadline)
                         .foregroundStyle(EtchTheme.muted)
                         .multilineTextAlignment(.center)
@@ -594,6 +588,8 @@ struct NotebookEditorView: View {
             try? await Task.sleep(for: .seconds(1.2))
             guard var current = store.tour, current.index == index, current.completed else { return }
             current.advance()
+            // The last step opens the notebook list; close it so "You're set" lands on a clean page.
+            if current.isFinished, showingSwitcher { setSwitcher(visible: false) }
             withAnimation(reduceMotion ? nil : .snappy(duration: 0.25)) { store.tour = current }
         }
     }

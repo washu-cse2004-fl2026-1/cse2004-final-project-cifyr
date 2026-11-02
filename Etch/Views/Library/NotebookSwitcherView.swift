@@ -30,7 +30,8 @@ struct NotebookSwitcherView: View {
                     .foregroundStyle(EtchTheme.accent)
                     .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
                     .padding(.horizontal, 12)
-                    .background(EtchTheme.accentSoft, in: RoundedRectangle(cornerRadius: EtchTheme.Radius.control, style: .continuous))
+                    // An action, not a state: no fill, so it can't be mistaken for the selected notebook below.
+                    .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             .accessibilityIdentifier("switcher-new-notebook")

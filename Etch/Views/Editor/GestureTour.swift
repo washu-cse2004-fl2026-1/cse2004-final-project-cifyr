@@ -22,7 +22,7 @@ enum GestureTour {
         GestureTourStep(
             id: "loop",
             title: "Loop a word to use it",
-            instruction: "Write red with the Pencil, draw a loop around it, then tap inside with one finger. Any color or size works the same way, like forest green or 8\u{00A0}pt.",
+            instruction: "Write red, loop it, then tap inside with a finger. Any color or size works, like 8\u{00A0}pt.",
             demo: TourDemo.command("red"),
             explainsMisses: true
         ) { event in
@@ -441,9 +441,33 @@ struct GestureTourCard: View {
                             }
                         }
                     VStack(alignment: .leading, spacing: 5) {
-                        Text("Step \(progress.index + 1) of \(GestureTour.steps.count)")
-                            .font(.system(size: 13, weight: .semibold).monospacedDigit())
-                            .foregroundStyle(EtchTheme.accent)
+                        // Step count, then the quiet controls: the gesture on the page is the real "next".
+                        HStack(spacing: 0) {
+                            Text("Step \(progress.index + 1) of \(GestureTour.steps.count)")
+                                .font(.system(size: 13, weight: .semibold).monospacedDigit())
+                                .foregroundStyle(EtchTheme.accent)
+                            Spacer(minLength: 8)
+                            if progress.index > 0 {
+                                Button("Back", action: onBack)
+                                    .foregroundStyle(EtchTheme.muted)
+                                    .accessibilityIdentifier("tour-back")
+                            }
+                            Button(progress.index == GestureTour.steps.count - 1 ? "Finish" : "Next", action: onSkip)
+                                .foregroundStyle(EtchTheme.accent)
+                                .accessibilityIdentifier("tour-skip")
+                            Button(action: onEnd) {
+                                Image(systemName: "xmark")
+                                    .font(.system(size: 13, weight: .semibold))
+                                    .foregroundStyle(EtchTheme.muted)
+                                    .frame(width: 36, height: 44)
+                                    .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityLabel("End tour")
+                            .accessibilityIdentifier("tour-end")
+                        }
+                        .buttonStyle(TourTextButtonStyle())
+                        .frame(height: 30)
                         Text(progress.completed ? "Nice, that's it." : step.title)
                             .font(.system(size: 17, weight: .semibold))
                             .foregroundStyle(EtchTheme.ink)
@@ -454,7 +478,7 @@ struct GestureTourCard: View {
                             .fixedSize(horizontal: false, vertical: true)
                         if let hint, !progress.completed {
                             Label(hint, systemImage: "lightbulb")
-                                .font(.caption)
+                                .font(.system(size: 13))
                                 .foregroundStyle(EtchTheme.ink)
                                 .fixedSize(horizontal: false, vertical: true)
                                 .accessibilityIdentifier("tour-hint")
@@ -462,19 +486,6 @@ struct GestureTourCard: View {
                     }
                     Spacer(minLength: 0)
                 }
-                // Quiet text actions: the gesture on the page is the real "next".
-                HStack(spacing: 4) {
-                    Spacer()
-                    Button("Back", action: onBack)
-                        .foregroundStyle(EtchTheme.muted)
-                        .disabled(progress.index == 0)
-                        .opacity(progress.index == 0 ? 0 : 1)
-                        .accessibilityIdentifier("tour-back")
-                    Button("Skip", action: onSkip)
-                        .foregroundStyle(EtchTheme.accent)
-                        .accessibilityIdentifier("tour-skip")
-                }
-                .buttonStyle(TourTextButtonStyle())
             } else {
                 HStack(spacing: 14) {
                     Image(systemName: "checkmark.seal.fill")
@@ -495,28 +506,15 @@ struct GestureTourCard: View {
                 HStack(spacing: 8) {
                     Spacer()
                     Button("Gestures", action: onOpenGuide)
+                        .foregroundStyle(EtchTheme.accent)
+                        .buttonStyle(TourTextButtonStyle())
                     Button("Done", action: onEnd)
                         .accessibilityIdentifier("tour-done")
                         .buttonStyle(EtchPrimaryButtonStyle())
                 }
-                .buttonStyle(TourButtonStyle())
             }
         }
         .padding(16)
-        .overlay(alignment: .topTrailing) {
-            if progress.step != nil {
-                Button(action: onEnd) {
-                    Image(systemName: "xmark")
-                        .font(.system(size: 13, weight: .semibold))
-                        .foregroundStyle(EtchTheme.muted)
-                        .frame(width: 44, height: 44)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel("End tour")
-                .accessibilityIdentifier("tour-end")
-            }
-        }
         .etchFloatingCard()
         .padding(.horizontal, 16)
         .frame(maxWidth: 600)
@@ -536,22 +534,3 @@ private struct TourTextButtonStyle: ButtonStyle {
     }
 }
 
-private struct TourButtonStyle: ButtonStyle {
-    var prominent = false
-    @Environment(\.isEnabled) private var isEnabled
-
-    func makeBody(configuration: Configuration) -> some View {
-        configuration.label
-            .font(.subheadline.weight(.semibold))
-            .foregroundStyle(prominent ? EtchTheme.onAccent : EtchTheme.ink)
-            .padding(.horizontal, 14)
-            .frame(minHeight: 44)
-            .background(
-                prominent ? AnyShapeStyle(EtchTheme.accentFill) : AnyShapeStyle(EtchTheme.elevatedPanel.opacity(configuration.isPressed ? 0.6 : 0.9)),
-                in: Capsule()
-            )
-            .overlay { Capsule().stroke(EtchTheme.line) }
-            .opacity(isEnabled ? 1 : 0.4)
-            .contentShape(Capsule())
-    }
-}
