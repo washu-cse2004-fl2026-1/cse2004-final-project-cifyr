@@ -7,6 +7,7 @@ struct InkMenuView: View {
     let showsNewPage: Bool
     let onAction: (InkGestureSemanticAction) -> Void
     let onMore: () -> Void
+    var onGuide: () -> Void = {}
 
     // Ten 44 pt items, two dividers and the padding; placement uses it to keep the menu clear of the rail.
     static let size = CGSize(width: 480, height: 120)
@@ -58,6 +59,7 @@ struct InkMenuView: View {
                     symbolItem("plus.rectangle.portrait", label: "New page") { onAction(.newPage) }
                 }
                 divider
+                symbolItem("questionmark", label: "Gestures", action: onGuide)
                 symbolItem("ellipsis", label: "More settings", action: onMore)
             }
         }

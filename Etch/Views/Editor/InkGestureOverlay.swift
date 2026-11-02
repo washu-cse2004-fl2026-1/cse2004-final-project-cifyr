@@ -13,6 +13,7 @@ struct InkGestureOverlay: View {
     var currentPaper: PaperStyle?
     var showsNewPage = true
     var onMore: () -> Void = {}
+    var onGuide: () -> Void = {}
     var onCapture: (InkGestureSelection) -> Void = { _ in }
 
     var body: some View {
@@ -116,6 +117,10 @@ struct InkGestureOverlay: View {
                     onMore: {
                         session.closeMenu()
                         onMore()
+                    },
+                    onGuide: {
+                        session.closeMenu()
+                        onGuide()
                     }
                 )
                 .onGeometryChange(for: CGSize.self) { $0.size } action: { menuSize = $0 }
@@ -186,10 +191,17 @@ struct InkGestureOverlay: View {
         return CGPoint(x: x, y: y)
     }
 
-    // Next to the tool rail, toward the middle of the screen, level with the button that opened it.
+    // Next to the island, toward the middle of the screen, level with the button that opened it; below or above it
+    // when the island sits on the top or bottom edge.
     private func menuBeside(_ anchor: CGRect) -> CGPoint {
         let size = menuSize
         let viewport = canvasController.viewportSize
+        let nearTop = anchor.minY < 140, nearBottom = anchor.maxY > viewport.height - 140
+        if nearTop || nearBottom {
+            let x = min(max(anchor.midX, size.width / 2 + 16), max(size.width / 2 + 16, viewport.width - size.width / 2 - 16))
+            let y = nearTop ? anchor.maxY + 17 + size.height / 2 : anchor.minY - 17 - size.height / 2
+            return CGPoint(x: x, y: y)
+        }
         let onLeft = anchor.midX < viewport.width / 2
         // The anchor is the tool button; the rail capsule extends 5 pt past it, then a 12 pt gap.
         let x = onLeft ? anchor.maxX + 17 + size.width / 2 : anchor.minX - 17 - size.width / 2

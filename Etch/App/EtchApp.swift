@@ -14,6 +14,11 @@ struct EtchApp: App {
         if UserDefaults.standard.bool(forKey: "EtchResetWritingHand") {
             UserDefaults.standard.removeObject(forKey: WritingHand.storageKey)
         }
+        // UI tests start with the island where a new user would find it, not where the last test threw it.
+        if UserDefaults.standard.bool(forKey: "EtchResetIsland") {
+            UserDefaults.standard.removeObject(forKey: "islandEdge")
+            UserDefaults.standard.removeObject(forKey: "islandPosition")
+        }
         #endif
     }
 

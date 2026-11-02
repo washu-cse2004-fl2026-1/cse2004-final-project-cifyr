@@ -31,6 +31,11 @@ struct NotebookEditorView: View {
     @State private var isWriting = false
     @State private var writingSettleTask: Task<Void, Never>?
     @AppStorage(WritingHand.storageKey) private var writingHandRaw = ""
+    // Empty until the island is thrown somewhere; then the edge it docked on and how far along it.
+    @AppStorage("islandEdge") private var islandEdgeRaw = ""
+    @AppStorage("islandPosition") private var islandPosition = 0.42
+    @State private var islandDrag: CGSize = .zero
+    @State private var islandSize: CGSize = CGSize(width: 54, height: 220)
     @State private var imageURLs: [String: URL] = [:]
     // Image frames ahead of the library: mid-drag frames, and saved ones until the store has them.
     @State private var liveImages: [UUID: [PageImage]] = [:]
@@ -91,18 +96,7 @@ struct NotebookEditorView: View {
             .accessibilityAction(named: "Redo") { session.redo() }
             .accessibilityAction(named: "Gesture guide") { showingGestureGuide = true }
 
-            InkGestureOverlay(
-                session: session,
-                viewport: canvasController.viewport,
-                dragState: session.dragState,
-                canvasController: canvasController,
-                showsDiagnostics: gestureDiagnostics,
-                activePageID: activePageID ?? orderedPages.first?.id,
-                currentPaper: orderedPages.first(where: { $0.id == (activePageID ?? orderedPages.first?.id) })?.paper,
-                showsNewPage: canvasMode == .pages,
-                onMore: { showingControls = true },
-                onCapture: captureSelection
-            )
+            gestureOverlay
             .environment(\.colorScheme, .light)
             .ignoresSafeArea()
             // Paper is always light, so chrome that floats on it stays light too.
@@ -159,6 +153,8 @@ struct NotebookEditorView: View {
         }
         .task(id: pageLoadKey) { await loadNotebookPages() }
         .onAppear(perform: configureSession)
+        // Choosing a writing hand puts the island back under the other hand.
+        .onChange(of: writingHandRaw) { _, _ in islandEdgeRaw = "" }
         .onChange(of: session.milestone) { _, event in
             if let event { handleTour(.gesture(event.milestone)) }
         }
@@ -346,49 +342,86 @@ struct NotebookEditorView: View {
     // The rail goes under the free hand: the left edge for right-handed writers, the right edge for lefties.
     private var railOnLeft: Bool { writingHand != .left }
 
+    private var gestureOverlay: InkGestureOverlay {
+        let pageID = activePageID ?? orderedPages.first?.id
+        return InkGestureOverlay(
+            session: session,
+            viewport: canvasController.viewport,
+            dragState: session.dragState,
+            canvasController: canvasController,
+            showsDiagnostics: gestureDiagnostics,
+            activePageID: pageID,
+            currentPaper: orderedPages.first { $0.id == pageID }?.paper,
+            showsNewPage: canvasMode == .pages,
+            onMore: { showingControls = true },
+            onGuide: { showingGestureGuide = true },
+            onCapture: captureSelection
+        )
+    }
+
     private var minimalChrome: some View {
-        ZStack {
-            HStack(spacing: 8) {
-                Button {
-                    setSwitcher(visible: !showingSwitcher)
-                } label: {
-                    Image(systemName: "sidebar.left")
-                }
-                .buttonStyle(EtchIconButtonStyle())
-                .accessibilityLabel("Notebooks")
-                .accessibilityHint("Shows every notebook to switch to, and the library")
-                .accessibilityIdentifier("open-switcher")
+        GeometryReader { proxy in
+            let area = CGRect(origin: .zero, size: proxy.size)
+            let center = islandCenter(in: area)
+            island
+                .onGeometryChange(for: CGSize.self) { $0.size } action: { islandSize = $0 }
+                .opacity(isWriting && islandDrag == .zero ? 0.35 : 1)
+                .animation(reduceMotion ? nil : .easeOut(duration: 0.2), value: isWriting)
+                .position(x: center.x + islandDrag.width, y: center.y + islandDrag.height)
+                .simultaneousGesture(
+                    DragGesture(minimumDistance: 12, coordinateSpace: .local)
+                        .onChanged { value in islandDrag = value.translation }
+                        .onEnded { value in throwIsland(from: center, by: value, in: area) }
+                )
+        }
+        .padding(12)
+    }
 
-                Spacer()
+    // The island docks on whichever edge it's thrown toward and stays there. Until it's moved it sits under the free
+    // hand, a little above the middle.
+    private var islandEdge: IslandEdge { IslandEdge(rawValue: islandEdgeRaw) ?? (railOnLeft ? .left : .right) }
 
-                Button {
-                    showingGestureGuide = true
-                } label: {
-                    Image(systemName: "questionmark")
-                }
-                .buttonStyle(EtchIconButtonStyle())
-                .accessibilityLabel("Gesture guide")
-            }
-            .padding(.horizontal, 18)
-            .padding(.top, 12)
-            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-
-            GeometryReader { proxy in
-                toolRail
-                    .opacity(isWriting ? 0.35 : 1)
-                    .animation(reduceMotion ? nil : .easeOut(duration: 0.2), value: isWriting)
-                    .padding(.horizontal, 12)
-                    // The top is pinned just above center so redo appearing grows the rail down, never moving undo.
-                    .padding(.top, max(80, proxy.size.height / 2 - 58))
-                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: railOnLeft ? .topLeading : .topTrailing)
-            }
-                .animation(reduceMotion ? nil : .snappy(duration: 0.3), value: railOnLeft)
+    private func islandCenter(in area: CGRect) -> CGPoint {
+        let half = CGSize(width: islandSize.width / 2, height: islandSize.height / 2)
+        let along = islandEdgeRaw.isEmpty ? 0.42 : islandPosition
+        switch islandEdge {
+        case .left, .right:
+            let y = min(max(area.height * along, half.height), max(half.height, area.height - half.height))
+            return CGPoint(x: islandEdge == .left ? half.width : area.width - half.width, y: y)
+        case .top, .bottom:
+            let x = min(max(area.width * along, half.width), max(half.width, area.width - half.width))
+            return CGPoint(x: x, y: islandEdge == .top ? half.height : area.height - half.height)
         }
     }
 
-    // Everything reached for mid-sentence, stacked where the free thumb rests: tools, then undo and redo.
-    private var toolRail: some View {
-        VStack(spacing: 2) {
+    // Uses where the flick was heading, not just where the finger let go, so a short throw still reaches the edge.
+    private func throwIsland(from center: CGPoint, by value: DragGesture.Value, in area: CGRect) {
+        let landing = CGPoint(x: center.x + value.predictedEndTranslation.width, y: center.y + value.predictedEndTranslation.height)
+        let distances: [(IslandEdge, CGFloat)] = [
+            (.left, landing.x), (.right, area.width - landing.x), (.top, landing.y), (.bottom, area.height - landing.y)
+        ]
+        let edge = distances.min { $0.1 < $1.1 }?.0 ?? islandEdge
+        let along = edge.isVertical ? landing.y / max(area.height, 1) : landing.x / max(area.width, 1)
+        logger.info("Island thrown to the \(edge.rawValue, privacy: .public) edge at \(along)")
+        withAnimation(reduceMotion ? nil : .spring(response: 0.38, dampingFraction: 0.8)) {
+            islandEdgeRaw = edge.rawValue
+            islandPosition = min(max(along, 0.08), 0.92)
+            islandDrag = .zero
+        }
+        if session.menu?.beside == true { session.closeMenu() }
+    }
+
+    // Everything reached for mid-sentence, in one island under the free hand: notebooks, tools, then undo and redo.
+    private var island: some View {
+        let layout = islandEdge.isVertical ? AnyLayout(VStackLayout(spacing: 2)) : AnyLayout(HStackLayout(spacing: 2))
+        return layout {
+            FingerOnlyButton(action: { setSwitcher(visible: !showingSwitcher) }, selected: showingSwitcher) {
+                Image(systemName: "sidebar.left")
+            }
+            .accessibilityLabel("Notebooks")
+            .accessibilityHint("Shows every notebook to switch to, and the library")
+            .accessibilityIdentifier("open-switcher")
+
             FingerOnlyButton(action: toggleToolMenu, selected: session.menu?.beside == true) {
                 ZStack(alignment: .bottomTrailing) {
                     Image(systemName: tools.tool.symbol)
@@ -408,11 +441,12 @@ struct NotebookEditorView: View {
 
             Capsule()
                 .fill(EtchTheme.line)
-                .frame(width: 24, height: 1)
-                .padding(.vertical, 3)
+                .frame(width: islandEdge.isVertical ? 24 : 1, height: islandEdge.isVertical ? 1 : 24)
+                .padding(islandEdge.isVertical ? .vertical : .horizontal, 3)
                 .accessibilityHidden(true)
 
-            FingerOnlyButton(action: { session.undo() }, isEnabled: history.canUndo) {
+            // Enabled while a stroke is still held back for a possible gesture, so a tap right after writing undoes it.
+            FingerOnlyButton(action: { session.undo() }, isEnabled: history.canUndo || session.hasPendingInk) {
                 Image(systemName: "arrow.uturn.backward")
             }
             .accessibilityLabel("Undo")
@@ -425,7 +459,7 @@ struct NotebookEditorView: View {
                 }
                 .accessibilityLabel("Redo")
                 .accessibilityIdentifier("redo")
-                .transition(.scale(scale: 0.6, anchor: .top).combined(with: .opacity))
+                .transition(.scale(scale: 0.6, anchor: islandEdge.isVertical ? .top : .leading).combined(with: .opacity))
             }
         }
         .animation(reduceMotion ? nil : .snappy(duration: 0.22), value: history.canRedo)
@@ -941,4 +975,10 @@ struct NotebookEditorView: View {
         session.strokeCommitted(pageID: pageID, before: before, after: after)
     }
     #endif
+}
+
+enum IslandEdge: String {
+    case left, right, top, bottom
+
+    var isVertical: Bool { self == .left || self == .right }
 }

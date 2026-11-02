@@ -269,16 +269,19 @@ private struct FingerTouchArea: UIViewRepresentable {
         @objc func pressed(_ recognizer: UILongPressGestureRecognizer) {
             guard let view = recognizer.view else { return }
             let point = recognizer.location(in: view)
+            // Movement is measured on screen: when the whole island is being dragged, the button moves with the
+            // finger and the touch never seems to leave it.
+            let screenPoint = recognizer.location(in: nil)
             let inside = view.bounds.insetBy(dx: -12, dy: -12).contains(point)
             switch recognizer.state {
             case .began:
-                began = (ProcessInfo.processInfo.systemUptime, point)
+                began = (ProcessInfo.processInfo.systemUptime, screenPoint)
                 parent.isPressed = true
             case .changed:
                 parent.isPressed = inside
             case .ended:
                 parent.isPressed = false
-                let isTap = began.map { ProcessInfo.processInfo.systemUptime - $0.time < 0.5 && $0.point.distance(to: point) < 10 } ?? false
+                let isTap = began.map { ProcessInfo.processInfo.systemUptime - $0.time < 0.5 && $0.point.distance(to: screenPoint) < 10 } ?? false
                 began = nil
                 if inside, isTap { parent.onTap() }
             default:

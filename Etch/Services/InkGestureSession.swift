@@ -96,7 +96,11 @@ final class InkGestureSession: ObservableObject {
 
     private let recognizer: any InkGestureTextRecognizing
     private let logger = Logger(subsystem: "com.cadenwarren.etch", category: "gesture")
-    private var deferred: DeferredInteraction?
+    private var deferred: DeferredInteraction? {
+        didSet { if hasPendingInk != (deferred != nil) { hasPendingInk = deferred != nil } }
+    }
+    // A stroke held back for a moment in case it's half of a gesture; undo can still take it back.
+    @Published private(set) var hasPendingInk = false
     private var deferredFlushTask: Task<Void, Never>?
     private var recognitionTask: Task<Void, Never>?
     private var generation: UInt64 = 0

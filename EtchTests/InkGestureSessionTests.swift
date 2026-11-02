@@ -314,6 +314,17 @@ struct InkGestureSessionTests {
         #expect(harness.drawing.strokes.isEmpty, "the command ink leaves")
     }
 
+    // Reported on the iPad: tapping undo right after writing did nothing while the island was still faded.
+    @Test func undoRightAfterAStrokeTakesItBackWhileItsStillHeld() async throws {
+        let harness = GestureHarness()
+        harness.pencil([InkGestureSynthesizer.line(from: CGPoint(x: 300, y: 700), to: CGPoint(x: 710, y: 704))])
+        #expect(harness.session.hasPendingInk, "the line waits in case it's half of a gesture")
+        #expect(!harness.history.canUndo)
+        harness.session.undo()
+        #expect(harness.drawing.strokes.isEmpty)
+        #expect(!harness.session.hasPendingInk)
+    }
+
     @Test func copyThenCircledPastePlacesEditableInk() async throws {
         let harness = GestureHarness()
         await harness.writeAndCircle("hi")

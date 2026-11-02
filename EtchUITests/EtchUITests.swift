@@ -9,7 +9,8 @@ final class EtchUITests: XCTestCase {
         XCTAssertTrue(app.otherElements["notebook-pages-workspace"].waitForExistence(timeout: 5))
         XCTAssertTrue(app.descendants(matching: .any)["ink-gesture-guide"].waitForExistence(timeout: 2))
         XCTAssertTrue(app.buttons["Notebooks"].exists)
-        XCTAssertTrue(app.buttons["Gesture guide"].exists)
+        XCTAssertTrue(app.buttons["Writing controls"].exists)
+        XCTAssertFalse(app.buttons["Gesture guide"].exists, "help lives in the tool menu, not a corner button")
         XCTAssertFalse(app.otherElements["CommandCenter"].exists)
         XCTAssertFalse(app.buttons["command-center-button"].exists)
         XCTAssertFalse(app.buttons["show-controls"].exists)
@@ -388,6 +389,28 @@ final class EtchUITests: XCTestCase {
         keepScreenshot(of: app, named: "Etch Rail Menu")
     }
 
+    // The island goes wherever it's flicked and stays docked to that edge, laid out along it.
+    @MainActor
+    func testIslandCanBeThrownToTheTopEdge() throws {
+        XCUIDevice.shared.orientation = .portrait
+        let app = launchApp(hasCompletedInkGuide: true)
+        let island = app.descendants(matching: .any)["tool-rail"]
+        XCTAssertTrue(island.waitForExistence(timeout: 5))
+        let before = island.frame
+        XCTAssertGreaterThan(before.height, before.width, "upright on the side edge")
+        let grab = island.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+        grab.press(forDuration: 0.05, thenDragTo: grab.withOffset(CGVector(dx: 260, dy: -520)), withVelocity: 1600, thenHoldForDuration: 0)
+        XCTAssertTrue(predicateWait { island.frame.minY < 120 && island.frame.width > island.frame.height }, "frame: \(island.frame)")
+        XCTAssertFalse(app.descendants(matching: .any)["ink-menu"].exists, "throwing the island presses nothing")
+        keepScreenshot(of: app, named: "Etch Island Top")
+
+        let undo = app.buttons["undo"]
+        app.buttons["Writing controls"].tap()
+        XCTAssertTrue(app.descendants(matching: .any)["ink-menu"].waitForExistence(timeout: 3), "buttons still work after a throw")
+        XCTAssertGreaterThan(app.descendants(matching: .any)["ink-menu"].frame.minY, island.frame.maxY, "the menu opens below a top island")
+        XCTAssertTrue(undo.exists)
+    }
+
     @MainActor
     func testSwipeFromTheLeftEdgeOpensTheNotebookList() throws {
         XCUIDevice.shared.orientation = .portrait
@@ -545,9 +568,7 @@ final class EtchUITests: XCTestCase {
     func testGuideStartsTheTourAndTheLastStepIsTheNotebookList() throws {
         XCUIDevice.shared.orientation = .portrait
         let app = launchApp(hasCompletedInkGuide: true)
-        let guide = app.buttons["Gesture guide"]
-        XCTAssertTrue(guide.waitForExistence(timeout: 5))
-        guide.tap()
+        openGestureGuide(in: app)
         let start = app.buttons["start-tour-from-guide"]
         XCTAssertTrue(start.waitForExistence(timeout: 3))
         start.tap()
@@ -601,9 +622,7 @@ final class EtchUITests: XCTestCase {
     func testGuideOpensThePracticePage() throws {
         XCUIDevice.shared.orientation = .portrait
         let app = launchApp(hasCompletedInkGuide: true)
-        let guide = app.buttons["Gesture guide"]
-        XCTAssertTrue(guide.waitForExistence(timeout: 5))
-        guide.tap()
+        openGestureGuide(in: app)
         let practice = app.buttons["open-practice"]
         XCTAssertTrue(practice.waitForExistence(timeout: 3))
         practice.tap()
@@ -808,7 +827,7 @@ final class EtchUITests: XCTestCase {
         let app = XCUIApplication()
         app.launchEnvironment["ETCH_UI_TEST_ROOT"] = root ?? "EtchUITests-\(UUID().uuidString)"
         app.launchArguments += ["-hasCompletedInkGuide", hasCompletedInkGuide ? "YES" : "NO"]
-        app.launchArguments += ["-favoriteColorIndex", "0", "-inkColor", "black", "-penWidth", "7", "-gestureDiagnostics", "YES", "-EtchStillMotion", "YES"]
+        app.launchArguments += ["-favoriteColorIndex", "0", "-inkColor", "black", "-penWidth", "7", "-gestureDiagnostics", "YES", "-EtchStillMotion", "YES", "-EtchResetIsland", "YES"]
         if let syntheticGesture { app.launchArguments += ["-EtchSyntheticGesture", syntheticGesture] }
         if fingerDrawing { app.launchArguments += ["-EtchUITestFingerDrawing", "YES"] }
         if let zoom { app.launchArguments += ["-EtchUITestZoom", "\(zoom)"] }
@@ -904,6 +923,15 @@ final class EtchUITests: XCTestCase {
     }
 
     @MainActor
+    private func openGestureGuide(in app: XCUIApplication) {
+        let controls = app.buttons["Writing controls"]
+        XCTAssertTrue(controls.waitForExistence(timeout: 5))
+        controls.tap()
+        let item = app.descendants(matching: .any)["ink-menu"].buttons["Gestures"]
+        XCTAssertTrue(item.waitForExistence(timeout: 3))
+        item.tap()
+    }
+
     private func openLibrary(in app: XCUIApplication) {
         let notebooks = app.buttons["open-switcher"]
         XCTAssertTrue(notebooks.waitForExistence(timeout: 5))
