@@ -450,8 +450,9 @@ struct InkGestureSessionTests {
         #expect(harness.tools.colorName == "Black")
     }
 
+    // Reported on the iPad: a line then a comma near its end read as a redo arrow and hid both strokes.
     @Test(arguments: [true, false])
-    func twoStrokeArrowProposesUndoOrRedo(pointsLeft: Bool) async throws {
+    func lineWithAMarkAtItsEndStaysInk(pointsLeft: Bool) async throws {
         let harness = GestureHarness()
         let y: CGFloat = 520
         let tipX: CGFloat = pointsLeft ? 380 : 540
@@ -461,8 +462,11 @@ struct InkGestureSessionTests {
         harness.pencil([InkGestureSynthesizer.polyline([
             CGPoint(x: tipX + back, y: y - 22), CGPoint(x: tipX, y: y + 1), CGPoint(x: tipX + back, y: y + 24)
         ], start: start.addingTimeInterval(0.4))])
-        #expect(harness.session.proposal?.proposal.kind == (pointsLeft ? .undo : .redo))
-        #expect(harness.session.proposal?.proposal.triggerStrokeIDs.count == 2)
+        harness.session.flushDeferred()
+        #expect(harness.session.proposal == nil)
+        #expect(harness.drawing.strokes.count == 2)
+        harness.session.undo()
+        #expect(harness.drawing.strokes.count == 1, "undo takes back only the mark")
     }
 
     @Test func underlineFollowedByWritingStaysInk() async throws {
@@ -478,16 +482,14 @@ struct InkGestureSessionTests {
         #expect(harness.drawing.strokes.count == word.count + 1 + InkGestureSynthesizer.handwriting("next", origin: .zero).count)
     }
 
-    @Test func arrowProposesUndo() async throws {
+    @Test func singleStrokeArrowStaysInk() async throws {
         let harness = GestureHarness()
-        harness.pencil(InkGestureSynthesizer.handwriting("note", origin: CGPoint(x: 120, y: 200)))
-        harness.session.flushDeferred()
-        let written = harness.drawing.strokes.count
         harness.pencil([InkGestureSynthesizer.arrow(from: CGPoint(x: 500, y: 500), to: CGPoint(x: 380, y: 500))])
-        #expect(harness.session.proposal?.proposal.kind == .undo)
-        await harness.tapProposal()
-        #expect(harness.drawing.strokes.count < written)
+        harness.session.flushDeferred()
+        #expect(harness.session.proposal == nil)
+        #expect(harness.drawing.strokes.count == 1)
     }
+
 }
 
 @MainActor
@@ -537,7 +539,7 @@ struct InkMenuGestureTests {
         harness.session.flushDeferred()
         let before = harness.drawing.strokes.count
         harness.pencil([InkGestureSynthesizer.line(from: CGPoint(x: 300, y: 700), to: CGPoint(x: 710, y: 704))])
-        #expect(harness.session.proposal == nil, "waits in case an arrowhead follows")
+        #expect(harness.session.proposal == nil, "waits in case a circle follows for the tool dial")
         harness.session.flushDeferred()
         #expect(harness.session.proposal?.proposal.kind == .semantic(.menu))
 

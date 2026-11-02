@@ -454,11 +454,6 @@ enum InkGestureEnclosureRecognizer {
     }
 }
 
-enum InkGestureDirection: Equatable, Sendable {
-    case left
-    case right
-}
-
 enum InkGestureClassifier {
     static func isQuickDoubleTap(
         _ taps: [InkGestureTapRecord],
@@ -490,53 +485,13 @@ enum InkGestureClassifier {
             overlap / max(first.bounds.height, second.bounds.height) >= 0.58
     }
 
-    static func arrowDirection(_ stroke: InkGestureStrokeRecord) -> InkGestureDirection? {
-        let points = stroke.points
-        let bounds = stroke.bounds
-        guard points.count >= 5,
-              bounds.width >= 48,
-              bounds.height >= 20,
-              bounds.width / bounds.height >= 1.35,
-              stroke.pathLength >= bounds.width * 1.45 else { return nil }
-
-        let leftCandidate = arrowScore(points: points, bounds: bounds, direction: .left)
-        let rightCandidate = arrowScore(points: points, bounds: bounds, direction: .right)
-        guard max(leftCandidate, rightCandidate) >= 5 else { return nil }
-        guard abs(leftCandidate - rightCandidate) >= 2 else { return nil }
-        return leftCandidate > rightCandidate ? .left : .right
-    }
-
-    // Shaft is a long, flat line; the head is a smaller chevron drawn at one end of it.
-    static func isArrowShaft(_ stroke: InkGestureStrokeRecord) -> Bool {
+    // A long, flat, straight stroke: the menu line, or half of a circle-and-line dial.
+    static func isFlatLine(_ stroke: InkGestureStrokeRecord) -> Bool {
         let bounds = stroke.bounds
         return stroke.points.count >= 2 &&
             bounds.width >= 48 &&
             bounds.height <= max(12, bounds.width * 0.18) &&
             stroke.pathLength <= bounds.width * 1.3
-    }
-
-    static func twoStrokeArrowDirection(shaft: InkGestureStrokeRecord, head: InkGestureStrokeRecord) -> InkGestureDirection? {
-        guard isArrowShaft(shaft) else { return nil }
-        let line = shaft.bounds
-        let chevron = head.bounds
-        guard chevron.height >= 12,
-              chevron.height <= max(80, line.width * 0.8),
-              chevron.width >= 6,
-              chevron.width <= line.width * 0.6,
-              abs(chevron.midY - line.midY) <= max(12, chevron.height * 0.4),
-              head.pathLength >= chevron.height * 1.2 else { return nil }
-
-        // The chevron's apex sits on the shaft end it points toward, and its arms open back along the shaft.
-        let reach = max(16, chevron.width * 0.8)
-        if abs(chevron.minX - line.minX) <= reach, chevron.midX < line.midX,
-           let apex = head.points.min(by: { $0.x < $1.x }), abs(apex.y - line.midY) <= chevron.height * 0.35 + 6 {
-            return .left
-        }
-        if abs(chevron.maxX - line.maxX) <= reach, chevron.midX > line.midX,
-           let apex = head.points.max(by: { $0.x < $1.x }), abs(apex.y - line.midY) <= chevron.height * 0.35 + 6 {
-            return .right
-        }
-        return nil
     }
 
     private static func isVerticalLine(_ stroke: InkGestureStrokeRecord) -> Bool {
@@ -552,42 +507,6 @@ enum InkGestureClassifier {
             stroke.pathLength <= bounds.height * 1.28
     }
 
-    private static func arrowScore(
-        points: [CGPoint],
-        bounds: CGRect,
-        direction: InkGestureDirection
-    ) -> Int {
-        let tipX = direction == .right ? bounds.maxX : bounds.minX
-        let tailX = direction == .right ? bounds.minX : bounds.maxX
-        let tipTolerance = bounds.width * 0.1
-        let tailTolerance = bounds.width * 0.16
-        let tipPoints = points.filter { abs($0.x - tipX) <= tipTolerance }
-        guard let tip = tipPoints.min(by: { abs($0.y - bounds.midY) < abs($1.y - bounds.midY) }) else { return 0 }
-
-        var score = 0
-        if abs(tip.y - bounds.midY) <= bounds.height * 0.28 { score += 1 }
-        if tipPoints.count >= 2 { score += 1 }
-
-        let tailPoints = points.filter { abs($0.x - tailX) <= tailTolerance }
-        if tailPoints.contains(where: { abs($0.y - tip.y) <= max(8, bounds.height * 0.22) }) {
-            score += 2
-        }
-
-        let headDepth = bounds.width * 0.48
-        let headPoints = points.filter { point in
-            let behindTip = direction == .right ? tip.x - point.x : point.x - tip.x
-            return behindTip >= bounds.width * 0.12 && behindTip <= headDepth
-        }
-        if headPoints.contains(where: { $0.y <= tip.y - bounds.height * 0.18 }) { score += 1 }
-        if headPoints.contains(where: { $0.y >= tip.y + bounds.height * 0.18 }) { score += 1 }
-
-        let shaftSpan = points.filter { abs($0.y - tip.y) <= max(8, bounds.height * 0.2) }
-        if let minimumX = shaftSpan.map(\.x).min(), let maximumX = shaftSpan.map(\.x).max(),
-           maximumX - minimumX >= bounds.width * 0.55 {
-            score += 1
-        }
-        return score
-    }
 }
 
 enum InkGestureProposalKind: Equatable, Sendable {

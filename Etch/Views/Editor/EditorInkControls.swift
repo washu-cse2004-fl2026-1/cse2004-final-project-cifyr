@@ -123,7 +123,7 @@ struct GestureWalkthroughSheet: View {
                         number: "03",
                         symbol: "selection.pin.in.out",
                         title: "Act on existing ink",
-                        detail: "Loop any ink, square or circle, and it turns into a moving dashed line. Tap inside to select it: drag it with a finger to move it, or choose Copy, Duplicate, Capture, or Delete. Capture saves exactly the looped area as a picture beside it. Tap the selection again to let go. Keep writing instead and the loop simply stays as ink. Copied ink stays editable; write paste, loop it, and tap to place it."
+                        detail: "Loop any ink, square or circle, and it's selected at once: drag it with a finger to move it, or choose Copy, Duplicate, Capture, or Delete. Capture saves exactly the looped area as a picture beside it. Tap the selection to let go. Keep writing instead and the loop simply stays as ink. Copied ink stays editable; write paste, loop it, and tap to place it."
                     )
                     GestureWalkthroughCard(
                         number: "04",
@@ -165,7 +165,7 @@ struct GestureWalkthroughSheet: View {
                         number: "10",
                         symbol: "arrow.left.and.right",
                         title: "Undo and redo",
-                        detail: "Use undo on the rail under your free hand (redo appears below it after an undo), tap the page with two fingers to undo or three to redo, or draw a left or right arrow and tap it. Switching tools is never an undo step, so undo always takes back ink."
+                        detail: "Use undo on the rail under your free hand (redo appears below it after an undo), tap the page with two fingers to undo or three to redo. Switching tools is never an undo step, so undo always takes back ink."
                     )
                     GestureWalkthroughCard(
                         number: "11",
@@ -183,7 +183,7 @@ struct GestureWalkthroughSheet: View {
                         number: "13",
                         symbol: "arrow.up.left.and.arrow.down.right",
                         title: "Move and resize shapes",
-                        detail: "Tap a drawn shape, line, or captured picture with one finger to select it. Drag inside to move it, or drag a corner dot with the Pencil or a finger to resize it. The line keeps its thickness."
+                        detail: "Tap a drawn shape, line, or captured picture with one finger to select it. Drag inside to move it, or drag a corner dot with a finger to resize it. The line keeps its thickness."
                     )
                     GestureWalkthroughCard(
                         number: "14",

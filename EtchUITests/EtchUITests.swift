@@ -356,6 +356,41 @@ final class EtchUITests: XCTestCase {
         XCTAssertTrue(app.descendants(matching: .any)["notebook-switcher"].waitForExistence(timeout: 3))
     }
 
+    // Reported on the iPad: undo a comma, write again, and the comma came back.
+    @MainActor
+    func testUndoneInkStaysGoneWhenWritingResumes() throws {
+        XCUIDevice.shared.orientation = .portrait
+        let app = launchApp(hasCompletedInkGuide: true, fingerDrawing: true)
+        let workspace = app.otherElements["notebook-pages-workspace"]
+        XCTAssertTrue(workspace.waitForExistence(timeout: 5))
+        sleep(1)
+        func draw(_ from: CGVector, _ to: CGVector) {
+            let start = workspace.coordinate(withNormalizedOffset: from)
+            start.press(forDuration: 0.05, thenDragTo: workspace.coordinate(withNormalizedOffset: to), withVelocity: 400, thenHoldForDuration: 0)
+        }
+        draw(CGVector(dx: 0.3, dy: 0.40), CGVector(dx: 0.6, dy: 0.46))
+        XCTAssertTrue(waitForValue(containing: ", 1 strokes", of: workspace))
+        draw(CGVector(dx: 0.62, dy: 0.47), CGVector(dx: 0.64, dy: 0.50))
+        XCTAssertTrue(waitForValue(containing: ", 2 strokes", of: workspace), "value: \(workspace.value ?? "nil")")
+        sleep(1)
+
+        app.buttons["Undo"].tap()
+        XCTAssertTrue(waitForValue(containing: ", 1 strokes", of: workspace), "undo takes the comma back: \(workspace.value ?? "nil")")
+        sleep(1)
+        draw(CGVector(dx: 0.3, dy: 0.60), CGVector(dx: 0.6, dy: 0.68))
+        XCTAssertTrue(waitForValue(containing: ", 2 strokes", of: workspace), "value: \(workspace.value ?? "nil")")
+        sleep(1)
+        XCTAssertTrue(workspace.value.map { "\($0)".contains(", 2 strokes") } ?? false, "the comma must not come back: \(workspace.value ?? "nil")")
+
+        app.buttons["Undo"].tap()
+        app.buttons["Undo"].tap()
+        XCTAssertTrue(waitForValue(containing: ", 0 strokes", of: workspace), "value: \(workspace.value ?? "nil")")
+        draw(CGVector(dx: 0.3, dy: 0.75), CGVector(dx: 0.6, dy: 0.82))
+        XCTAssertTrue(waitForValue(containing: ", 1 strokes", of: workspace), "value: \(workspace.value ?? "nil")")
+        sleep(1)
+        XCTAssertTrue(workspace.value.map { "\($0)".contains(", 1 strokes") } ?? false, "nothing undone comes back: \(workspace.value ?? "nil")")
+    }
+
     // Ink is rendered at the page's zoom, so after zooming a new stroke must still land exactly under the finger.
     @MainActor
     func testInkLandsUnderTheFingerAfterZoomingIn() throws {

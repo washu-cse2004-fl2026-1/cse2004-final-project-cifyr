@@ -13,7 +13,7 @@ struct PracticeSheetTests {
             2: .semantic(.paper(.grid)),
             3: .semantic(.tool(.marker)),
             5: .semantic(.menu),
-            8: .semantic(.paste)
+            7: .semantic(.paste)
         ]
         for (index, kind) in expected.sorted(by: { $0.key < $1.key }) {
             let harness = GestureHarness()
@@ -51,16 +51,6 @@ struct PracticeSheetTests {
         await harness.waitForRecognition()
         await harness.tapProposal()
         #expect(harness.session.selection?.strokeIDs.count == strokes.count - 1)
-    }
-
-    @Test func arrowExamplesUndoAndRedo() async throws {
-        let strokes = PracticeSheet.rows[7].example(PracticeSheet.exampleRect(row: 7))
-        let left = GestureHarness()
-        left.pencil([strokes[0]])
-        #expect(left.session.proposal?.proposal.kind == .undo)
-        let right = GestureHarness()
-        right.pencil([strokes[1]])
-        #expect(right.session.proposal?.proposal.kind == .redo)
     }
 
     @Test func practiceAreasSitBesideTheirExamplesOnThePage() {

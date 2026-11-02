@@ -128,7 +128,7 @@ final class InkGestureSession: ObservableObject {
     }
 
     private struct DeferredInteraction {
-        enum Kind { case tapOrBar, tapPair, openArc, arrowShaft, controlPart }
+        enum Kind { case tapOrBar, tapPair, openArc, flatLine, controlPart }
         let id: UUID
         let pageID: UUID
         let before: PKDrawing
@@ -457,7 +457,7 @@ final class InkGestureSession: ObservableObject {
         deferredFlushTask?.cancel()
         guard let deferred else { return }
         self.deferred = nil
-        if deferred.kind == .arrowShaft, isMenuLine(deferred.record, existing: deferred.before) {
+        if deferred.kind == .flatLine, isMenuLine(deferred.record, existing: deferred.before) {
             logger.info("Long line drawn in open space at \(Self.describe(deferred.record.bounds), privacy: .public); offering the menu")
             setProposal(
                 kind: .semantic(.menu),
@@ -981,20 +981,6 @@ final class InkGestureSession: ObservableObject {
             if evaluation.rejection == "no ink inside", proposeImageSelection(loop: record, commit: commit) {
                 return
             }
-            if let direction = InkGestureClassifier.arrowDirection(record) {
-                logger.info("Arrow recognized pointing \(direction == .left ? "left" : "right", privacy: .public)")
-                setProposal(
-                    kind: direction == .left ? .undo : .redo,
-                    label: direction == .left ? "Tap to undo" : "Tap to redo",
-                    bounds: record.bounds,
-                    triggerStrokeIDs: [record.id],
-                    selectedStrokeIDs: [],
-                    pageID: commit.pageID,
-                    before: commit.before,
-                    after: commit.after
-                )
-                return
-            }
             if let kind = deferredKind(for: record, enclosureRejection: evaluation.rejection, hasContent: !content.isEmpty) {
                 deferInteraction(commit, record: record, kind: kind)
                 return
@@ -1070,23 +1056,9 @@ final class InkGestureSession: ObservableObject {
             }
             logger.debug("Two-stroke check rejected: not a double tap or color bars")
             return false
-        case .arrowShaft:
-            guard let direction = InkGestureClassifier.twoStrokeArrowDirection(shaft: previous.record, head: currentRecord) else {
-                logger.debug("Line was not followed by an arrowhead")
-                return false
-            }
-            logger.info("Two-stroke arrow recognized pointing \(direction == .left ? "left" : "right", privacy: .public)")
-            setProposal(
-                kind: direction == .left ? .undo : .redo,
-                label: direction == .left ? "Tap to undo" : "Tap to redo",
-                bounds: records.reduce(into: CGRect.null) { $0 = $0.union($1.bounds) },
-                triggerStrokeIDs: triggerIDs,
-                selectedStrokeIDs: [],
-                pageID: current.pageID,
-                before: previous.before,
-                after: current.after
-            )
-            return true
+        case .flatLine:
+            // A line and a mark at its end is an arrow, a tick or punctuation: writing, never a command.
+            return false
         case .tapPair:
             guard let first = previous.earlier.first, isTapMark(currentRecord),
                   InkGestureClassifier.isQuickDoubleTap([
@@ -1549,8 +1521,8 @@ final class InkGestureSession: ObservableObject {
         ) {
             return .tapOrBar
         }
-        if InkGestureClassifier.isArrowShaft(record) {
-            return .arrowShaft
+        if InkGestureClassifier.isFlatLine(record) {
+            return .flatLine
         }
         // A large curved stroke that failed only for being open may be the first half of a two-stroke loop.
         if hasContent, enclosureRejection?.hasPrefix("loop open") == true || enclosureRejection?.hasPrefix("does not wrap") == true,

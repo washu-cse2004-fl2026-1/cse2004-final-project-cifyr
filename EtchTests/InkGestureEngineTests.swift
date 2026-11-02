@@ -123,19 +123,6 @@ struct InkGestureEngineTests {
         #expect(evaluation.match?.selectedStrokeIDs == [inside.id], "\(evaluation.rejection ?? "")")
     }
 
-    @Test func twoStrokeArrowNeedsAHeadAtAnEnd() {
-        let shaft = stroke([(100, 200), (180, 201), (260, 202)])
-        let leftHead = stroke([(128, 178), (101, 200), (128, 224)])
-        let rightHead = stroke([(232, 178), (260, 201), (232, 224)])
-        let middleCaret = stroke([(165, 178), (180, 200), (195, 178)])
-        let letterO = stroke([(300, 190), (320, 180), (340, 195), (320, 215), (300, 190)])
-        #expect(InkGestureClassifier.twoStrokeArrowDirection(shaft: shaft, head: leftHead) == .left)
-        #expect(InkGestureClassifier.twoStrokeArrowDirection(shaft: shaft, head: rightHead) == .right)
-        #expect(InkGestureClassifier.twoStrokeArrowDirection(shaft: shaft, head: middleCaret) == nil)
-        #expect(InkGestureClassifier.twoStrokeArrowDirection(shaft: shaft, head: letterO) == nil)
-        #expect(InkGestureClassifier.twoStrokeArrowDirection(shaft: leftHead, head: shaft) == nil)
-    }
-
     @Test func favoriteColorCycleHasTheProductOrder() {
         #expect(InkNamedColor.palette == [.black, .red, .blue])
         #expect(InkGestureSemanticParser.parse("40 pt") == .width(40))
@@ -224,28 +211,6 @@ struct InkGestureEngineTests {
 
         #expect(!InkGestureClassifier.isColorCycleMark([shortFirst, shortSecond]))
         #expect(!InkGestureClassifier.isColorCycleMark([longFirst, distant]))
-    }
-
-    @Test func recognizesLeftAndRightUndoArrows() {
-        let right = stroke([
-            (5, 50), (45, 50), (95, 50), (72, 28), (95, 50), (72, 74)
-        ])
-        let left = stroke([
-            (100, 50), (60, 50), (10, 50), (34, 27), (10, 50), (34, 73)
-        ])
-
-        #expect(InkGestureClassifier.arrowDirection(right) == .right)
-        #expect(InkGestureClassifier.arrowDirection(left) == .left)
-    }
-
-    @Test func rejectsHorizontalLineChevronAndLetterZAsArrows() {
-        let line = stroke([(0, 30), (35, 30), (70, 30), (105, 30), (140, 30)])
-        let chevron = stroke([(10, 10), (55, 45), (10, 80), (55, 45), (10, 10)])
-        let z = stroke([(0, 0), (90, 0), (0, 60), (90, 60), (0, 60)])
-
-        #expect(InkGestureClassifier.arrowDirection(line) == nil)
-        #expect(InkGestureClassifier.arrowDirection(chevron) == nil)
-        #expect(InkGestureClassifier.arrowDirection(z) == nil)
     }
 
     @Test func proposalCarriesStableConfirmationData() {

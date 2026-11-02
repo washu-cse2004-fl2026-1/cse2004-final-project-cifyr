@@ -517,6 +517,7 @@ final class PagedNotebookCanvasContainerView: UIView {
 
     func applyDrawing(_ drawing: PKDrawing, to pageID: UUID) {
         guard let surface = pageViews[pageID], !surface.isShowing(drawing) else { return }
+        logger.debug("Applying \(drawing.strokes.count) strokes to page \(pageID.uuidString, privacy: .public); canvas had \(surface.canvasView.drawing.strokes.count), touch open: \(surface.drawingAtInteractionStart != nil)")
         surface.setDrawing(drawing)
         onDrawingChanged(pageID, drawing)
     }
@@ -1041,6 +1042,7 @@ extension PagedNotebookCanvasContainerView: PKCanvasViewDelegate {
         }
         page.drawingAtInteractionStart = canvasView.drawing
         page.isUsingTool = true
+        logger.debug("Touch began on page \(page.pageID.uuidString, privacy: .public) holding \(canvasView.drawing.strokes.count) strokes")
     }
 
     // On device PencilKit adds the finished stroke to `drawing` after this callback, so an unchanged drawing
@@ -1579,6 +1581,7 @@ private final class NotebookPageSurfaceView: UIView, UIPencilInteractionDelegate
         }
 
         if appliedDrawing != drawing {
+            Logger(subsystem: "com.cadenwarren.etch", category: "canvas").debug("Page update sets \(drawing.strokes.count) strokes; canvas had \(self.canvasView.drawing.strokes.count)")
             setDrawing(drawing)
         }
         guard appliedConfiguration != configuration else { return }
@@ -1604,7 +1607,10 @@ private final class NotebookPageSurfaceView: UIView, UIPencilInteractionDelegate
         let shown = canvasView.drawing
         appliedDrawing = drawing
         isApplyingDrawing = true
-        canvasView.drawing = drawing
+        // A PKDrawing carries its edit history and merges with newer versions of itself: an undo that puts back an
+        // older copy gets merged with the canvas's state on the next stroke, and the undone ink returns. A new drawing
+        // holding the same strokes has no history to merge, so it replaces the page outright.
+        canvasView.drawing = PKDrawing(strokes: drawing.strokes)
         isApplyingDrawing = false
         // A touch still open (one that erased nothing stays open) would otherwise report this change as the writer's.
         if let start = drawingAtInteractionStart {

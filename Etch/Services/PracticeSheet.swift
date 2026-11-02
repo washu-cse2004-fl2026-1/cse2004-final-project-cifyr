@@ -18,7 +18,7 @@ enum PracticeSheet {
     }
 
     // Bump when the sheets change so existing practice notebooks get the new pages.
-    static let version = 6
+    static let version = 7
 
     static let pageSize = PageSize.portrait.cgSize
     static let rowHeight: CGFloat = 188
@@ -32,7 +32,7 @@ enum PracticeSheet {
         Row(title: "Pen size", detail: "Write any size in pt, such as 12 pt or 0.5 pt. Loop it and tap.") { circledWord("12 pt", in: $0) },
         Row(title: "Paper", detail: "Write grid, ruled, dotted, or blank. Loop it and tap.") { circledWord("grid", in: $0) },
         Row(title: "Tools", detail: "Write pen (or just p), marker, or eraser. Loop it and tap.") { circledWord("marker", in: $0) },
-        Row(title: "Move or copy ink", detail: "Circle any ink and tap. Drag the selection with a finger, or choose Copy.") { circledWord("notes", in: $0) },
+        Row(title: "Move or copy ink", detail: "Loop any ink. It's selected at once: drag it with a finger, or choose Copy.") { circledWord("notes", in: $0) },
         Row(title: "Menu", detail: "Draw a long straight line in open space, then tap it.") { rect in
             [InkGestureSynthesizer.line(from: CGPoint(x: rect.minX + 10, y: rect.midY), to: CGPoint(x: rect.maxX - 30, y: rect.midY + 3))]
         },
@@ -42,12 +42,6 @@ enum PracticeSheet {
                 InkGestureSynthesizer.loop(around: CGRect(origin: center, size: .zero), padding: 4, gapFraction: 0, wobble: 0, width: 8),
                 InkGestureSynthesizer.loop(around: CGRect(origin: center, size: .zero), padding: 20, gapFraction: 0.01, wobble: 0, width: 2),
                 InkGestureSynthesizer.loop(around: CGRect(origin: center, size: .zero), padding: 36, gapFraction: 0.01, wobble: 0, width: 1.5)
-            ]
-        },
-        Row(title: "Undo and redo", detail: "Draw an arrow pointing left to undo or right to redo, then tap it.") { rect in
-            [
-                InkGestureSynthesizer.arrow(from: CGPoint(x: rect.minX + 200, y: rect.midY), to: CGPoint(x: rect.minX + 20, y: rect.midY)),
-                InkGestureSynthesizer.arrow(from: CGPoint(x: rect.minX + 260, y: rect.midY), to: CGPoint(x: rect.minX + 440, y: rect.midY))
             ]
         },
         Row(title: "Paste", detail: "After Copy, write paste where you want the ink. Loop it and tap.") { circledWord("paste", in: $0) }
@@ -115,7 +109,7 @@ enum PracticeSheet {
         Row(title: "Solve math", detail: "Write a sum and finish with =. Tap the dashed = and Etch writes the answer.") { rect in
             InkGestureSynthesizer.handwriting("12+7=", origin: CGPoint(x: rect.minX + 30, y: rect.midY + style.xHeight * 0.7), style: style)
         },
-        Row(title: "Resize a shape", detail: "Tap a drawn shape with one finger to select it, then drag a corner dot with the Pencil or a finger.") { rect in
+        Row(title: "Resize a shape", detail: "Tap a drawn shape with one finger to select it, then drag a corner dot with a finger.") { rect in
             let small = CGRect(x: rect.minX + 20, y: rect.midY - 25, width: 50, height: 50)
             let large = CGRect(x: rect.minX + 190, y: rect.minY + 4, width: 170, height: rect.height - 8)
             return [small, large].map { box in
@@ -125,7 +119,7 @@ enum PracticeSheet {
                 ])
             } + [InkGestureSynthesizer.arrow(from: CGPoint(x: rect.minX + 90, y: rect.midY), to: CGPoint(x: rect.minX + 170, y: rect.midY))]
         },
-        Row(title: "Undo with fingers", detail: "Tap the page with two fingers to undo, three to redo. The arrows at the top left do the same.") { rect in
+        Row(title: "Undo with fingers", detail: "Tap the page with two fingers to undo, three to redo. Undo on the rail does the same.") { rect in
             [0, 1].map { index in
                 InkGestureSynthesizer.loop(around: CGRect(origin: CGPoint(x: rect.minX + 60 + CGFloat(index) * 54, y: rect.midY), size: .zero), padding: 16, gapFraction: 0, wobble: 0, width: 3)
             }
