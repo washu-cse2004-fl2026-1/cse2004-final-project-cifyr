@@ -239,36 +239,34 @@ final class InkGestureSession: ObservableObject {
         let equals = previous.bounds.union(record.bounds)
         let leftward = CGRect(x: equals.minX - 900, y: equals.midY - 200, width: 900 + equals.width, height: 400)
         let content = strokeRecords(in: environment.drawing(pageID), near: leftward).filter { $0.id != previous.id && $0.id != record.id }
-        let expression = InkMath.expressionStrokes(leftOf: equals, in: content)
-        guard !expression.isEmpty else {
+        guard let expression = InkMath.expression(leftOf: equals, in: content) else {
             logger.debug("An = was drawn with nothing written before it")
             return
         }
         flushDeferred()
         let serial = strokeSerial
         let drawing = environment.drawing(pageID)
-        let expressionIDs = Set(expression.map(\.id))
-        let expressionBounds = expression.reduce(CGRect.null) { $0.union($1.bounds) }
-        logger.info("An = follows \(expression.count) strokes; reading them as arithmetic")
+        let expressionBounds = expression.bounds
+        logger.info("An = follows \(expression.strokes.count) strokes\(expression.bar == nil ? "" : " stacked as a fraction"); reading them as arithmetic")
         let recognizer = recognizer
         mathTask?.cancel()
         mathTask = Task { [weak self] in
-            let text = await recognizer.recognizedText(drawing: drawing, strokeIDs: expressionIDs)
+            let reading = await InkMath.read(expression, in: drawing, with: recognizer)
             guard let self, !Task.isCancelled else { return }
             guard self.strokeSerial == serial, self.proposal == nil, self.selection == nil else {
                 self.logger.debug("Writing moved on before the arithmetic was read; not offering an answer")
                 return
             }
-            guard let solution = InkMath.solve(text ?? "") else {
-                self.logger.info("Read \(text ?? "<nil>", privacy: .public) before the =, which is not arithmetic")
-                self.trace.log("math", pageID: pageID, fields: ["raw": text ?? "<nil>", "outcome": "not arithmetic"])
+            guard let solution = reading.solution else {
+                self.logger.info("Read \(reading.raw, privacy: .public) before the =; no answer: \(reading.outcome, privacy: .public)")
+                self.trace.log("math", pageID: pageID, fields: ["raw": reading.raw, "outcome": reading.outcome])
                 return
             }
-            self.logger.info("Read \(text ?? "", privacy: .public) as \(solution.expression, privacy: .public) = \(solution.answer, privacy: .public)")
-            self.trace.log("math", pageID: pageID, fields: ["raw": text ?? "", "answer": solution.answer])
+            self.logger.info("Read \(reading.raw, privacy: .public) as \(solution.expression, privacy: .public) = \(solution.answer, privacy: .public)")
+            self.trace.log("math", pageID: pageID, fields: ["raw": reading.raw, "answer": solution.answer])
             // Digits stand 1.4 x-heights tall in the handwriting the answer is written in.
-            let xHeight = max(8, expressionBounds.height / 1.4)
-            let origin = CGPoint(x: equals.maxX + xHeight * 0.45, y: expressionBounds.maxY)
+            let xHeight = max(8, expression.answerLine.height / 1.4)
+            let origin = CGPoint(x: equals.maxX + xHeight * 0.45, y: expression.answerLine.maxY)
             let current = self.environment.drawing(pageID)
             self.setProposal(
                 kind: .writeAnswer(solution.answer, origin: origin, xHeight: xHeight),
