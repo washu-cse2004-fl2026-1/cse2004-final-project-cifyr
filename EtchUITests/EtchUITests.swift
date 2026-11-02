@@ -539,6 +539,109 @@ final class EtchUITests: XCTestCase {
         keepScreenshot(of: app, named: "Etch Zoomed Canvas Strokes")
     }
 
+    // The canvas used to begin at its top-left corner; now it reaches every way, and ink drawn left of and above where
+    // it began must land under the finger, stay there, and be found again by Recenter.
+    @MainActor
+    func testInkLandsUnderTheFingerLeftOfAndAboveTheCanvasStart() throws {
+        XCUIDevice.shared.orientation = .portrait
+        let root = "EtchUITests-\(UUID().uuidString)"
+        let first = launchApp(hasCompletedInkGuide: true, root: root, fingerDrawing: true)
+        createCanvasNotebook(named: "Endless Canvas", in: first)
+        first.terminate()
+
+        let app = launchApp(hasCompletedInkGuide: true, root: root, fingerDrawing: true, canvasCenter: "-2500,-3000")
+        let workspace = app.otherElements["notebook-canvas-workspace"]
+        XCTAssertTrue(workspace.waitForExistence(timeout: 8))
+        sleep(2)
+        let frame = workspace.frame
+        let opening = XCUIScreen.main.screenshot().image
+        let gutters = paperGutters(in: opening)
+        XCTAssertNotNil(gutters, "paper is under the screen out here")
+        if let gutters { XCTAssertLessThanOrEqual(max(gutters.left, gutters.right), 2, "paper covers the screen, gutters \(gutters)") }
+
+        let strokes: [(CGVector, CGVector)] = [
+            (CGVector(dx: 0.30, dy: 0.50), CGVector(dx: 0.70, dy: 0.60)),
+            (CGVector(dx: 0.35, dy: 0.72), CGVector(dx: 0.65, dy: 0.80))
+        ]
+        for (index, stroke) in strokes.enumerated() {
+            workspace.coordinate(withNormalizedOffset: stroke.0)
+                .press(forDuration: 0.05, thenDragTo: workspace.coordinate(withNormalizedOffset: stroke.1), withVelocity: 400, thenHoldForDuration: 0)
+            XCTAssertTrue(waitForValue(containing: "\(index + 1) strokes", of: workspace), "value: \(workspace.value ?? "nil")")
+            sleep(1)
+            let shot = XCUIScreen.main.screenshot().image
+            for along in [0.25, 0.5, 0.75] {
+                let point = CGPoint(
+                    x: frame.minX + frame.width * (stroke.0.dx + (stroke.1.dx - stroke.0.dx) * along),
+                    y: frame.minY + frame.height * (stroke.0.dy + (stroke.1.dy - stroke.0.dy) * along)
+                )
+                XCTAssertTrue(hasInk(near: point, in: shot, radius: 10), "stroke \(index + 1): no ink under the finger at \(along)")
+            }
+        }
+        keepScreenshot(of: app, named: "Etch Canvas Ink Above And Left")
+        sleep(1)
+        app.terminate()
+
+        // Opened again at the sheet, the ink is out of sight; Recenter brings it back.
+        let reopened = launchApp(hasCompletedInkGuide: true, root: root, fingerDrawing: true)
+        let again = reopened.otherElements["notebook-canvas-workspace"]
+        XCTAssertTrue(again.waitForExistence(timeout: 8))
+        XCTAssertTrue(waitForValue(containing: "2 strokes", of: again), "value: \(again.value ?? "nil")")
+        sleep(2)
+        let middle = again.frame.insetBy(dx: again.frame.width * 0.2, dy: again.frame.height * 0.2)
+        XCTAssertEqual(darkPixelCount(in: XCUIScreen.main.screenshot().image, rect: middle), 0, "the ink isn't on the opening sheet")
+        reopened.buttons["recenter"].tap()
+        XCTAssertTrue(predicateWait(timeout: 5) { self.darkPixelCount(in: XCUIScreen.main.screenshot().image, rect: middle) > 50 }, "recentering shows the ink")
+    }
+
+    @MainActor
+    func testRecenterBringsInkBackAfterScrollingAway() throws {
+        XCUIDevice.shared.orientation = .portrait
+        let root = "EtchUITests-\(UUID().uuidString)"
+        let first = launchApp(hasCompletedInkGuide: true, root: root, fingerDrawing: true)
+        let workspace = createCanvasNotebook(named: "Recenter Canvas", paper: "Grid", in: first)
+        sleep(1)
+        let strokes: [(CGVector, CGVector)] = [
+            (CGVector(dx: 0.30, dy: 0.40), CGVector(dx: 0.70, dy: 0.50)),
+            (CGVector(dx: 0.35, dy: 0.62), CGVector(dx: 0.60, dy: 0.72))
+        ]
+        for (index, stroke) in strokes.enumerated() {
+            workspace.coordinate(withNormalizedOffset: stroke.0)
+                .press(forDuration: 0.05, thenDragTo: workspace.coordinate(withNormalizedOffset: stroke.1), withVelocity: 400, thenHoldForDuration: 0)
+            XCTAssertTrue(waitForValue(containing: "\(index + 1) strokes", of: workspace), "value: \(workspace.value ?? "nil")")
+            sleep(1)
+        }
+        first.terminate()
+
+        // Far off to the right and above, nothing is in view until Recenter.
+        let app = launchApp(hasCompletedInkGuide: true, root: root, fingerDrawing: true, canvasCenter: "30000,-20000")
+        let away = app.otherElements["notebook-canvas-workspace"]
+        XCTAssertTrue(away.waitForExistence(timeout: 8))
+        XCTAssertTrue(waitForValue(containing: "2 strokes", of: away), "value: \(away.value ?? "nil")")
+        sleep(2)
+        let middle = away.frame.insetBy(dx: away.frame.width * 0.2, dy: away.frame.height * 0.2)
+        XCTAssertEqual(darkPixelCount(in: XCUIScreen.main.screenshot().image, rect: middle), 0, "no ink this far away")
+        app.buttons["recenter"].tap()
+        XCTAssertTrue(predicateWait(timeout: 5) { self.darkPixelCount(in: XCUIScreen.main.screenshot().image, rect: middle) > 50 }, "recentering shows the ink")
+        keepScreenshot(of: app, named: "Etch Canvas Recentered")
+        app.terminate()
+
+        // Zoomed all the way out the paper still fills the screen, and Recenter comes back in to the ink.
+        let far = launchApp(hasCompletedInkGuide: true, root: root, fingerDrawing: true, zoom: 0.05)
+        let farWorkspace = far.otherElements["notebook-canvas-workspace"]
+        XCTAssertTrue(farWorkspace.waitForExistence(timeout: 8))
+        sleep(2)
+        let farShot = XCUIScreen.main.screenshot().image
+        keepScreenshot(of: far, named: "Etch Canvas Zoomed Far Out")
+        let gutters = paperGutters(in: farShot)
+        XCTAssertNotNil(gutters, "paper under a far zoomed-out canvas")
+        if let gutters { XCTAssertLessThanOrEqual(max(gutters.left, gutters.right), 2, "paper covers the screen, gutters \(gutters)") }
+        far.buttons["recenter"].tap()
+        let farMiddle = farWorkspace.frame.insetBy(dx: farWorkspace.frame.width * 0.2, dy: farWorkspace.frame.height * 0.2)
+        XCTAssertTrue(predicateWait(timeout: 5) { self.darkPixelCount(in: XCUIScreen.main.screenshot().image, rect: farMiddle) > 50 }, "recentering zooms back in to the ink")
+        sleep(1)
+        keepScreenshot(of: far, named: "Etch Canvas Recentered From Far Out")
+    }
+
     // Ink is rendered at the page's zoom, so after zooming a new stroke must still land exactly under the finger.
     @MainActor
     func testInkLandsUnderTheFingerAfterZoomingIn() throws {
@@ -858,6 +961,7 @@ final class EtchUITests: XCTestCase {
         root: String? = nil,
         fingerDrawing: Bool = false,
         zoom: Double? = nil,
+        canvasCenter: String? = nil,
         sampleImport: Bool = false,
         writingHand: String? = "right"
     ) -> XCUIApplication {
@@ -868,6 +972,8 @@ final class EtchUITests: XCTestCase {
         if let syntheticGesture { app.launchArguments += ["-EtchSyntheticGesture", syntheticGesture] }
         if fingerDrawing { app.launchArguments += ["-EtchUITestFingerDrawing", "YES"] }
         if let zoom { app.launchArguments += ["-EtchUITestZoom", "\(zoom)"] }
+        // Quoted so a leading minus isn't read as another argument's name.
+        if let canvasCenter { app.launchArguments += ["-EtchUITestCanvasCenter", "\"\(canvasCenter)\""] }
         if sampleImport { app.launchArguments += ["-EtchSampleImport", "YES"] }
         if let writingHand {
             app.launchArguments += ["-writingHand", writingHand]
@@ -895,6 +1001,48 @@ final class EtchUITests: XCTestCase {
         }
         guard drawn else { return false }
         return stride(from: 0, to: pixels.count, by: 4).contains { pixels[$0] < 90 && pixels[$0 + 1] < 90 && pixels[$0 + 2] < 90 }
+    }
+
+    // Dark pixels inside `rect` (in screen points) of a screenshot.
+    private func darkPixelCount(in image: UIImage, rect: CGRect) -> Int {
+        guard let cgImage = image.cgImage else { return 0 }
+        let scale = CGFloat(cgImage.width) / image.size.width
+        let width = Int(rect.width * scale), height = Int(rect.height * scale)
+        guard width > 0, height > 0 else { return 0 }
+        var pixels = [UInt8](repeating: 255, count: width * height * 4)
+        let drawn = pixels.withUnsafeMutableBytes { buffer -> Bool in
+            guard let context = CGContext(
+                data: buffer.baseAddress, width: width, height: height, bitsPerComponent: 8, bytesPerRow: width * 4,
+                space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+            ) else { return false }
+            let x = rect.minX * scale, y = CGFloat(cgImage.height) - rect.maxY * scale
+            context.draw(cgImage, in: CGRect(x: -x, y: -y, width: CGFloat(cgImage.width), height: CGFloat(cgImage.height)))
+            return true
+        }
+        guard drawn else { return 0 }
+        return stride(from: 0, to: pixels.count, by: 4).filter { pixels[$0] < 90 && pixels[$0 + 1] < 90 && pixels[$0 + 2] < 90 }.count
+    }
+
+    @MainActor
+    @discardableResult
+    private func createCanvasNotebook(named title: String, paper: String? = nil, in app: XCUIApplication) -> XCUIElement {
+        XCTAssertTrue(app.otherElements["notebook-pages-workspace"].waitForExistence(timeout: 5))
+        openLibrary(in: app)
+        app.buttons["New Notebook"].firstMatch.tap()
+        app.buttons["notebook-layout-canvas"].tap()
+        if let paper {
+            let style = app.buttons[paper].firstMatch
+            XCTAssertTrue(style.waitForExistence(timeout: 3), "\(paper) paper choice")
+            style.tap()
+        }
+        let name = app.textFields["Untitled Notebook"]
+        name.tap()
+        name.typeText(title)
+        app.buttons["Create"].tap()
+        let workspace = app.otherElements["notebook-canvas-workspace"]
+        XCTAssertTrue(workspace.waitForExistence(timeout: 5))
+        sleep(1)
+        return workspace
     }
 
     // Finds the cream paper along the middle row of a screenshot and returns the empty margin on each side in pixels.

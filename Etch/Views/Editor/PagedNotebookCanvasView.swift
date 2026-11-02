@@ -61,7 +61,6 @@ struct NotebookCanvasLayout: Equatable {
     static let horizontalPadding: CGFloat = 56
     static let verticalPadding: CGFloat = 56
     static let pageGap: CGFloat = 44
-    static let canvasExpansion: CGFloat = 1_024
     static let pageFitMargin: CGFloat = 28
     static let pageCreationPullThreshold: CGFloat = 96
 
@@ -89,15 +88,81 @@ struct NotebookCanvasLayout: Equatable {
         )
     }
 
-    static func canvas(minimumSize: CGSize, drawingBounds: CGRect) -> NotebookCanvasLayout {
-        let requiredWidth = drawingBounds.isEmpty
-            ? minimumSize.width
-            : max(minimumSize.width, drawingBounds.maxX + canvasExpansion)
-        let requiredHeight = drawingBounds.isEmpty
-            ? minimumSize.height * 3
-            : max(minimumSize.height * 3, drawingBounds.maxY + canvasExpansion)
-        let frame = CGRect(origin: .zero, size: CGSize(width: requiredWidth, height: requiredHeight))
-        return NotebookCanvasLayout(pageFrames: [frame], contentSize: frame.size)
+    static let canvasMinimumZoom: CGFloat = 0.05
+    static let canvasMaximumZoom: CGFloat = 4
+    static let recenterMargin: CGFloat = 64
+    // PencilKit drops strokes at negative drawing coordinates, so the endless canvas's PKCanvasView holds its ink this
+    // far right and down; page coordinates everywhere else are unchanged. PencilKit keeps doubles (ink renders and
+    // saves identically this far out); the cap is Core Animation's float compositing of the canvas offset at 4x zoom.
+    static let canvasInkOffset: CGFloat = 262_144
+
+    // The area an endless canvas can scroll over, in page points. It always reaches a screen past what's shown, so
+    // the edge moves away as you go; it's regrown with room to spare so a fling doesn't move it every frame. Left and
+    // up it stops where shifted ink would reach PencilKit's origin.
+    static func canvasExtent(current: CGRect?, visible: CGRect, pageSize: CGSize, reach: CGFloat = canvasInkOffset) -> CGRect {
+        let page = CGRect(origin: .zero, size: pageSize)
+        func walled(_ rect: CGRect) -> CGRect {
+            let minX = max(rect.minX, -reach), minY = max(rect.minY, -reach)
+            return CGRect(x: minX, y: minY, width: max(rect.maxX - minX, 0), height: max(rect.maxY - minY, 0))
+        }
+        let needed = walled(visible.insetBy(dx: -visible.width, dy: -visible.height).union(page))
+        if let current, current.contains(needed) { return current }
+        return walled(visible.insetBy(dx: -visible.width * 2, dy: -visible.height * 2).union(page))
+    }
+
+    // Moves every stroke by changing its transform only, which keeps stroke IDs, so history and gestures still match.
+    static func shiftedInk(_ drawing: PKDrawing, by offset: CGFloat) -> PKDrawing {
+        guard offset != 0 else { return drawing }
+        let shift = CGAffineTransform(translationX: offset, y: offset)
+        return PKDrawing(strokes: drawing.strokes.map { stroke in
+            var moved = stroke
+            moved.transform = stroke.transform.concatenating(shift)
+            return moved
+        })
+    }
+
+    // The content view holds just the page; everything else the canvas reaches is scroll inset around it.
+    static func canvasInsets(extent: CGRect, pageSize: CGSize, zoom: CGFloat) -> UIEdgeInsets {
+        UIEdgeInsets(
+            top: max(0, -extent.minY) * zoom,
+            left: max(0, -extent.minX) * zoom,
+            bottom: max(0, extent.maxY - pageSize.height) * zoom,
+            right: max(0, extent.maxX - pageSize.width) * zoom
+        )
+    }
+
+    // Recentering shows all the ink with a margin, never closer than actual size; with no ink, the page as it opens.
+    static func recenterTarget(inkBounds: CGRect, pageSize: CGSize, viewportSize: CGSize, homeZoom: CGFloat) -> (center: CGPoint, zoom: CGFloat) {
+        let home = (center: CGPoint(x: pageSize.width / 2, y: pageSize.height / 2), zoom: homeZoom)
+        guard !inkBounds.isNull, !inkBounds.isInfinite, inkBounds.width > 0 || inkBounds.height > 0,
+              viewportSize.width > 0, viewportSize.height > 0 else { return home }
+        let available = CGSize(
+            width: max(1, viewportSize.width - recenterMargin * 2),
+            height: max(1, viewportSize.height - recenterMargin * 2)
+        )
+        let fit = min(available.width / max(inkBounds.width, 1), available.height / max(inkBounds.height, 1))
+        let zoom = min(max(fit, canvasMinimumZoom), max(1, homeZoom))
+        return (CGPoint(x: inkBounds.midX, y: inkBounds.midY), zoom)
+    }
+
+    // Where the canvas paper sits: over the screen with a margin, snapped to the pattern so lines don't drift as it
+    // moves. Kept while it still covers the screen and isn't far bigger, since every line or dot is a layer.
+    static func paperFrame(current: CGRect, covering visible: CGRect, spacing: CGFloat) -> CGRect {
+        guard visible.width > 0, visible.height > 0, spacing > 0 else { return current }
+        if current.contains(visible), current.width <= visible.width * 3, current.height <= visible.height * 3 { return current }
+        let width = ((visible.width * 1.5 + spacing * 2) / spacing).rounded(.up) * spacing
+        let height = ((visible.height * 1.5 + spacing * 2) / spacing).rounded(.up) * spacing
+        return CGRect(
+            x: ((visible.midX - width / 2) / spacing).rounded(.down) * spacing,
+            y: ((visible.midY - height / 2) / spacing).rounded(.down) * spacing,
+            width: width,
+            height: height
+        )
+    }
+
+    // Zoomed far out, lines a few points apart read as gray haze, so the pattern fades out between 14 and 8 points apart.
+    static func paperPatternOpacity(zoom: CGFloat, spacing: CGFloat) -> Float {
+        Float(min(1, max(0, (spacing * zoom - 8) / 6)))
     }
 
     static func minimumZoomScale(viewportSize: CGSize, pageSize: CGSize) -> CGFloat {
@@ -194,6 +259,10 @@ final class NotebookCanvasController: ObservableObject {
         containerView?.dropLiftedInk()
     }
 
+    func recenter() {
+        containerView?.recenter()
+    }
+
     #if DEBUG
     func runAutoScroll() { containerView?.runAutoScroll() }
     #endif
@@ -285,8 +354,12 @@ private final class EditorUndoBridge: UndoManager {
 @MainActor
 final class PagedNotebookCanvasContainerView: UIView {
     private let scrollView = UIScrollView()
-    private let contentView = UIView()
+    private let contentView = NotebookContentView()
     private var pageViews: [UUID: NotebookPageSurfaceView] = [:]
+    // Canvas mode: the page points the scroll view can currently reach, and the zoom the page opens at.
+    private var canvasExtent: CGRect?
+    private var canvasHomeZoom: CGFloat = 1
+    private var canvasFlight: CanvasFlight?
     private var orderedPageIDs: [UUID] = []
     private var mode = NotebookCanvasMode.pages
     private var configuration = DrawingToolConfiguration(kind: .pen, color: .black, width: 7, fingerDrawing: false)
@@ -444,7 +517,7 @@ final class PagedNotebookCanvasContainerView: UIView {
         #endif
         if resized {
             logger.info("Viewport resized to \(self.bounds.width)x\(self.bounds.height); keeping page \(anchorPageID?.uuidString ?? "none", privacy: .public)")
-            if wasAtMinimumZoom, let anchorPageID {
+            if wasAtMinimumZoom, mode == .pages, let anchorPageID {
                 scrollToPage(id: anchorPageID, animated: false)
             } else {
                 restoreVisibleCenter(anchorCenter, zoomScale: scrollView.zoomScale)
@@ -469,6 +542,7 @@ final class PagedNotebookCanvasContainerView: UIView {
             let isNew = pageViews[item.id] == nil
             let surface = pageViews[item.id] ?? makePageSurface(id: item.id)
             if isNew, currentLayout != nil { addedPages.append(surface) }
+            surface.isEndless = mode == .canvas
             surface.update(
                 page: item.page,
                 drawing: item.drawing,
@@ -486,6 +560,8 @@ final class PagedNotebookCanvasContainerView: UIView {
         self.configuration = configuration
         pageSizes = pages.map { $0.page.size.cgSize }
         scrollView.alwaysBounceVertical = mode == .pages
+        // An endless canvas has no length for an indicator to show.
+        scrollView.showsVerticalScrollIndicator = mode == .pages
         configureFingerInput()
         layoutPageSurfaces(items: pages)
 
@@ -499,14 +575,17 @@ final class PagedNotebookCanvasContainerView: UIView {
 
     func scrollToPage(id: UUID, animated: Bool) {
         guard let surface = pageViews[id] else { return }
+        cancelCanvasFlight()
         let scale = scrollView.zoomScale
+        // The endless canvas surface spans everywhere reachable; its page is the sheet it opens on.
+        let frame = mode == .canvas ? CGRect(origin: .zero, size: pageSizes.first ?? .zero) : surface.frame
         // A page that fits is centered; a zoomed page shows its top. Clamping keeps x on the centering inset at minimum zoom.
-        let y = surface.frame.height * scale <= bounds.height
-            ? surface.frame.midY * scale - bounds.height / 2
-            : surface.frame.minY * scale - 24
+        let y = frame.height * scale <= bounds.height
+            ? frame.midY * scale - bounds.height / 2
+            : frame.minY * scale - 24
         // Content includes side padding and can be a little wider than the screen, so center on the page itself.
-        let x = surface.frame.width * scale <= bounds.width
-            ? surface.frame.midX * scale - bounds.width / 2
+        let x = frame.width * scale <= bounds.width
+            ? frame.midX * scale - bounds.width / 2
             : scrollView.contentOffset.x
         let target = clampedContentOffset(CGPoint(x: x, y: y))
         logger.info("Scrolling to page \(id.uuidString, privacy: .public) at offset \(target.y)")
@@ -541,7 +620,7 @@ final class PagedNotebookCanvasContainerView: UIView {
 
     func applyDrawing(_ drawing: PKDrawing, to pageID: UUID) {
         guard let surface = pageViews[pageID], !surface.isShowing(drawing) else { return }
-        logger.debug("Applying \(drawing.strokes.count) strokes to page \(pageID.uuidString, privacy: .public); canvas had \(surface.canvasView.drawing.strokes.count), touch open: \(surface.drawingAtInteractionStart != nil)")
+        logger.debug("Applying \(drawing.strokes.count) strokes to page \(pageID.uuidString, privacy: .public); canvas had \(surface.drawing.strokes.count), touch open: \(surface.drawingAtInteractionStart != nil)")
         surface.setDrawing(drawing)
         onDrawingChanged(pageID, drawing)
     }
@@ -739,14 +818,13 @@ final class PagedNotebookCanvasContainerView: UIView {
         case .pages:
             layout = NotebookCanvasLayout.pages(sizes: items.map { $0.page.size.cgSize })
         case .canvas:
-            guard let first = items.first else {
-                layout = NotebookCanvasLayout(pageFrames: [], contentSize: .zero)
-                break
-            }
-            layout = NotebookCanvasLayout.canvas(
-                minimumSize: first.page.size.cgSize,
-                drawingBounds: first.drawing.bounds
-            )
+            // The content view holds the opening sheet; the canvas reaches past it on every side through insets.
+            let pageSize = items.first?.page.size.cgSize ?? .zero
+            layout = NotebookCanvasLayout(pageFrames: [CGRect(origin: .zero, size: pageSize)], contentSize: pageSize)
+            guard layout != currentLayout else { return }
+            configureCanvasContent(layout)
+            setNeedsLayout()
+            return
         }
 
         for (index, item) in items.enumerated() {
@@ -755,6 +833,102 @@ final class PagedNotebookCanvasContainerView: UIView {
         guard layout != currentLayout else { return }
         resizeContent(to: layout)
         setNeedsLayout()
+    }
+
+    private func configureCanvasContent(_ layout: NotebookCanvasLayout) {
+        logger.info("Endless canvas set up around a \(layout.contentSize.width)x\(layout.contentSize.height) sheet")
+        cancelCanvasFlight()
+        scrollView.setZoomScale(1, animated: false)
+        contentView.transform = .identity
+        contentView.frame = CGRect(origin: .zero, size: layout.contentSize)
+        scrollView.contentSize = layout.contentSize
+        currentLayout = layout
+        canvasExtent = nil
+        appliedMinimumZoom = nil
+        // Goes to the opening view once the viewport has a size; layoutSubviews does it otherwise.
+        applyZoomLimitsIfNeeded()
+    }
+
+    private var canvasSurface: NotebookPageSurfaceView? {
+        guard mode == .canvas, let id = orderedPageIDs.first else { return nil }
+        return pageViews[id]
+    }
+
+    // Grows the reachable area around the screen and moves the canvas window and its paper to what's on screen.
+    private func updateCanvasExtent() {
+        let zoom = scrollView.zoomScale
+        guard let surface = canvasSurface, let pageSize = pageSizes.first, bounds.width > 0, bounds.height > 0, zoom > 0 else { return }
+        let visible = CGRect(
+            x: scrollView.contentOffset.x / zoom,
+            y: scrollView.contentOffset.y / zoom,
+            width: bounds.width / zoom,
+            height: bounds.height / zoom
+        )
+        let extent = NotebookCanvasLayout.canvasExtent(current: canvasExtent, visible: visible, pageSize: pageSize)
+        if extent != canvasExtent || surface.bounds != extent {
+            canvasExtent = extent
+            // Bounds and frame match, so the surface keeps page coordinates while reaching left of and above the sheet.
+            surface.bounds = extent
+            surface.center = CGPoint(x: extent.midX, y: extent.midY)
+            logger.debug("Canvas reach grew to \(extent.debugDescription, privacy: .public) around \(visible.debugDescription, privacy: .public)")
+        }
+        let insets = NotebookCanvasLayout.canvasInsets(extent: extent, pageSize: pageSize, zoom: zoom)
+        if scrollView.contentInset != insets {
+            scrollView.contentInset = insets
+            scrollView.scrollIndicatorInsets = insets
+        }
+        surface.paperView.patternOpacity = NotebookCanvasLayout.paperPatternOpacity(zoom: zoom, spacing: PaperBackgroundView.spacing)
+        surface.setCanvasWindow(visible)
+    }
+
+    // Fits the ink on screen, or the opening sheet when there's none.
+    func recenter() {
+        guard let surface = canvasSurface, let pageSize = pageSizes.first, bounds.width > 0, bounds.height > 0 else { return }
+        let ink = surface.drawing.bounds
+        let target = NotebookCanvasLayout.recenterTarget(inkBounds: ink, pageSize: pageSize, viewportSize: bounds.size, homeZoom: canvasHomeZoom)
+        logger.info("Recentering on ink \(ink.debugDescription, privacy: .public): center \(target.center.debugDescription, privacy: .public) zoom \(target.zoom)")
+        fly(to: target.center, zoom: target.zoom)
+    }
+
+    private var visibleCanvasCenter: CGPoint {
+        let zoom = max(scrollView.zoomScale, 0.0001)
+        return CGPoint(x: (scrollView.contentOffset.x + bounds.width / 2) / zoom, y: (scrollView.contentOffset.y + bounds.height / 2) / zoom)
+    }
+
+    private func showCanvas(center: CGPoint, zoom: CGFloat) {
+        let zoom = min(max(zoom, scrollView.minimumZoomScale), scrollView.maximumZoomScale)
+        if scrollView.zoomScale != zoom { scrollView.setZoomScale(zoom, animated: false) }
+        scrollView.contentOffset = CGPoint(x: center.x * zoom - bounds.width / 2, y: center.y * zoom - bounds.height / 2)
+        updateCanvasExtent()
+        onViewportChanged()
+    }
+
+    // Moves in page points with zoom eased in log space, so a long trip out and back in reads as one motion. UIKit's
+    // animated zoom moves the canvas window to the end at once and would leave ink blank on the way.
+    private func fly(to center: CGPoint, zoom: CGFloat) {
+        cancelCanvasFlight()
+        guard !Self.reducesMotion, window != nil else {
+            showCanvas(center: center, zoom: zoom)
+            updateRenderScale()
+            return
+        }
+        let flight = CanvasFlight(from: (visibleCanvasCenter, scrollView.zoomScale), to: (center, zoom)) { [weak self] center, zoom, done in
+            guard let self else { return }
+            self.showCanvas(center: center, zoom: zoom)
+            if done {
+                self.canvasFlight = nil
+                self.updateRenderScale()
+            }
+        }
+        canvasFlight = flight
+        flight.start()
+    }
+
+    private func cancelCanvasFlight() {
+        guard let flight = canvasFlight else { return }
+        canvasFlight = nil
+        flight.stop()
+        updateRenderScale()
     }
 
     private func resizeContent(to layout: NotebookCanvasLayout) {
@@ -795,12 +969,24 @@ final class PagedNotebookCanvasContainerView: UIView {
     // limits exist, which in canvas mode is only after the first layout with real bounds.
     private func applyTestZoomOnce() {
         let testZoom = UserDefaults.standard.double(forKey: "EtchUITestZoom")
-        guard !testZoomApplied, testZoom > 0, currentLayout?.pageFrames.isEmpty == false, appliedMinimumZoom != nil else { return }
+        let testCenter = UserDefaults.standard.string(forKey: "EtchUITestCanvasCenter").flatMap(Self.testPoint(from:))
+        guard !testZoomApplied, testZoom > 0 || testCenter != nil, currentLayout?.pageFrames.isEmpty == false, appliedMinimumZoom != nil else { return }
         testZoomApplied = true
-        scrollView.setZoomScale(min(scrollView.maximumZoomScale, scrollView.minimumZoomScale * testZoom), animated: false)
-        centerZoomedContent()
+        if mode == .canvas {
+            // Relative to the opening zoom, as pages are to their fit; the center lets a test start anywhere on the canvas.
+            showCanvas(center: testCenter ?? visibleCanvasCenter, zoom: canvasHomeZoom * (testZoom > 0 ? testZoom : 1))
+        } else {
+            scrollView.setZoomScale(min(scrollView.maximumZoomScale, scrollView.minimumZoomScale * testZoom), animated: false)
+            centerZoomedContent()
+        }
         updateRenderScale()
-        logger.debug("UI test zoom applied: \(self.scrollView.zoomScale)")
+        logger.debug("UI test zoom applied: \(self.scrollView.zoomScale), center \(testCenter.debugDescription, privacy: .public)")
+    }
+
+    // "x,y" in page points; quotes, braces and spaces are dropped so the launch argument survives plist parsing.
+    private static func testPoint(from text: String) -> CGPoint? {
+        let numbers = text.filter { "0123456789-.,".contains($0) }.split(separator: ",").compactMap { Double($0) }
+        return numbers.count == 2 ? CGPoint(x: numbers[0], y: numbers[1]) : nil
     }
     #endif
 
@@ -813,6 +999,10 @@ final class PagedNotebookCanvasContainerView: UIView {
 
     private func applyZoomLimitsIfNeeded() {
         guard bounds.width > 0, bounds.height > 0, !pageSizes.isEmpty else { return }
+        if mode == .canvas {
+            applyCanvasZoomLimitsIfNeeded()
+            return
+        }
         let minimum = NotebookCanvasLayout.minimumZoomScale(
             viewportSize: bounds.size,
             pageSizes: pageSizes
@@ -828,6 +1018,23 @@ final class PagedNotebookCanvasContainerView: UIView {
         }
         appliedMinimumZoom = minimum
         centerZoomedContent()
+        updateRenderScale()
+    }
+
+    // The canvas zooms far past the sheet both ways; it opens with the sheet fit to the screen, as a page does.
+    private func applyCanvasZoomLimitsIfNeeded() {
+        guard let pageSize = pageSizes.first else { return }
+        let home = NotebookCanvasLayout.minimumZoomScale(viewportSize: bounds.size, pageSize: pageSize)
+        guard appliedMinimumZoom != home else { return }
+        let opening = appliedMinimumZoom == nil
+        canvasHomeZoom = home
+        scrollView.minimumZoomScale = min(NotebookCanvasLayout.canvasMinimumZoom, home)
+        scrollView.maximumZoomScale = max(NotebookCanvasLayout.canvasMaximumZoom, home)
+        appliedMinimumZoom = home
+        if opening {
+            logger.info("Opening the canvas at zoom \(home) on a \(self.bounds.width)x\(self.bounds.height) screen")
+            showCanvas(center: CGPoint(x: pageSize.width / 2, y: pageSize.height / 2), zoom: home)
+        }
         updateRenderScale()
     }
 
@@ -921,6 +1128,10 @@ final class PagedNotebookCanvasContainerView: UIView {
     }
 
     private func centerZoomedContent() {
+        if mode == .canvas {
+            updateCanvasExtent()
+            return
+        }
         let horizontal = max(0, (bounds.width - scrollView.contentSize.width) / 2)
         let vertical = max(0, (bounds.height - scrollView.contentSize.height) / 2)
         let insets = UIEdgeInsets(top: vertical, left: horizontal, bottom: vertical, right: horizontal)
@@ -947,6 +1158,8 @@ final class PagedNotebookCanvasContainerView: UIView {
     }
 
     private func clampedContentOffset(_ proposed: CGPoint) -> CGPoint {
+        // The canvas's reach grows to wherever it's sent.
+        if mode == .canvas { return proposed }
         let minimumX = -scrollView.contentInset.left
         let minimumY = -scrollView.contentInset.top
         let maximumX = max(minimumX, scrollView.contentSize.width - bounds.width + scrollView.contentInset.right)
@@ -1078,8 +1291,14 @@ extension PagedNotebookCanvasContainerView {
 extension PagedNotebookCanvasContainerView: UIScrollViewDelegate {
     func viewForZooming(in scrollView: UIScrollView) -> UIView? { contentView }
 
+    // The PKCanvasViews report here too (their delegate is this view); moving a canvas window isn't the page scrolling.
     func scrollViewDidScroll(_ scrollView: UIScrollView) {
-        clampNonPageCreationOverscroll()
+        guard scrollView === self.scrollView else { return }
+        if mode == .canvas {
+            updateCanvasExtent()
+        } else {
+            clampNonPageCreationOverscroll()
+        }
         updateActivePage()
         updatePictureDetail()
         updatePageCreationPull()
@@ -1087,17 +1306,36 @@ extension PagedNotebookCanvasContainerView: UIScrollViewDelegate {
     }
 
     func scrollViewDidZoom(_ scrollView: UIScrollView) {
+        guard scrollView === self.scrollView else { return }
+        // Zooming out with ink rendered for a closer view would give the canvas window a backing far bigger than the
+        // screen (past the GPU limit), so the canvas re-renders at each halving.
+        if let surface = canvasSurface, surface.renderZoom > scrollView.zoomScale * 2 {
+            logger.debug("Zoomed out to \(scrollView.zoomScale); re-rendering canvas ink from \(surface.renderZoom)")
+            surface.setRenderZoom(scrollView.zoomScale)
+        }
         centerZoomedContent()
         updateActivePage()
         updatePageCreationPull()
         onViewportChanged()
     }
 
+    func scrollViewWillBeginDragging(_ scrollView: UIScrollView) {
+        guard scrollView === self.scrollView else { return }
+        cancelCanvasFlight()
+    }
+
+    func scrollViewWillBeginZooming(_ scrollView: UIScrollView, with view: UIView?) {
+        guard scrollView === self.scrollView else { return }
+        cancelCanvasFlight()
+    }
+
     func scrollViewDidEndDragging(_ scrollView: UIScrollView, willDecelerate decelerate: Bool) {
+        guard scrollView === self.scrollView else { return }
         finishPageCreationPull()
     }
 
     func scrollViewDidEndZooming(_ scrollView: UIScrollView, with view: UIView?, atScale scale: CGFloat) {
+        guard scrollView === self.scrollView else { return }
         logger.debug("Zoom settled at \(scale); re-rendering ink at that scale")
         updateRenderScale()
     }
@@ -1107,23 +1345,12 @@ extension PagedNotebookCanvasContainerView: PKCanvasViewDelegate {
     func canvasViewDrawingDidChange(_ canvasView: PKCanvasView) {
         guard let page = pageViews.values.first(where: { $0.canvasView === canvasView }),
               !page.isApplyingDrawing else { return }
-        let drawing = canvasView.drawing
+        let drawing = page.drawing
         page.noteCanvasDrawing(drawing)
         onDrawingChanged(page.pageID, drawing)
         if !page.isUsingTool, page.drawingAtInteractionStart != nil {
             commitInteraction(on: page, reason: "drawing changed after the Pencil lifted")
         }
-
-        guard mode == .canvas, orderedPageIDs.first == page.pageID else { return }
-        let oldSize = contentView.bounds.size
-        let layout = NotebookCanvasLayout.canvas(
-            minimumSize: page.minimumPageSize,
-            drawingBounds: canvasView.drawing.bounds
-        )
-        guard layout.contentSize.width > oldSize.width || layout.contentSize.height > oldSize.height else { return }
-        page.frame = layout.pageFrames[0]
-        resizeContent(to: layout)
-        setNeedsLayout()
     }
 
     func canvasViewDidBeginUsingTool(_ canvasView: PKCanvasView) {
@@ -1132,9 +1359,9 @@ extension PagedNotebookCanvasContainerView: PKCanvasViewDelegate {
         if page.drawingAtInteractionStart != nil {
             commitInteraction(on: page, reason: "next stroke began")
         }
-        page.drawingAtInteractionStart = canvasView.drawing
+        page.drawingAtInteractionStart = page.drawing
         page.isUsingTool = true
-        logger.debug("Touch began on page \(page.pageID.uuidString, privacy: .public) holding \(canvasView.drawing.strokes.count) strokes")
+        logger.debug("Touch began on page \(page.pageID.uuidString, privacy: .public) holding \(page.drawing.strokes.count) strokes")
     }
 
     // On device PencilKit adds the finished stroke to `drawing` after this callback, so an unchanged drawing
@@ -1143,7 +1370,7 @@ extension PagedNotebookCanvasContainerView: PKCanvasViewDelegate {
         guard let page = pageViews.values.first(where: { $0.canvasView === canvasView }),
               let before = page.drawingAtInteractionStart else { return }
         page.isUsingTool = false
-        if canvasView.drawing != before {
+        if page.drawing != before {
             commitInteraction(on: page, reason: "drawing changed before the Pencil lifted")
         }
     }
@@ -1194,7 +1421,7 @@ extension PagedNotebookCanvasContainerView: PKCanvasViewDelegate {
         clearHoldPreview()
         if InkShapeRecognizer.isScribble(pagePoints) {
             let area = pagePoints.reduce(CGRect.null) { $0.union(CGRect(origin: $1, size: .zero)) }.insetBy(dx: -12, dy: -12)
-            let content = surface.canvasView.drawing.strokes.filter { $0.renderBounds.intersects(area) }.map(InkGestureSession.record(for:))
+            let content = surface.drawing.strokes.filter { $0.renderBounds.intersects(area) }.map(InkGestureSession.record(for:))
             let covered = InkShapeRecognizer.strokesScribbled(by: pagePoints, content: content)
             if !covered.isEmpty {
                 logger.debug("Previewing scratch-out of \(covered.count) strokes")
@@ -1319,7 +1546,7 @@ extension PagedNotebookCanvasContainerView: PKCanvasViewDelegate {
     // Paints the covered strokes over in paper color, slightly thickened, so they read as already erased.
     private func showErasePreview(of strokeIDs: Set<UUID>, on surface: NotebookPageSurfaceView) {
         let paper = UIColor(red: 0.992, green: 0.978, blue: 0.941, alpha: 0.94)
-        let strokes = surface.canvasView.drawing.strokes.filter { strokeIDs.contains($0.id) }.map {
+        let strokes = surface.drawing.strokes.filter { strokeIDs.contains($0.id) }.map {
             PKStroke(ink: PKInk($0.ink.inkType, color: paper), path: $0.path, transform: $0.transform, mask: $0.mask)
         }
         let area = strokes.reduce(CGRect.null) { $0.union($1.renderBounds) }.insetBy(dx: -4, dy: -4)
@@ -1378,7 +1605,7 @@ extension PagedNotebookCanvasContainerView: PKCanvasViewDelegate {
     private func commitInteraction(on page: NotebookPageSurfaceView, reason: String) {
         guard let before = page.drawingAtInteractionStart else { return }
         page.drawingAtInteractionStart = nil
-        let after = page.canvasView.drawing
+        let after = page.drawing
         guard before != after else { return }
         let now = ProcessInfo.processInfo.systemUptime
         let hold = lastPencilTouch.map { abs(now - $0.endedAt) <= 0.6 ? $0.restingTime : 0 } ?? 0
@@ -1542,6 +1769,58 @@ private final class PencilTouchObserver: UIGestureRecognizer {
     }
 }
 
+// The endless canvas surface reaches past the content view, left of and above the sheet; UIKit's hit test would stop
+// at the content view's bounds there and touches would never reach the canvas.
+@MainActor
+private final class NotebookContentView: UIView {
+    override func point(inside point: CGPoint, with event: UIEvent?) -> Bool {
+        super.point(inside: point, with: event) || subviews.contains { !$0.isHidden && $0.frame.contains(point) }
+    }
+}
+
+// Drives a recenter frame by frame: the center moves evenly in page points and the zoom evenly in log space.
+@MainActor
+private final class CanvasFlight: NSObject {
+    static let duration: CFTimeInterval = 0.45
+    private let from: (center: CGPoint, zoom: CGFloat)
+    private let to: (center: CGPoint, zoom: CGFloat)
+    private let step: (CGPoint, CGFloat, Bool) -> Void
+    private var link: CADisplayLink?
+    private var startedAt: CFTimeInterval?
+
+    init(from: (CGPoint, CGFloat), to: (CGPoint, CGFloat), step: @escaping (CGPoint, CGFloat, Bool) -> Void) {
+        self.from = (from.0, max(from.1, 0.0001))
+        self.to = (to.0, max(to.1, 0.0001))
+        self.step = step
+    }
+
+    func start() {
+        let link = CADisplayLink(target: self, selector: #selector(tick(_:)))
+        link.add(to: .main, forMode: .common)
+        self.link = link
+    }
+
+    // The display link holds its target, so it must be invalidated to let go.
+    func stop() {
+        link?.invalidate()
+        link = nil
+    }
+
+    @objc private func tick(_ link: CADisplayLink) {
+        let start = startedAt ?? link.timestamp
+        startedAt = start
+        let t = min(1, (link.timestamp - start) / Self.duration)
+        let eased = CGFloat(t < 0.5 ? 4 * t * t * t : 1 - pow(-2 * t + 2, 3) / 2)
+        let zoom = exp(log(from.zoom) + (log(to.zoom) - log(from.zoom)) * eased)
+        let center = CGPoint(
+            x: from.center.x + (to.center.x - from.center.x) * eased,
+            y: from.center.y + (to.center.y - from.center.y) * eased
+        )
+        if t >= 1 { stop() }
+        step(center, zoom, t >= 1)
+    }
+}
+
 @MainActor
 private final class PageCreationPullIndicatorView: UIView {
     private let progressView = UIProgressView(progressViewStyle: .bar)
@@ -1665,26 +1944,88 @@ private final class NotebookPageSurfaceView: UIView, UIPencilInteractionDelegate
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
-    override func layoutSubviews() {
-        super.layoutSubviews()
-        paperView.frame = bounds
-        imagesView.frame = bounds
+    // An endless canvas page: its bounds are everything the canvas can reach, in page points (reaching negative
+    // ones), and the paper and PencilKit cover only the screen's part of it.
+    var isEndless = false {
+        didSet {
+            guard isEndless != oldValue else { return }
+            let page = drawing
+            inkShift = isEndless ? NotebookCanvasLayout.canvasInkOffset : 0
+            shiftCache = nil
+            if !page.strokes.isEmpty {
+                isApplyingDrawing = true
+                canvasView.drawing = NotebookCanvasLayout.shiftedInk(page, by: inkShift)
+                isApplyingDrawing = false
+            }
+            canvasWindow = nil
+            setRenderZoom(requestedRenderZoom)
+            setNeedsLayout()
+        }
+    }
+    // How far the PKCanvasView's ink sits from page coordinates; zero for a paper page.
+    private var inkShift: CGFloat = 0
+    private var shiftCache: (canvas: PKDrawing, page: PKDrawing)?
+
+    // The page's ink in page coordinates. Read through here, never from canvasView.drawing. Cached per canvas drawing
+    // so reads of an unchanged canvas compare equal, as PencilKit's own drawing does.
+    var drawing: PKDrawing {
+        let shown = canvasView.drawing
+        guard inkShift != 0 else { return shown }
+        if let cache = shiftCache, cache.canvas == shown { return cache.page }
+        let page = NotebookCanvasLayout.shiftedInk(shown, by: -inkShift)
+        shiftCache = (shown, page)
+        return page
+    }
+    // Endless mode: the page area on screen. Sized to the screen, PencilKit's backing stays screen-sized at any zoom.
+    private(set) var canvasWindow: CGRect?
+
+    func setCanvasWindow(_ area: CGRect) {
+        guard isEndless, area != canvasWindow, area.width > 0, area.height > 0 else { return }
+        canvasWindow = area
+        layoutPaper()
         layoutCanvas()
     }
 
-    // The canvas is laid out at `renderZoom` of the page size with PencilKit zoomed to match, then scaled back up to
-    // page size; the outer scroll view's zoom then shows its tiles at one tile pixel per screen pixel.
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        if isEndless {
+            imagesView.frame = CGRect(origin: .zero, size: minimumPageSize)
+            layoutPaper()
+        } else {
+            paperView.frame = bounds
+            imagesView.frame = bounds
+        }
+        layoutCanvas()
+    }
+
+    private func layoutPaper() {
+        guard isEndless, let area = canvasWindow else { return }
+        // A picture belongs to the sheet itself rather than stretched over whatever is on screen.
+        let frame = paperView.asset != nil
+            ? CGRect(origin: .zero, size: minimumPageSize)
+            : NotebookCanvasLayout.paperFrame(current: paperView.frame, covering: area, spacing: PaperBackgroundView.spacing)
+        if paperView.frame != frame { paperView.frame = frame }
+    }
+
+    // The canvas covers `area` (the page, or the endless canvas's window) at `renderZoom` of its size with PencilKit
+    // zoomed to match and scrolled to the area's origin, then is scaled back to page points; the outer scroll view's
+    // zoom then shows its tiles at one tile pixel per screen pixel.
     private func layoutCanvas() {
-        let zoom = NotebookCanvasLayout.cappedRenderZoom(renderZoom, pageSize: bounds.size, screenScale: window?.screen.scale ?? traitCollection.displayScale)
-        canvasView.transform = .identity
-        canvasView.minimumZoomScale = zoom
-        canvasView.maximumZoomScale = zoom
-        canvasView.zoomScale = zoom
-        canvasView.frame = CGRect(x: 0, y: 0, width: bounds.width * zoom, height: bounds.height * zoom)
-        canvasView.contentSize = canvasView.frame.size
-        canvasView.contentOffset = .zero
+        let area = isEndless ? (canvasWindow ?? bounds) : bounds
+        let zoom = NotebookCanvasLayout.cappedRenderZoom(renderZoom, pageSize: area.size, screenScale: window?.screen.scale ?? traitCollection.displayScale)
+        if canvasView.zoomScale != zoom || canvasView.minimumZoomScale != zoom || canvasView.maximumZoomScale != zoom {
+            canvasView.transform = .identity
+            canvasView.minimumZoomScale = zoom
+            canvasView.maximumZoomScale = zoom
+            canvasView.zoomScale = zoom
+        }
+        // The same area in PencilKit's drawing coordinates, where the ink sits shifted.
+        let inked = area.offsetBy(dx: inkShift, dy: inkShift)
         canvasView.transform = CGAffineTransform(scaleX: 1 / zoom, y: 1 / zoom)
-        canvasView.center = CGPoint(x: bounds.midX, y: bounds.midY)
+        canvasView.bounds.size = CGSize(width: area.width * zoom, height: area.height * zoom)
+        canvasView.contentSize = CGSize(width: max(inked.maxX, 1) * zoom, height: max(inked.maxY, 1) * zoom)
+        canvasView.contentOffset = CGPoint(x: inked.minX * zoom, y: inked.minY * zoom)
+        canvasView.center = CGPoint(x: area.midX, y: area.midY)
     }
 
     func update(
@@ -1707,7 +2048,7 @@ private final class NotebookPageSurfaceView: UIView, UIPencilInteractionDelegate
         }
 
         if appliedDrawing != drawing {
-            Logger(subsystem: "com.cadenwarren.etch", category: "canvas").debug("Page update sets \(drawing.strokes.count) strokes; canvas had \(self.canvasView.drawing.strokes.count)")
+            Logger(subsystem: "com.cadenwarren.etch", category: "canvas").debug("Page update sets \(drawing.strokes.count) strokes; canvas had \(self.canvasView.drawing.strokes.count), ink shifted \(self.inkShift)")
             setDrawing(drawing)
         }
         guard appliedConfiguration != configuration else { return }
@@ -1730,17 +2071,17 @@ private final class NotebookPageSurfaceView: UIView, UIPencilInteractionDelegate
     }
 
     func setDrawing(_ drawing: PKDrawing) {
-        let shown = canvasView.drawing
+        let shown = self.drawing
         appliedDrawing = drawing
         isApplyingDrawing = true
         // A PKDrawing carries its edit history and merges with newer versions of itself: an undo that puts back an
         // older copy gets merged with the canvas's state on the next stroke, and the undone ink returns. A new drawing
         // holding the same strokes has no history to merge, so it replaces the page outright.
-        canvasView.drawing = PKDrawing(strokes: drawing.strokes)
+        canvasView.drawing = PKDrawing(strokes: NotebookCanvasLayout.shiftedInk(drawing, by: inkShift).strokes)
         isApplyingDrawing = false
         // A touch still open (one that erased nothing stays open) would otherwise report this change as the writer's.
         if let start = drawingAtInteractionStart {
-            drawingAtInteractionStart = Self.rebased(start, from: shown, to: canvasView.drawing)
+            drawingAtInteractionStart = Self.rebased(start, from: shown, to: self.drawing)
         }
     }
 
@@ -1763,12 +2104,16 @@ private final class NotebookPageSurfaceView: UIView, UIPencilInteractionDelegate
     func isShowing(_ drawing: PKDrawing) -> Bool { appliedDrawing == drawing }
 
     private(set) var renderZoom: CGFloat = 1
+    private var requestedRenderZoom: CGFloat = 1
 
-
-    // Capped so a page zoomed far in doesn't ask PencilKit for enormous tiles.
+    // Capped so a page zoomed far in doesn't ask PencilKit for enormous tiles. The endless canvas's window is only
+    // screen-sized, so it follows the zoom all the way, with a relative tolerance since its zoom reaches 0.05.
     func setRenderZoom(_ zoom: CGFloat) {
-        let clamped = min(max(zoom, 0.25), 3)
-        guard abs(clamped - renderZoom) > 0.01 else { return }
+        requestedRenderZoom = zoom
+        let clamped = isEndless
+            ? min(max(zoom, NotebookCanvasLayout.canvasMinimumZoom), NotebookCanvasLayout.canvasMaximumZoom)
+            : min(max(zoom, 0.25), 3)
+        guard abs(clamped - renderZoom) > (isEndless ? renderZoom * 0.01 : 0.01) else { return }
         renderZoom = clamped
         setNeedsLayout()
     }

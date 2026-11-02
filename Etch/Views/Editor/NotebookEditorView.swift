@@ -441,6 +441,16 @@ struct NotebookEditorView: View {
             .accessibilityLabel("Writing controls")
             .accessibilityValue("\(tools.tool.title), \(tools.colorName), \(formattedWidth) point")
 
+            // An endless canvas is easy to get lost on; this flies back to the ink.
+            if canvasMode == .canvas {
+                FingerOnlyButton(action: { canvasController.recenter() }) {
+                    Image(systemName: "scope")
+                }
+                .accessibilityLabel("Recenter")
+                .accessibilityHint("Shows all the ink on the canvas")
+                .accessibilityIdentifier("recenter")
+            }
+
             Capsule()
                 .fill(EtchTheme.line)
                 .frame(width: islandEdge.isVertical ? 24 : 1, height: islandEdge.isVertical ? 1 : 24)

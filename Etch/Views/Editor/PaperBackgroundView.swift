@@ -22,6 +22,20 @@ final class PaperBackgroundView: UIView {
     var assetURL: URL? { didSet { if assetURL != oldValue { reloadPicture() } } }
     // Picture pixels per page point; 0 lets a far-away page drop its picture to save memory.
     var pictureScale: CGFloat = 1 { didSet { if pictureScale != oldValue { reloadPicture() } } }
+    // The canvas fades its pattern when zoomed far out; at zero none is built, since every line or dot is a layer.
+    var patternOpacity: Float = 1 {
+        didSet {
+            guard patternOpacity != oldValue else { return }
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            patternLayer.opacity = patternOpacity
+            CATransaction.commit()
+            if (patternOpacity > 0) != (oldValue > 0) {
+                patternKey = nil
+                setNeedsLayout()
+            }
+        }
+    }
 
     private let patternLayer = CALayer()
     private let pictureLayer = CALayer()
@@ -60,7 +74,7 @@ final class PaperBackgroundView: UIView {
     private func rebuildPattern() {
         patternKey = (bounds.size, paper, asset != nil)
         patternLayer.sublayers?.forEach { $0.removeFromSuperlayer() }
-        guard bounds.width > 0, bounds.height > 0, asset == nil else { return }
+        guard bounds.width > 0, bounds.height > 0, asset == nil, patternOpacity > 0 else { return }
         let spacing = Self.spacing
         switch paper {
         case .blank:
