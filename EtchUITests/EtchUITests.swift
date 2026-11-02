@@ -16,8 +16,8 @@ final class EtchUITests: XCTestCase {
         XCTAssertFalse(app.buttons["Browse pages"].exists)
         keepScreenshot(of: app, named: "Etch Ink First Editor")
 
-        app.buttons["Open gesture walkthrough"].tap()
-        XCTAssertTrue(app.navigationBars["Etch gestures"].waitForExistence(timeout: 2))
+        app.buttons["Gestures"].tap()
+        XCTAssertTrue(app.navigationBars["Gestures"].waitForExistence(timeout: 2))
         XCTAssertTrue(app.staticTexts["Write with Pencil"].exists)
         XCTAssertTrue(app.staticTexts["Turn words into controls"].exists)
         XCTAssertTrue(app.staticTexts["Act on existing ink"].exists)
@@ -142,8 +142,8 @@ final class EtchUITests: XCTestCase {
         let outline = app.descendants(matching: .any)["ink-proposal-glow"]
         XCTAssertTrue(outline.waitForExistence(timeout: 8))
         Thread.sleep(forTimeInterval: 1.6)
-        XCTAssertEqual(outline.label, "Circled ink, tap to select")
-        XCTAssertFalse(app.buttons["ink-proposal"].exists, "plain ink gets the moving outline, not a label")
+        XCTAssertEqual(outline.label, "Looped ink, tap to select")
+        XCTAssertTrue(waitForValue("Tap to select", of: app.buttons["ink-proposal"]), "every dashed loop says what a tap does")
         keepScreenshot(of: app, named: "Etch Circled Ink Outline")
         tapCenter(of: outline, in: app)
 
@@ -157,8 +157,8 @@ final class EtchUITests: XCTestCase {
         XCTAssertGreaterThan(selection.frame.minX, before.minX + 60, "selection should follow the finger")
         Thread.sleep(forTimeInterval: 1.5)
         keepScreenshot(of: app, named: "Etch Moved Selection")
-        app.buttons["Done"].tap()
-        XCTAssertTrue(selection.waitForNonExistence(timeout: 2))
+        selection.tap()
+        XCTAssertTrue(selection.waitForNonExistence(timeout: 2), "tapping the selection lets it go")
     }
 
     @MainActor
@@ -264,7 +264,7 @@ final class EtchUITests: XCTestCase {
         let workspace = app.otherElements["notebook-pages-workspace"]
         let label = app.buttons["ink-proposal"]
         XCTAssertTrue(label.waitForExistence(timeout: 10), "an = after a sum should offer the answer")
-        XCTAssertTrue(waitForValue("= 19", of: label), "offered \(label.value ?? "nil")")
+        XCTAssertTrue(waitForValue("Tap for 19", of: label), "offered \(label.value ?? "nil")")
         XCTAssertTrue(waitForValue(containing: "7 strokes", of: workspace), "the sum and the = stay on the page")
         keepScreenshot(of: app, named: "Etch Math Answer Offered")
 
@@ -324,12 +324,13 @@ final class EtchUITests: XCTestCase {
         XCTAssertTrue(question.waitForNonExistence(timeout: 3))
 
         let undo = app.buttons["undo"]
-        let redo = app.buttons["redo"]
+        let tool = app.buttons["Writing controls"]
         XCTAssertTrue(undo.waitForExistence(timeout: 3))
         let width = app.windows.firstMatch.frame.width
         XCTAssertGreaterThan(undo.frame.midX, width * 0.8, "a left-handed writer gets the rail on the right")
-        XCTAssertGreaterThan(redo.frame.minY, undo.frame.maxY - 2, "undo and redo are stacked, not side by side")
-        XCTAssertEqual(redo.frame.midX, undo.frame.midX, accuracy: 2)
+        XCTAssertGreaterThan(undo.frame.minY, tool.frame.maxY - 2, "the rail is a vertical stack, not a row")
+        XCTAssertEqual(tool.frame.midX, undo.frame.midX, accuracy: 2)
+        XCTAssertFalse(app.buttons["redo"].exists, "redo shows up only once there's something to redo")
         keepScreenshot(of: app, named: "Etch Lefty Rail")
     }
 
@@ -396,7 +397,7 @@ final class EtchUITests: XCTestCase {
         let title = app.staticTexts["tour-step-title"]
         XCTAssertTrue(title.waitForExistence(timeout: 5))
         keepScreenshot(of: app, named: "Etch Tour First Step")
-        // The script writes "red" in the tour notebook, which finishes the writing step, then loops it.
+        // The script writes "red" in the tour notebook and loops it.
         XCTAssertTrue(waitForLabel("Loop a word to use it", of: title, timeout: 10), "title: \(title.label)")
         let proposal = app.buttons["ink-proposal"]
         XCTAssertTrue(proposal.waitForExistence(timeout: 10))
@@ -405,13 +406,13 @@ final class EtchUITests: XCTestCase {
         tapCenter(of: app.descendants(matching: .any)["ink-proposal-glow"], in: app)
 
         XCTAssertTrue(waitForLabel("Nice, that's it.", of: title, timeout: 3))
-        XCTAssertTrue(waitForLabel("Any color, any size", of: title, timeout: 4))
-        XCTAssertTrue(app.staticTexts["Step 3 of 13"].exists)
+        XCTAssertTrue(waitForLabel("Switch to the eraser", of: title, timeout: 4))
+        XCTAssertTrue(app.staticTexts["Step 2 of 11"].exists)
 
         app.buttons["tour-skip"].tap()
-        XCTAssertTrue(waitForLabel("Switch to the eraser", of: title, timeout: 2))
+        XCTAssertTrue(waitForLabel("And back to the pen", of: title, timeout: 2))
         app.buttons["tour-back"].tap()
-        XCTAssertTrue(waitForLabel("Any color, any size", of: title, timeout: 2))
+        XCTAssertTrue(waitForLabel("Switch to the eraser", of: title, timeout: 2))
 
         app.buttons["tour-end"].tap()
         XCTAssertTrue(app.descendants(matching: .any)["gesture-tour"].waitForNonExistence(timeout: 3))
@@ -432,8 +433,8 @@ final class EtchUITests: XCTestCase {
         start.tap()
 
         let title = app.staticTexts["tour-step-title"]
-        XCTAssertTrue(waitForLabel("Write with Pencil", of: title, timeout: 5))
-        for _ in 0..<12 { app.buttons["tour-skip"].tap() }
+        XCTAssertTrue(waitForLabel("Loop a word to use it", of: title, timeout: 5))
+        for _ in 0..<10 { app.buttons["tour-skip"].tap() }
         XCTAssertTrue(waitForLabel("Switch notebooks", of: title, timeout: 2))
         keepScreenshot(of: app, named: "Etch Tour Last Step")
 
@@ -445,7 +446,7 @@ final class EtchUITests: XCTestCase {
         keepScreenshot(of: app, named: "Etch Tour Finished")
         done.tap()
         XCTAssertTrue(app.descendants(matching: .any)["gesture-tour"].waitForNonExistence(timeout: 3))
-        XCTAssertTrue(app.descendants(matching: .any)["notebook-switcher"].exists, "Done ends the tour without closing the list")
+        XCTAssertTrue(app.descendants(matching: .any)["notebook-switcher"].waitForNonExistence(timeout: 3), "Done tidies up and goes back to writing")
     }
 
     @MainActor
@@ -795,7 +796,8 @@ final class EtchUITests: XCTestCase {
 
     @MainActor
     private func keepScreenshot(of app: XCUIApplication, named name: String) {
-        let attachment = XCTAttachment(screenshot: app.screenshot())
+        // The whole screen: an app screenshot on a rotated iPad simulator comes back cropped with a black band.
+        let attachment = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
         attachment.name = name
         attachment.lifetime = .keepAlways
         add(attachment)

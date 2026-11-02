@@ -75,11 +75,11 @@ struct LibraryView: View {
                 }
 
                 Button {
-                    Task { await store.openPracticeNotebook() }
+                    Task { await store.startTour() }
                 } label: {
-                    Label("Practice Gestures", systemImage: "pencil.and.scribble")
+                    Label("Tour", systemImage: "hand.point.up.left")
                 }
-                .accessibilityIdentifier("practice-gestures")
+                .accessibilityIdentifier("library-tour")
 
                 if !store.recentNotebooks.isEmpty {
                     Menu {
@@ -118,13 +118,9 @@ struct LibraryView: View {
                         .foregroundStyle(EtchTheme.onAccent)
                         .frame(width: 34, height: 34)
                         .background(EtchTheme.accentFill, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
-                    Text("ETCH")
-                        .font(.system(size: 20, weight: .bold, design: .rounded))
-                        .tracking(1.5)
+                    Text("Etch")
+                        .font(.system(size: 20, weight: .bold))
                 }
-                Text("Your writing space")
-                    .font(.caption)
-                    .foregroundStyle(EtchTheme.muted)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(.horizontal, EtchTheme.Space.lg)
@@ -165,6 +161,7 @@ struct LibraryView: View {
                 Button {
                     importingPDF = true
                 } label: { Label("Import PDF", systemImage: "square.and.arrow.down") }
+                    .labelStyle(.titleAndIcon)
             }
         }
     }
@@ -176,21 +173,15 @@ struct LibraryView: View {
             Button { sheet = .newNotebook } label: {
                 Label("New Notebook", systemImage: "plus")
             }
-            .buttonStyle(.borderedProminent)
-            .tint(EtchTheme.accentFill)
+            .buttonStyle(EtchPrimaryButtonStyle())
         }
     }
 
     private var headerTitle: some View {
-        VStack(alignment: .leading, spacing: EtchTheme.Space.xxs) {
-            Text(store.selectedFolderID.flatMap(folderName) ?? "Library")
-                .font(.system(.largeTitle, design: .rounded, weight: .bold))
-                .foregroundStyle(EtchTheme.ink)
-            Text(greeting)
-                .font(.subheadline)
-                .foregroundStyle(EtchTheme.muted)
-        }
-        .accessibilityElement(children: .combine)
+        Text(store.selectedFolderID.flatMap(folderName) ?? "Library")
+            .font(.system(size: 34, weight: .bold))
+            .foregroundStyle(EtchTheme.ink)
+            .accessibilityAddTraits(.isHeader)
     }
 
     @ViewBuilder
@@ -276,10 +267,6 @@ struct LibraryView: View {
         store.library.folders.first(where: { $0.id == id })?.name
     }
 
-    private var greeting: String {
-        let hour = Calendar.current.component(.hour, from: .now)
-        return hour < 12 ? "Good morning." : hour < 18 ? "Good afternoon." : "Good evening."
-    }
 }
 
 private enum LibrarySheet: Identifiable {

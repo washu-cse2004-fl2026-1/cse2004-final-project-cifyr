@@ -20,30 +20,14 @@ struct GestureTourStep: Identifiable, Sendable {
 enum GestureTour {
     static let steps: [GestureTourStep] = [
         GestureTourStep(
-            id: "write",
-            title: "Write with Pencil",
-            instruction: "Write a word anywhere. One finger scrolls the page, and two fingers pinch to zoom.",
-            demo: TourDemo(marks: TourDemo.words("hello", at: CGPoint(x: 52, y: 74), role: .writing))
-        ) { $0 == .gesture(.wrote) },
-        GestureTourStep(
             id: "loop",
             title: "Loop a word to use it",
-            instruction: "Write red, draw a loop around it, then tap inside the loop with one finger.",
+            instruction: "Write red with the Pencil, draw a loop around it, then tap inside with one finger. Any color or size works the same way, like forest green or 8\u{00A0}pt.",
             demo: TourDemo.command("red"),
             explainsMisses: true
         ) { event in
-            if case .gesture(.command(.color)) = event { return true }
-            return false
-        },
-        GestureTourStep(
-            id: "size",
-            title: "Any color, any size",
-            instruction: "Write 8 pt, loop it, and tap. Color names like forest green work the same way.",
-            demo: TourDemo.command("8 pt"),
-            explainsMisses: true
-        ) { event in
             switch event {
-            case .gesture(.command(.width)), .gesture(.command(.color)): true
+            case .gesture(.command(.color)), .gesture(.command(.width)): true
             default: false
             }
         },
@@ -321,8 +305,8 @@ struct TourDemoView: View {
                 draw(line, at: time, in: &graphics, size: size)
             }
         }
-        .background(Color.white, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-        .overlay { RoundedRectangle(cornerRadius: 12, style: .continuous).stroke(EtchTheme.line) }
+        .background(Color(uiColor: PaperBackgroundView.paperColor), in: RoundedRectangle(cornerRadius: EtchTheme.Radius.panel, style: .continuous))
+        .overlay { RoundedRectangle(cornerRadius: EtchTheme.Radius.panel, style: .continuous).strokeBorder(EtchTheme.line, lineWidth: 0.5) }
         .accessibilityHidden(true)
     }
 
@@ -446,7 +430,7 @@ struct GestureTourCard: View {
                 HStack(alignment: .top, spacing: 16) {
                     TourDemoView(demo: step.demo)
                         .id(step.id)
-                        .frame(width: 168, height: 101)
+                        .frame(width: 176, height: 106)
                         .overlay(alignment: .topTrailing) {
                             if progress.completed {
                                 Image(systemName: "checkmark.circle.fill")
@@ -458,14 +442,14 @@ struct GestureTourCard: View {
                         }
                     VStack(alignment: .leading, spacing: 5) {
                         Text("Step \(progress.index + 1) of \(GestureTour.steps.count)")
-                            .font(.caption.weight(.semibold).monospacedDigit())
+                            .font(.system(size: 13, weight: .semibold).monospacedDigit())
                             .foregroundStyle(EtchTheme.accent)
                         Text(progress.completed ? "Nice, that's it." : step.title)
-                            .font(.headline)
+                            .font(.system(size: 17, weight: .semibold))
                             .foregroundStyle(EtchTheme.ink)
                             .accessibilityIdentifier("tour-step-title")
                         Text(step.instruction)
-                            .font(.subheadline)
+                            .font(.system(size: 15))
                             .foregroundStyle(EtchTheme.muted)
                             .fixedSize(horizontal: false, vertical: true)
                         if let hint, !progress.completed {
@@ -478,21 +462,19 @@ struct GestureTourCard: View {
                     }
                     Spacer(minLength: 0)
                 }
-                HStack(spacing: 8) {
-                    ProgressView(value: Double(progress.index + (progress.completed ? 1 : 0)), total: Double(GestureTour.steps.count))
-                        .tint(EtchTheme.accent)
-                        .frame(maxWidth: 140)
-                        .accessibilityHidden(true)
+                // Quiet text actions: the gesture on the page is the real "next".
+                HStack(spacing: 4) {
                     Spacer()
                     Button("Back", action: onBack)
+                        .foregroundStyle(EtchTheme.muted)
                         .disabled(progress.index == 0)
+                        .opacity(progress.index == 0 ? 0 : 1)
                         .accessibilityIdentifier("tour-back")
                     Button("Skip", action: onSkip)
+                        .foregroundStyle(EtchTheme.accent)
                         .accessibilityIdentifier("tour-skip")
-                    Button("End tour", action: onEnd)
-                        .accessibilityIdentifier("tour-end")
                 }
-                .buttonStyle(TourButtonStyle())
+                .buttonStyle(TourTextButtonStyle())
             } else {
                 HStack(spacing: 14) {
                     Image(systemName: "checkmark.seal.fill")
@@ -503,7 +485,7 @@ struct GestureTourCard: View {
                             .font(.headline)
                             .foregroundStyle(EtchTheme.ink)
                             .accessibilityIdentifier("tour-step-title")
-                        Text("Every gesture is listed under the ? button whenever you need a reminder.")
+                        Text("Every gesture is under the ? button whenever you need a reminder.")
                             .font(.subheadline)
                             .foregroundStyle(EtchTheme.muted)
                             .fixedSize(horizontal: false, vertical: true)
@@ -512,25 +494,45 @@ struct GestureTourCard: View {
                 }
                 HStack(spacing: 8) {
                     Spacer()
-                    Button("Gesture list", action: onOpenGuide)
+                    Button("Gestures", action: onOpenGuide)
                     Button("Done", action: onEnd)
                         .accessibilityIdentifier("tour-done")
-                        .buttonStyle(TourButtonStyle(prominent: true))
+                        .buttonStyle(EtchPrimaryButtonStyle())
                 }
                 .buttonStyle(TourButtonStyle())
             }
         }
         .padding(16)
-        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: EtchTheme.Radius.card, style: .continuous))
-        .overlay {
-            RoundedRectangle(cornerRadius: EtchTheme.Radius.card, style: .continuous)
-                .stroke(progress.completed ? EtchTheme.accent : EtchTheme.line, lineWidth: progress.completed ? 1.5 : 1)
+        .overlay(alignment: .topTrailing) {
+            if progress.step != nil {
+                Button(action: onEnd) {
+                    Image(systemName: "xmark")
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(EtchTheme.muted)
+                        .frame(width: 44, height: 44)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("End tour")
+                .accessibilityIdentifier("tour-end")
+            }
         }
-        .shadow(color: EtchTheme.Elevation.floatingColor, radius: EtchTheme.Elevation.floatingRadius, y: EtchTheme.Elevation.floatingY)
+        .etchFloatingCard()
         .padding(.horizontal, 16)
         .frame(maxWidth: 600)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("gesture-tour")
+    }
+}
+
+private struct TourTextButtonStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .font(.system(size: 15, weight: .semibold))
+            .padding(.horizontal, 12)
+            .frame(minHeight: 44)
+            .contentShape(Rectangle())
+            .opacity(configuration.isPressed ? 0.5 : 1)
     }
 }
 

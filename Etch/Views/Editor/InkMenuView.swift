@@ -8,8 +8,10 @@ struct InkMenuView: View {
     let onAction: (InkGestureSemanticAction) -> Void
     let onMore: () -> Void
 
-    static let size = CGSize(width: 500, height: 120)
-    private static let widths: [CGFloat] = [2, 4, 7, 12]
+    // Ten 44 pt items, two dividers and the padding; placement uses it to keep the menu clear of the rail.
+    static let size = CGSize(width: 480, height: 120)
+    // Fine pen first; 3.5 is the default.
+    private static let widths: [CGFloat] = [2, 3.5, 6, 12]
 
     var body: some View {
         VStack(spacing: 6) {
@@ -29,10 +31,11 @@ struct InkMenuView: View {
                 }
                 divider
                 ForEach(Self.widths, id: \.self) { width in
-                    item(label: "\(Int(width)) point", selected: tools.penWidth == Double(width)) {
+                    item(label: "\(Self.format(width)) point", selected: tools.penWidth == Double(width)) {
+                        // Drawn in the current ink, so the dot previews the line.
                         Circle()
-                            .fill(EtchTheme.ink)
-                            .frame(width: 4 + width * 1.1, height: 4 + width * 1.1)
+                            .fill(Color(uiColor: tools.color))
+                            .frame(width: 4 + width * 1.3, height: 4 + width * 1.3)
                     } action: {
                         onAction(.width(width))
                     }
@@ -47,9 +50,10 @@ struct InkMenuView: View {
                     }
                 }
                 divider
-                symbolItem("arrow.uturn.backward", label: "Undo") { onAction(.undo) }
-                symbolItem("arrow.uturn.forward", label: "Redo") { onAction(.redo) }
-                symbolItem("doc.on.clipboard", label: "Paste") { onAction(.paste) }
+                // Undo and redo live on the rail, always in reach; Paste shows only when there's ink to paste.
+                if UIPasteboard.general.contains(pasteboardTypes: [InkGestureSession.inkPasteboardType]) {
+                    symbolItem("doc.on.clipboard", label: "Paste") { onAction(.paste) }
+                }
                 if showsNewPage {
                     symbolItem("plus.rectangle.portrait", label: "New page") { onAction(.newPage) }
                 }
@@ -58,12 +62,7 @@ struct InkMenuView: View {
             }
         }
         .padding(8)
-        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 22, style: .continuous))
-        .overlay {
-            RoundedRectangle(cornerRadius: 22, style: .continuous)
-                .stroke(EtchTheme.line.opacity(0.8), lineWidth: 1)
-        }
-        .shadow(color: .black.opacity(0.12), radius: 22, y: 8)
+        .etchFloatingCard()
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("ink-menu")
     }
@@ -109,8 +108,7 @@ struct InkMenuView: View {
                 .frame(width: 44, height: 44)
                 .background {
                     if selected {
-                        RoundedRectangle(cornerRadius: 12, style: .continuous)
-                            .fill(EtchTheme.accentSoft)
+                        Circle().fill(EtchTheme.accentSoft)
                     }
                 }
                 .contentShape(Rectangle())
@@ -118,6 +116,10 @@ struct InkMenuView: View {
         .buttonStyle(InkMenuButtonStyle())
         .accessibilityLabel(label)
         .accessibilityAddTraits(selected ? .isSelected : [])
+    }
+
+    private static func format(_ width: CGFloat) -> String {
+        width.rounded() == width ? "\(Int(width))" : String(format: "%.1f", width)
     }
 
     private static func gesturePaper(_ paper: PaperStyle) -> InkGesturePaper {

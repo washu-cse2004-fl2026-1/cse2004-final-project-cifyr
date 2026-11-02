@@ -187,6 +187,7 @@ struct PagedNotebookCanvasView: UIViewRepresentable {
     var onEraserTap: (TimeInterval, CGPoint, InkGestureSession.EraserTapPage?) -> Void = { _, _, _ in }
     var history: CanvasHistoryActions = CanvasHistoryActions()
     var onEdgeSwipe: () -> Void = {}
+    var onPencilActivity: (Bool) -> Void = { _ in }
 
     func makeUIView(context: Context) -> PagedNotebookCanvasContainerView {
         let view = PagedNotebookCanvasContainerView()
@@ -199,6 +200,7 @@ struct PagedNotebookCanvasView: UIViewRepresentable {
         view.onEraserTap = onEraserTap
         view.history = history
         view.onEdgeSwipe = onEdgeSwipe
+        view.onPencilActivity = onPencilActivity
         view.onViewportChanged = { [weak controller] in controller?.viewport.revision &+= 1 }
         view.update(pages: pages, mode: mode, configuration: configuration)
         controller.containerView = view
@@ -215,6 +217,7 @@ struct PagedNotebookCanvasView: UIViewRepresentable {
         view.onEraserTap = onEraserTap
         view.history = history
         view.onEdgeSwipe = onEdgeSwipe
+        view.onPencilActivity = onPencilActivity
         view.update(pages: pages, mode: mode, configuration: configuration)
         controller.containerView = view
     }
@@ -275,6 +278,7 @@ final class PagedNotebookCanvasContainerView: UIView {
     var onEraserTap: (TimeInterval, CGPoint, InkGestureSession.EraserTapPage?) -> Void = { _, _, _ in }
     var onViewportChanged: () -> Void = {}
     var onEdgeSwipe: () -> Void = {}
+    var onPencilActivity: (Bool) -> Void = { _ in }
     var history = CanvasHistoryActions() {
         didSet { undoBridge.actions = history }
     }
@@ -942,6 +946,7 @@ extension PagedNotebookCanvasContainerView: PKCanvasViewDelegate {
     // The scroll view stops listening while the Pencil writes, so the resting hand can't drag the page.
     private func pencilTouchBegan() {
         isPencilDown = true
+        onPencilActivity(true)
         scrollUnlockTask?.cancel()
         scrollView.panGestureRecognizer.isEnabled = false
         scrollView.pinchGestureRecognizer?.isEnabled = false
@@ -949,6 +954,7 @@ extension PagedNotebookCanvasContainerView: PKCanvasViewDelegate {
 
     private func pencilTouchEnded(_ touch: PencilTouchObserver.Touch) {
         isPencilDown = false
+        onPencilActivity(false)
         lastPencilLiftAt = touch.endedAt
         scrollUnlockTask?.cancel()
         scrollUnlockTask = Task { @MainActor [weak self] in
@@ -1178,6 +1184,11 @@ extension PagedNotebookCanvasContainerView: PKCanvasViewDelegate {
 
 extension PagedNotebookCanvasContainerView: UIGestureRecognizerDelegate {
     func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
+        if gestureRecognizer is UIScreenEdgePanGestureRecognizer {
+            // A palm drifting off the edge mid-word shouldn't pull out the notebook list.
+            let recentlyWriting = isPencilDown || touch.timestamp - lastPencilLiftAt < 3
+            return touch.type != .pencil && !(recentlyWriting && touch.majorRadius > 30)
+        }
         guard fingerTapRecognizers.contains(where: { $0 === gestureRecognizer }) else { return true }
         // Fingertips measure roughly 8-20 pt; a resting palm or the side of the hand is much larger. Only while
         // writing, since that's when a hand rests on the glass.

@@ -12,28 +12,31 @@ enum EtchTheme {
         static let xxl: CGFloat = 48
     }
 
+    // Four radii: capsules for one-line pills, 22 for floating cards, 14 for tiles inside a card (22 less its
+    // 8 pt inset, so corners stay concentric), 10 for small controls.
     enum Radius {
         static let control: CGFloat = 10
-        static let panel: CGFloat = 16
-        static let card: CGFloat = 18
+        static let panel: CGFloat = 14
+        static let card: CGFloat = 22
     }
 
     enum Elevation {
         static let cardColor = Color.black.opacity(0.07)
         static let cardRadius: CGFloat = 12
         static let cardY: CGFloat = 5
-        static let floatingColor = Color.black.opacity(0.13)
-        static let floatingRadius: CGFloat = 24
-        static let floatingY: CGFloat = 10
+        static let floatingColor = Color.black.opacity(0.10)
+        static let floatingRadius: CGFloat = 20
+        static let floatingY: CGFloat = 6
     }
 
     static let canvas = adaptive(
         light: RGB(0.969, 0.961, 0.945),
         dark: RGB(0.086, 0.082, 0.102)
     )
+    // Warm like the paper; the purple is kept for the accent only.
     static let shell = adaptive(
-        light: RGB(0.902, 0.898, 0.957),
-        dark: RGB(0.116, 0.106, 0.145)
+        light: RGB(0.925, 0.910, 0.882),
+        dark: RGB(0.110, 0.102, 0.094)
     )
     static let panel = adaptive(
         light: RGB(0.992, 0.988, 0.976),
@@ -52,8 +55,8 @@ enum EtchTheme {
         dark: RGB(0.731, 0.698, 0.757)
     )
     static let line = adaptive(
-        light: RGB(0.824, 0.808, 0.847),
-        dark: RGB(0.263, 0.239, 0.290)
+        light: RGB(0.867, 0.847, 0.812),
+        dark: RGB(0.255, 0.239, 0.220)
     )
     static let accent = adaptive(
         light: RGB(0.353, 0.329, 0.690),
@@ -72,10 +75,8 @@ enum EtchTheme {
         light: RGB(0.610, 0.216, 0.192),
         dark: RGB(0.890, 0.431, 0.400)
     )
-    static let selection = adaptive(
-        light: RGB(0.200, 0.500, 0.580),
-        dark: RGB(0.380, 0.680, 0.760)
-    )
+    // One interactive hue: selections use the accent too.
+    static let selection = accent
     static let moss = adaptive(
         light: RGB(0.255, 0.365, 0.302),
         dark: RGB(0.224, 0.341, 0.278)
@@ -140,6 +141,17 @@ struct EtchCardModifier: ViewModifier {
 
 extension View {
     func etchCard() -> some View { modifier(EtchCardModifier()) }
+
+    // Every surface that floats over the page: solid, a hairline edge, one shadow. Material read grey over cream paper.
+    func etchFloating<S: InsettableShape>(_ shape: S) -> some View {
+        background(EtchTheme.elevatedPanel, in: shape)
+            .overlay { shape.strokeBorder(EtchTheme.line, lineWidth: 0.5) }
+            .shadow(color: EtchTheme.Elevation.floatingColor, radius: EtchTheme.Elevation.floatingRadius, y: EtchTheme.Elevation.floatingY)
+    }
+
+    func etchFloatingCard() -> some View {
+        etchFloating(RoundedRectangle(cornerRadius: EtchTheme.Radius.card, style: .continuous))
+    }
 }
 
 struct EtchIconButtonStyle: ButtonStyle {
@@ -178,5 +190,21 @@ struct RailButtonStyle: ButtonStyle {
                 in: Circle()
             )
             .contentShape(Circle())
+    }
+}
+
+// The one filled button shape in the app: primary actions in the library, sheets and the tour.
+struct EtchPrimaryButtonStyle: ButtonStyle {
+    @Environment(\.isEnabled) private var isEnabled
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .font(.system(size: 15, weight: .semibold))
+            .foregroundStyle(EtchTheme.onAccent)
+            .padding(.horizontal, 18)
+            .frame(minHeight: 44)
+            .background(EtchTheme.accentFill.opacity(configuration.isPressed ? 0.8 : 1), in: Capsule())
+            .opacity(isEnabled ? 1 : 0.4)
+            .contentShape(Capsule())
     }
 }

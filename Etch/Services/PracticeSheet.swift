@@ -18,7 +18,7 @@ enum PracticeSheet {
     }
 
     // Bump when the sheets change so existing practice notebooks get the new pages.
-    static let version = 5
+    static let version = 6
 
     static let pageSize = PageSize.portrait.cgSize
     static let rowHeight: CGFloat = 188
@@ -28,10 +28,10 @@ enum PracticeSheet {
     private static let style = InkGestureSynthesizer.Style(xHeight: 30, slant: 0.1, jitter: 0.02, seed: 5)
 
     static let rows: [Row] = [
-        Row(title: "Change color", detail: "Write any color, like red, navy, or forest green. Circle it, then tap inside.") { circledWord("red", in: $0) },
-        Row(title: "Pen size", detail: "Write any size in pt, such as 12 pt or 0.5 pt. Circle it and tap.") { circledWord("12 pt", in: $0) },
-        Row(title: "Paper", detail: "Write grid, ruled, dotted, or blank. Circle it and tap.") { circledWord("grid", in: $0) },
-        Row(title: "Tools", detail: "Write pen (or just p), marker, or eraser. Circle it and tap.") { circledWord("marker", in: $0) },
+        Row(title: "Change color", detail: "Write any color, like red, navy, or forest green. Loop it, then tap inside.") { circledWord("red", in: $0) },
+        Row(title: "Pen size", detail: "Write any size in pt, such as 12 pt or 0.5 pt. Loop it and tap.") { circledWord("12 pt", in: $0) },
+        Row(title: "Paper", detail: "Write grid, ruled, dotted, or blank. Loop it and tap.") { circledWord("grid", in: $0) },
+        Row(title: "Tools", detail: "Write pen (or just p), marker, or eraser. Loop it and tap.") { circledWord("marker", in: $0) },
         Row(title: "Move or copy ink", detail: "Circle any ink and tap. Drag the selection with a finger, or choose Copy.") { circledWord("notes", in: $0) },
         Row(title: "Menu", detail: "Draw a long straight line in open space, then tap it.") { rect in
             [InkGestureSynthesizer.line(from: CGPoint(x: rect.minX + 10, y: rect.midY), to: CGPoint(x: rect.maxX - 30, y: rect.midY + 3))]
@@ -50,7 +50,7 @@ enum PracticeSheet {
                 InkGestureSynthesizer.arrow(from: CGPoint(x: rect.minX + 260, y: rect.midY), to: CGPoint(x: rect.minX + 440, y: rect.midY))
             ]
         },
-        Row(title: "Paste", detail: "After Copy, write paste where you want the ink. Circle it and tap.") { circledWord("paste", in: $0) }
+        Row(title: "Paste", detail: "After Copy, write paste where you want the ink. Loop it and tap.") { circledWord("paste", in: $0) }
     ]
 
     static let shapeRows: [Row] = [

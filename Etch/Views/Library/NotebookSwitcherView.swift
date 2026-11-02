@@ -55,9 +55,7 @@ struct NotebookSwitcherView: View {
         .padding(EtchTheme.Space.md)
         .frame(width: 320)
         .frame(maxHeight: .infinity, alignment: .top)
-        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: EtchTheme.Radius.card, style: .continuous))
-        .overlay { RoundedRectangle(cornerRadius: EtchTheme.Radius.card, style: .continuous).stroke(EtchTheme.line) }
-        .shadow(color: EtchTheme.Elevation.floatingColor, radius: EtchTheme.Elevation.floatingRadius, y: EtchTheme.Elevation.floatingY)
+        .etchFloatingCard()
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("notebook-switcher")
     }

@@ -7,19 +7,19 @@ import Testing
 struct GestureTourProgressTests {
     @Test func onlyTheMatchingGestureFinishesAStep() {
         var progress = GestureTourProgress()
-        #expect(progress.step?.id == "write")
-        let handled1 = progress.handle(.gesture(.undone))
-        #expect(!handled1)
-        let handled2 = progress.handle(.gesture(.wrote))
-        #expect(handled2)
+        #expect(progress.step?.id == "loop", "the tour opens on the core gesture")
+        let handled1 = progress.handle(.gesture(.wrote))
+        #expect(!handled1, "writing alone isn't the step")
+        let handled2 = progress.handle(.gesture(.command(.paper(.grid))))
+        #expect(!handled2, "the loop step wants a color or size")
+        let handled3 = progress.handle(.gesture(.command(.color(.red))))
+        #expect(handled3)
         #expect(progress.completed)
-        let handled3 = progress.handle(.gesture(.wrote))
-        #expect(!handled3, "a finished step only completes once")
+        let handled4 = progress.handle(.gesture(.command(.color(.red))))
+        #expect(!handled4, "a finished step only completes once")
         progress.advance()
-        #expect(progress.step?.id == "loop")
-        let handled4 = progress.handle(.gesture(.command(.width(8))))
-        #expect(!handled4, "the loop step wants a color")
-        let handled5 = progress.handle(.gesture(.command(.color(.red))))
+        #expect(progress.step?.id == "eraser")
+        let handled5 = progress.handle(.gesture(.toolSwitched(.eraser)))
         #expect(handled5)
     }
 
@@ -115,19 +115,17 @@ struct GestureMilestoneTests {
             return progress.handle(.gesture(event.milestone))
         }
 
-        harness.pencil(InkGestureSynthesizer.handwriting("hi", origin: CGPoint(x: 400, y: 600)))
-        #expect(feed())
-        progress.advance()
-
         await harness.writeAndCircle("red")
         await harness.tapProposal()
         #expect(feed(), "loop step")
         progress.advance()
 
-        await harness.writeAndCircle("8 pt")
-        await harness.tapProposal()
-        #expect(feed(), "size step")
+        let start = Date()
+        harness.pencil([InkGestureSynthesizer.tap(at: CGPoint(x: 300, y: 300), start: start)])
+        harness.pencil([InkGestureSynthesizer.tap(at: CGPoint(x: 304, y: 302), start: start.addingTimeInterval(0.2))])
+        harness.pencil([InkGestureSynthesizer.tap(at: CGPoint(x: 302, y: 299), start: start.addingTimeInterval(0.4))])
+        #expect(feed(), "eraser step")
         progress.advance()
-        #expect(progress.step?.id == "eraser")
+        #expect(progress.step?.id == "pen")
     }
 }

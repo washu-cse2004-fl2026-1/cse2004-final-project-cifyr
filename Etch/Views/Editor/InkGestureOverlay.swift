@@ -5,6 +5,7 @@ struct InkGestureOverlay: View {
     @ObservedObject var viewport: NotebookCanvasViewport
     let canvasController: NotebookCanvasController
     let showsDiagnostics: Bool
+    @AppStorage(WritingHand.storageKey) private var writingHand = ""
     var activePageID: UUID?
     var currentPaper: PaperStyle?
     var showsNewPage = true
@@ -31,19 +32,24 @@ struct InkGestureOverlay: View {
                     .allowsHitTesting(false)
                     .accessibilityElement(children: .ignore)
                     .accessibilityIdentifier("ink-proposal-glow")
-                    .accessibilityLabel(proposal.proposal.kind.isSelection ? "Circled ink, tap to select" : proposal.label)
+                    .accessibilityLabel(proposal.proposal.kind.isSelection ? "Looped ink, tap to select" : proposal.label)
 
-                if !proposal.isReading, !proposal.proposal.kind.isSelection {
+                // Every dashed line says what a tap will do, including "Tap to select" on plain ink.
+                if !proposal.isReading {
                     Button {
                         Task { await session.confirmProposal() }
                     } label: {
                         Text(proposal.label)
-                            .font(.caption.weight(.semibold))
-                            .foregroundStyle(EtchTheme.ink)
-                            .padding(.horizontal, 12)
-                            .frame(height: 34)
-                            .background(.regularMaterial, in: Capsule())
-                            .overlay { Capsule().stroke(tint.opacity(0.5)) }
+                            .font(.system(size: 13, weight: .semibold))
+                            .foregroundStyle(tint)
+                            .padding(.horizontal, 14)
+                            .frame(height: 32)
+                            .background(EtchTheme.elevatedPanel, in: Capsule())
+                            .overlay { Capsule().strokeBorder(tint.opacity(0.6), lineWidth: 1) }
+                            .shadow(color: EtchTheme.Elevation.floatingColor, radius: 10, y: 3)
+                            // Looks 32 pt tall, takes a 44 pt tap.
+                            .padding(.vertical, 6)
+                            .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
                     .position(x: clampedX(rect.midX), y: max(92, rect.minY - 25))
@@ -56,10 +62,14 @@ struct InkGestureOverlay: View {
             if let selection = session.selection,
                let rect = canvasController.viewRect(for: selection.bounds, on: selection.pageID) {
                 let frame = rect.insetBy(dx: -10, dy: -10)
-                RoundedRectangle(cornerRadius: 10, style: .continuous)
-                    .fill(EtchTheme.selection.opacity(0.06))
+                // Solid, unlike the dashed proposal: dashed means "waiting for a tap", solid means "yours to move".
+                RoundedRectangle(cornerRadius: EtchTheme.Radius.control, style: .continuous)
+                    .fill(EtchTheme.accentSoft.opacity(0.35))
+                    .overlay {
+                        RoundedRectangle(cornerRadius: EtchTheme.Radius.control, style: .continuous)
+                            .strokeBorder(EtchTheme.accent, lineWidth: 1.5)
+                    }
                     .transition(.opacity)
-                    .overlay { MarchingBorder(tint: EtchTheme.selection) }
                     .contentShape(Rectangle())
                     .frame(width: max(44, frame.width), height: max(44, frame.height))
                     .position(x: frame.midX, y: frame.midY)
@@ -78,8 +88,8 @@ struct InkGestureOverlay: View {
                     .accessibilityIdentifier("ink-selection")
                     .accessibilityLabel("Selected ink, drag to move")
 
-                ForEach(InkGestureSelection.Corner.allCases, id: \.self) { corner in
-                    ResizeHandle(tint: EtchTheme.selection)
+                ForEach(handleCorners(for: frame), id: \.self) { corner in
+                    ResizeHandle(tint: EtchTheme.accent)
                         .transition(.scale(scale: 0.2).combined(with: .opacity))
                         .position(cornerPoint(corner, of: frame))
                         .gesture(
@@ -98,11 +108,10 @@ struct InkGestureOverlay: View {
                     onCopy: session.copySelection,
                     onDuplicate: session.duplicateSelection,
                     onDelete: session.deleteSelection,
-                    onCapture: { onCapture(selection) },
-                    onCancel: session.endSelection
+                    onCapture: { onCapture(selection) }
                 )
                 .transition(.scale(scale: 0.85, anchor: .bottom).combined(with: .opacity))
-                .position(x: clampedX(frame.midX), y: max(100, frame.minY - 46))
+                .position(palettePosition(for: frame))
             }
 
             if let menu = session.menu, let pageID = menu.pageID ?? activePageID {
@@ -137,7 +146,28 @@ struct InkGestureOverlay: View {
         }
     }
 
-    // Below the drawn bar when it fits, otherwise above it; always fully on screen.
+    // Above the drawn line when it fits, otherwise below it; always fully on screen.
+    // Four corners have room on a big selection; on a small one their 44 pt targets would cover the whole thing and a
+    // drag meant to move would resize, so only the corner nearest the Pencil hand gets a handle.
+    private func handleCorners(for frame: CGRect) -> [InkGestureSelection.Corner] {
+        guard min(frame.width, frame.height) < 120 else { return InkGestureSelection.Corner.allCases }
+        return [writingHand == WritingHand.left.rawValue ? .bottomLeft : .bottomRight]
+    }
+
+    // Above the selection, clear of the top handles' targets; below when there's no room. Always fully on screen and
+    // off the tool rail.
+    private func palettePosition(for frame: CGRect) -> CGPoint {
+        let viewport = canvasController.viewportSize
+        let half = SelectionActionPalette.width / 2
+        let railInset: CGFloat = 82
+        let minX = (writingHand == WritingHand.left.rawValue ? 16 : railInset) + half
+        let maxX = viewport.width - (writingHand == WritingHand.left.rawValue ? railInset : 16) - half
+        let x = min(max(frame.midX, minX), max(minX, maxX))
+        let above = frame.minY - 58
+        let y = above - SelectionActionPalette.height / 2 >= 72 ? above : min(frame.maxY + 58, viewport.height - 40)
+        return CGPoint(x: x, y: y)
+    }
+
     // Next to the tool rail, toward the middle of the screen, level with the button that opened it.
     private func menuBeside(_ anchor: CGRect) -> CGPoint {
         let size = InkMenuView.size
@@ -153,8 +183,9 @@ struct InkGestureOverlay: View {
         let viewport = canvasController.viewportSize
         let halfWidth = size.width / 2 + 16
         let x = min(max(anchor.midX, halfWidth), max(halfWidth, viewport.width - halfWidth))
-        let below = anchor.maxY + 14 + size.height / 2
-        let y = below + size.height / 2 + 24 <= viewport.height ? below : max(90 + size.height / 2, anchor.minY - 14 - size.height / 2)
+        // Above the line first: the writing hand's palm rests below and to the side of where it just drew.
+        let above = anchor.minY - 14 - size.height / 2
+        let y = above - size.height / 2 >= 90 ? above : min(anchor.maxY + 14 + size.height / 2, viewport.height - size.height / 2 - 24)
         return CGPoint(x: x, y: y)
     }
 
@@ -232,20 +263,6 @@ private struct ResizeHandle: View {
     }
 }
 
-private struct MarchingBorder: View {
-    let tint: Color
-    @State private var phase: CGFloat = 0
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-
-    var body: some View {
-        RoundedRectangle(cornerRadius: 10, style: .continuous)
-            .stroke(tint.opacity(0.9), style: StrokeStyle(lineWidth: 2, dash: [6, 5], dashPhase: phase))
-            .onAppear {
-                guard !reduceMotion, !InkMotion.isStill else { return }
-                withAnimation(.linear(duration: 0.8).repeatForever(autoreverses: false)) { phase = -22 }
-            }
-    }
-}
 
 enum InkMotion {
     // UI tests wait for the app to go idle, which never happens while dashes keep moving.

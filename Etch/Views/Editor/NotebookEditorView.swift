@@ -27,6 +27,9 @@ struct NotebookEditorView: View {
     @State private var showingSwitcher = false
     @State private var tourHint: String?
     @State private var railToolFrame: CGRect = .zero
+    // True while the Pencil writes and for a moment after, so the rail steps back from the writing.
+    @State private var isWriting = false
+    @State private var writingSettleTask: Task<Void, Never>?
     @AppStorage(WritingHand.storageKey) private var writingHandRaw = ""
     @State private var imageURLs: [String: URL] = [:]
     // Image frames ahead of the library: mid-drag frames, and saved ones until the store has them.
@@ -72,7 +75,8 @@ struct NotebookEditorView: View {
                     canUndo: { history.canUndo },
                     canRedo: { history.canRedo }
                 ),
-                onEdgeSwipe: { setSwitcher(visible: true) }
+                onEdgeSwipe: { setSwitcher(visible: true) },
+                onPencilActivity: pencilActivity
             )
             .ignoresSafeArea()
             .accessibilityIdentifier(
@@ -104,13 +108,7 @@ struct NotebookEditorView: View {
 
 
             if let statusMessage {
-                Text(statusMessage)
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(EtchTheme.onAccent)
-                    .padding(.horizontal, 17)
-                    .frame(height: 46)
-                    .background(EtchTheme.ink, in: Capsule())
-                    .shadow(color: .black.opacity(0.12), radius: 14, y: 5)
+                StatusPill(message: statusMessage)
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
                     .padding(.bottom, statusBottomPadding)
                     .transition(.move(edge: .bottom).combined(with: .opacity))
@@ -153,7 +151,7 @@ struct NotebookEditorView: View {
                 ProgressView("Preparing export")
                     .padding(.horizontal, 24)
                     .frame(height: 58)
-                    .background(.regularMaterial, in: Capsule())
+                    .etchFloating(Capsule())
             }
         }
         .task(id: pageLoadKey) { await loadNotebookPages() }
@@ -373,6 +371,10 @@ struct NotebookEditorView: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
 
             toolRail
+                .opacity(isWriting ? 0.35 : 1)
+                // A Pencil landing on the rail mid-sentence writes on the page instead of pressing undo.
+                .allowsHitTesting(!isWriting)
+                .animation(reduceMotion ? nil : .easeOut(duration: 0.2), value: isWriting)
                 .padding(.horizontal, 12)
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: railOnLeft ? .leading : .trailing)
                 .animation(reduceMotion ? nil : .snappy(duration: 0.3), value: railOnLeft)
@@ -416,22 +418,37 @@ struct NotebookEditorView: View {
             .accessibilityLabel("Undo")
             .accessibilityIdentifier("undo")
 
-            Button {
-                session.redo()
-            } label: {
-                Image(systemName: "arrow.uturn.forward")
+            // Redo appears only after an undo; most of the time there's nothing to redo, and it would sit greyed out.
+            if history.canRedo {
+                Button {
+                    session.redo()
+                } label: {
+                    Image(systemName: "arrow.uturn.forward")
+                }
+                .buttonStyle(RailButtonStyle())
+                .accessibilityLabel("Redo")
+                .accessibilityIdentifier("redo")
+                .transition(.scale(scale: 0.6, anchor: .top).combined(with: .opacity))
             }
-            .buttonStyle(RailButtonStyle())
-            .disabled(!history.canRedo)
-            .accessibilityLabel("Redo")
-            .accessibilityIdentifier("redo")
         }
+        .animation(reduceMotion ? nil : .snappy(duration: 0.22), value: history.canRedo)
         .padding(5)
-        .background(.regularMaterial, in: Capsule())
-        .overlay { Capsule().stroke(EtchTheme.line) }
-        .shadow(color: EtchTheme.Elevation.cardColor, radius: EtchTheme.Elevation.cardRadius, y: EtchTheme.Elevation.cardY)
+        .etchFloating(Capsule())
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("tool-rail")
+    }
+
+    private func pencilActivity(_ down: Bool) {
+        writingSettleTask?.cancel()
+        if down {
+            if !isWriting { isWriting = true }
+            return
+        }
+        writingSettleTask = Task {
+            try? await Task.sleep(for: .milliseconds(900))
+            guard !Task.isCancelled else { return }
+            isWriting = false
+        }
     }
 
     private func toggleToolMenu() {
@@ -466,6 +483,8 @@ struct NotebookEditorView: View {
                     ForEach(WritingHand.allCases) { hand in
                         Button {
                             withAnimation(reduceMotion ? nil : .snappy(duration: 0.3)) { writingHandRaw = hand.rawValue }
+                            // A first-time writer goes straight into the tour; the loop gesture is the app's core.
+                            if !hasCompletedInkGuide, store.tour == nil { startTour() }
                         } label: {
                             VStack(spacing: 10) {
                                 Image(systemName: "hand.raised")
@@ -484,15 +503,13 @@ struct NotebookEditorView: View {
                         .accessibilityIdentifier(hand == .left ? "hand-left" : "hand-right")
                     }
                 }
-                Text("You can change this later under More.")
+                Text("Change it anytime: tool button, then ···")
                     .font(.caption)
                     .foregroundStyle(EtchTheme.muted)
             }
             .padding(24)
             .frame(maxWidth: 440)
-            .background(.regularMaterial, in: RoundedRectangle(cornerRadius: EtchTheme.Radius.card + 6, style: .continuous))
-            .overlay { RoundedRectangle(cornerRadius: EtchTheme.Radius.card + 6, style: .continuous).stroke(EtchTheme.line) }
-            .shadow(color: EtchTheme.Elevation.floatingColor, radius: EtchTheme.Elevation.floatingRadius, y: EtchTheme.Elevation.floatingY)
+            .etchFloatingCard()
             .padding(.horizontal, 24)
             .accessibilityElement(children: .contain)
             .accessibilityIdentifier("hand-question")
@@ -549,8 +566,13 @@ struct NotebookEditorView: View {
     }
 
     private func endTour() {
-        withAnimation(reduceMotion ? nil : .easeOut(duration: 0.18)) { store.endTour() }
         hasCompletedInkGuide = true
+        if showingSwitcher { setSwitcher(visible: false) }
+        settleGestures()
+        Task {
+            await flushAllDrawings()
+            await store.endTour()
+        }
     }
 
     private func moveTour(_ change: (inout GestureTourProgress) -> Void) {

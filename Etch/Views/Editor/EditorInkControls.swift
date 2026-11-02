@@ -35,7 +35,7 @@ struct InkGestureGuide: View {
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .accessibilityLabel("Open gesture walkthrough")
+            .accessibilityLabel("Gestures")
 
             Button(action: onDismiss) {
                 Image(systemName: "xmark")
@@ -48,9 +48,7 @@ struct InkGestureGuide: View {
         .foregroundStyle(EtchTheme.ink)
         .padding(10)
         .padding(.leading, 2)
-        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-        .overlay { RoundedRectangle(cornerRadius: 16, style: .continuous).stroke(EtchTheme.line) }
-        .shadow(color: .black.opacity(0.1), radius: 16, y: 6)
+        .etchFloatingCard()
         .padding(.horizontal, 20)
         .frame(maxWidth: 560)
     }
@@ -204,7 +202,7 @@ struct GestureWalkthroughSheet: View {
                 .padding(.vertical, 18)
             }
             .background(EtchTheme.canvas)
-            .navigationTitle("Etch gestures")
+            .navigationTitle("Gestures")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {
@@ -284,25 +282,20 @@ struct SelectionActionPalette: View {
     let onDuplicate: () -> Void
     let onDelete: () -> Void
     var onCapture: () -> Void = {}
-    let onCancel: () -> Void
+
+    // Measured once: the overlay keeps the whole bar on screen and off the tool rail.
+    static let width: CGFloat = 372
+    static let height: CGFloat = 50
 
     var body: some View {
-        HStack(spacing: 4) {
+        HStack(spacing: 2) {
             paletteButton("Copy", symbol: "doc.on.doc", action: onCopy)
             paletteButton("Duplicate", symbol: "plus.square.on.square", action: onDuplicate)
-            paletteButton("Capture", symbol: "camera.viewfinder", action: onCapture)
+            paletteButton("Capture", symbol: "photo.badge.plus", action: onCapture)
             paletteButton("Delete", symbol: "trash", role: .destructive, action: onDelete)
-            Button(action: onCancel) {
-                Image(systemName: "checkmark")
-                    .frame(width: 42, height: 42)
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel("Done")
         }
         .padding(4)
-        .background(.regularMaterial, in: Capsule())
-        .overlay { Capsule().stroke(EtchTheme.line) }
-        .shadow(color: .black.opacity(0.12), radius: 14, y: 5)
+        .etchFloating(Capsule())
     }
 
     private func paletteButton(
@@ -313,9 +306,10 @@ struct SelectionActionPalette: View {
     ) -> some View {
         Button(role: role, action: action) {
             Label(title, systemImage: symbol)
-                .font(.caption.weight(.semibold))
-                .padding(.horizontal, 10)
+                .font(.system(size: 13, weight: .semibold))
+                .padding(.horizontal, 12)
                 .frame(height: 42)
+                .contentShape(Capsule())
         }
         .buttonStyle(.plain)
         .foregroundStyle(role == .destructive ? EtchTheme.destructive : EtchTheme.ink)
@@ -469,5 +463,27 @@ struct EditorControlsSheet: View {
             }
         }
         .presentationDetents([.medium, .large])
+    }
+}
+
+// The short confirmation after an action. Color names show their ink as a swatch.
+struct StatusPill: View {
+    let message: String
+
+    var body: some View {
+        HStack(spacing: 8) {
+            if let color = InkColorCatalog.color(named: message) {
+                Circle()
+                    .fill(Color(uiColor: color.uiColor))
+                    .frame(width: 10, height: 10)
+                    .overlay { Circle().strokeBorder(Color.black.opacity(0.12), lineWidth: 0.5) }
+            }
+            Text(message)
+                .font(.system(size: 15, weight: .semibold))
+                .foregroundStyle(EtchTheme.ink)
+        }
+        .padding(.horizontal, 18)
+        .frame(height: 44)
+        .etchFloating(Capsule())
     }
 }

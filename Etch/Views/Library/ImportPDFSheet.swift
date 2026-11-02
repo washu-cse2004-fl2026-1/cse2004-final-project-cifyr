@@ -49,6 +49,7 @@ struct ImportPDFSheet: View {
                     }
                     .padding(.vertical, 4)
                 }
+                .listRowBackground(EtchTheme.elevatedPanel)
 
                 Section {
                     ForEach(folders, id: \.id) { folder in
@@ -72,6 +73,7 @@ struct ImportPDFSheet: View {
                         .buttonStyle(.plain)
                         .accessibilityIdentifier("import-folder")
                         .accessibilityAddTraits(folderID == folder.id ? .isSelected : [])
+                        .listRowBackground(EtchTheme.elevatedPanel)
                     }
                     HStack {
                         Image(systemName: "folder.badge.plus")
@@ -89,12 +91,15 @@ struct ImportPDFSheet: View {
                                 .foregroundStyle(EtchTheme.accent)
                         }
                     }
+                    .listRowBackground(EtchTheme.elevatedPanel)
                 } header: {
                     Text("Folder")
                 } footer: {
                     Text(folders.isEmpty ? "Name a folder for this PDF. Every notebook lives in one." : "Pick where this PDF goes, or name a new folder.")
                 }
             }
+            .scrollContentBackground(.hidden)
+            .background(EtchTheme.canvas)
             .navigationTitle("Import PDF")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -125,7 +130,7 @@ struct ImportPDFSheet: View {
                 if isImporting {
                     ProgressView("Importing \(pending.pageCount) pages")
                         .padding(24)
-                        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+                        .etchFloatingCard()
                 }
             }
         }

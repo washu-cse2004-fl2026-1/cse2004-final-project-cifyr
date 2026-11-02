@@ -235,7 +235,7 @@ final class InkGestureSession: ObservableObject {
             let current = self.environment.drawing(pageID)
             self.setProposal(
                 kind: .writeAnswer(solution.answer, origin: origin, xHeight: xHeight),
-                label: "= \(solution.answer)",
+                label: "Tap for \(solution.answer)",
                 bounds: equals.union(expressionBounds),
                 triggerStrokeIDs: [previous.id, record.id],
                 selectedStrokeIDs: [],

@@ -29,6 +29,7 @@ final class AppStore: ObservableObject {
     @Published var isLoaded = false
     // Lives here, not in the editor, so the tour carries on when the writer switches notebooks.
     @Published var tour: GestureTourProgress?
+    private var tourReturnNotebookID: UUID?
     // A PDF waiting for the writer to pick its folder; every import lands in a folder.
     @Published var pendingImport: PendingPDFImport?
 
@@ -197,6 +198,8 @@ final class AppStore: ObservableObject {
     // The tour runs in its own notebook, on a clean page, so practice ink never lands in real notes.
     func startTour() async {
         tour = GestureTourProgress()
+        let tourID = UserDefaults.standard.string(forKey: Self.tourNotebookKey).flatMap(UUID.init(uuidString:))
+        if selectedNotebookID != tourID { tourReturnNotebookID = selectedNotebookID }
         let defaults = UserDefaults.standard
         if let rawID = defaults.string(forKey: Self.tourNotebookKey),
            let id = UUID(uuidString: rawID),
@@ -302,9 +305,15 @@ final class AppStore: ObservableObject {
     }
     #endif
 
-    func endTour() {
+    // Ending the tour puts the writer back in the notebook they were in before it started.
+    func endTour() async {
         logger.info("Tour ended at step \(self.tour?.index ?? -1)")
         tour = nil
+        guard let returnID = tourReturnNotebookID else { return }
+        tourReturnNotebookID = nil
+        if returnID != selectedNotebookID, library.notebooks.contains(where: { $0.id == returnID }) {
+            await openNotebook(id: returnID)
+        }
     }
 
     // Reopens the practice notebook if it still exists, redrawing its sheets when they've changed.
