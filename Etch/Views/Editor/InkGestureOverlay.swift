@@ -17,6 +17,8 @@ struct InkGestureOverlay: View {
     var onGuide: () -> Void = {}
     var onCapture: (InkGestureSelection) -> Void = { _ in }
     var onShare: (InkGestureSelection) -> Void = { _ in }
+    // Copies a picture of a selection with no ink in it, which the session can't copy as ink.
+    var onCopyPicture: (InkGestureSelection) -> Void = { _ in }
 
     var body: some View {
         let _ = viewport.revision
@@ -91,7 +93,16 @@ struct InkGestureOverlay: View {
                 // While the loop is still being read it may turn out to be a command, so the buttons wait for that.
                 if !dragging, session.proposal?.isReading != true {
                     SelectionActionPalette(
-                        onCopy: { act(session.copySelection) },
+                        isArea: session.selection?.isArea == true,
+                        onCopy: {
+                            act {
+                                if let adopted = session.selection, adopted.strokeIDs.isEmpty {
+                                    onCopyPicture(adopted)
+                                } else {
+                                    session.copySelection()
+                                }
+                            }
+                        },
                         onDuplicate: { act(session.duplicateSelection) },
                         onDelete: { act(session.deleteSelection) },
                         onCapture: {

@@ -223,6 +223,13 @@ extension InkGestureSession {
         return InkGestureSelection(pageID: pageID, strokeIDs: ids, imageIDs: imageIDs, bounds: bounds)
     }
 
+    // Part of the page with nothing on it to move: only captured, copied or shared.
+    static func areaSelection(outline: [CGPoint], pageID: UUID) -> InkGestureSelection? {
+        guard outline.count >= 3 else { return nil }
+        let bounds = outline.reduce(CGRect.null) { $0.union(CGRect(origin: $1, size: .zero)) }
+        return InkGestureSelection(pageID: pageID, strokeIDs: [], bounds: bounds, outline: outline)
+    }
+
     static func describe(_ record: InkGestureStrokeRecord) -> String {
         "\(record.points.count)pts \(describe(record.bounds)) len=\(Int(record.pathLength)) dur=\(Int((record.endedAt - record.beganAt) * 1000))ms"
     }

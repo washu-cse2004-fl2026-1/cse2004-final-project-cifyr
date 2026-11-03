@@ -187,14 +187,15 @@ enum ExportService {
         case .pdf:
             guard let document = PDFDocument(url: url),
                   let page = document.page(at: asset.pageIndex ?? 0) else { return }
-            let source = page.bounds(for: .mediaBox)
+            // The crop box, as the page on screen shows it, so a capture matches what was looped.
+            let source = page.bounds(for: .cropBox)
             let scale = min(bounds.width / source.width, bounds.height / source.height)
             let size = CGSize(width: source.width * scale, height: source.height * scale)
             let origin = CGPoint(x: (bounds.width - size.width) / 2, y: (bounds.height - size.height) / 2)
             context.saveGState()
             context.translateBy(x: origin.x, y: origin.y + size.height)
             context.scaleBy(x: scale, y: -scale)
-            page.draw(with: .mediaBox, to: context)
+            page.draw(with: .cropBox, to: context)
             context.restoreGState()
         case .image:
             UIImage(contentsOfFile: url.path)?.draw(in: bounds)

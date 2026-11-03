@@ -150,11 +150,40 @@ struct CaptureRenderTests {
         #expect(alpha(of: slide, x: 20, y: 20) == 255, "the slide behind is part of the capture")
     }
 
+    // A PDF cropped to its right half shows only that half on screen; a loop on the page captures what's shown.
+    @Test func pdfCaptureDrawsTheCropBoxThePageShows() throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let url = folder.appendingPathComponent("cropped.pdf")
+        var media = CGRect(x: 0, y: 0, width: 200, height: 200)
+        let pdf = try #require(CGContext(url as CFURL, mediaBox: &media, nil))
+        var crop = CGRect(x: 100, y: 0, width: 100, height: 200)
+        pdf.beginPDFPage([kCGPDFContextCropBox as String: Data(bytes: &crop, count: MemoryLayout<CGRect>.size)] as CFDictionary)
+        pdf.setFillColor(UIColor.red.cgColor)
+        pdf.fill(CGRect(x: 0, y: 0, width: 100, height: 200))
+        pdf.setFillColor(UIColor.blue.cgColor)
+        pdf.fill(CGRect(x: 100, y: 0, width: 100, height: 200))
+        pdf.endPDFPage()
+        pdf.closePDF()
+
+        var page = NotePage.make(order: 0, size: PageSize(width: 400, height: 400))
+        page.backgroundAsset = PageBackgroundAsset(kind: .pdf, filename: "cropped.pdf", pageIndex: 0)
+        let outline = [CGPoint(x: 120, y: 150), CGPoint(x: 180, y: 150), CGPoint(x: 180, y: 250), CGPoint(x: 120, y: 250)]
+        let image = try #require(ExportService.areaImage(page: page, drawing: PKDrawing(), assetURL: url, rect: CGRect(x: 110, y: 140, width: 80, height: 120), outline: outline, scale: 1).cgImage)
+        let inside = pixel(of: image, x: 40, y: 60)
+        #expect(inside[2] > 200 && inside[0] < 60, "the shown, blue half is captured, not the cropped-away red: \(inside)")
+        #expect(pixel(of: image, x: 2, y: 2)[3] == 0, "outside the loop is clear")
+    }
+
     private func alpha(of image: CGImage, x: Int, y: Int) -> UInt8 {
+        pixel(of: image, x: x, y: y)[3]
+    }
+
+    private func pixel(of image: CGImage, x: Int, y: Int) -> [UInt8] {
         var pixel = [UInt8](repeating: 0, count: 4)
         let context = CGContext(data: &pixel, width: 1, height: 1, bitsPerComponent: 8, bytesPerRow: 4,
                                 space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
         context.draw(image, in: CGRect(x: -x, y: -(image.height - 1 - y), width: image.width, height: image.height))
-        return pixel[3]
+        return pixel
     }
 }

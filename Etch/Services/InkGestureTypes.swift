@@ -30,6 +30,9 @@ struct InkGestureSelection: Equatable {
     var bounds: CGRect
     // The loop that made the selection, in page points, so a capture keeps exactly that shape.
     var outline: [CGPoint]?
+
+    // Part of the page selected for its background alone.
+    var isArea: Bool { strokeIDs.isEmpty && imageIDs.isEmpty }
 }
 
 enum SelectionDragPhase: Equatable {

@@ -1199,6 +1199,58 @@ struct GestureReviewTests {
     }
 }
 
+// A loop with nothing inside picks out part of a PDF or picture page to capture.
+@MainActor
+struct AreaSelectionTests {
+    @Test func emptyLoopOnABackgroundPageSelectsTheArea() async throws {
+        let harness = GestureHarness()
+        harness.session.environment.hasBackground = { _ in true }
+        harness.pencil([InkGestureSynthesizer.loop(around: CGRect(x: 300, y: 400, width: 260, height: 180))])
+        #expect(harness.session.proposal?.label == "Tap to select")
+        #expect(harness.session.proposal?.proposal.kind == .selection([]))
+
+        await harness.tapProposal()
+        let selection = try #require(harness.session.selection)
+        #expect(selection.isArea)
+        #expect((selection.outline?.count ?? 0) >= 3, "kept in the loop's shape for the capture")
+        #expect(selection.bounds.contains(CGRect(x: 300, y: 400, width: 260, height: 180)))
+        #expect(harness.drawing.strokes.isEmpty, "the loop is used up")
+
+        harness.session.moveSelection(by: CGPoint(x: 80, y: 0), finished: true)
+        #expect(harness.session.selection?.bounds == selection.bounds, "an area has nothing to move")
+    }
+
+    @Test func emptyLoopOnPlainPaperStaysInk() {
+        let harness = GestureHarness()
+        harness.pencil([InkGestureSynthesizer.loop(around: CGRect(x: 300, y: 400, width: 260, height: 180))])
+        harness.session.flushDeferred()
+        #expect(harness.session.proposal == nil)
+        #expect(harness.drawing.strokes.count == 1)
+    }
+
+    // A circled answer or a drawn "O" on a worksheet is writing.
+    @Test func smallEmptyLoopOnABackgroundPageStaysInk() {
+        let harness = GestureHarness()
+        harness.session.environment.hasBackground = { _ in true }
+        harness.pencil([InkGestureSynthesizer.loop(around: CGRect(x: 300, y: 400, width: 40, height: 30))])
+        harness.session.flushDeferred()
+        #expect(harness.session.proposal == nil)
+        #expect(harness.drawing.strokes.count == 1)
+    }
+
+    @Test func ignoredAreaOfferLeavesTheLoopAsInk() {
+        let harness = GestureHarness()
+        harness.session.environment.hasBackground = { _ in true }
+        harness.pencil([InkGestureSynthesizer.loop(around: CGRect(x: 300, y: 400, width: 260, height: 180))])
+        #expect(harness.session.proposal != nil)
+        harness.pencil(InkGestureSynthesizer.handwriting("hi", origin: CGPoint(x: 700, y: 900)))
+        harness.session.flushDeferred()
+        #expect(harness.session.proposal == nil)
+        #expect(harness.session.selection == nil)
+        #expect(harness.drawing.strokes.count >= 2, "the loop stays with the writing after it")
+    }
+}
+
 @MainActor
 final class GestureHarness {
     let tools: InkToolState

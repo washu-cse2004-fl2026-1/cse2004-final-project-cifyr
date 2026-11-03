@@ -35,7 +35,12 @@ final class InkGestureSession: ObservableObject {
         var isInkInFlight: () -> Bool = { false }
         // False until the page's stored ink is read; until then `drawing` holds only part of the page.
         var isLoaded: (UUID) -> Bool = { _ in true }
+        // The page shows a PDF page or picture, so an empty loop on it can pick out part of it.
+        var hasBackground: (UUID) -> Bool = { _ in false }
     }
+
+    // Smaller loops on a PDF are circled answers and letters, not areas to capture.
+    static let areaSelectionMinimum: CGFloat = 80
 
     static let inkPasteboardType = "com.cadenwarren.etch.ink"
 
@@ -729,6 +734,7 @@ final class InkGestureSession: ObservableObject {
         finishDrag()
         guard let selection else { return }
         let strokes = environment.drawing(selection.pageID).strokes.filter { selection.strokeIDs.contains($0.id) }
+        // The editor copies a picture of the area instead; this copies ink.
         guard !strokes.isEmpty else {
             environment.showStatus("Pictures can't be copied yet")
             return
@@ -795,7 +801,7 @@ final class InkGestureSession: ObservableObject {
     // Translation is in page coordinates; call with `finished: true` once to record a single undo step.
     // Moved strokes get fresh IDs because PKCanvasView does not redraw a stroke whose transform changed under the same ID.
     func moveSelection(by translation: CGPoint, finished: Bool) {
-        guard let selection else { return }
+        guard let selection, !selection.isArea else { return }
         let base = currentDrag(named: "Move", reshapes: false, for: selection)
         updateDrag(base, transform: CGAffineTransform(translationX: translation.x, y: translation.y))
         guard finished else { return }
@@ -807,7 +813,7 @@ final class InkGestureSession: ObservableObject {
     // Two fingers on a selection scale and turn it about where they first landed (`anchor`) and carry it by
     // `translation`, all in page points. Turns snap to 45 degree steps when close; placed images only scale and move.
     func transformSelection(scale: CGFloat, rotation: CGFloat, anchor: CGPoint, translation: CGPoint, finished: Bool) {
-        guard let selection else { return }
+        guard let selection, !selection.isArea else { return }
         let base = currentDrag(named: "Resize", reshapes: true, for: selection)
         guard base.bounds.width >= 1 || base.bounds.height >= 1 else { return }
         // Never smaller than 12 points across, so the ink can still be grabbed.
@@ -989,7 +995,7 @@ final class InkGestureSession: ObservableObject {
                 )
                 return
             }
-            if evaluation.rejection == "no ink inside", proposeImageSelection(loop: record, commit: commit) {
+            if evaluation.rejection == "no ink inside", proposeAreaSelection(loop: record, commit: commit) {
                 return
             }
             if let kind = deferredKind(for: record, enclosureRejection: evaluation.rejection, hasContent: !content.isEmpty) {
@@ -1000,12 +1006,18 @@ final class InkGestureSession: ObservableObject {
         recordDrawingChange(pageID: commit.pageID, before: commit.before, after: commit.after, name: "Write")
     }
 
-    // A loop around pictures with no ink inside still offers to select them.
-    private func proposeImageSelection(loop record: InkGestureStrokeRecord, commit: NotebookStrokeCommit) -> Bool {
+    // A loop with no ink inside still offers to select the pictures in it, or on a PDF or picture page the area itself,
+    // so part of the page can be captured. Ignored, the loop stays as ink.
+    private func proposeAreaSelection(loop record: InkGestureStrokeRecord, commit: NotebookStrokeCommit) -> Bool {
         let polygon = record.points
         let enclosed = environment.images(commit.pageID).filter { Self.polygon(polygon, contains: CGPoint(x: $0.frame.midX, y: $0.frame.midY)) }
-        guard !enclosed.isEmpty else { return false }
-        logger.info("Loop around \(enclosed.count) placed images; offering to select them")
+        if !enclosed.isEmpty {
+            logger.info("Loop around \(enclosed.count) placed images; offering to select them")
+        } else if environment.hasBackground(commit.pageID), min(record.bounds.width, record.bounds.height) >= Self.areaSelectionMinimum {
+            logger.info("Empty loop at \(Self.describe(record.bounds), privacy: .public) on a background page; offering to select the area")
+        } else {
+            return false
+        }
         setProposal(
             kind: .selection([]),
             label: "Tap to select",
@@ -1446,6 +1458,7 @@ final class InkGestureSession: ObservableObject {
         let images = environment.images(proposal.pageID)
         let enclosedImages = Self.images(images, enclosedBy: loop)
         selection = Self.selection(of: ids, images: enclosedImages, in: cleaned, placed: images, pageID: proposal.pageID)
+            ?? Self.areaSelection(outline: loop, pageID: proposal.pageID)
         selection?.outline = loop.count >= 3 ? loop : nil
         logger.info("Selection started with \(ids.count) strokes and \(enclosedImages.count) images")
         reach(.selected)

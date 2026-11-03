@@ -278,6 +278,8 @@ private struct GestureWalkthroughCard: View {
 }
 
 struct SelectionActionPalette: View {
+    // Only the background is selected: nothing to duplicate or delete.
+    var isArea = false
     let onCopy: () -> Void
     let onDuplicate: () -> Void
     let onDelete: () -> Void
@@ -291,10 +293,10 @@ struct SelectionActionPalette: View {
     var body: some View {
         HStack(spacing: 2) {
             paletteButton("Copy", symbol: "doc.on.doc", action: onCopy)
-            paletteButton("Duplicate", symbol: "plus.square.on.square", action: onDuplicate)
+            if !isArea { paletteButton("Duplicate", symbol: "plus.square.on.square", action: onDuplicate) }
             paletteButton("Capture", symbol: "photo.badge.plus", action: onCapture)
             paletteButton("Share", symbol: "square.and.arrow.up", action: onShare)
-            paletteButton("Delete", symbol: "trash", role: .destructive, action: onDelete)
+            if !isArea { paletteButton("Delete", symbol: "trash", role: .destructive, action: onDelete) }
         }
         .padding(4)
         .etchFloating(Capsule())

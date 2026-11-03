@@ -779,6 +779,38 @@ final class EtchUITests: XCTestCase {
     }
 
     @MainActor
+    func testLoopOnAPDFPageCapturesThatArea() throws {
+        XCUIDevice.shared.orientation = .portrait
+        let app = launchApp(hasCompletedInkGuide: true, syntheticGesture: "@area", sampleImport: true)
+        XCTAssertTrue(app.navigationBars["Import PDF"].waitForExistence(timeout: 8))
+        let newFolder = app.textFields["import-new-folder"]
+        newFolder.tap()
+        newFolder.typeText("Slides")
+        let importButton = app.buttons["import-confirm"]
+        XCTAssertTrue(importButton.waitForEnabled(timeout: 3))
+        importButton.tap()
+
+        let offer = app.buttons["ink-proposal"]
+        XCTAssertTrue(offer.waitForExistence(timeout: 10), "an empty loop on the PDF offers to select the area")
+        offer.tap()
+        let selection = app.descendants(matching: .any)["ink-selection"]
+        XCTAssertTrue(selection.waitForExistence(timeout: 3))
+        XCTAssertTrue(app.buttons["Capture"].exists)
+        XCTAssertTrue(app.buttons["Copy"].exists)
+        XCTAssertTrue(app.buttons["Share"].exists)
+        XCTAssertFalse(app.buttons["Delete"].exists, "an area has nothing to delete")
+        keepScreenshot(of: app, named: "Etch PDF Area Selected")
+
+        let area = selection.frame
+        app.buttons["Capture"].tap()
+        XCTAssertTrue(app.staticTexts["Captured"].waitForExistence(timeout: 5))
+        let placed = predicateWait { selection.exists && abs(selection.frame.minX - area.minX) + abs(selection.frame.minY - area.minY) > 40 }
+        XCTAssertTrue(placed, "the captured picture is placed and selected beside the area: \(selection.frame) vs \(area)")
+        XCTAssertTrue(app.buttons["Delete"].exists, "the placed picture can be deleted")
+        keepScreenshot(of: app, named: "Etch PDF Area Captured")
+    }
+
+    @MainActor
     func testHoldingThePenButtonFansInksToSlideTo() throws {
         XCUIDevice.shared.orientation = .portrait
         let app = launchApp(hasCompletedInkGuide: true)

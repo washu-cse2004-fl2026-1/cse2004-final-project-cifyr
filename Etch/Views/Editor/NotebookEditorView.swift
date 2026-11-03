@@ -398,7 +398,8 @@ struct NotebookEditorView: View {
             onMore: { showingControls = true },
             onGuide: { showingGestureGuide = true },
             onCapture: captureSelection,
-            onShare: shareSelection
+            onShare: shareSelection,
+            onCopyPicture: copySelectionPicture
         )
     }
 
@@ -599,7 +600,8 @@ struct NotebookEditorView: View {
             moveLiftedInk: { transform in canvasController.moveLiftedInk(transform) },
             dropLiftedInk: { canvasController.dropLiftedInk() },
             isInkInFlight: { PencilActivity.isDown || canvasController.hasInkInFlight },
-            isLoaded: { [drawings] pageID in drawings.isLoaded(pageID) }
+            isLoaded: { [drawings] pageID in drawings.isLoaded(pageID) },
+            hasBackground: { pageID in orderedPages.first(where: { $0.id == pageID })?.backgroundAsset != nil }
         )
         canvasController.viewport.isWatched = { [weak session] in
             guard let session else { return false }
@@ -1037,6 +1039,13 @@ struct NotebookEditorView: View {
         }
     }
 
+    private func copySelectionPicture(_ selection: InkGestureSelection) {
+        guard let (image, _, _) = selectionImage(selection) else { return }
+        UIPasteboard.general.image = image
+        logger.info("Copied a \(Int(image.size.width))x\(Int(image.size.height)) picture of the selection")
+        showStatus("Copied")
+    }
+
     private func captureSelection(_ selection: InkGestureSelection) {
         guard let (image, area, page) = selectionImage(selection) else { return }
         UIPasteboard.general.image = image
@@ -1095,6 +1104,14 @@ struct NotebookEditorView: View {
             ]), pageID: pageID)
             session.flushDeferred()
             session.dismissProposal(reason: "test shape")
+            return
+        }
+        if words == "@area" {
+            // An empty loop on a PDF page; editors on plain paper skip it, so a test can import a PDF first.
+            guard orderedPages.first(where: { $0.id == pageID })?.backgroundAsset != nil else { return }
+            let visible = canvasController.visibleRect(on: pageID) ?? CGRect(x: 0, y: 0, width: 800, height: 800)
+            let box = CGRect(x: visible.midX - 140, y: visible.midY - 100, width: 280, height: 200)
+            injectSyntheticStroke(InkGestureSynthesizer.loop(around: box), pageID: pageID)
             return
         }
         if words == "@line" {
