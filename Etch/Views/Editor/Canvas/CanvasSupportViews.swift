@@ -93,7 +93,12 @@ final class PageCreationPullIndicatorView: UIView {
         progressView.frame = CGRect(x: 20, y: 36, width: bounds.width - 40, height: 4)
     }
 
+    private var shown: (progress: CGFloat, armed: Bool)?
+
+    // Called on every scroll frame; it animates, so it only does anything when what it shows changes.
     func update(progress: CGFloat, armed: Bool) {
+        if let shown, shown.progress == progress, shown.armed == armed { return }
+        shown = (progress, armed)
         progressView.setProgress(Float(progress), animated: true)
         if armed {
             label.text = "Release to add a page"

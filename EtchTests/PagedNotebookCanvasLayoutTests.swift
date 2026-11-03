@@ -51,6 +51,78 @@ struct PagedNotebookCanvasLayoutTests {
     }
 
     // Stroke IDs tie the canvas to history and gestures, so the shift into PencilKit's space must keep them.
+    private static let wideExtent = CGRect(x: -100_000, y: -100_000, width: 200_000, height: 200_000)
+
+    @Test func canvasWindowIsTheScreenWithAQuarterToSpareInWholePoints() {
+        let visible = CGRect(x: 100.4, y: 200.6, width: 800, height: 600)
+        let window = NotebookCanvasLayout.canvasWindow(current: nil, visible: visible, within: Self.wideExtent, maximumGrowth: 2.5)
+        #expect(window.contains(visible))
+        #expect(window == CGRect(x: -100, y: 50, width: 1201, height: 901))
+    }
+
+    @Test func canvasWindowStaysPutWhileTheScreenPansInsideIt() {
+        let visible = CGRect(x: 0, y: 0, width: 800, height: 600)
+        let window = NotebookCanvasLayout.canvasWindow(current: nil, visible: visible, within: Self.wideExtent, maximumGrowth: 2.5)
+        for step in 1...9 {
+            let panned = visible.offsetBy(dx: CGFloat(step) * 20, dy: -CGFloat(step) * 15)
+            #expect(NotebookCanvasLayout.canvasWindow(current: window, visible: panned, within: Self.wideExtent, maximumGrowth: 2.5) == window)
+        }
+        let past = visible.offsetBy(dx: 260, dy: 0)
+        let moved = NotebookCanvasLayout.canvasWindow(current: window, visible: past, within: Self.wideExtent, maximumGrowth: 2.5)
+        #expect(moved != window)
+        #expect(moved.contains(past))
+    }
+
+    // A pinch in keeps the window (and PencilKit's texture) until it's far bigger than the screen; at rest it fits again.
+    @Test func canvasWindowFollowsAZoomOnlyEveryFewSteps() {
+        let start = CGRect(x: 0, y: 0, width: 800, height: 600)
+        var window = NotebookCanvasLayout.canvasWindow(current: nil, visible: start, within: Self.wideExtent, maximumGrowth: 2.5)
+        var moves = 0
+        for step in 1...40 {
+            let scale = pow(1.02, CGFloat(step))
+            let visible = CGRect(x: start.midX - start.width / scale / 2, y: start.midY - start.height / scale / 2, width: start.width / scale, height: start.height / scale)
+            let next = NotebookCanvasLayout.canvasWindow(current: window, visible: visible, within: Self.wideExtent, maximumGrowth: NotebookCanvasLayout.canvasWindowGrowthWhileMoving)
+            if next != window { moves += 1 }
+            window = next
+            #expect(window.contains(visible))
+        }
+        #expect(moves <= 2, "a 2.2x pinch in moved the window \(moves) times")
+
+        let settled = CGRect(x: 300, y: 250, width: 200, height: 150)
+        let atRest = NotebookCanvasLayout.canvasWindow(current: window, visible: settled, within: Self.wideExtent, maximumGrowth: NotebookCanvasLayout.canvasWindowGrowthAtRest)
+        #expect(atRest == NotebookCanvasLayout.canvasWindow(current: nil, visible: settled, within: Self.wideExtent, maximumGrowth: 2.5))
+        #expect(NotebookCanvasLayout.canvasWindow(current: atRest, visible: settled, within: Self.wideExtent, maximumGrowth: NotebookCanvasLayout.canvasWindowGrowthAtRest) == atRest, "a fitted window is kept at rest")
+    }
+
+    // At rest the window must never be big enough for the texture cap to lower the render zoom (softer ink).
+    @Test(arguments: [0.05, 0.4, 1.0, 2.5, 4.0] as [CGFloat])
+    func canvasWindowAtRestRendersAtFullSharpness(zoom: CGFloat) {
+        let screen = CGSize(width: 1366, height: 1024)
+        let visible = CGRect(x: 5_000, y: -3_000, width: screen.width / zoom, height: screen.height / zoom)
+        let window = NotebookCanvasLayout.canvasWindow(current: nil, visible: visible, within: Self.wideExtent.insetBy(dx: -1e7, dy: -1e7), maximumGrowth: NotebookCanvasLayout.canvasWindowGrowthAtRest)
+        #expect(NotebookCanvasLayout.cappedRenderZoom(zoom, pageSize: window.size, screenScale: 2, textureLimit: 8_192 - 64) == zoom)
+    }
+
+    @Test func canvasWindowStaysInsideTheReach() {
+        let extent = CGRect(x: -262_144, y: -262_144, width: 300_000, height: 300_000)
+        let visible = CGRect(x: -262_144, y: -262_144, width: 800, height: 600)
+        let window = NotebookCanvasLayout.canvasWindow(current: nil, visible: visible, within: extent, maximumGrowth: 2.5)
+        #expect(window.minX >= extent.minX && window.minY >= extent.minY, "PencilKit drops ink at negative coordinates")
+        #expect(window.contains(visible))
+    }
+
+    @Test func pagesTakeANewRenderZoomOnlyNearTheScreen() {
+        let visible = CGRect(x: 0, y: 2_000, width: 1_600, height: 1_200)
+        let onScreen = CGRect(x: 56, y: 2_100, width: 1_536, height: 1_988)
+        let next = CGRect(x: 56, y: 3_400, width: 1_536, height: 1_988)
+        let far = CGRect(x: 56, y: 20_000, width: 1_536, height: 1_988)
+        #expect(NotebookCanvasLayout.pageTakesRenderZoom(pageFrame: onScreen, visible: visible, current: 0.5, target: 0.8))
+        #expect(NotebookCanvasLayout.pageTakesRenderZoom(pageFrame: next, visible: visible, current: 0.5, target: 0.8), "the next page is ready before it scrolls in")
+        #expect(!NotebookCanvasLayout.pageTakesRenderZoom(pageFrame: far, visible: visible, current: 0.5, target: 0.8), "far pages wait until they come near")
+        #expect(NotebookCanvasLayout.pageTakesRenderZoom(pageFrame: far, visible: visible, current: 2, target: 0.8), "a far page lets go of sharper ink than it needs")
+        #expect(!NotebookCanvasLayout.pageTakesRenderZoom(pageFrame: onScreen, visible: visible, current: 0.8, target: 0.805), "already at the zoom")
+    }
+
     @Test func shiftedInkKeepsStrokeIDsAndComesBackToTheSamePlace() {
         let points = [CGPoint(x: -3_000.25, y: -40.5), CGPoint(x: -2_900, y: 12.75), CGPoint(x: -2_850.5, y: 60)].enumerated().map { index, location in
             PKStrokePoint(location: location, timeOffset: Double(index) * 0.02, size: CGSize(width: 3, height: 3), opacity: 1, force: 1, azimuth: 0, altitude: .pi / 2)

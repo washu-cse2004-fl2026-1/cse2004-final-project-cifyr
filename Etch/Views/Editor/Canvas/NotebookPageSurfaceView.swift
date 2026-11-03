@@ -55,8 +55,13 @@ final class NotebookPageSurfaceView: UIView, UIPencilInteractionDelegate {
     let canvasView: PKCanvasView = EtchCanvasView()
     var isApplyingDrawing = false
     var drawingAtInteractionStart: PKDrawing? {
-        didSet { if drawingAtInteractionStart == nil { inkTouchEnds.removeAll() } }
+        didSet {
+            startStrokeIDs = nil
+            if drawingAtInteractionStart == nil { inkTouchEnds.removeAll() }
+        }
     }
+    // The interaction's starting stroke IDs, built once per interaction instead of on every check at each lift.
+    private var startStrokeIDs: Set<UUID>?
     var isUsingTool = false
     // When each pen and highlighter touch in the open interaction ended, as wall time to compare with a stroke's
     // creationDate; each lands one stroke, on an iPad after the touch ends.
@@ -115,6 +120,7 @@ final class NotebookPageSurfaceView: UIView, UIPencilInteractionDelegate {
             let page = drawing
             inkShift = isEndless ? NotebookCanvasLayout.canvasInkOffset : 0
             shiftCache = nil
+            paperArea = nil
             if !page.strokes.isEmpty {
                 isApplyingDrawing = true
                 canvasView.drawing = NotebookCanvasLayout.shiftedInk(page, by: inkShift)
@@ -127,7 +133,14 @@ final class NotebookPageSurfaceView: UIView, UIPencilInteractionDelegate {
     }
     // How far the PKCanvasView's ink sits from page coordinates; zero for a paper page.
     private var inkShift: CGFloat = 0
-    private var shiftCache: (canvas: PKDrawing, page: PKDrawing)?
+    private var shiftCache: ShiftCache?
+
+    private struct ShiftCache {
+        let canvas: PKDrawing
+        let page: PKDrawing
+        let canvasIDs: [UUID]
+        let pageStrokes: [PKStroke]
+    }
 
     // The page's ink in page coordinates. Read through here, never from canvasView.drawing. Cached per canvas drawing
     // so reads of an unchanged canvas compare equal, as PencilKit's own drawing does.
@@ -135,17 +148,36 @@ final class NotebookPageSurfaceView: UIView, UIPencilInteractionDelegate {
         let shown = canvasView.drawing
         guard inkShift != 0 else { return shown }
         if let cache = shiftCache, cache.canvas == shown { return cache.page }
-        let page = NotebookCanvasLayout.shiftedInk(shown, by: -inkShift)
-        shiftCache = (shown, page)
+        let shownStrokes = shown.strokes
+        let page: PKDrawing
+        let pageStrokes: [PKStroke]
+        if let cache = shiftCache, shownStrokes.count > cache.canvasIDs.count,
+           zip(cache.canvasIDs, shownStrokes).allSatisfy({ $0 == $1.id }) {
+            // A stroke written lands at the end; only it needs moving back, not every stroke on the canvas.
+            let added = PKDrawing(strokes: Array(shownStrokes[cache.canvasIDs.count...]))
+            pageStrokes = cache.pageStrokes + NotebookCanvasLayout.shiftedInk(added, by: -inkShift).strokes
+            page = PKDrawing(strokes: pageStrokes)
+        } else {
+            page = NotebookCanvasLayout.shiftedInk(shown, by: -inkShift)
+            pageStrokes = page.strokes
+        }
+        shiftCache = ShiftCache(canvas: shown, page: page, canvasIDs: shownStrokes.map(\.id), pageStrokes: pageStrokes)
         return page
     }
-    // Endless mode: the page area on screen. Sized to the screen, PencilKit's backing stays screen-sized at any zoom.
+    // Endless mode: the page area PencilKit covers, a little more than the screen (NotebookCanvasLayout.canvasWindow)
+    // so PencilKit's backing stays near screen size at any zoom yet isn't moved on every scroll frame.
     private(set) var canvasWindow: CGRect?
+    // Endless mode: the page area on screen, which the paper covers.
+    private var paperArea: CGRect?
 
-    func setCanvasWindow(_ area: CGRect) {
-        guard isEndless, area != canvasWindow, area.width > 0, area.height > 0 else { return }
+    func setCanvasWindow(_ area: CGRect, paperCovering visible: CGRect) {
+        guard isEndless, area.width > 0, area.height > 0 else { return }
+        if visible != paperArea, visible.width > 0, visible.height > 0 {
+            paperArea = visible
+            layoutPaper()
+        }
+        guard area != canvasWindow else { return }
         canvasWindow = area
-        layoutPaper()
         layoutCanvas()
     }
 
@@ -162,7 +194,7 @@ final class NotebookPageSurfaceView: UIView, UIPencilInteractionDelegate {
     }
 
     private func layoutPaper() {
-        guard isEndless, let area = canvasWindow else { return }
+        guard isEndless, let area = paperArea ?? canvasWindow else { return }
         // A picture belongs to the sheet itself rather than stretched over whatever is on screen.
         let frame = paperView.asset != nil
             ? CGRect(origin: .zero, size: minimumPageSize)
@@ -175,7 +207,9 @@ final class NotebookPageSurfaceView: UIView, UIPencilInteractionDelegate {
     // zoom then shows its tiles at one tile pixel per screen pixel.
     private func layoutCanvas() {
         let area = isEndless ? (canvasWindow ?? bounds) : bounds
-        let zoom = NotebookCanvasLayout.cappedRenderZoom(renderZoom, pageSize: area.size, screenScale: window?.screen.scale ?? traitCollection.displayScale)
+        let zoom = Self.forcesUnitCanvasZoom
+            ? 1
+            : NotebookCanvasLayout.cappedRenderZoom(renderZoom, pageSize: area.size, screenScale: window?.screen.scale ?? traitCollection.displayScale)
         if canvasView.zoomScale != zoom || canvasView.minimumZoomScale != zoom || canvasView.maximumZoomScale != zoom {
             canvasView.transform = .identity
             canvasView.minimumZoomScale = zoom
@@ -246,6 +280,8 @@ final class NotebookPageSurfaceView: UIView, UIPencilInteractionDelegate {
         // older copy gets merged with the canvas's state on the next stroke, and the undone ink returns. A new drawing
         // holding the same strokes has no history to merge, so it replaces the page outright.
         canvasView.drawing = PKDrawing(strokes: NotebookCanvasLayout.shiftedInk(drawing, by: inkShift).strokes)
+        // Only strokes PencilKit appends are shifted incrementally; the app's drawings are shifted whole.
+        shiftCache = nil
         isApplyingDrawing = false
         // A touch still open (one that erased nothing stays open) would otherwise report this change as the writer's.
         if let start = drawingAtInteractionStart {
@@ -255,7 +291,7 @@ final class NotebookPageSurfaceView: UIView, UIPencilInteractionDelegate {
 
     // Applies the app's change (shown -> drawing) to a touch's starting drawing, keeping what the touch itself did.
     static func rebased(_ start: PKDrawing, from shown: PKDrawing, to drawing: PKDrawing) -> PKDrawing {
-        if start.strokes.map(\.id) == shown.strokes.map(\.id) { return drawing }
+        if start.hasSameStrokes(as: shown) { return drawing }
         let shownIDs = Set(shown.strokes.map(\.id))
         let drawingIDs = Set(drawing.strokes.map(\.id))
         let kept = start.strokes.filter { !shownIDs.contains($0.id) || drawingIDs.contains($0.id) }
@@ -273,19 +309,28 @@ final class NotebookPageSurfaceView: UIView, UIPencilInteractionDelegate {
 
     // Whether everything the open interaction drew is in the drawing: a stroke for each ink touch, or for other tools
     // any change at all.
-    func interactionLanded(since start: PKDrawing) -> Bool {
+    func interactionLanded() -> Bool {
+        guard let start = drawingAtInteractionStart else { return false }
         let current = drawing
         guard inkTouchesAwaitingStrokes > 0 else { return current != start }
-        return Self.newStrokeCount(in: current, since: start) >= inkTouchesAwaitingStrokes
+        let startIDs = interactionStartIDs(start)
+        return current.strokes.lazy.filter { !startIDs.contains($0.id) }.count >= inkTouchesAwaitingStrokes
+    }
+
+    private func interactionStartIDs(_ start: PKDrawing) -> Set<UUID> {
+        if let startStrokeIDs { return startStrokeIDs }
+        let ids = Set(start.strokes.map(\.id))
+        startStrokeIDs = ids
+        return ids
     }
 
     // Strokes land in touch order, so once a stroke begun after a touch ended has landed, that touch's own stroke
     // isn't coming (PencilKit cancelled it). Waiting for it would chain every later stroke into one commit, which no
     // single-stroke gesture reads. Returns how many touches were given up on.
     @discardableResult
-    func expireUnlandedInkTouches(since start: PKDrawing) -> Int {
-        guard !inkTouchEnds.isEmpty else { return 0 }
-        let startIDs = Set(start.strokes.map(\.id))
+    func expireUnlandedInkTouches() -> Int {
+        guard !inkTouchEnds.isEmpty, let start = drawingAtInteractionStart else { return 0 }
+        let startIDs = interactionStartIDs(start)
         var began = drawing.strokes.filter { !startIDs.contains($0.id) }.map(\.path.creationDate).sorted()[...]
         var kept: [Date] = []
         for ended in inkTouchEnds {
@@ -301,13 +346,16 @@ final class NotebookPageSurfaceView: UIView, UIPencilInteractionDelegate {
         return expired
     }
 
-    private static func newStrokeCount(in current: PKDrawing, since start: PKDrawing) -> Int {
-        let startIDs = Set(start.strokes.map(\.id))
-        return current.strokes.lazy.filter { !startIDs.contains($0.id) }.count
-    }
+    // -EtchCanvasZoomOne YES keeps PencilKit at zoom 1 (ink goes soft zoomed in), to tell on a device whether a
+    // flicker is PencilKit's own non-1x zoom bug (FB22297047).
+    #if DEBUG
+    static let forcesUnitCanvasZoom = UserDefaults.standard.bool(forKey: "EtchCanvasZoomOne")
+    #else
+    static let forcesUnitCanvasZoom = false
+    #endif
 
     private(set) var renderZoom: CGFloat = 1
-    private var requestedRenderZoom: CGFloat = 1
+    private(set) var requestedRenderZoom: CGFloat = 1
 
     // Capped so a page zoomed far in doesn't ask PencilKit for enormous tiles. The endless canvas's window is only
     // screen-sized, so it follows the zoom all the way, with a relative tolerance since its zoom reaches 0.05.

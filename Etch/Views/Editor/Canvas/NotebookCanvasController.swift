@@ -2,9 +2,18 @@ import PencilKit
 import SwiftUI
 import UIKit
 
+// Bumped as the page scrolls or zooms, for the overlay that pins proposals, selections and the menu to the ink.
 @MainActor
 final class NotebookCanvasViewport: ObservableObject {
-    @Published var revision: UInt64 = 0
+    @Published private(set) var revision: UInt64 = 0
+    // Whether the overlay shows anything pinned to the page. With nothing showing it re-renders for nothing, every
+    // scroll frame; whatever appears next reads the live positions when it renders.
+    var isWatched: () -> Bool = { true }
+
+    func changed() {
+        guard isWatched() else { return }
+        revision &+= 1
+    }
 }
 
 @MainActor
@@ -100,7 +109,7 @@ struct PagedNotebookCanvasView: UIViewRepresentable {
         view.onPencilColorPick = onPencilColorPick
         view.onSelectionDrag = onSelectionDrag
         view.onSelectionPinch = onSelectionPinch
-        view.onViewportChanged = { [weak controller] in controller?.viewport.revision &+= 1 }
+        view.onViewportChanged = { [weak controller] in controller?.viewport.changed() }
         view.update(pages: pages, mode: mode, configuration: configuration)
         controller.containerView = view
         return view

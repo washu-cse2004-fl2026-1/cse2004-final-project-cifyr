@@ -960,7 +960,7 @@ final class InkGestureSession: ObservableObject {
         imagesAfter: [PageImage],
         name: String
     ) -> UUID? {
-        let inkChanged = before.strokes.map(\.id) != after.strokes.map(\.id)
+        let inkChanged = !before.hasSameStrokes(as: after)
         let imagesChanged = imagesBefore != imagesAfter
         guard inkChanged || imagesChanged else { return nil }
         return history.record(name: name) { [weak self] in
@@ -1497,7 +1497,7 @@ final class InkGestureSession: ObservableObject {
     ) {
         // Most state changes leave the ink as it was; putting back a snapshot then would drop ink written since, or
         // empty a page whose ink hadn't loaded when the snapshot was taken.
-        let inkChanged = before.strokes.map(\.id) != after.strokes.map(\.id)
+        let inkChanged = !before.hasSameStrokes(as: after)
         history.record(name: name) { [weak self] in
             apply(true)
             if inkChanged { self?.environment.applyDrawing(before, pageID) }
@@ -1510,7 +1510,7 @@ final class InkGestureSession: ObservableObject {
     @discardableResult
     private func recordDrawingChange(pageID: UUID, before: PKDrawing, after: PKDrawing, name: String) -> UUID? {
         // PKDrawing equality is not by content, so rebuilt drawings with the same strokes would add a step undo can't show.
-        guard before.strokes.map(\.id) != after.strokes.map(\.id) else { return nil }
+        guard !before.hasSameStrokes(as: after) else { return nil }
         return history.record(name: name) { [weak self] in
             self?.environment.applyDrawing(before, pageID)
         } redo: { [weak self] in

@@ -9,9 +9,9 @@ extension PagedNotebookCanvasContainerView: PKCanvasViewDelegate {
         let drawing = page.drawing
         page.noteCanvasDrawing(drawing)
         onDrawingChanged(page.pageID, drawing)
-        guard !page.isUsingTool, let start = page.drawingAtInteractionStart else { return }
-        expireUnlandedInkTouches(on: page, since: start)
-        if page.interactionLanded(since: start) {
+        guard !page.isUsingTool, page.drawingAtInteractionStart != nil else { return }
+        expireUnlandedInkTouches(on: page)
+        if page.interactionLanded() {
             commitInteraction(on: page, reason: "drawing changed after the Pencil lifted")
         }
     }
@@ -21,9 +21,9 @@ extension PagedNotebookCanvasContainerView: PKCanvasViewDelegate {
         activePageID = page.pageID
         // Set for the touch the color picker took; a new touch is a new stroke.
         dropsInkTouch = false
-        if let start = page.drawingAtInteractionStart {
-            expireUnlandedInkTouches(on: page, since: start)
-            if page.inkTouchesAwaitingStrokes > 0, !page.interactionLanded(since: start) {
+        if page.drawingAtInteractionStart != nil {
+            expireUnlandedInkTouches(on: page)
+            if page.inkTouchesAwaitingStrokes > 0, !page.interactionLanded() {
                 // A quick dot or cross can start before PencilKit lands the stroke before it. Both commit together
                 // once both have landed; committing the first alone would leave the second outside every undo step.
                 logger.debug("Touch began before the previous stroke landed; keeping them as one interaction")
@@ -41,7 +41,7 @@ extension PagedNotebookCanvasContainerView: PKCanvasViewDelegate {
     // means the stroke is still on its way; canvasViewDrawingDidChange or the next stroke commits it.
     func canvasViewDidEndUsingTool(_ canvasView: PKCanvasView) {
         guard let page = pageViews.values.first(where: { $0.canvasView === canvasView }),
-              let before = page.drawingAtInteractionStart else { return }
+              page.drawingAtInteractionStart != nil else { return }
         page.isUsingTool = false
         if let picker = colorPicker { liftColorPicker(picker, at: ProcessInfo.processInfo.systemUptime) }
         if dropsInkTouch {
@@ -50,7 +50,7 @@ extension PagedNotebookCanvasContainerView: PKCanvasViewDelegate {
         } else if configuration.kind == .pen || configuration.kind == .highlighter {
             page.inkTouchEnds.append(Date())
         }
-        if page.interactionLanded(since: before) {
+        if page.interactionLanded() {
             commitInteraction(on: page, reason: "drawing changed before the Pencil lifted")
             return
         }
@@ -60,8 +60,8 @@ extension PagedNotebookCanvasContainerView: PKCanvasViewDelegate {
         Task { @MainActor [weak self, weak page] in
             try? await Task.sleep(for: .milliseconds(500))
             guard let self, let page, page.interactionSerial == serial, !page.isUsingTool,
-                  let start = page.drawingAtInteractionStart, !page.interactionLanded(since: start) else { return }
-            let changed = page.drawing.strokes.map(\.id) != start.strokes.map(\.id)
+                  let start = page.drawingAtInteractionStart, !page.interactionLanded() else { return }
+            let changed = !page.drawing.hasSameStrokes(as: start)
             self.logger.info("A stroke never landed on page \(page.pageID.uuidString, privacy: .public)\(changed ? "; committing what did" : "", privacy: .public)")
             page.inkTouchEnds.removeAll()
             if changed { self.commitInteraction(on: page, reason: "a stroke never landed") }
@@ -121,8 +121,8 @@ extension PagedNotebookCanvasContainerView: PKCanvasViewDelegate {
         onEraserTap(touch.endedAt, touch.endedAt - touch.duration, touch.location, page)
     }
 
-    private func expireUnlandedInkTouches(on page: NotebookPageSurfaceView, since start: PKDrawing) {
-        let expired = page.expireUnlandedInkTouches(since: start)
+    private func expireUnlandedInkTouches(on page: NotebookPageSurfaceView) {
+        let expired = page.expireUnlandedInkTouches()
         if expired > 0 { logger.info("Gave up on \(expired) stroke(s) that never landed on page \(page.pageID.uuidString, privacy: .public)") }
     }
 
@@ -139,7 +139,7 @@ extension PagedNotebookCanvasContainerView: PKCanvasViewDelegate {
                 page.setDrawing(after)
                 onDrawingChanged(page.pageID, after)
                 logger.info("Dropped the stroke the slide to the color picker drew at \(slide.renderBounds.debugDescription, privacy: .public)")
-                guard after.strokes.map(\.id) != before.strokes.map(\.id) else {
+                guard !after.hasSameStrokes(as: before) else {
                     clearHoldPreview()
                     return
                 }

@@ -57,9 +57,12 @@ final class PlacedImagesView: UIView {
             return
         }
         loading[id] = Task { [weak self, weak view] in
-            let image = await Task.detached(priority: .userInitiated) {
-                UIImage(contentsOfFile: url.path)?.preparingForDisplay()
-            }.value
+            // An image taken off the page stops decoding instead of finishing for nothing.
+            let decode = Task.detached(priority: .userInitiated) { () -> UIImage? in
+                guard !Task.isCancelled else { return nil }
+                return UIImage(contentsOfFile: url.path)?.preparingForDisplay()
+            }
+            let image = await withTaskCancellationHandler { await decode.value } onCancel: { decode.cancel() }
             guard let self, !Task.isCancelled else { return }
             self.loading[id] = nil
             guard let image else {

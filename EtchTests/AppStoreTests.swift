@@ -88,8 +88,8 @@ struct AppStoreTests {
         #expect(store.notebookPreviews[notebookID] != nil)
     }
 
-    // Saves while writing land on disk every time but republish the library (and redraw the preview) only now and
-    // then, since each republish re-renders the editor under the next word.
+    // Saves while writing land on disk every time but never republish the library or redraw the preview, since each
+    // republish re-renders the editor under the next word. Leaving the notebook records them.
     @Test func savesWhileWritingDoNotRepublishTheLibraryEachTime() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
         let repository = NoteRepository(rootURL: root)
@@ -97,19 +97,88 @@ struct AppStoreTests {
         await store.load()
         let notebookID = try #require(await store.createNotebook(name: "Writing", paper: .ruled))
         let pageID = try #require(store.library.notebooks.first { $0.id == notebookID }?.pages.first?.id)
+        let created = store.library.notebooks.first { $0.id == notebookID }?.updatedAt
+        let preview = try #require(await repository.loadFirstPagePreview(notebookID: notebookID))
         let first = PKDrawing(strokes: [InkGestureSynthesizer.line(from: CGPoint(x: 10, y: 10), to: CGPoint(x: 200, y: 40))])
         store.scheduleDrawingSave(notebookID: notebookID, pageID: pageID, drawing: first)
         try await Task.sleep(for: .milliseconds(800))
-        let stamped = store.library.notebooks.first { $0.id == notebookID }?.updatedAt
+        #expect(store.library.notebooks.first { $0.id == notebookID }?.updatedAt == created)
 
         let second = PKDrawing(strokes: first.strokes + [InkGestureSynthesizer.tap(at: CGPoint(x: 300, y: 300))])
         store.scheduleDrawingSave(notebookID: notebookID, pageID: pageID, drawing: second)
         try await Task.sleep(for: .milliseconds(800))
-        #expect(store.library.notebooks.first { $0.id == notebookID }?.updatedAt == stamped)
+        #expect(store.library.notebooks.first { $0.id == notebookID }?.updatedAt == created)
+        #expect(try await repository.loadFirstPagePreview(notebookID: notebookID) == preview, "the preview waits too")
         #expect(await store.loadDrawing(notebookID: notebookID, pageID: pageID).strokes.count == 2, "the ink itself is saved")
 
         await store.saveDrawingImmediately(notebookID: notebookID, pageID: pageID, drawing: second)
-        #expect(store.library.notebooks.first { $0.id == notebookID }?.updatedAt != stamped, "leaving the notebook refreshes it")
+        #expect(store.library.notebooks.first { $0.id == notebookID }?.updatedAt != created, "leaving the notebook refreshes it")
+        #expect(try await repository.loadFirstPagePreview(notebookID: notebookID) != preview)
+    }
+
+    // The app leaving the foreground (or another notebook opening) records pages saved while writing, even when
+    // nothing is left to write.
+    @Test func leavingRecordsPagesSavedWhileWriting() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        let repository = NoteRepository(rootURL: root)
+        let store = AppStore(repository: repository)
+        await store.load()
+        let notebookID = try #require(await store.createNotebook(name: "Away", paper: .ruled))
+        let pageID = try #require(store.library.notebooks.first { $0.id == notebookID }?.pages.first?.id)
+        let created = store.library.notebooks.first { $0.id == notebookID }?.updatedAt
+        let preview = try #require(await repository.loadFirstPagePreview(notebookID: notebookID))
+        store.scheduleDrawingSave(notebookID: notebookID, pageID: pageID, drawing: PKDrawing(strokes: [InkGestureSynthesizer.line(from: CGPoint(x: 10, y: 10), to: CGPoint(x: 200, y: 40))]))
+        // Past a whole second, so the library file's whole-second dates can tell the new stamp from the old.
+        try await Task.sleep(for: .milliseconds(1200))
+        #expect(!store.hasUnsavedDrawings)
+
+        await store.saveUnsavedDrawings(reason: "app left the foreground")
+        let recorded = try #require(store.library.notebooks.first { $0.id == notebookID }?.updatedAt)
+        #expect(recorded > (created ?? .distantFuture))
+        let onDisk = try #require(try await repository.loadLibrary().notebooks.first { $0.id == notebookID }?.updatedAt)
+        #expect(onDisk > (created ?? .distantFuture), "on disk too")
+        #expect(try await repository.loadFirstPagePreview(notebookID: notebookID) != preview)
+    }
+
+    // An editor flushing several pages writes the library once, after the last.
+    @Test func pagesSavedTogetherAreRecordedOnceAtTheEnd() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        let repository = NoteRepository(rootURL: root)
+        let store = AppStore(repository: repository)
+        await store.load()
+        let notebookID = try #require(await store.createNotebook(name: "Batch", paper: .ruled))
+        let secondPage = try #require(await store.addPage(to: notebookID))
+        let firstPage = try #require(store.library.notebooks.first { $0.id == notebookID }?.pages.first?.id)
+        let before = store.library.notebooks.first { $0.id == notebookID }?.updatedAt
+        let ink = PKDrawing(strokes: [InkGestureSynthesizer.line(from: CGPoint(x: 10, y: 10), to: CGPoint(x: 200, y: 40))])
+        // Past a whole second, so the library file's whole-second dates can tell the new stamp from the old.
+        try await Task.sleep(for: .milliseconds(1200))
+
+        await store.recordingSavesTogether {
+            await store.saveDrawingImmediately(notebookID: notebookID, pageID: firstPage, drawing: ink)
+            await store.saveDrawingImmediately(notebookID: notebookID, pageID: secondPage, drawing: ink)
+            #expect(store.library.notebooks.first { $0.id == notebookID }?.updatedAt == before, "not yet: one write at the end")
+        }
+        let pages = try #require(store.library.notebooks.first { $0.id == notebookID }?.pages)
+        #expect(pages.allSatisfy { $0.updatedAt > (before ?? .distantPast) })
+        let onDisk = try #require(try await repository.loadLibrary().notebooks.first { $0.id == notebookID }?.pages)
+        #expect(onDisk.allSatisfy { $0.updatedAt > (before ?? .distantFuture) }, "the library file was written at the end")
+    }
+
+    // No timer runs while nothing waits to be saved; the first change arms one.
+    @Test func autosaveSleepsUntilThereIsInkToSave() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        let store = AppStore(repository: NoteRepository(rootURL: root), autosaveInterval: .milliseconds(200))
+        await store.load()
+        let notebookID = try #require(store.library.notebooks.first?.id)
+        let pageID = try #require(store.library.notebooks.first?.pages.first?.id)
+        #expect(!store.isAutosaveArmed)
+
+        store.scheduleDrawingSave(notebookID: notebookID, pageID: pageID, drawing: PKDrawing(strokes: [InkGestureSynthesizer.tap(at: CGPoint(x: 5, y: 5))]))
+        #expect(store.isAutosaveArmed)
+        try await Task.sleep(for: .milliseconds(900))
+        #expect(!store.hasUnsavedDrawings)
+        #expect(!store.isAutosaveArmed, "everything saved: nothing left to wake for")
     }
 
     @Test func switchingNotebooksSavesInkStillWaitingToSave() async throws {

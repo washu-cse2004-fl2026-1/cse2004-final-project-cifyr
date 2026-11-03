@@ -64,8 +64,9 @@ extension PagedNotebookCanvasContainerView {
         return pageViews[id]
     }
 
-    // Grows the reachable area around the screen and moves the canvas window and its paper to what's on screen.
-    private func updateCanvasExtent() {
+    // Grows the reachable area around the screen and moves the canvas window and its paper to what's on screen. At
+    // rest the window is fitted back to the screen, so ink renders at the zoom's full sharpness.
+    private func updateCanvasExtent(atRest: Bool = false) {
         let zoom = scrollView.zoomScale
         guard let surface = canvasSurface, let pageSize = pageSizes.first, bounds.width > 0, bounds.height > 0, zoom > 0 else { return }
         let visible = CGRect(
@@ -88,7 +89,16 @@ extension PagedNotebookCanvasContainerView {
             scrollView.scrollIndicatorInsets = insets
         }
         surface.paperView.patternOpacity = NotebookCanvasLayout.paperPatternOpacity(zoom: zoom, spacing: PaperBackgroundView.spacing)
-        surface.setCanvasWindow(visible)
+        let window = NotebookCanvasLayout.canvasWindow(
+            current: surface.canvasWindow,
+            visible: visible,
+            within: extent,
+            maximumGrowth: atRest ? NotebookCanvasLayout.canvasWindowGrowthAtRest : NotebookCanvasLayout.canvasWindowGrowthWhileMoving
+        )
+        if window != surface.canvasWindow {
+            logger.debug("Canvas window moved to \(window.debugDescription, privacy: .public) around \(visible.debugDescription, privacy: .public)")
+        }
+        surface.setCanvasWindow(window, paperCovering: visible)
     }
 
     // Fits the ink on screen, or the opening sheet when there's none.
@@ -222,11 +232,16 @@ extension PagedNotebookCanvasContainerView {
         }
         renderScaleWaitsForLift = false
         let zoom = scrollView.zoomScale
-        pageViews.values.forEach { $0.setRenderZoom(zoom) }
+        targetRenderZoom = zoom
+        if let surface = canvasSurface {
+            updateCanvasExtent(atRest: true)
+            surface.setRenderZoom(zoom)
+        }
         updatePictureDetail()
     }
 
-    // Picture backgrounds near the screen get pixels for the current zoom; far ones let go of theirs.
+    // Picture backgrounds near the screen get pixels for the current zoom; far ones let go of theirs. Page ink near the
+    // screen takes the settled zoom (NotebookCanvasLayout.pageTakesRenderZoom).
     private func updatePictureDetail() {
         let zoom = scrollView.zoomScale
         guard zoom > 0 else { return }
@@ -240,8 +255,13 @@ extension PagedNotebookCanvasContainerView {
         let near = visible.insetBy(dx: 0, dy: -visible.height)
         let kept = visible.insetBy(dx: 0, dy: -visible.height * 4)
         let detail: CGFloat = zoom * screenScale > 1.25 ? 2 : 1
+        // Re-zooming PencilKit's canvas under a live stroke drops ink; pages catch up after the lift.
+        let rendersInk = mode == .pages && !isPencilDown
         for surface in pageViews.values {
             surface.paperView.pictureScale = surface.frame.intersects(near) ? detail : (surface.frame.intersects(kept) ? 1 : 0)
+            if rendersInk, NotebookCanvasLayout.pageTakesRenderZoom(pageFrame: surface.frame, visible: visible, current: surface.requestedRenderZoom, target: targetRenderZoom) {
+                surface.setRenderZoom(targetRenderZoom)
+            }
         }
     }
 

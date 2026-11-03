@@ -144,9 +144,11 @@ final class PaperBackgroundView: UIView {
         }
         let kind = asset.kind, pageIndex = asset.pageIndex
         loadTask = Task { [weak self] in
-            let image = await Task.detached(priority: .userInitiated) {
+            // Scrolling past a page changes the detail it wants; a render no longer wanted stops instead of finishing.
+            let render = Task.detached(priority: .userInitiated) {
                 PaperPictureCache.render(kind: kind, url: assetURL, pageIndex: pageIndex, pixels: pixels)
-            }.value
+            }
+            let image = await withTaskCancellationHandler { await render.value } onCancel: { render.cancel() }
             guard let self, !Task.isCancelled else { return }
             self.loadTask = nil
             guard let image else { return }
@@ -186,7 +188,7 @@ final class PaperPictureCache: @unchecked Sendable {
 
     // Draws the picture filling `pixels`; a PDF page is fit and centered on paper, as it prints.
     static func render(kind: AssetKind, url: URL, pageIndex: Int?, pixels: CGSize) -> CGImage? {
-        guard pixels.width >= 1, pixels.height >= 1 else { return nil }
+        guard pixels.width >= 1, pixels.height >= 1, !Task.isCancelled else { return nil }
         let format = UIGraphicsImageRendererFormat()
         format.scale = 1
         format.opaque = true
@@ -203,6 +205,8 @@ final class PaperPictureCache: @unchecked Sendable {
                 logger.error("PDF page \(pageIndex ?? 0) of \(url.lastPathComponent, privacy: .public) could not be read")
                 return nil
             }
+            // Opening the document takes a while for a long PDF; the drawing that follows takes longer.
+            guard !Task.isCancelled else { return nil }
             let thumbnail = page.thumbnail(of: pixels, for: .cropBox)
             return renderer.image { context in
                 PaperBackgroundView.paperColor.setFill()

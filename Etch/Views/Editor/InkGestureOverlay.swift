@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 struct InkGestureOverlay: View {
     @ObservedObject var session: InkGestureSession
@@ -9,8 +10,8 @@ struct InkGestureOverlay: View {
     @AppStorage(WritingHand.storageKey) private var writingHand = ""
     // The menu's real size, so placement keeps it clear of the rail whatever it holds.
     @State private var menuSize = InkMenuView.size
-    var activePageID: UUID?
-    var currentPaper: PaperStyle?
+    var activePageID: () -> UUID? = { nil }
+    var paper: (UUID) -> PaperStyle? = { _ in nil }
     var showsNewPage = true
     var onMore: () -> Void = {}
     var onGuide: () -> Void = {}
@@ -108,7 +109,8 @@ struct InkGestureOverlay: View {
                 }
             }
 
-            if let menu = session.menu, let pageID = menu.pageID ?? activePageID {
+            if let menu = session.menu, let pageID = menu.pageID ?? activePageID() {
+                let currentPaper = activePageID().flatMap(paper)
                 let anchor = menu.pageID == nil ? menu.anchor : (canvasController.viewRect(for: menu.anchor, on: pageID) ?? menu.anchor)
                 InkMenuView(
                     tools: session.tools,
@@ -245,27 +247,81 @@ private extension InkGestureProposalKind {
 }
 
 // Dashes that travel along the marks at the width they were drawn: the ink is waiting for a finger tap, not yet acted on.
-private struct MarchingInk: View {
+// A shape layer whose dash phase Core Animation moves on the render server, so the dashes cost the main thread nothing
+// per frame, even while the next word is written.
+private struct MarchingInk: UIViewRepresentable {
     let paths: [[CGPoint]]
     let tint: Color
     let lineWidth: CGFloat
-    @State private var phase: CGFloat = 0
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-    var body: some View {
-        let path = Path { path in
-            for line in paths {
-                guard let first = line.first else { continue }
-                path.move(to: first)
-                line.dropFirst().forEach { path.addLine(to: $0) }
-            }
+    func makeUIView(context: Context) -> MarchingInkView {
+        let view = MarchingInkView()
+        view.isUserInteractionEnabled = false
+        view.accessibilityElementsHidden = true
+        view.overrideUserInterfaceStyle = .light
+        return view
+    }
+
+    func updateUIView(_ view: MarchingInkView, context: Context) {
+        let moves = !context.environment.accessibilityReduceMotion && !InkMotion.isStill
+        view.update(path: Self.path(paths), color: UIColor(tint), lineWidth: lineWidth, moves: moves)
+    }
+
+    static func path(_ lines: [[CGPoint]]) -> CGPath {
+        let path = CGMutablePath()
+        for line in lines {
+            guard let first = line.first else { continue }
+            path.move(to: first)
+            line.dropFirst().forEach { path.addLine(to: $0) }
         }
-        let dash = max(7, lineWidth * 3)
-        path.stroke(tint, style: StrokeStyle(lineWidth: lineWidth, lineCap: .round, lineJoin: .round, dash: [dash, dash * 0.8], dashPhase: phase))
-            .onAppear {
-                guard !reduceMotion, !InkMotion.isStill else { return }
-                withAnimation(.linear(duration: 0.8).repeatForever(autoreverses: false)) { phase = -dash * 1.8 * 2 }
-            }
+        return path
+    }
+
+    static func dash(forLineWidth lineWidth: CGFloat) -> CGFloat { max(7, lineWidth * 3) }
+}
+
+final class MarchingInkView: UIView {
+    override class var layerClass: AnyClass { CAShapeLayer.self }
+    private var shape: CAShapeLayer { layer as! CAShapeLayer }
+    private var animatedDash: CGFloat?
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        backgroundColor = .clear
+        shape.fillColor = nil
+        shape.lineCap = .round
+        shape.lineJoin = .round
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    func update(path: CGPath, color: UIColor, lineWidth: CGFloat, moves: Bool) {
+        let dash = MarchingInk.dash(forLineWidth: lineWidth)
+        // Scrolling moves the path every frame; implicit animations would make it trail behind the page.
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        shape.path = path
+        shape.strokeColor = color.resolvedColor(with: traitCollection).cgColor
+        shape.lineWidth = lineWidth
+        let pattern = [NSNumber(value: Double(dash)), NSNumber(value: Double(dash * 0.8))]
+        if shape.lineDashPattern != pattern { shape.lineDashPattern = pattern }
+        CATransaction.commit()
+        guard moves else {
+            shape.removeAnimation(forKey: "march")
+            animatedDash = nil
+            return
+        }
+        // The same travel as before: two dash periods every 0.8 s.
+        guard animatedDash != dash || shape.animation(forKey: "march") == nil else { return }
+        let march = CABasicAnimation(keyPath: "lineDashPhase")
+        march.fromValue = 0
+        march.toValue = -dash * 1.8 * 2
+        march.duration = 0.8
+        march.repeatCount = .infinity
+        march.isRemovedOnCompletion = false
+        shape.add(march, forKey: "march")
+        animatedDash = dash
     }
 }
 

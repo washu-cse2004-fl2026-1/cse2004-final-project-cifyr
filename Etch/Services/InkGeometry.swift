@@ -56,9 +56,16 @@ extension Sequence where Element == PKStroke {
 }
 
 extension PKDrawing {
+    // The same strokes in the same order. PKDrawing `==` isn't content equality; comparing IDs pairwise allocates
+    // nothing, unlike two ID arrays, and stops at the first difference.
+    func hasSameStrokes(as other: PKDrawing) -> Bool {
+        let mine = strokes, theirs = other.strokes
+        return mine.count == theirs.count && zip(mine, theirs).allSatisfy { $0.id == $1.id }
+    }
+
     // PencilKit adapts ink to dark mode when rendering; paper is always light, so ink renders with light traits.
-    @MainActor
-    func lightImage(from rect: CGRect, scale: CGFloat) -> UIImage {
+    // Safe off the main thread (Apple's PencilKit sample draws thumbnails on a background queue the same way).
+    nonisolated func lightImage(from rect: CGRect, scale: CGFloat) -> UIImage {
         var image = UIImage()
         UITraitCollection(userInterfaceStyle: .light).performAsCurrent {
             image = self.image(from: rect, scale: scale)

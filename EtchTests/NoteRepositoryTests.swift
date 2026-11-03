@@ -190,6 +190,35 @@ struct NoteRepositoryTests {
         #expect(versions.allSatisfy { !$0.lastPathComponent.hasSuffix("Z-2.drawing") }, "suffixes are zero-padded")
     }
 
+    // The repository remembers the folders it made; one removed behind its back must not cost a save.
+    @Test func aDrawingsFolderRemovedMeanwhileIsMadeAgain() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        let repository = NoteRepository(rootURL: root)
+        let notebookID = UUID()
+        let pageID = UUID()
+        try await repository.saveDrawing(Data(repeating: 1, count: 3000), notebookID: notebookID, pageID: pageID)
+        try FileManager.default.removeItem(at: root.appendingPathComponent("Notebooks/\(notebookID.uuidString)"))
+
+        try await repository.saveDrawing(Data(repeating: 2, count: 3000), notebookID: notebookID, pageID: pageID)
+        #expect(try await repository.loadDrawing(notebookID: notebookID, pageID: pageID) == Data(repeating: 2, count: 3000))
+    }
+
+    @Test func savingTheLibraryKeepsThePreviousOneAsItsBackup() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        let repository = NoteRepository(rootURL: root)
+        let fixedDate = Date(timeIntervalSince1970: 1_700_000_000)
+        let first = LibrarySnapshot(notebooks: [Notebook.make(name: "First", now: fixedDate)])
+        let second = LibrarySnapshot(notebooks: first.notebooks + [Notebook.make(name: "Second", now: fixedDate)])
+        let third = LibrarySnapshot(notebooks: second.notebooks + [Notebook.make(name: "Third", now: fixedDate)])
+        for snapshot in [first, second, third] { try await repository.saveLibrary(snapshot) }
+
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601
+        let backup = try decoder.decode(LibrarySnapshot.self, from: Data(contentsOf: root.appendingPathComponent("library.backup.json")))
+        #expect(backup == second)
+        #expect(try await repository.loadLibrary() == third)
+    }
+
     // A save that dies after backing up the library but before writing the new one leaves only the backup.
     @Test func aMissingLibraryFileLoadsItsBackup() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)

@@ -24,6 +24,10 @@ actor NoteRepository {
     private let rootURL: URL
     private let encoder: JSONEncoder
     private let decoder: JSONDecoder
+    // Folders made (or found) since this repository opened; making them again on every save costs a call each.
+    private var knownDirectories: Set<URL> = []
+    // When each page's newest kept version was taken (distantPast for none), so most saves skip listing its folder.
+    private var newestVersionDates: [URL: Date] = [:]
 
     init(rootURL: URL? = nil, fileManager: FileManager = .default) {
         self.fileManager = fileManager
@@ -31,7 +35,8 @@ actor NoteRepository {
             .appendingPathComponent("Etch Library", isDirectory: true)
 
         let encoder = JSONEncoder()
-        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+        // Compact: the library is rewritten on every notebook switch, and nobody reads it by eye.
+        encoder.outputFormatting = [.sortedKeys]
         encoder.dateEncodingStrategy = .iso8601
         self.encoder = encoder
 
@@ -68,24 +73,38 @@ actor NoteRepository {
         let libraryURL = rootURL.appendingPathComponent("library.json")
         let backupURL = rootURL.appendingPathComponent("library.backup.json")
         if fileManager.fileExists(atPath: libraryURL.path) {
-            try Data(contentsOf: libraryURL).write(to: backupURL, options: .atomic)
+            // A file copy instead of reading the old library in and writing it out again. Losing the old backup first
+            // is safe: library.json is still whole until the write below replaces it atomically.
+            if fileManager.fileExists(atPath: backupURL.path) { try fileManager.removeItem(at: backupURL) }
+            try fileManager.copyItem(at: libraryURL, to: backupURL)
         }
         try data.write(to: libraryURL, options: .atomic)
     }
 
     func saveDrawing(_ data: Data, notebookID: UUID, pageID: UUID, now: Date = .now) throws {
         logger.debug("Saving \(data.count) drawing bytes for notebook \(notebookID.uuidString, privacy: .public), page \(pageID.uuidString, privacy: .public)")
-        let directory = try notebookDirectory(id: notebookID)
-            .appendingPathComponent("Drawings", isDirectory: true)
-        try fileManager.createDirectory(at: directory, withIntermediateDirectories: true)
-        let url = directory.appendingPathComponent("\(pageID.uuidString).drawing")
-        do {
-            try keepVersion(of: url, replacingWith: data.count, pageID: pageID, in: directory, now: now)
-        } catch {
-            // A missed version shouldn't stop the save itself.
-            logger.error("Could not keep a version of page \(pageID.uuidString, privacy: .public): \(String(reflecting: error), privacy: .public)")
+        func write() throws {
+            let directory = try notebookDirectory(id: notebookID)
+                .appendingPathComponent("Drawings", isDirectory: true)
+            try ensureDirectory(directory)
+            let url = directory.appendingPathComponent("\(pageID.uuidString).drawing")
+            do {
+                try keepVersion(of: url, replacingWith: data.count, pageID: pageID, in: directory, now: now)
+            } catch {
+                // A missed version shouldn't stop the save itself.
+                logger.error("Could not keep a version of page \(pageID.uuidString, privacy: .public): \(String(reflecting: error), privacy: .public)")
+                forgetFolders()
+            }
+            try data.write(to: url, options: .atomic)
         }
-        try data.write(to: url, options: .atomic)
+        do {
+            try write()
+        } catch {
+            // A folder removed behind this repository's back is made again: forget the ones known and try once more.
+            logger.error("Saving page \(pageID.uuidString, privacy: .public) failed; retrying with folders checked again: \(String(reflecting: error), privacy: .public)")
+            forgetFolders()
+            try write()
+        }
     }
 
     // Older copies of a page, newest first, so ink lost to a bad save can be brought back.
@@ -120,16 +139,12 @@ actor NoteRepository {
         guard let attributes = try? fileManager.attributesOfItem(atPath: url.path),
               let oldSize = (attributes[.size] as? NSNumber)?.intValue, oldSize > 0 else { return }
         let versions = directory.appendingPathComponent("Versions/\(pageID.uuidString)", isDirectory: true)
-        try fileManager.createDirectory(at: versions, withIntermediateDirectories: true)
+        let shrinks = oldSize > 2048 && newSize < oldSize / 2
+        let due = now.timeIntervalSince(try newestVersionDate(in: versions)) >= Self.versionInterval
+        guard shrinks || due else { return }
+        try ensureDirectory(versions)
         let existing = try fileManager.contentsOfDirectory(at: versions, includingPropertiesForKeys: nil)
             .filter { $0.pathExtension == "drawing" }
-            .sorted(by: Self.newerVersion)
-        let newest = existing.first.flatMap {
-            try? Self.versionStamp.parse(String($0.deletingPathExtension().lastPathComponent.prefix { $0 != "-" }))
-        }
-        let shrinks = oldSize > 2048 && newSize < oldSize / 2
-        let due = newest.map { now.timeIntervalSince($0) >= Self.versionInterval } ?? true
-        guard shrinks || due else { return }
         let stamp = now.formatted(Self.versionStamp)
         var name = "\(stamp).drawing"
         var suffix = 1
@@ -138,12 +153,31 @@ actor NoteRepository {
             name = "\(stamp)-\(String(format: "%02d", suffix)).drawing"
         }
         try fileManager.copyItem(at: url, to: versions.appendingPathComponent(name))
+        newestVersionDates[versions] = now
         logger.info("Kept a \(oldSize) byte version of page \(pageID.uuidString, privacy: .public) (\(shrinks ? "save drops most of it" : "periodic", privacy: .public))")
         for old in (existing + [versions.appendingPathComponent(name)])
             .sorted(by: Self.newerVersion)
             .dropFirst(Self.versionsKept) {
             try fileManager.removeItem(at: old)
         }
+    }
+
+    // Listed once per page; after that the cache follows the versions this repository takes.
+    private func newestVersionDate(in versions: URL) throws -> Date {
+        if let cached = newestVersionDates[versions] { return cached }
+        var newest = Date.distantPast
+        if fileManager.fileExists(atPath: versions.path) {
+            let names = try fileManager.contentsOfDirectory(at: versions, includingPropertiesForKeys: nil)
+                .filter { $0.pathExtension == "drawing" }
+                .sorted(by: Self.newerVersion)
+            if let parsed = names.first.flatMap({
+                try? Self.versionStamp.parse(String($0.deletingPathExtension().lastPathComponent.prefix { $0 != "-" }))
+            }) {
+                newest = parsed
+            }
+        }
+        newestVersionDates[versions] = newest
+        return newest
     }
 
     // File names sort in time order: 20261102T133000Z.drawing.
@@ -180,7 +214,7 @@ actor NoteRepository {
         do {
             let directory = try notebookDirectory(id: notebookID)
                 .appendingPathComponent("Assets", isDirectory: true)
-            try fileManager.createDirectory(at: directory, withIntermediateDirectories: true)
+            try ensureDirectory(directory)
             let ext = sourceURL.pathExtension.isEmpty ? "asset" : sourceURL.pathExtension
             let filename = "\(UUID().uuidString).\(ext)"
             try fileManager.copyItem(at: sourceURL, to: directory.appendingPathComponent(filename))
@@ -192,7 +226,7 @@ actor NoteRepository {
 
     func saveAsset(_ data: Data, fileExtension: String, notebookID: UUID) throws -> String {
         let directory = try notebookDirectory(id: notebookID).appendingPathComponent("Assets", isDirectory: true)
-        try fileManager.createDirectory(at: directory, withIntermediateDirectories: true)
+        try ensureDirectory(directory)
         let filename = "\(UUID().uuidString).\(fileExtension)"
         try data.write(to: directory.appendingPathComponent(filename), options: .atomic)
         logger.info("Saved \(data.count) byte asset \(filename, privacy: .public) for notebook \(notebookID.uuidString, privacy: .public)")
@@ -212,7 +246,18 @@ actor NoteRepository {
     }
 
     private func prepareRoot() throws {
-        try fileManager.createDirectory(at: rootURL, withIntermediateDirectories: true)
+        try ensureDirectory(rootURL)
+    }
+
+    private func ensureDirectory(_ url: URL) throws {
+        guard !knownDirectories.contains(url) else { return }
+        try fileManager.createDirectory(at: url, withIntermediateDirectories: true)
+        knownDirectories.insert(url)
+    }
+
+    private func forgetFolders() {
+        knownDirectories.removeAll()
+        newestVersionDates.removeAll()
     }
 
     private func decodeLibrary(at url: URL) throws -> LibrarySnapshot {
@@ -227,14 +272,14 @@ actor NoteRepository {
         try prepareRoot()
         let directory = rootURL.appendingPathComponent("Notebooks", isDirectory: true)
             .appendingPathComponent(id.uuidString, isDirectory: true)
-        try fileManager.createDirectory(at: directory, withIntermediateDirectories: true)
+        try ensureDirectory(directory)
         return directory
     }
 
     private func firstPagePreviewURL(notebookID: UUID) throws -> URL {
         let directory = try notebookDirectory(id: notebookID)
             .appendingPathComponent("Previews", isDirectory: true)
-        try fileManager.createDirectory(at: directory, withIntermediateDirectories: true)
+        try ensureDirectory(directory)
         return directory.appendingPathComponent("first-page.png")
     }
 }

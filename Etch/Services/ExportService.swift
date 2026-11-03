@@ -21,7 +21,8 @@ enum ExportError: LocalizedError {
 enum ExportService {
     private static let logger = Logger(subsystem: "com.cadenwarren.etch", category: "export")
 
-    static func firstPagePreview(
+    // Off the main thread: it runs as the writer leaves a notebook, and a PDF page takes a while to draw.
+    nonisolated static func firstPagePreview(
         page: NotePage,
         drawing: PKDrawing,
         assetURL: URL?,
@@ -166,7 +167,7 @@ enum ExportService {
         return urls
     }
 
-    private static func renderBackground(
+    nonisolated private static func renderBackground(
         page: NotePage,
         assetURL: URL?,
         in context: CGContext,
@@ -200,7 +201,7 @@ enum ExportService {
         }
     }
 
-    private static func renderPaper(_ paper: PaperStyle, context: CGContext, bounds: CGRect) {
+    nonisolated private static func renderPaper(_ paper: PaperStyle, context: CGContext, bounds: CGRect) {
         let spacing: CGFloat = 54
         let lineColor = UIColor(red: 0.38, green: 0.43, blue: 0.44, alpha: 0.16).cgColor
         context.setStrokeColor(lineColor)

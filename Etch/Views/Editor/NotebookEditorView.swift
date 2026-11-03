@@ -21,7 +21,8 @@ struct NotebookEditorView: View {
     // Names this editor's suspend hook in the store, so a closing editor never clears the next one's.
     @State private var editorID = UUID()
     @State private var assetURLs: [UUID: URL] = [:]
-    @State private var activePageID: UUID?
+    // A reference, so pages scrolling past don't re-render the editor; read through `activePageID`.
+    @State private var activePage = ActivePageState()
     @State private var showingControls = false
     @State private var showingGestureGuide = false
     @State private var importingImage = false
@@ -34,9 +35,7 @@ struct NotebookEditorView: View {
     @State private var showingSwitcher = false
     @State private var tourHint: String?
     @State private var railToolFrame: CGRect = .zero
-    // True while the Pencil writes and for a moment after, so the rail steps back from the writing.
-    @State private var isWriting = false
-    @State private var writingSettleTask: Task<Void, Never>?
+    @State private var writing = WritingActivity()
     @AppStorage(WritingHand.storageKey) private var writingHandRaw = ""
     // Empty until the island is thrown somewhere; then the edge it docked on and how far along it.
     @AppStorage("islandEdge") private var islandEdgeRaw = ""
@@ -46,10 +45,8 @@ struct NotebookEditorView: View {
     @State private var imageURLs: [String: URL] = [:]
     // Image frames ahead of the library: mid-drag frames, and saved ones until the store has them.
     @State private var liveImages: [UUID: [PageImage]] = [:]
-    #if DEBUG
-    // Counted when ink changes, not on every redraw: UI tests read it, and counting walks every stroke.
+    // Counted when ink changes, and only for UI tests: they read it, and each count re-renders the editor.
     @State private var strokeCounts: [UUID: Int] = [:]
-    #endif
     @AppStorage("hasCompletedInkGuide") private var hasCompletedInkGuide = false
     @AppStorage(InkGestureTrace.enabledKey) private var gestureDiagnostics = false
     private let logger = Logger(subsystem: "com.cadenwarren.etch", category: "editor")
@@ -98,7 +95,11 @@ struct NotebookEditorView: View {
             .accessibilityIdentifier(
                 canvasMode == .canvas ? "notebook-canvas-workspace" : "notebook-pages-workspace"
             )
-            .accessibilityValue(workspaceAccessibilityValue)
+            .modifier(WorkspaceAccessibilityValue(
+                activePage: activePage,
+                pageIDs: orderedPages.map(\.id),
+                strokeCount: Self.countsStrokesForUITests ? strokeCounts.values.reduce(0, +) : nil
+            ))
             // VoiceOver users get every ink glyph as a named action instead of drawing it.
             .accessibilityAction(named: "Open ink menu") { toggleToolMenu() }
             .accessibilityAction(named: "Undo") { session.undo() }
@@ -188,7 +189,7 @@ struct NotebookEditorView: View {
                 canUndo: history.canUndo,
                 canRedo: history.canRedo,
                 onSelectPage: { pageID in
-                    activePageID = pageID
+                    activePage.id = pageID
                     store.setLastPageID(pageID, for: notebookID)
                     canvasController.scrollToPage(id: pageID)
                     showingControls = false
@@ -238,7 +239,7 @@ struct NotebookEditorView: View {
                 case .success(let url):
                     if let pageID = await store.importImage(from: url, into: notebookID) {
                         await loadNotebookPages()
-                        activePageID = pageID
+                        activePage.id = pageID
                         canvasController.scrollToPage(id: pageID)
                     }
                 case .failure(let error):
@@ -262,6 +263,8 @@ struct NotebookEditorView: View {
             }
         }
     }
+
+    private var activePageID: UUID? { activePage.id }
 
     private var notebook: Notebook? {
         store.library.notebooks.first { $0.id == notebookID }
@@ -309,8 +312,11 @@ struct NotebookEditorView: View {
     // The simulator has no Pencil, so UI tests draw real PencilKit strokes with a finger instead.
     #if DEBUG
     private static let fingerDrawsForUITests = UserDefaults.standard.bool(forKey: "EtchUITestFingerDrawing")
+    // Every UI test launch sets a library root; a Debug build on an iPad otherwise behaves like Release.
+    static let countsStrokesForUITests = ProcessInfo.processInfo.environment["ETCH_UI_TEST_ROOT"] != nil
     #else
     private static let fingerDrawsForUITests = false
+    static let countsStrokesForUITests = false
     #endif
 
     private var pageLoadKey: String {
@@ -375,15 +381,17 @@ struct NotebookEditorView: View {
     private var railOnLeft: Bool { writingHand != .left }
 
     private var gestureOverlay: InkGestureOverlay {
-        let pageID = activePageID ?? orderedPages.first?.id
+        let pages = orderedPages
+        let activePage = activePage
         return InkGestureOverlay(
             session: session,
             viewport: canvasController.viewport,
             dragState: session.dragState,
             canvasController: canvasController,
             showsDiagnostics: gestureDiagnostics,
-            activePageID: pageID,
-            currentPaper: orderedPages.first { $0.id == pageID }?.paper,
+            // Read when the menu shows, so scrolling to another page doesn't re-render the editor.
+            activePageID: { activePage.id ?? pages.first?.id },
+            paper: { pageID in pages.first { $0.id == pageID }?.paper },
             showsNewPage: canvasMode == .pages,
             onMore: { showingControls = true },
             onGuide: { showingGestureGuide = true },
@@ -398,8 +406,7 @@ struct NotebookEditorView: View {
             let center = islandCenter(in: area)
             island
                 .onGeometryChange(for: CGSize.self) { $0.size } action: { islandSize = $0 }
-                .opacity(isWriting && islandDrag == .zero ? 0.35 : 1)
-                .animation(reduceMotion ? nil : .easeOut(duration: 0.2), value: isWriting)
+                .modifier(IslandWritingFade(activity: writing, dragging: islandDrag != .zero, reduceMotion: reduceMotion))
                 .position(x: center.x + islandDrag.width, y: center.y + islandDrag.height)
                 .simultaneousGesture(
                     DragGesture(minimumDistance: 12, coordinateSpace: .local)
@@ -508,16 +515,7 @@ struct NotebookEditorView: View {
     }
 
     private func pencilActivity(_ down: Bool) {
-        writingSettleTask?.cancel()
-        if down {
-            if !isWriting { isWriting = true }
-            return
-        }
-        writingSettleTask = Task {
-            try? await Task.sleep(for: .milliseconds(900))
-            guard !Task.isCancelled else { return }
-            isWriting = false
-        }
+        writing.pencil(down: down)
     }
 
     private func toggleToolMenu() {
@@ -535,16 +533,6 @@ struct NotebookEditorView: View {
         withAnimation(reduceMotion ? nil : .snappy(duration: 0.3)) { writingHandRaw = hand.rawValue }
         // A first-time writer goes straight into the tour; the loop gesture is the app's core.
         if !hasCompletedInkGuide, store.tour == nil { startTour() }
-    }
-
-    private var workspaceAccessibilityValue: String {
-        let pageID = activePageID ?? orderedPages.first?.id
-        let index = (orderedPages.firstIndex { $0.id == pageID } ?? 0) + 1
-        var value = "Page \(index) of \(max(orderedPages.count, 1))"
-        #if DEBUG
-        value += ", \(strokeCounts.values.reduce(0, +)) strokes"
-        #endif
-        return value
     }
 
     private func configureSession() {
@@ -573,6 +561,10 @@ struct NotebookEditorView: View {
             isInkInFlight: { PencilActivity.isDown || canvasController.hasInkInFlight },
             isLoaded: { [drawings] pageID in drawings.isLoaded(pageID) }
         )
+        canvasController.viewport.isWatched = { [weak session] in
+            guard let session else { return false }
+            return session.proposal != nil || session.selection != nil || session.pendingSelection != nil || session.menu != nil
+        }
         // Captures only references: the store outlives this view and must not keep it alive.
         store.setSuspendPreparation(owner: editorID) { [session, drawings, unsavedPages, store, notebookID] in
             Self.settle(session)
@@ -624,7 +616,11 @@ struct NotebookEditorView: View {
     }
 
     private func setSwitcher(visible: Bool) {
-        if visible { settleGestures() }
+        if visible {
+            settleGestures()
+            // The list shows this notebook's preview; saves while writing leave it for later.
+            Task { await store.recordSavedPages() }
+        }
         withAnimation(reduceMotion ? nil : .snappy(duration: 0.22)) { showingSwitcher = visible }
         if visible { handleTour(.notebooksOpened) }
     }
@@ -723,9 +719,8 @@ struct NotebookEditorView: View {
     }
 
     private func countStrokes(_ drawing: PKDrawing, on pageID: UUID) {
-        #if DEBUG
+        guard Self.countsStrokesForUITests else { return }
         strokeCounts[pageID] = drawing.strokes.count
-        #endif
     }
 
     private func applyDrawing(_ drawing: PKDrawing, to pageID: UUID) {
@@ -738,8 +733,10 @@ struct NotebookEditorView: View {
     }
 
     private func setActivePage(_ pageID: UUID) {
-        activePageID = pageID
-        store.setLastPageID(pageID, for: notebookID)
+        guard activePage.id != pageID else { return }
+        activePage.id = pageID
+        let notebookID = notebookID
+        activePage.remember { [store] in store.setLastPageID(pageID, for: notebookID) }
     }
 
     private func requestNextPage(_ terminalPageID: UUID) {
@@ -763,7 +760,7 @@ struct NotebookEditorView: View {
             drawings.markLoaded(newPageID)
             drawingsRevision &+= 1
         }
-        activePageID = newPageID
+        activePage.id = newPageID
         store.setLastPageID(newPageID, for: notebookID)
         if scrollToNewPage {
             try? await Task.sleep(for: .milliseconds(80))
@@ -858,7 +855,10 @@ struct NotebookEditorView: View {
             needsRender = false
             renderedAt = ProcessInfo.processInfo.systemUptime
         }
+        // A notebook switch or a page change restarts the load; the old one stops at its next step, handing over
+        // what it already read so the new one (which skips loaded pages) still shows it.
         for page in ordered {
+            if Task.isCancelled { break }
             if !drawings.isLoaded(page.id) {
                 // Unreadable ink leaves the page unloaded, taking no ink, so nothing overwrites its file.
                 if let stored = await store.readDrawing(notebookID: notebookID, pageID: page.id) {
@@ -877,12 +877,13 @@ struct NotebookEditorView: View {
                 }
             }
             for image in page.images where imageURLs[image.filename] == nil && newImageURLs[image.filename] == nil {
+                if Task.isCancelled { break }
                 if let url = await store.imageURL(notebookID: notebookID, filename: image.filename) {
                     newImageURLs[image.filename] = url
                     needsRender = true
                 }
             }
-            if let asset = page.backgroundAsset, assetURLs[page.id] == nil, newAssetURLs[page.id] == nil,
+            if !Task.isCancelled, let asset = page.backgroundAsset, assetURLs[page.id] == nil, newAssetURLs[page.id] == nil,
                let url = await store.assetURL(notebookID: notebookID, asset: asset) {
                 newAssetURLs[page.id] = url
                 needsRender = true
@@ -890,10 +891,14 @@ struct NotebookEditorView: View {
             if needsRender, ProcessInfo.processInfo.systemUptime - renderedAt >= 0.15 { render() }
         }
         if needsRender { render() }
+        guard !Task.isCancelled else {
+            logger.debug("Page load stopped early; \(self.drawings.loaded.count) of \(pages.count) pages hold their stored ink")
+            return
+        }
         logger.debug("Loaded \(pages.count) pages; \(self.drawings.loaded.count) hold their stored ink")
         if activePageID == nil {
             let saved = store.lastPageID(for: notebookID)
-            activePageID = pages.contains(where: { $0.id == saved }) ? saved : pages.first?.id
+            activePage.id = pages.contains(where: { $0.id == saved }) ? saved : pages.first?.id
         }
         if let activePageID { store.setLastPageID(activePageID, for: notebookID) }
     }
@@ -905,17 +910,20 @@ struct NotebookEditorView: View {
     }
 
     // Static so the store's suspend hook can run it without holding the view.
+    // The library records the pages once at the end, not once per page.
     private static func flush(_ drawings: PageDrawings, unsaved: PageIDSet, session: InkGestureSession, store: AppStore, notebookID: UUID) async {
         let pageIDs = unsaved.ids
         unsaved.ids.removeAll()
-        for pageID in pageIDs {
-            guard drawings.isLoaded(pageID) else {
-                // Saved with its stored ink once that loads.
-                unsaved.ids.insert(pageID)
-                continue
+        await store.recordingSavesTogether {
+            for pageID in pageIDs {
+                guard drawings.isLoaded(pageID) else {
+                    // Saved with its stored ink once that loads.
+                    unsaved.ids.insert(pageID)
+                    continue
+                }
+                guard let drawing = drawings[pageID] else { continue }
+                await store.saveDrawingImmediately(notebookID: notebookID, pageID: pageID, drawing: session.persistableDrawing(for: pageID, shown: drawing))
             }
-            guard let drawing = drawings[pageID] else { continue }
-            await store.saveDrawingImmediately(notebookID: notebookID, pageID: pageID, drawing: session.persistableDrawing(for: pageID, shown: drawing))
         }
     }
 

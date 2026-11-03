@@ -92,6 +92,8 @@ final class PagedNotebookCanvasContainerView: UIView {
     let palmTouches = PalmTouchObserver()
     // Re-zooming PencilKit's canvas while a stroke is live drops ink, so a zoom change waits for the lift.
     var renderScaleWaitsForLift = false
+    // The zoom ink renders at once the page is at rest; pages take it as they come near the screen.
+    var targetRenderZoom: CGFloat = 1
 
     override var undoManager: UndoManager? { undoBridge }
     // Three- and four-finger taps are Etch's undo and redo; the system's three-finger gestures would undo a second time.
@@ -202,6 +204,19 @@ final class PagedNotebookCanvasContainerView: UIView {
 
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    // A touch open when the editor goes away never ends here; left down, PencilActivity would treat every later tap
+    // on a control as the writing hand.
+    override func willMove(toWindow newWindow: UIWindow?) {
+        super.willMove(toWindow: newWindow)
+        guard newWindow == nil, isPencilDown else { return }
+        let now = ProcessInfo.processInfo.systemUptime
+        logger.info("Canvas left the window with the Pencil down; ending its touch")
+        isPencilDown = false
+        lastPencilLiftAt = now
+        PencilActivity.ended(at: now)
+        onPencilActivity(false)
+    }
 
     override func layoutSubviews() {
         super.layoutSubviews()
@@ -315,7 +330,7 @@ final class PagedNotebookCanvasContainerView: UIView {
         surface.canvasView.delegate = self
         surface.onPencilAction = { [weak self] action in self?.onPencilAction(action) }
         contentView.addSubview(surface)
-        surface.setRenderZoom(scrollView.zoomScale)
+        surface.setRenderZoom(targetRenderZoom)
         return surface
     }
 

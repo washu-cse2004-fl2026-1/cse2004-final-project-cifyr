@@ -70,3 +70,74 @@ struct IslandUndoButton: View {
         .accessibilityIdentifier("undo")
     }
 }
+
+// True while the Pencil writes and for a moment after, so the island steps back from the writing. Watched only by the
+// island: every pen-down and lift would otherwise re-render the whole editor under the next stroke.
+@MainActor
+final class WritingActivity: ObservableObject {
+    @Published private(set) var isWriting = false
+    private var settleTask: Task<Void, Never>?
+
+    func pencil(down: Bool, settle: Duration = .milliseconds(900)) {
+        settleTask?.cancel()
+        settleTask = nil
+        if down {
+            if !isWriting { isWriting = true }
+            return
+        }
+        settleTask = Task { [weak self] in
+            try? await Task.sleep(for: settle)
+            guard !Task.isCancelled, let self, self.isWriting else { return }
+            self.isWriting = false
+        }
+    }
+}
+
+// The page on screen. It changes as pages scroll past, so only what shows it (the workspace's accessibility value)
+// watches it; everything else reads it when it needs it.
+@MainActor
+final class ActivePageState: ObservableObject {
+    @Published var id: UUID?
+    private var rememberTask: Task<Void, Never>?
+
+    // Remembered once scrolling settles on a page rather than for every page that passes by.
+    func remember(after delay: Duration = .milliseconds(600), _ write: @escaping @MainActor () -> Void) {
+        rememberTask?.cancel()
+        rememberTask = Task {
+            try? await Task.sleep(for: delay)
+            guard !Task.isCancelled else { return }
+            write()
+        }
+    }
+}
+
+struct IslandWritingFade: ViewModifier {
+    @ObservedObject var activity: WritingActivity
+    let dragging: Bool
+    let reduceMotion: Bool
+
+    func body(content: Content) -> some View {
+        content
+            .opacity(activity.isWriting && !dragging ? 0.35 : 1)
+            .animation(reduceMotion ? nil : .easeOut(duration: 0.2), value: activity.isWriting)
+    }
+}
+
+// "Page 2 of 3", plus the stroke count UI tests read; only this re-renders when the page on screen changes.
+struct WorkspaceAccessibilityValue: ViewModifier {
+    @ObservedObject var activePage: ActivePageState
+    let pageIDs: [UUID]
+    let strokeCount: Int?
+
+    func body(content: Content) -> some View {
+        content.accessibilityValue(Self.value(activePageID: activePage.id, pageIDs: pageIDs, strokeCount: strokeCount))
+    }
+
+    static func value(activePageID: UUID?, pageIDs: [UUID], strokeCount: Int?) -> String {
+        let pageID = activePageID ?? pageIDs.first
+        let index = (pageIDs.firstIndex { $0 == pageID } ?? 0) + 1
+        var value = "Page \(index) of \(max(pageIDs.count, 1))"
+        if let strokeCount { value += ", \(strokeCount) strokes" }
+        return value
+    }
+}

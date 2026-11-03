@@ -30,10 +30,18 @@ struct NotebookStrokeCommit {
         self.pageID = pageID
         self.before = before
         self.after = after
-        let beforeIDs = Set(before.strokes.map(\.id))
-        let afterIDs = Set(after.strokes.map(\.id))
-        addedStrokes = after.strokes.filter { !beforeIDs.contains($0.id) }
-        removedStrokeIDs = before.strokes.map(\.id).filter { !afterIDs.contains($0) }
+        let beforeStrokes = before.strokes, afterStrokes = after.strokes
+        // Writing appends: when the page before is a prefix of the page after, the new strokes are the rest, found
+        // without hashing every stroke on the page.
+        if afterStrokes.count >= beforeStrokes.count, zip(beforeStrokes, afterStrokes).allSatisfy({ $0.id == $1.id }) {
+            addedStrokes = Array(afterStrokes[beforeStrokes.count...])
+            removedStrokeIDs = []
+            return
+        }
+        let beforeIDs = Set(beforeStrokes.map(\.id))
+        let afterIDs = Set(afterStrokes.map(\.id))
+        addedStrokes = afterStrokes.filter { !beforeIDs.contains($0.id) }
+        removedStrokeIDs = beforeStrokes.map(\.id).filter { !afterIDs.contains($0) }
     }
 }
 
@@ -105,6 +113,43 @@ struct NotebookCanvasLayout: Equatable {
         let needed = walled(visible.insetBy(dx: -visible.width, dy: -visible.height).union(page))
         if let current, current.contains(needed) { return current }
         return walled(visible.insetBy(dx: -visible.width * 2, dy: -visible.height * 2).union(page))
+    }
+
+    // The part of the endless canvas PencilKit covers: the screen with a quarter screen to spare on every side, rounded
+    // out to whole points. It's kept while the screen stays inside it and it isn't more than `maximumGrowth` times the
+    // screen, so a pan or a pinch doesn't move or resize PencilKit's canvas (and its Metal texture) on every frame. At
+    // rest the editor asks again with the growth a fresh window has, so ink renders at the same size as ever.
+    static let canvasWindowMargin: CGFloat = 0.25
+    static let canvasWindowGrowthWhileMoving: CGFloat = 2.5
+    static var canvasWindowGrowthAtRest: CGFloat { 1 + canvasWindowMargin * 2 }
+
+    static func canvasWindow(current: CGRect?, visible: CGRect, within extent: CGRect, maximumGrowth: CGFloat) -> CGRect {
+        guard visible.width > 0, visible.height > 0 else { return current ?? visible }
+        // A hair over the limit for the rounding to whole points.
+        if let current, current.contains(visible),
+           current.width <= visible.width * maximumGrowth + 2, current.height <= visible.height * maximumGrowth + 2 {
+            return current
+        }
+        let padded = visible.insetBy(dx: -visible.width * canvasWindowMargin, dy: -visible.height * canvasWindowMargin)
+        let rounded = CGRect(
+            x: padded.minX.rounded(.down),
+            y: padded.minY.rounded(.down),
+            width: padded.maxX.rounded(.up) - padded.minX.rounded(.down),
+            height: padded.maxY.rounded(.up) - padded.minY.rounded(.down)
+        )
+        let clipped = rounded.intersection(extent)
+        return clipped.isNull || clipped.isEmpty ? rounded : clipped
+    }
+
+    // Pages re-render their ink for a new zoom when it's on or near the screen; far ones wait until they come near, so a
+    // settled pinch on a long notebook doesn't re-render every page at once. A far page holding sharper ink than the
+    // zoom needs lets it go, since its texture is bigger.
+    static func pageTakesRenderZoom(pageFrame: CGRect, visible: CGRect, current: CGFloat, target: CGFloat) -> Bool {
+        guard abs(current - target) > 0.01 else { return false }
+        let near = visible.insetBy(dx: -visible.width, dy: -visible.height)
+        if pageFrame.intersects(near) { return true }
+        let kept = visible.insetBy(dx: 0, dy: -visible.height * 4)
+        return current > target && !pageFrame.intersects(kept)
     }
 
     // Moves every stroke by changing its transform only, which keeps stroke IDs, so history and gestures still match.
