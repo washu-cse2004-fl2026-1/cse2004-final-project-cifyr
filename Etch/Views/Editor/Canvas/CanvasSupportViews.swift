@@ -113,12 +113,14 @@ final class PageCreationPullIndicatorView: UIView {
 // Two fingers landing together on a selection pinch the selection, so the page's zoom stands aside for them.
 @MainActor
 final class NotebookScrollView: UIScrollView {
-    var pinchBelongsElsewhere: (CGPoint) -> Bool = { _ in false }
+    // Given where each of the pinch's fingers is, in the superview's points.
+    var pinchBelongsElsewhere: ([CGPoint]) -> Bool = { _ in false }
     var panBelongsToPalm: () -> Bool = { false }
 
     override func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
-        if gestureRecognizer === pinchGestureRecognizer, pinchBelongsElsewhere(gestureRecognizer.location(in: superview)) {
-            return false
+        if gestureRecognizer === pinchGestureRecognizer {
+            let touches = (0..<gestureRecognizer.numberOfTouches).map { gestureRecognizer.location(ofTouch: $0, in: superview) }
+            if pinchBelongsElsewhere(touches) { return false }
         }
         if gestureRecognizer === panGestureRecognizer || gestureRecognizer === pinchGestureRecognizer, panBelongsToPalm() {
             Logger(subsystem: "com.cadenwarren.etch", category: "canvas").debug("Not scrolling: a resting palm is on the glass while writing")

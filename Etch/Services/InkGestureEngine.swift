@@ -428,7 +428,8 @@ enum InkGestureClassifier {
             taps[0].location.distance(to: taps[1].location) <= maximumDistance
     }
 
-    static func isColorCycleMark(_ strokes: [InkGestureStrokeRecord]) -> Bool {
+    // `maximumGap` is the longest pause allowed between the bars.
+    static func isColorCycleMark(_ strokes: [InkGestureStrokeRecord], maximumGap: TimeInterval = 0.65) -> Bool {
         guard strokes.count == 2 else { return false }
         let spatial = strokes.sorted { $0.bounds.midX < $1.bounds.midX }
         let first = spatial[0]
@@ -437,7 +438,7 @@ enum InkGestureClassifier {
         let timingGap = chronological[1].beganAt - chronological[0].endedAt
         guard isVerticalLine(first), isVerticalLine(second),
               timingGap >= -0.05,
-              timingGap <= 0.65 else { return false }
+              timingGap <= maximumGap else { return false }
 
         let separation = second.bounds.midX - first.bounds.midX
         let averageHeight = (first.bounds.height + second.bounds.height) / 2

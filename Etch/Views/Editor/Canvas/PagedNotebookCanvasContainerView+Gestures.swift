@@ -6,15 +6,27 @@ extension PagedNotebookCanvasContainerView {
     // Three- and four-finger taps undo and redo, and a writing hand lifting to move along the line comes down and up
     // like one, so they need a longer gap after the Pencil.
     func isPalmTap(_ recognizer: UIGestureRecognizer) -> Bool {
-        let began = fingerTouchBeganAt[ObjectIdentifier(recognizer)] ?? 0
+        let key = ObjectIdentifier(recognizer)
+        let began = fingerTouchBeganAt[key] ?? 0
+        let radius = fingerTouchRadius[key] ?? .infinity
         let touches = (recognizer as? UITapGestureRecognizer)?.numberOfTouchesRequired ?? 1
-        let palm = Self.isPalmTap(touches: touches, beganAt: began, pencilDown: isPencilDown, lastPencilLiftAt: lastPencilLiftAt)
-        if palm { logger.debug("Ignoring a \(touches)-finger tap made while the Pencil was writing") }
+        let palm = Self.isPalmTap(touches: touches, beganAt: began, pencilDown: isPencilDown, lastPencilLiftAt: lastPencilLiftAt, largestRadius: radius)
+        if palm { logger.debug("Ignoring a \(touches)-finger tap (largest touch \(radius) pt) made while the Pencil was writing") }
         return palm
     }
 
-    static func isPalmTap(touches: Int, beganAt began: TimeInterval, pencilDown: Bool, lastPencilLiftAt: TimeInterval) -> Bool {
-        pencilDown || lastPencilLiftAt >= began - (touches >= 3 ? 0.6 : 0.15)
+    // iPads report a fingertip's majorRadius as about 10.4, 20.8 or 31.2 pt; the side of a hand reads larger.
+    static let fingertipRadius: CGFloat = 32
+
+    // Three clearly fingertip-sized touches undo even right after writing; anything larger then is the hand lifting.
+    static func isPalmTap(touches: Int, beganAt began: TimeInterval, pencilDown: Bool, lastPencilLiftAt: TimeInterval, largestRadius: CGFloat = .infinity) -> Bool {
+        let fingertips = largestRadius <= fingertipRadius
+        return pencilDown || lastPencilLiftAt >= began - (touches >= 3 && !fingertips ? 0.6 : 0.15)
+    }
+
+    // A pinch begun with a finger off the selection zooms the page, unless the first finger already holds the selection.
+    static func pinchBelongsToSelection(touches: [CGPoint], holdingSelection: Bool, contains: (CGPoint) -> Bool) -> Bool {
+        holdingSelection || (!touches.isEmpty && touches.allSatisfy(contains))
     }
 
     @objc func handleEdgeSwipe(_ recognizer: UIScreenEdgePanGestureRecognizer) {
@@ -38,10 +50,11 @@ extension PagedNotebookCanvasContainerView {
     }
 
     // Holding the tip still for a moment shows four inks above and below it; sliding onto one and lifting picks it.
-    func showColorPicker(at location: CGPoint) {
+    func showColorPicker(at location: CGPoint, time: TimeInterval = ProcessInfo.processInfo.systemUptime) {
         guard colorPicker == nil, configuration.kind == .pen || configuration.kind == .highlighter else { return }
         let picker = PencilColorPickerView(colors: PencilColorPickerView.inks, current: configuration.color)
         picker.place(tip: location, in: bounds.inset(by: safeAreaInsets))
+        picker.shownAt = time
         addSubview(picker)
         colorPicker = picker
         UIImpactFeedbackGenerator(style: .light).impactOccurred()
@@ -56,11 +69,16 @@ extension PagedNotebookCanvasContainerView {
         }
     }
 
-    func trackColorPicker(at location: CGPoint) {
+    func trackColorPicker(at location: CGPoint, time: TimeInterval = ProcessInfo.processInfo.systemUptime) {
         guard let picker = colorPicker else { return }
         let index = picker.cellIndex(at: picker.convert(location, from: self))
-        if picker.track(index, point: location, at: ProcessInfo.processInfo.systemUptime), index != nil {
+        if picker.track(index, point: location, at: time), index != nil {
             UISelectionFeedbackGenerator().selectionChanged()
+        }
+        if picker.startedLate, !picker.stoppedInk {
+            logger.debug("Tip set off \(time - picker.shownAt) s after the color picker showed; it's writing, closing the picker")
+            dismissColorPicker()
+            return
         }
         if index != nil { armColorPickerWhenResting(picker) }
         // Writing on after a pause moves away from the picker and closes it; the stroke stays.
@@ -103,14 +121,27 @@ extension PagedNotebookCanvasContainerView {
         }
     }
 
-    func finishColorPicker() {
+    func finishColorPicker(at time: TimeInterval = ProcessInfo.processInfo.systemUptime) {
         guard let picker = colorPicker else { return }
-        if let index = picker.pickedIndex {
+        if let index = liftColorPicker(picker, at: time) {
             let color = PencilColorPickerView.inks[index]
             logger.info("Picked \(color.name, privacy: .public) from the Pencil color picker")
             onPencilColorPick(color)
         }
         dismissColorPicker()
+    }
+
+    // A quick slide picks at the lift, after PencilKit has drawn its stroke; that stroke goes when it lands (see
+    // commitInteraction). Either the canvas or the touch observer may see the lift first.
+    @discardableResult
+    func liftColorPicker(_ picker: PencilColorPickerView, at time: TimeInterval) -> Int? {
+        let decided = picker.stoppedInk || picker.pickedIndex != nil
+        guard let index = picker.lift(at: time) else { return nil }
+        if !decided {
+            logger.debug("Quick slide onto ink \(index) of the color picker; its stroke goes when it lands")
+            pickerStrokeLiftedAt = Date()
+        }
+        return index
     }
 
     private func dismissColorPicker() {
@@ -220,8 +251,12 @@ extension PagedNotebookCanvasContainerView: UIGestureRecognizerDelegate {
         if gestureRecognizer === selectionPress {
             // Keyed on the recognizer's state, not activeGrip: a press that failed before its action ran leaves the
             // grip behind, and must not block every later drag.
+            // A finger landing just after another (a pinch begun off the selection), or while the page scrolls, is part
+            // of that gesture, not a grab. A thumb resting on the glass for longer doesn't count.
+            let scrolling = [.began, .changed].contains(scrollView.panGestureRecognizer.state)
             guard selectionPress.state == .possible, touch.type == .direct, !isPencilDown,
                   !(touch.majorRadius > Self.palmRadius && touch.timestamp - lastPencilLiftAt < 3),
+                  !scrolling, !palmTouches.hasOtherFinger(than: touch, landedSince: touch.timestamp - 0.3),
                   selectionContains(touch.location(in: self)) else { return false }
             activeGrip = (touch.location(in: self), false)
             return true
@@ -245,6 +280,8 @@ extension PagedNotebookCanvasContainerView: UIGestureRecognizerDelegate {
         if gestureRecognizer.numberOfTouches == 0 || fingerTouchBeganAt[key] == nil || gestureRecognizer.state == .possible {
             fingerTouchBeganAt[key] = touch.timestamp
         }
+        let earlier = gestureRecognizer.numberOfTouches == 0 ? 0 : fingerTouchRadius[key] ?? 0
+        fingerTouchRadius[key] = max(earlier, touch.majorRadius)
         return true
     }
 

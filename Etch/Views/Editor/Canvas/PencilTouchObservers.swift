@@ -143,11 +143,18 @@ struct PencilRest: Equatable {
     }
 }
 
-// Notes whether a palm-sized touch is on the glass, without claiming any touch.
+// Notes whether a palm-sized touch, or another fingertip, is on the glass, without claiming any touch.
 @MainActor
 final class PalmTouchObserver: UIGestureRecognizer {
     private var palms: Set<ObjectIdentifier> = []
+    // When each touch on the glass landed.
+    private var touchesDown: [ObjectIdentifier: TimeInterval] = [:]
     var isPalmDown: Bool { !palms.isEmpty }
+
+    // A fingertip other than `touch` landed at or after `time` and is still down; a resting palm doesn't count.
+    func hasOtherFinger(than touch: UITouch, landedSince time: TimeInterval) -> Bool {
+        touchesDown.contains { $0.key != ObjectIdentifier(touch) && !palms.contains($0.key) && $0.value >= time }
+    }
 
     init() {
         super.init(target: nil, action: nil)
@@ -157,7 +164,10 @@ final class PalmTouchObserver: UIGestureRecognizer {
         delaysTouchesEnded = false
     }
 
-    override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent) { note(touches) }
+    override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent) {
+        touches.forEach { touchesDown[ObjectIdentifier($0)] = $0.timestamp }
+        note(touches)
+    }
 
     // A palm often reads small as it lands and grows as the hand settles.
     override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent) { note(touches) }
@@ -169,6 +179,7 @@ final class PalmTouchObserver: UIGestureRecognizer {
     override func reset() {
         super.reset()
         palms.removeAll()
+        touchesDown.removeAll()
     }
 
     private func note(_ touches: Set<UITouch>) {
@@ -178,7 +189,10 @@ final class PalmTouchObserver: UIGestureRecognizer {
     }
 
     private func lift(_ touches: Set<UITouch>, event: UIEvent) {
-        touches.forEach { palms.remove(ObjectIdentifier($0)) }
+        touches.forEach {
+            palms.remove(ObjectIdentifier($0))
+            touchesDown[ObjectIdentifier($0)] = nil
+        }
         let stillDown = event.allTouches?.contains { $0.type == .direct && $0.phase != .ended && $0.phase != .cancelled } ?? false
         if !stillDown { state = .failed }
     }

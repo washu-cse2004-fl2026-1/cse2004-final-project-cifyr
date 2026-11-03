@@ -57,6 +57,17 @@ struct InkMathSessionTests {
         #expect(harness.drawing.strokes.count == written.count + InkGestureSynthesizer.handwriting("19", origin: .zero).count)
     }
 
+    // Undo during the read used to be followed by the answer to the sum it took apart.
+    @Test func undoWhileTheSumIsReadOffersNoAnswer() async throws {
+        let harness = GestureHarness(recognizer: DelayedRecognizer(text: "12+7", delay: .milliseconds(150)))
+        let written = InkGestureSynthesizer.handwriting("12+7=", origin: CGPoint(x: 100, y: 300))
+        harness.pencil(written)
+        harness.session.undo()
+        try await Task.sleep(for: .milliseconds(400))
+        #expect(harness.session.proposal == nil)
+        #expect(harness.drawing.strokes.count == written.count - 1)
+    }
+
     @Test func equalsAfterWordsOffersNothing() async throws {
         let harness = GestureHarness(recognizer: DelayedRecognizer(text: "cats", delay: .milliseconds(10)))
         harness.pencil(InkGestureSynthesizer.handwriting("cats=", origin: CGPoint(x: 100, y: 300)))

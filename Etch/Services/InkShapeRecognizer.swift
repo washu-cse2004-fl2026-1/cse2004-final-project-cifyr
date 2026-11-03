@@ -79,13 +79,7 @@ enum InkShapeRecognizer {
         let center = CGPoint(x: bounds.midX, y: bounds.midY)
         let rx = bounds.width / 2
         let ry = bounds.height / 2
-        let radii = points.map { point -> CGFloat in
-            let dx = (point.x - center.x) / rx
-            let dy = (point.y - center.y) / ry
-            return (dx * dx + dy * dy).squareRoot()
-        }
-        let mean = radii.reduce(0, +) / CGFloat(radii.count)
-        let spread = (radii.map { ($0 - mean) * ($0 - mean) }.reduce(0, +) / CGFloat(radii.count)).squareRoot()
+        let spread = radialSpread(points, in: bounds)
 
         let corners = closedCorners(points, tolerance: size * 0.1)
         if spread > 0.075, corners.count == 3 {
@@ -103,13 +97,15 @@ enum InkShapeRecognizer {
         return .ellipse(center: center, radiusX: rx, radiusY: ry)
     }
 
-    // A quick back-and-forth stroke: long for its size and reversing direction many times.
+    // A quick back-and-forth stroke: long for its size and reversing direction many times. A path that winds around
+    // its middle (a tight double loop around a word) reverses as often, but it circles ink instead of crossing it out.
     static func isScribble(_ points: [CGPoint]) -> Bool {
         guard points.count >= 8 else { return false }
         let bounds = points.bounds
         let size = max(bounds.width, bounds.height)
         guard size >= 36, pathLength(points) >= size * 2.6 else { return false }
-        return max(reversals(points, along: \.x), reversals(points, along: \.y)) >= 4
+        guard max(reversals(points, along: \.x), reversals(points, along: \.y)) >= 4 else { return false }
+        return abs(InkGestureEnclosureRecognizer.sweep(points)) < 300
     }
 
     // Many tight passes back and forth, like ////: a deliberate scratch-out that needs no hold. A quick zigzag
@@ -133,13 +129,62 @@ enum InkShapeRecognizer {
     // So a scratch-out must lie over ink that mostly fills it; a word written beside a dot or the end of another word
     // erases nothing.
     static func scratchedOut(by scribble: [CGPoint], content: [InkGestureStrokeRecord]) -> Set<UUID> {
-        let covered = strokesScribbled(by: scribble, content: content)
+        let scribbled = strokesScribbled(by: scribble, content: content)
+        // Shading inside a drawn outline runs over the outline too, but it fills the shape instead of crossing it out.
+        let covered = content.filter { scribbled.contains($0.id) && !isShaded($0, by: scribble) }
         guard !covered.isEmpty else { return [] }
         let area = scribble.bounds
-        let coveredBounds = content.filter { covered.contains($0.id) }.reduce(CGRect.null) { $0.union($1.bounds) }
+        let coveredBounds = covered.reduce(CGRect.null) { $0.union($1.bounds) }
         let overlap = coveredBounds.intersection(area)
-        guard !overlap.isNull, overlap.width * overlap.height >= area.width * area.height * 0.4 else { return [] }
-        return covered
+        let fills = !overlap.isNull && overlap.width * overlap.height >= area.width * area.height * 0.4
+        guard fills || runsAcross(covered, bounds: coveredBounds, scribble: scribble) else { return [] }
+        return Set(covered.map(\.id))
+    }
+
+    // A line or small letter fills little of the scribble's box: it's scratched out when the scribble keeps running
+    // over it and past both sides of its narrow direction, which writing resting on a short line never does.
+    private static func runsAcross(_ covered: [InkGestureStrokeRecord], bounds: CGRect, scribble: [CGPoint]) -> Bool {
+        guard !scribble.isEmpty else { return false }
+        let reaches = covered.map { $0.bounds.insetBy(dx: -14, dy: -14) }
+        let over = scribble.filter { point in
+            covered.indices.contains { index in
+                reaches[index].contains(point) && covered[index].points.contains { $0.distance(to: point) <= 14 }
+            }
+        }.count
+        guard CGFloat(over) >= CGFloat(scribble.count) * 0.4 else { return false }
+        let area = scribble.bounds
+        return bounds.width <= bounds.height
+            ? area.minX <= bounds.minX - 4 && area.maxX >= bounds.maxX + 4
+            : area.minY <= bounds.minY - 4 && area.maxY >= bounds.maxY + 4
+    }
+
+    // The scribble fills in a closed outline it runs over, so it's shading to keep, never a scratch to take away.
+    static func isShading(_ scribble: [CGPoint], content: [InkGestureStrokeRecord]) -> Bool {
+        let scribbled = strokesScribbled(by: scribble, content: content)
+        return content.contains { scribbled.contains($0.id) && isShaded($0, by: scribble) }
+    }
+
+    // A closed outline with most of the scribble inside it.
+    private static func isShaded(_ outline: InkGestureStrokeRecord, by scribble: [CGPoint]) -> Bool {
+        let points = outline.points
+        guard points.count >= 6, let first = points.first, let last = points.last, !scribble.isEmpty else { return false }
+        let bounds = outline.bounds
+        guard first.distance(to: last) <= max(16, min(bounds.width, bounds.height) * 0.3) else { return false }
+        let inside = scribble.filter { contains(points, $0) }.count
+        return CGFloat(inside) >= CGFloat(scribble.count) * 0.75
+    }
+
+    private static func contains(_ polygon: [CGPoint], _ point: CGPoint) -> Bool {
+        var inside = false
+        var j = polygon.count - 1
+        for i in polygon.indices {
+            let a = polygon[i], b = polygon[j]
+            if (a.y > point.y) != (b.y > point.y), point.x < (b.x - a.x) * (point.y - a.y) / (b.y - a.y) + a.x {
+                inside.toggle()
+            }
+            j = i
+        }
+        return inside
     }
 
     // A scratch over empty paper that takes itself away: many passes packed tighter than handwriting, whose arches
@@ -186,9 +231,28 @@ enum InkShapeRecognizer {
         guard points.count >= 8, let first = points.first, let last = points.last else { return false }
         let bounds = points.bounds
         let small = min(bounds.width, bounds.height)
-        return small >= 36 && max(bounds.width, bounds.height) / small <= 1.9 &&
-            first.distance(to: last) <= max(24, small * 0.4) &&
-            pathLength(points) >= (bounds.width + bounds.height) * 1.2
+        guard small >= 36, max(bounds.width, bounds.height) / small <= 1.9,
+              first.distance(to: last) <= max(24, small * 0.4),
+              pathLength(points) >= (bounds.width + bounds.height) * 1.2 else { return false }
+        // Round, as a held shape must be to snap to an ellipse: a box with a diagonal is a diagram, not a dial.
+        let spread = radialSpread(points, in: bounds)
+        if spread > 0.075, (3...4).contains(closedCorners(points, tolerance: max(bounds.width, bounds.height) * 0.1).count) {
+            return false
+        }
+        return spread <= 0.12
+    }
+
+    // How far the points stray from the ellipse fitting `bounds`, as a share of its radius.
+    private static func radialSpread(_ points: [CGPoint], in bounds: CGRect) -> CGFloat {
+        let center = CGPoint(x: bounds.midX, y: bounds.midY)
+        let rx = max(bounds.width / 2, 1), ry = max(bounds.height / 2, 1)
+        let radii = points.map { point -> CGFloat in
+            let dx = (point.x - center.x) / rx
+            let dy = (point.y - center.y) / ry
+            return (dx * dx + dy * dy).squareRoot()
+        }
+        let mean = radii.reduce(0, +) / CGFloat(radii.count)
+        return (radii.map { ($0 - mean) * ($0 - mean) }.reduce(0, +) / CGFloat(radii.count)).squareRoot()
     }
 
     // An empty circle crossed by a straight line through its middle; the line's angle picks the control.

@@ -125,6 +125,50 @@ struct CanvasStrokeCommitTests {
         #expect(NotebookStrokeCommit(pageID: fixture.pageID, before: commit.before, after: commit.after).addedStrokes.map(\.id) == [stroke.id])
     }
 
+    // A quick slide onto an ink picks at the lift; the line the slide drew goes whichever way the stroke lands.
+    @Test(arguments: [true, false])
+    func quickColorPickDropsTheSlideStroke(landsAfterTheLift: Bool) async throws {
+        let fixture = CanvasFixture()
+        var picked: [InkNamedColor] = []
+        fixture.container.onPencilColorPick = { picked.append($0) }
+        let now = ProcessInfo.processInfo.systemUptime
+        let tip = CGPoint(x: 500, y: 700)
+        fixture.container.canvasViewDidBeginUsingTool(fixture.canvas)
+        fixture.container.showColorPicker(at: tip, time: now - 0.3)
+        fixture.container.trackColorPicker(at: CGPoint(x: 500, y: 642), time: now - 0.2)
+        fixture.container.trackColorPicker(at: CGPoint(x: 501, y: 642), time: now - 0.1)
+        if !landsAfterTheLift { fixture.addStrokeAsPencilKitWould(at: tip, began: Date().addingTimeInterval(-0.3)) }
+        fixture.container.canvasViewDidEndUsingTool(fixture.canvas)
+        fixture.container.finishColorPicker(at: now)
+        if landsAfterTheLift { fixture.addStrokeAsPencilKitWould(at: tip, began: Date().addingTimeInterval(-0.3)) }
+        #expect(picked == [.black])
+        #expect(fixture.commits.isEmpty, "the slide is not writing")
+        #expect(fixture.canvas.drawing.strokes.isEmpty)
+
+        fixture.container.canvasViewDidBeginUsingTool(fixture.canvas)
+        let next = fixture.addStrokeAsPencilKitWould(at: CGPoint(x: 200, y: 300))
+        fixture.container.canvasViewDidEndUsingTool(fixture.canvas)
+        #expect(fixture.commits.last?.after.strokes.map(\.id) == [next.id], "the stroke after the pick stays")
+    }
+
+    @Test func strokeThroughThePickerThatLiftsMovingStays() async throws {
+        let fixture = CanvasFixture()
+        var picked: [InkNamedColor] = []
+        fixture.container.onPencilColorPick = { picked.append($0) }
+        let now = ProcessInfo.processInfo.systemUptime
+        let tip = CGPoint(x: 500, y: 700)
+        fixture.container.canvasViewDidBeginUsingTool(fixture.canvas)
+        fixture.container.showColorPicker(at: tip, time: now - 0.3)
+        fixture.container.trackColorPicker(at: CGPoint(x: 500, y: 740), time: now - 0.04)
+        fixture.container.trackColorPicker(at: CGPoint(x: 500, y: 760), time: now - 0.02)
+        fixture.container.trackColorPicker(at: CGPoint(x: 500, y: 780), time: now)
+        fixture.container.canvasViewDidEndUsingTool(fixture.canvas)
+        fixture.container.finishColorPicker(at: now)
+        let stroke = fixture.addStrokeAsPencilKitWould(at: tip, began: Date().addingTimeInterval(-0.3))
+        #expect(picked.isEmpty)
+        #expect(fixture.commits.last?.after.strokes.map(\.id) == [stroke.id])
+    }
+
     // The next touch's stroke landing shows the first touch's never will.
     @Test func touchWhoseStrokeNeverLandsStopsHoldingBackWhileWritingOn() async throws {
         let fixture = CanvasFixture()

@@ -4,16 +4,17 @@ import SwiftUI
 // Pure stroke and geometry helpers the session uses; none of them touch its state.
 extension InkGestureSession {
     // An "O", "L" or "1" that ends in a pause is a letter, not a shape to clean up: some letter-sized ink on the same
-    // line beside it stands at least half its height. Diagram shapes stand well above the writing around them.
+    // line beside it stands at least two thirds its height. Diagram shapes stand half again as tall as the labels
+    // beside them, at least. Letters are narrow; a tall ascender still counts as one.
     static func isWritingSized(_ bounds: CGRect, beside drawing: PKDrawing) -> Bool {
         let height = max(bounds.height, 1)
         let line = bounds.insetBy(dx: -height * 1.5, dy: 0)
         return drawing.strokes.contains { other in
             let rect = other.renderBounds
             guard rect.intersects(line), !bounds.contains(rect),
-                  max(rect.width, rect.height) < Self.objectSize else { return false }
+                  rect.width < Self.objectSize, rect.height < max(Self.objectSize, height * 0.9) else { return false }
             let overlap = min(rect.maxY, bounds.maxY) - max(rect.minY, bounds.minY)
-            return overlap >= rect.height * 0.5 && rect.height >= height * 0.5
+            return overlap >= rect.height * 0.5 && rect.height * 1.5 > height
         }
     }
 
@@ -114,13 +115,13 @@ extension InkGestureSession {
         stroke.path.interpolatedPoints(by: .distance(3)).map { $0.location.applying(stroke.transform) }
     }
 
-    // Seconds the Pencil stayed within 4 pt of where it lifted.
-    static func restingTime(of stroke: PKStroke) -> TimeInterval {
+    // Seconds the Pencil stayed within `distance` page points (4 at the tuned zoom) of where it lifted.
+    static func restingTime(of stroke: PKStroke, within distance: CGFloat = 4) -> TimeInterval {
         let points = Array(stroke.path)
         guard let last = points.last else { return 0 }
         var resting: TimeInterval = 0
         for point in points.reversed() {
-            guard point.location.distance(to: last.location) <= 4 else { break }
+            guard point.location.distance(to: last.location) <= distance else { break }
             resting = last.timeOffset - point.timeOffset
         }
         return resting

@@ -43,6 +43,7 @@ extension PagedNotebookCanvasContainerView: PKCanvasViewDelegate {
         guard let page = pageViews.values.first(where: { $0.canvasView === canvasView }),
               let before = page.drawingAtInteractionStart else { return }
         page.isUsingTool = false
+        if let picker = colorPicker { liftColorPicker(picker, at: ProcessInfo.processInfo.systemUptime) }
         if dropsInkTouch {
             dropsInkTouch = false
             logger.debug("Touch ended whose stroke the color picker dropped; not waiting for it")
@@ -128,8 +129,25 @@ extension PagedNotebookCanvasContainerView: PKCanvasViewDelegate {
     private func commitInteraction(on page: NotebookPageSurfaceView, reason: String) {
         guard let before = page.drawingAtInteractionStart else { return }
         page.drawingAtInteractionStart = nil
-        let after = page.drawing
+        var after = page.drawing
         guard before != after else { return }
+        if let liftedAt = pickerStrokeLiftedAt {
+            let beforeIDs = Set(before.strokes.map(\.id))
+            if let slide = after.strokes.filter({ !beforeIDs.contains($0.id) && $0.path.creationDate <= liftedAt }).max(by: { $0.path.creationDate < $1.path.creationDate }) {
+                pickerStrokeLiftedAt = nil
+                after = PKDrawing(strokes: after.strokes.filter { $0.id != slide.id })
+                page.setDrawing(after)
+                onDrawingChanged(page.pageID, after)
+                logger.info("Dropped the stroke the slide to the color picker drew at \(slide.renderBounds.debugDescription, privacy: .public)")
+                guard after.strokes.map(\.id) != before.strokes.map(\.id) else {
+                    clearHoldPreview()
+                    return
+                }
+            } else if Date().timeIntervalSince(liftedAt) > 1 {
+                logger.debug("The color picker's slide stroke never landed; not waiting to drop it")
+                pickerStrokeLiftedAt = nil
+            }
+        }
         let now = ProcessInfo.processInfo.systemUptime
         let hold = lastPencilTouch.map { abs(now - $0.endedAt) <= 0.6 ? $0.restingTime : 0 } ?? 0
         logger.debug("Committing Pencil interaction on page \(page.pageID.uuidString, privacy: .public): \(reason, privacy: .public), rested \(hold)")

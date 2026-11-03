@@ -10,8 +10,21 @@ final class PencilColorPickerView: UIView {
 
     // How long the tip stays still on an ink before the picker takes the touch; a letter's stroke never stops there.
     static let dwell: TimeInterval = 0.15
+    // A slide sets off as soon as the picker shows; a line begun after a longer rest and held to snap is writing.
+    static let slideStartLimit: TimeInterval = 0.5
+    // A slide that settles on an ink a moment and lifts this soon after the picker showed picks without the dwell.
+    static let quickPickLimit: TimeInterval = 1
+    static let quickPickRest: TimeInterval = 0.06
 
     var origin: CGPoint = .zero
+    var shownAt: TimeInterval = 0
+    private(set) var slideStartedAt: TimeInterval?
+    // The tip went out of the column of inks sideways; a slide to an ink goes straight up or down.
+    private(set) var leftColumn = false
+    private var lastPoint: CGPoint?
+    private var liftedPick: Int?
+    // Where `place` put the picker; `frame` is unreliable while the appearing animation scales it.
+    private var placedFrame: CGRect = .zero
     // Armed: the tip rested on an ink, the stroke was dropped and lifting picks the highlighted ink.
     private(set) var stoppedInk = false
     private(set) var highlighted: Int? {
@@ -23,6 +36,9 @@ final class PencilColorPickerView: UIView {
     // Moves the highlight to the ink under the tip (`point`, in any fixed coordinates); true when it changed.
     @discardableResult
     func track(_ index: Int?, point: CGPoint, at time: TimeInterval) -> Bool {
+        lastPoint = point
+        if slideStartedAt == nil, point.distance(to: origin) > 6 { slideStartedAt = time }
+        if point.x < placedFrame.minX - 14 || point.x > placedFrame.maxX + 14 { leftColumn = true }
         guard index != highlighted else {
             rest.moved(to: point, at: time)
             return false
@@ -40,12 +56,31 @@ final class PencilColorPickerView: UIView {
     // Arms the picker once the tip has rested still on one ink for the dwell. Returns whether it is armed.
     @discardableResult
     func arm(at time: TimeInterval) -> Bool {
-        if !stoppedInk, highlighted != nil, restRemaining(at: time) <= 0.005 { stoppedInk = true }
+        if !stoppedInk, highlighted != nil, isSlide, restRemaining(at: time) <= 0.005 { stoppedInk = true }
         return stoppedInk
     }
 
-    // What lifting picks: nothing unless the tip rested on an ink first.
-    var pickedIndex: Int? { stoppedInk ? highlighted : nil }
+    // The tip set off after resting too long for a pick, so what it draws is writing.
+    var startedLate: Bool { slideStartedAt.map { $0 - shownAt > Self.slideStartLimit } ?? false }
+
+    private var isSlide: Bool { !startedLate && !leftColumn }
+
+    // The armed ink, or the one a prompt straight slide settled on (near its middle) within a second of showing; a
+    // stem passing through lifts still moving. Decided once, so the canvas and the touch observer agree.
+    @discardableResult
+    func lift(at time: TimeInterval) -> Int? {
+        if stoppedInk { return highlighted }
+        if let liftedPick { return liftedPick }
+        guard let index = highlighted, isSlide, time - shownAt <= Self.quickPickLimit,
+              rest.remaining(until: Self.quickPickRest, at: time) <= 0,
+              let point = lastPoint, slotCenters.indices.contains(index),
+              abs(point.y - (placedFrame.minY + slotCenters[index].y)) <= Self.cell / 2 - 4 else { return nil }
+        liftedPick = index
+        return index
+    }
+
+    // What lifting picks: nothing unless the tip rested on an ink first, or `lift` found a quick slide onto one.
+    var pickedIndex: Int? { stoppedInk ? highlighted : liftedPick }
     private var swatches: [UIView] = []
     private var slotCenters: [CGPoint] = []
 
@@ -90,7 +125,8 @@ final class PencilColorPickerView: UIView {
 
     func place(tip: CGPoint, in area: CGRect) {
         origin = tip
-        frame = Self.frame(for: tip, in: area)
+        placedFrame = Self.frame(for: tip, in: area)
+        frame = placedFrame
         slotCenters = Self.offsets(for: tip, in: area).map { CGPoint(x: bounds.midX, y: tip.y - frame.minY + $0) }
         for (swatch, center) in zip(swatches, slotCenters) { swatch.center = center }
     }

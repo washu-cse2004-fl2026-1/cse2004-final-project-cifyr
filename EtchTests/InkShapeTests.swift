@@ -542,3 +542,139 @@ struct WritingSurvivesTests {
         #expect(!harness.drawing.strokes.contains { $0.id == box.id }, "a box in clear space is still cleaned up")
     }
 }
+
+// Scratch-outs of thin or small ink, and strokes that only look like scratch-outs or dials.
+@MainActor
+struct ScratchOutReachTests {
+    // Eight passes: a held scribble, not one dense enough to erase without the hold.
+    private func heldZigzag(from x: CGFloat, step: CGFloat, top: CGFloat, bottom: CGFloat, passes: Int = 8) -> PKStroke {
+        InkGestureSynthesizer.polyline((0...passes).map { CGPoint(x: x + CGFloat($0) * step, y: $0 % 2 == 0 ? top : bottom) }, hold: 0.35)
+    }
+
+    // Regression: the scribble had to be mostly covered by the ink's box, which a line (no height) never is.
+    @Test func heldScribbleOverALineErasesIt() async throws {
+        let harness = GestureHarness()
+        let line = InkGestureSynthesizer.line(from: CGPoint(x: 300, y: 500), to: CGPoint(x: 450, y: 500))
+        harness.pencil([line])
+        harness.session.flushDeferred()
+        let scribble = heldZigzag(from: 296, step: 19.5, top: 475, bottom: 525)
+        #expect(!InkShapeRecognizer.isDenseScribble(InkGestureSession.finePoints(of: scribble)), "only the hold makes it a scratch-out")
+        harness.pencil([scribble])
+        #expect(harness.drawing.strokes.isEmpty, "the line and the scribble are both gone")
+        harness.history.undo()
+        #expect(harness.drawing.strokes.map(\.id) == [line.id])
+    }
+
+    @Test func heldScribbleOverASmallLetterErasesIt() async throws {
+        let harness = GestureHarness()
+        let letter = InkGestureSynthesizer.handwriting("i", origin: CGPoint(x: 300, y: 500))
+        let other = InkGestureSynthesizer.handwriting("keep", origin: CGPoint(x: 300, y: 700))
+        harness.pencil(letter + other)
+        harness.session.flushDeferred()
+        harness.pencil([heldZigzag(from: 290, step: 3.5, top: 462, bottom: 506)])
+        #expect(Set(harness.drawing.strokes.map(\.id)) == Set(other.map(\.id)), "the i (stem and dot) and the scribble are gone")
+    }
+
+    // A cursive word that ends in a pause, written on a short line, sits on one side of it: both stay.
+    @Test func heldCursiveWordOnAShortLineErasesNothing() async throws {
+        let harness = GestureHarness()
+        let line = InkGestureSynthesizer.line(from: CGPoint(x: 220, y: 404), to: CGPoint(x: 340, y: 404))
+        harness.pencil([line])
+        harness.session.flushDeferred()
+        let word = WritingSurvivesTests.cursive(arches: 10, xHeight: 32, at: CGPoint(x: 200, y: 400))
+        harness.pencil([word])
+        harness.session.flushDeferred()
+        #expect(Set(harness.drawing.strokes.map(\.id)) == [line.id, word.id])
+    }
+
+    // Shading fills a drawn outline: hard and fast (dense) or ending in a pause, the outline and the shading stay.
+    @Test(arguments: [0.0, 0.35])
+    func shadingInsideADrawnOutlineKeepsBoth(hold: Double) async throws {
+        let harness = GestureHarness()
+        let outline = InkGestureSynthesizer.loop(around: CGRect(x: 480, y: 480, width: 40, height: 40), padding: 16, gapFraction: 0.02)
+        harness.pencil([outline])
+        harness.session.flushDeferred()
+        let passes = (0...14).map { index -> CGPoint in
+            let x = 472 + CGFloat(index) * 4
+            let reach = (31 * 31 - (x - 500) * (x - 500)).squareRoot() - 2
+            return CGPoint(x: x, y: index % 2 == 0 ? 500 - reach : 500 + reach)
+        }
+        let shading = InkGestureSynthesizer.polyline(passes, hold: hold)
+        #expect(InkShapeRecognizer.isDenseScribble(InkGestureSession.finePoints(of: shading)), "dense enough to scratch out")
+        harness.pencil([shading])
+        harness.session.flushDeferred()
+        #expect(Set(harness.drawing.strokes.map(\.id)) == [outline.id, shading.id])
+    }
+
+    @Test func scratchAcrossADrawnOutlineStillErasesIt() async throws {
+        let harness = GestureHarness()
+        let outline = InkGestureSynthesizer.loop(around: CGRect(x: 480, y: 480, width: 40, height: 40), padding: 16, gapFraction: 0.02)
+        harness.pencil([outline])
+        harness.session.flushDeferred()
+        let hatch = (0...16).map { CGPoint(x: 456 + CGFloat($0) * 5.5, y: $0 % 2 == 0 ? 452 : 548) }
+        harness.pencil([InkGestureSynthesizer.polyline(hatch)])
+        #expect(harness.drawing.strokes.isEmpty)
+    }
+
+    // Two tight turns around a word, held, read as a scribble and erased its letters.
+    @Test func heldDoubleLoopAroundAWordSelectsIt() async throws {
+        let harness = GestureHarness(recognizer: DelayedRecognizer(text: "hello", delay: .milliseconds(10)))
+        let word = InkGestureSynthesizer.handwriting("hello", origin: CGPoint(x: 120, y: 200))
+        harness.pencil(word)
+        harness.session.flushDeferred()
+        let box = InkGestureSynthesizer.bounds(of: word).insetBy(dx: -14, dy: -14)
+        let turns = (0...96).map { index -> CGPoint in
+            let angle = CGFloat(index) / 48 * 2 * .pi
+            let grow = CGFloat(index) / 96 * 4
+            return CGPoint(x: box.midX + cos(angle) * (box.width / 2 + grow), y: box.midY + sin(angle) * (box.height / 2 + grow))
+        }
+        let loop = InkGestureSynthesizer.polyline(turns, hold: 0.4)
+        #expect(!InkShapeRecognizer.isScribble(InkGestureSession.finePoints(of: loop)))
+        harness.pencil([loop])
+        await harness.waitForRecognition()
+        #expect(harness.session.proposal?.proposal.kind == .selection(Set(word.map(\.id))))
+        #expect(Set(word.map(\.id)).isSubset(of: Set(harness.drawing.strokes.map(\.id))), "every letter is still on the page")
+    }
+
+    @Test func zigzagScratchIsStillAScribble() {
+        let zigzag = (0...10).map { CGPoint(x: 96 + CGFloat($0) * 9, y: $0 % 2 == 0 ? 560 : 610) }
+        let points = InkGestureSession.finePoints(of: InkGestureSynthesizer.polyline(zigzag))
+        #expect(InkShapeRecognizer.isScribble(points))
+        #expect(abs(InkGestureEnclosureRecognizer.sweep(points)) < 300)
+    }
+
+    // A held rough circle labelled with writing beside it is a diagram shape and snaps clean.
+    @Test func heldCircleBesideALabelSnaps() async throws {
+        let harness = GestureHarness()
+        let label = InkGestureSynthesizer.handwriting("lab", origin: CGPoint(x: 100, y: 400))
+        harness.pencil(label)
+        harness.session.flushDeferred()
+        let center = CGPoint(x: InkGestureSynthesizer.bounds(of: label).maxX + 40, y: 382)
+        let ring = (0...40).map { index -> CGPoint in
+            let angle = CGFloat(index) / 40 * 2 * .pi
+            let wobble = 1 + 0.03 * sin(angle * 5)
+            return CGPoint(x: center.x + cos(angle) * 30 * wobble, y: center.y + sin(angle) * 30 * wobble)
+        }
+        let circle = InkGestureSynthesizer.polyline(ring, hold: 0.4)
+        harness.pencil([circle])
+        harness.session.flushDeferred()
+        #expect(!harness.drawing.strokes.contains { $0.id == circle.id }, "the rough circle was redrawn clean")
+        #expect(harness.drawing.strokes.count == label.count + 1)
+        #expect(Set(label.map(\.id)).isSubset(of: Set(harness.drawing.strokes.map(\.id))))
+    }
+
+    @Test func boxWithADiagonalIsNotADial() async throws {
+        let harness = GestureHarness()
+        let start = Date()
+        let box = InkGestureSynthesizer.polyline([
+            CGPoint(x: 402, y: 598), CGPoint(x: 501, y: 603), CGPoint(x: 498, y: 701), CGPoint(x: 399, y: 697), CGPoint(x: 403, y: 604)
+        ], start: start)
+        let diagonal = InkGestureSynthesizer.line(from: CGPoint(x: 410, y: 610), to: CGPoint(x: 490, y: 690), start: start.addingTimeInterval(0.5))
+        #expect(!InkShapeRecognizer.isControlCircle(InkGestureSession.record(for: box).points))
+        harness.pencil([box, diagonal])
+        harness.session.flushDeferred()
+        #expect(harness.session.proposal == nil)
+        #expect(harness.tools.tool == .pen)
+        #expect(harness.drawing.strokes.map(\.id) == [box.id, diagonal.id])
+    }
+}

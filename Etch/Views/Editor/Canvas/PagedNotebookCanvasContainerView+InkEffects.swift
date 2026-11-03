@@ -60,7 +60,9 @@ extension PagedNotebookCanvasContainerView {
         let pagePoints = points.map { surface.convert($0, from: self) }
         clearHoldPreview()
         // Same rule the session applies at lift, so the preview never promises an erase that won't happen.
-        if configuration.kind == .pen, InkShapeRecognizer.isScribble(pagePoints) {
+        let scale = InkGestureSession.gestureScale(forZoom: scrollView.zoomScale)
+        let hand = pagePoints.map { CGPoint(x: $0.x * scale, y: $0.y * scale) }
+        if configuration.kind == .pen, InkShapeRecognizer.isScribble(hand) {
             let area = pagePoints.bounds.insetBy(dx: -12, dy: -12)
             let content = surface.drawing.strokes.filter { $0.renderBounds.intersects(area) }.map(InkGestureSession.record(for:))
             let covered = InkShapeRecognizer.scratchedOut(by: pagePoints, content: content)

@@ -62,6 +62,8 @@ final class PagedNotebookCanvasContainerView: UIView {
     var colorPickerArmTask: Task<Void, Never>?
     // The color picker dropped the stroke of the touch now on the glass, so that touch lands nothing.
     var dropsInkTouch = false
+    // A quick slide picked an ink at this lift; the stroke it drew, begun before then, is dropped when it lands.
+    var pickerStrokeLiftedAt: Date?
     // A scroll or zoom this view started with animation is still moving the page.
     var animatesScroll = false
     // Whether a point in this view's points is on the selection the overlay draws.
@@ -81,11 +83,13 @@ final class PagedNotebookCanvasContainerView: UIView {
     private let undoBridge = EditorUndoBridge()
     var fingerTapRecognizers: [UIGestureRecognizer] = []
     var fingerTouchBeganAt: [ObjectIdentifier: TimeInterval] = [:]
+    // The largest touch each tap recognizer has taken for the tap now on the glass.
+    var fingerTouchRadius: [ObjectIdentifier: CGFloat] = [:]
     var isPencilDown = false
     var lastPencilLiftAt: TimeInterval = -.infinity
     var scrollUnlockTask: Task<Void, Never>?
     var holdPreviewTimeout: Task<Void, Never>?
-    private let palmTouches = PalmTouchObserver()
+    let palmTouches = PalmTouchObserver()
     // Re-zooming PencilKit's canvas while a stroke is live drops ink, so a zoom change waits for the lift.
     var renderScaleWaitsForLift = false
 
@@ -156,7 +160,11 @@ final class PagedNotebookCanvasContainerView: UIView {
         selectionPress.allowedTouchTypes = [NSNumber(value: UITouch.TouchType.direct.rawValue)]
         selectionPress.delegate = self
         addGestureRecognizer(selectionPress)
-        scrollView.pinchBelongsElsewhere = { [weak self] point in self?.selectionContains(point) ?? false }
+        scrollView.pinchBelongsElsewhere = { [weak self] touches in
+            guard let self else { return false }
+            let holding = self.activeGrip != nil && [.began, .changed].contains(self.selectionPress.state)
+            return Self.pinchBelongsToSelection(touches: touches, holdingSelection: holding, contains: self.selectionContains)
+        }
         for recognizer in [selectionPinch, selectionRotation] as [UIGestureRecognizer] {
             recognizer.addTarget(self, action: #selector(handleSelectionPinch(_:)))
             recognizer.allowedTouchTypes = [NSNumber(value: UITouch.TouchType.direct.rawValue)]

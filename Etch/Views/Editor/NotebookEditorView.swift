@@ -560,6 +560,9 @@ struct NotebookEditorView: View {
             showStatus: { message in showStatus(message) },
             feedback: { UIImpactFeedbackGenerator(style: .soft).impactOccurred() },
             zoomScale: { canvasController.zoomScale },
+            // The outer zoom, not the canvas's render zoom: that one is capped for PencilKit's tiles when zoomed far in,
+            // while the hand moves by what's on screen.
+            gestureScale: { InkGestureSession.gestureScale(forZoom: canvasController.zoomScale) },
             visibleRect: { pageID in canvasController.visibleRect(on: pageID) },
             dissolveInk: { strokes, pageID in canvasController.dissolveInk(strokes, on: pageID) },
             images: { pageID in liveImages[pageID] ?? orderedPages.first(where: { $0.id == pageID })?.images ?? [] },
@@ -589,12 +592,16 @@ struct NotebookEditorView: View {
         return InkGestureOverlay.grabs(point, selectionRect: rect)
     }
 
-    // A finger on looped ink that's still waiting takes it as a selection and drags it in the same motion. Only at the
-    // start: a loop drawn while the finger is still moving isn't the one it grabbed.
+    // A finger on looped ink that's still waiting takes it as a selection and drags it in the same motion, once it
+    // has clearly moved: a tap that jitters must still confirm what the loop offers.
     private func dragSelection(translation: CGPoint, phase: SelectionDragPhase) {
         if phase == .began {
-            if session.selection == nil { session.adoptPendingSelection() }
+            if session.selection == nil { session.grabPendingSelection() }
             return
+        }
+        if session.selection == nil {
+            let zoom = max(canvasController.zoomScale, 0.1)
+            guard phase == .changed, session.adoptGrabbedSelection(draggedBy: hypot(translation.x, translation.y) * zoom) else { return }
         }
         session.moveSelection(by: translation, finished: phase == .ended)
     }
@@ -825,7 +832,7 @@ struct NotebookEditorView: View {
         case .ignore, .runSystemShortcut:
             break
         case .switchEraser:
-            session.togglePenEraser()
+            session.togglePenEraser(fromTaps: false)
         @unknown default:
             break
         }

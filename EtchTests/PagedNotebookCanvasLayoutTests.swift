@@ -308,10 +308,12 @@ struct WritingHandTests {
         #expect(rest.remaining(until: 0.25, at: restedAt + 0.26) <= 0)
     }
 
+    // Shown just before the slides below set off at 10 s, as the still press shows it.
     private func placedPicker() -> (PencilColorPickerView, CGPoint) {
         let picker = PencilColorPickerView(colors: PencilColorPickerView.inks, current: .black)
         let tip = CGPoint(x: 500, y: 900)
         picker.place(tip: tip, in: CGRect(x: 0, y: 24, width: 1024, height: 1342))
+        picker.shownAt = 9.9
         return (picker, tip)
     }
 
@@ -319,7 +321,64 @@ struct WritingHandTests {
     @Test func letterStemThroughThePickerPicksNothing() {
         let (picker, tip) = placedPicker()
         #expect(!strokeArms(picker, from: tip, down: 120, step: 6, every: 0.008), "the stroke is never dropped")
+        #expect(picker.lift(at: 10 + 21 * 0.008) == nil, "it lifts while still moving")
         #expect(picker.pickedIndex == nil, "lifting picks nothing")
+    }
+
+    // Reported: sliding onto an ink and lifting sooner than the dwell picked nothing and left the slide as a line.
+    @Test(arguments: [(58.0, 2), (-58.0, 0), (106.0, 3)])
+    func quickSlideAndLiftPicksTheInk(offset: Double, expected: Int) {
+        let (picker, tip) = placedPicker()
+        let target = CGPoint(x: tip.x, y: tip.y + CGFloat(offset))
+        var time: TimeInterval = 10
+        for step in 1...12 {
+            time += 0.01
+            let point = CGPoint(x: tip.x, y: tip.y + CGFloat(offset) * CGFloat(step) / 12)
+            picker.track(index(of: point, in: picker), point: point, at: time)
+        }
+        picker.track(index(of: target, in: picker), point: CGPoint(x: target.x + 1, y: target.y), at: time + 0.05)
+        #expect(!picker.arm(at: time + 0.07), "lifted before the dwell")
+        #expect(picker.lift(at: time + 0.07) == expected)
+        #expect(picker.pickedIndex == expected)
+        #expect(picker.lift(at: time + 0.5) == expected, "decided once, whoever sees the lift first")
+    }
+
+    @Test func slideSetOffLongAfterThePickerShowedIsWriting() {
+        let (picker, tip) = placedPicker()
+        picker.shownAt = 9
+        let onRed = CGPoint(x: tip.x, y: tip.y + 58)
+        picker.track(index(of: onRed, in: picker), point: onRed, at: 10)
+        #expect(picker.startedLate)
+        #expect(!picker.arm(at: 10.5), "a line begun after a long rest and held on an ink keeps its stroke")
+        #expect(picker.lift(at: 10.5) == nil)
+    }
+
+    @Test func slideThatWandersSidewaysPicksNothing() {
+        let (picker, tip) = placedPicker()
+        let aside = CGPoint(x: tip.x + 50, y: tip.y + 30)
+        picker.track(index(of: aside, in: picker), point: aside, at: 10.05)
+        let onRed = CGPoint(x: tip.x, y: tip.y + 58)
+        picker.track(index(of: onRed, in: picker), point: onRed, at: 10.1)
+        #expect(!picker.arm(at: 10.4))
+        #expect(picker.lift(at: 10.4) == nil)
+    }
+
+    @Test func liftLongAfterThePickerShowedNeedsTheDwell() {
+        let (picker, tip) = placedPicker()
+        let setOff = CGPoint(x: tip.x, y: tip.y + 20)
+        picker.track(index(of: setOff, in: picker), point: setOff, at: 10)
+        let onRed = CGPoint(x: tip.x, y: tip.y + 58)
+        picker.track(index(of: onRed, in: picker), point: onRed, at: 10.8)
+        #expect(!picker.startedLate)
+        #expect(picker.lift(at: 10.95) == nil, "past the quick pick's second, and never armed")
+    }
+
+    @Test func liftOnTheEdgeOfAnInkPicksNothing() {
+        let (picker, tip) = placedPicker()
+        let edge = CGPoint(x: tip.x, y: tip.y + 36)
+        #expect(index(of: edge, in: picker) == 2, "the stroke ends on the ink's edge")
+        picker.track(index(of: edge, in: picker), point: edge, at: 10.1)
+        #expect(picker.lift(at: 10.3) == nil, "a short stem ending at the near edge isn't a slide to the ink")
     }
 
     // Reported: a box's side or a long stem drawn at diagram speed after a still start vanished mid-stroke, since
@@ -381,6 +440,26 @@ struct WritingHandTests {
         #expect(!PagedNotebookCanvasContainerView.isPalmTap(touches: 3, beganAt: lift + 1, pencilDown: false, lastPencilLiftAt: lift))
         #expect(!PagedNotebookCanvasContainerView.isPalmTap(touches: 1, beganAt: lift + 0.4, pencilDown: false, lastPencilLiftAt: lift), "a one-finger tap soon after writing still lands")
         #expect(PagedNotebookCanvasContainerView.isPalmTap(touches: 1, beganAt: lift + 5, pencilDown: true, lastPencilLiftAt: lift))
+    }
+
+    // Three fingertips right after the Pencil lifts are an undo; the side of the hand lifting reads larger.
+    @Test func threeFingertipsRightAfterWritingStillUndo() {
+        let lift: TimeInterval = 100
+        #expect(!PagedNotebookCanvasContainerView.isPalmTap(touches: 3, beganAt: lift + 0.4, pencilDown: false, lastPencilLiftAt: lift, largestRadius: 20.8))
+        #expect(!PagedNotebookCanvasContainerView.isPalmTap(touches: 3, beganAt: lift + 0.4, pencilDown: false, lastPencilLiftAt: lift, largestRadius: 31.2), "a firm fingertip")
+        #expect(PagedNotebookCanvasContainerView.isPalmTap(touches: 3, beganAt: lift + 0.4, pencilDown: false, lastPencilLiftAt: lift, largestRadius: 41.6))
+        #expect(PagedNotebookCanvasContainerView.isPalmTap(touches: 3, beganAt: lift + 0.1, pencilDown: false, lastPencilLiftAt: lift, largestRadius: 20.8), "landing with the lift is still the hand")
+    }
+
+    // A pinch with one finger off the selection zooms the page, even when the fingers' midpoint is on it.
+    @Test func pinchBegunOffTheSelectionZoomsThePage() {
+        let selection = CGRect(x: 100, y: 100, width: 200, height: 200)
+        let on = CGPoint(x: 150, y: 150), off = CGPoint(x: 330, y: 150)
+        #expect(selection.contains(CGPoint(x: (on.x + off.x) / 2, y: (on.y + off.y) / 2)), "the midpoint is on the selection")
+        #expect(!PagedNotebookCanvasContainerView.pinchBelongsToSelection(touches: [off, on], holdingSelection: false, contains: selection.contains))
+        #expect(PagedNotebookCanvasContainerView.pinchBelongsToSelection(touches: [on, CGPoint(x: 250, y: 250)], holdingSelection: false, contains: selection.contains))
+        #expect(PagedNotebookCanvasContainerView.pinchBelongsToSelection(touches: [on, off], holdingSelection: true, contains: selection.contains), "the first finger already holds it")
+        #expect(!PagedNotebookCanvasContainerView.pinchBelongsToSelection(touches: [], holdingSelection: false, contains: selection.contains))
     }
 
     @Test func islandIgnoresTheWritingHand() {
