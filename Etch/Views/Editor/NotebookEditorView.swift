@@ -399,7 +399,8 @@ struct NotebookEditorView: View {
             onGuide: { showingGestureGuide = true },
             onCapture: captureSelection,
             onShare: shareSelection,
-            onCopyPicture: copySelectionPicture
+            onCopyPicture: copySelectionPicture,
+            islandIsVertical: islandEdge.isVertical
         )
     }
 
@@ -471,7 +472,7 @@ struct NotebookEditorView: View {
                     .onEnded { value in throwIsland(from: center, by: value, in: area) }
             )
 
-            FingerOnlyButton(action: toggleToolMenu, selected: session.menu?.beside == true, name: "Pens and paper", holdSlide: inkFanSlide) {
+            FingerOnlyButton(action: toggleToolMenu, selected: session.menu?.beside == true, name: "Pens and paper", pressSlide: inkFanSlide) {
                 ZStack(alignment: .bottomTrailing) {
                     Image(systemName: tools.tool.symbol)
                         .contentTransition(.symbolEffect(.replace.downUp))
@@ -531,8 +532,8 @@ struct NotebookEditorView: View {
         CGPoint(x: point.x - chromeFrame.minX, y: point.y - chromeFrame.minY)
     }
 
-    private var inkFanSlide: HoldSlide {
-        HoldSlide(
+    private var inkFanSlide: PressSlide {
+        PressSlide(
             began: { _ in
                 if session.menu != nil { session.closeMenu() }
                 let button = CGPoint(x: railToolFrame.midX, y: railToolFrame.midY)

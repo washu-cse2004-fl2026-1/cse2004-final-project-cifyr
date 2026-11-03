@@ -835,10 +835,19 @@ final class EtchUITests: XCTestCase {
         XCTAssertFalse(app.descendants(matching: .any)["ink-menu"].exists, "a hold doesn't open the menu")
         XCTAssertFalse(app.descendants(matching: .any)["ink-fan-red"].exists, "the fan closes")
 
-        // Letting go back on the button picks nothing.
-        start.press(forDuration: 0.7, thenDragTo: start.withOffset(CGVector(dx: 4, dy: 4)))
+        // A slide that lets go still close to the button opens the fan but picks nothing, nor opens the menu.
+        start.press(forDuration: 0.05, thenDragTo: start.withOffset(CGVector(dx: 20, dy: 0)), withVelocity: .slow, thenHoldForDuration: 0.1)
         Thread.sleep(forTimeInterval: 0.5)
+        XCTAssertFalse(app.descendants(matching: .any)["ink-menu"].exists, "a slide doesn't open the menu")
+        XCTAssertTrue((controls.value as? String ?? "").contains("Red"), "letting go near the button picks nothing")
+
+        // A press held still and let go opens the menu, upright beside the side-docked island.
+        start.press(forDuration: 0.8)
+        let menu = app.descendants(matching: .any)["ink-menu"]
+        XCTAssertTrue(menu.waitForExistence(timeout: 3), "pressing and letting go opens the menu")
+        XCTAssertGreaterThan(menu.frame.height, menu.frame.width, "the menu stands upright beside a side island: \(menu.frame)")
         XCTAssertTrue((controls.value as? String ?? "").contains("Red"))
+        keepScreenshot(of: app, named: "Etch Upright Menu")
     }
 
     @MainActor

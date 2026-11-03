@@ -1,6 +1,6 @@
 import SwiftUI
 
-// Holding the island's pen button fans these inks out toward the page; sliding onto one and letting go picks it.
+// Pressing the island's pen button and sliding fans these inks out toward the page; letting go on one picks it.
 struct IslandInkFan: Equatable {
     static let inks: [InkNamedColor] = [.black, .blue, .red] + ["forest green"].compactMap(InkColorCatalog.color(named:))
     static let radius: CGFloat = 86

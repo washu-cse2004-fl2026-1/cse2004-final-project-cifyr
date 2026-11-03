@@ -8,6 +8,8 @@ struct InkMenuView: View {
     let onAction: (InkGestureSemanticAction) -> Void
     let onMore: () -> Void
     var onGuide: () -> Void = {}
+    // Two columns beside an island docked on a side edge, two rows otherwise.
+    var vertical = false
 
     // Ten 44 pt items, two dividers and the padding; placement uses it to keep the menu clear of the rail.
     static let size = CGSize(width: 480, height: 120)
@@ -15,8 +17,10 @@ struct InkMenuView: View {
     private static let widths: [CGFloat] = [2, 3.5, 6, 12]
 
     var body: some View {
-        VStack(spacing: 6) {
-            HStack(spacing: 2) {
+        let sections = vertical ? AnyLayout(HStackLayout(alignment: .top, spacing: 6)) : AnyLayout(VStackLayout(spacing: 6))
+        let line = vertical ? AnyLayout(VStackLayout(spacing: 2)) : AnyLayout(HStackLayout(spacing: 2))
+        return sections {
+            line {
                 tool(.pen, symbol: "pencil.tip", label: "Pen")
                 tool(.marker, symbol: "highlighter", label: "Highlighter")
                 tool(.eraser, symbol: "eraser", label: "Eraser")
@@ -42,7 +46,7 @@ struct InkMenuView: View {
                     }
                 }
             }
-            HStack(spacing: 2) {
+            line {
                 ForEach(PaperStyle.allCases) { paper in
                     item(label: "\(paper.title) paper", selected: currentPaper == paper) {
                         Image(systemName: paper.symbol)
@@ -72,8 +76,8 @@ struct InkMenuView: View {
     private var divider: some View {
         Rectangle()
             .fill(EtchTheme.line)
-            .frame(width: 1, height: 24)
-            .padding(.horizontal, 5)
+            .frame(width: vertical ? 24 : 1, height: vertical ? 1 : 24)
+            .padding(vertical ? .vertical : .horizontal, 5)
     }
 
     private func tool(_ tool: InkGestureTool, symbol: String, label: String) -> some View {

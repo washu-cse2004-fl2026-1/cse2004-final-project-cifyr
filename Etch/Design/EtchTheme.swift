@@ -177,8 +177,8 @@ struct FingerOnlyButton<Label: View>: View {
     var selected = false
     // Shown while a finger holds the button, since the button itself is only an icon.
     var name: String?
-    // Holding the button and sliding reports the finger instead of showing the name.
-    var holdSlide: HoldSlide?
+    // Pressing the button and sliding reports the finger instead of showing the name.
+    var pressSlide: PressSlide?
     @ViewBuilder let label: () -> Label
     @State private var isPressed = false
     @State private var showsName = false
@@ -191,7 +191,7 @@ struct FingerOnlyButton<Label: View>: View {
             .overlay {
                 FingerTouchArea(isPressed: $isPressed, onTap: {
                     if isEnabled { action() }
-                }, onHold: name == nil || holdSlide != nil ? nil : { showsName = $0 }, holdSlide: holdSlide, answersRightAfterWriting: true)
+                }, onHold: name == nil || pressSlide != nil ? nil : { showsName = $0 }, pressSlide: pressSlide, answersRightAfterWriting: true)
                 .hoverEffect(.highlight)
             }
             .overlay(alignment: .top) { HeldName(name: name, shown: showsName) }
@@ -232,10 +232,11 @@ private struct FingerOnlyModifier: ViewModifier {
     }
 }
 
-// A finger held on a control, then slid: where it started, where it is (window points), and where it let go, or nil
-// when the touch was cancelled.
-struct HoldSlide {
-    var delay: Duration = .milliseconds(280)
+// A finger pressed on a control that slides off it at once: where it started, where it is (window points), and where
+// it let go, or nil when the touch was cancelled. Pressing and letting go without sliding is still a tap.
+struct PressSlide {
+    // Past a tap's wobble, so a press that lifts still opens what the tap opens.
+    static let start: CGFloat = 6
     let began: (CGPoint) -> Void
     let moved: (CGPoint) -> Void
     let ended: (CGPoint?) -> Void
@@ -309,7 +310,7 @@ private struct FingerTouchArea: UIViewRepresentable {
     @Binding var isPressed: Bool
     let onTap: () -> Void
     var onHold: ((Bool) -> Void)?
-    var holdSlide: HoldSlide?
+    var pressSlide: PressSlide?
     var allowsPencil = false
     // The island sits under the free hand: a finger reaching for it straight after writing means it, faded or not.
     var answersRightAfterWriting = false
@@ -365,15 +366,7 @@ private struct FingerTouchArea: UIViewRepresentable {
                 parent.isPressed = true
                 held = false
                 holdTask?.cancel()
-                if let slide = parent.holdSlide {
-                    holdTask = Task { @MainActor [weak self, weak recognizer] in
-                        try? await Task.sleep(for: slide.delay)
-                        guard let self, let recognizer, !Task.isCancelled else { return }
-                        self.held = true
-                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                        slide.began(recognizer.location(in: nil))
-                    }
-                } else if parent.onHold != nil {
+                if parent.pressSlide == nil, parent.onHold != nil {
                     holdTask = Task { @MainActor [weak self] in
                         try? await Task.sleep(for: .milliseconds(400))
                         guard let self, !Task.isCancelled else { return }
@@ -382,23 +375,31 @@ private struct FingerTouchArea: UIViewRepresentable {
                     }
                 }
             case .changed:
-                if held, let slide = parent.holdSlide {
-                    slide.moved(screenPoint)
-                    return
+                if let slide = parent.pressSlide, let began {
+                    if !held, began.point.distance(to: screenPoint) >= PressSlide.start {
+                        held = true
+                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                        slide.began(began.point)
+                    }
+                    if held {
+                        slide.moved(screenPoint)
+                        return
+                    }
                 }
                 parent.isPressed = inside
                 if let began, began.point.distance(to: screenPoint) >= 10 { holdTask?.cancel() }
             case .ended:
                 parent.isPressed = false
                 holdTask?.cancel()
+                // A press that never slid is a tap however long it was held, when it can slide.
                 let isTap = began.map {
-                    ProcessInfo.processInfo.systemUptime - $0.time < 0.5 && $0.point.distance(to: screenPoint) < 10 &&
-                        !PencilActivity.wroteDuringTouch(since: $0.time)
+                    (parent.pressSlide != nil || ProcessInfo.processInfo.systemUptime - $0.time < 0.5) &&
+                        $0.point.distance(to: screenPoint) < 10 && !PencilActivity.wroteDuringTouch(since: $0.time)
                 } ?? false
                 began = nil
                 if held {
                     held = false
-                    if let slide = parent.holdSlide { slide.ended(screenPoint) } else { parent.onHold?(false) }
+                    if let slide = parent.pressSlide { slide.ended(screenPoint) } else { parent.onHold?(false) }
                 } else if inside, isTap {
                     parent.onTap()
                 }
@@ -407,7 +408,7 @@ private struct FingerTouchArea: UIViewRepresentable {
                 holdTask?.cancel()
                 if held {
                     held = false
-                    if let slide = parent.holdSlide { slide.ended(nil) } else { parent.onHold?(false) }
+                    if let slide = parent.pressSlide { slide.ended(nil) } else { parent.onHold?(false) }
                 }
             }
         }

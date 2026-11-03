@@ -19,6 +19,8 @@ struct InkGestureOverlay: View {
     var onShare: (InkGestureSelection) -> Void = { _ in }
     // Copies a picture of a selection with no ink in it, which the session can't copy as ink.
     var onCopyPicture: (InkGestureSelection) -> Void = { _ in }
+    // The island is docked on the left or right edge, so the menu it opens stands upright beside it.
+    var islandIsVertical = true
 
     var body: some View {
         let _ = viewport.revision
@@ -123,6 +125,10 @@ struct InkGestureOverlay: View {
             if let menu = session.menu, let pageID = menu.pageID ?? activePageID() {
                 let currentPaper = activePageID().flatMap(paper)
                 let anchor = menu.pageID == nil ? menu.anchor : (canvasController.viewRect(for: menu.anchor, on: pageID) ?? menu.anchor)
+                let upright = menu.beside && islandIsVertical
+                // Upright, the pens column sits against the island; otherwise mirrored for left-handed writers, so
+                // pen, marker and eraser sit next to the right-side rail.
+                let mirrored = upright ? anchor.midX > canvasController.viewportSize.width / 2 : writingHand == WritingHand.left.rawValue
                 InkMenuView(
                     tools: session.tools,
                     currentPaper: currentPaper,
@@ -135,11 +141,11 @@ struct InkGestureOverlay: View {
                     onGuide: {
                         session.closeMenu()
                         onGuide()
-                    }
+                    },
+                    vertical: upright
                 )
                 .onGeometryChange(for: CGSize.self) { $0.size } action: { menuSize = $0 }
-                // Mirrored for left-handed writers, so pen, marker and eraser sit next to the right-side rail.
-                .environment(\.layoutDirection, writingHand == WritingHand.left.rawValue ? .rightToLeft : .leftToRight)
+                .environment(\.layoutDirection, mirrored ? .rightToLeft : .leftToRight)
                 .position(menu.beside ? menuBeside(anchor) : menuPosition(anchor: anchor))
                 .transition(.opacity.combined(with: .scale(scale: 0.96, anchor: .top)))
             }
@@ -209,7 +215,8 @@ struct InkGestureOverlay: View {
     private func menuBeside(_ anchor: CGRect) -> CGPoint {
         let size = menuSize
         let viewport = canvasController.viewportSize
-        let nearTop = anchor.minY < 140, nearBottom = anchor.maxY > viewport.height - 140
+        let nearTop = !islandIsVertical && anchor.midY < viewport.height / 2
+        let nearBottom = !islandIsVertical && !nearTop
         if nearTop || nearBottom {
             let x = min(max(anchor.midX, size.width / 2 + 16), max(size.width / 2 + 16, viewport.width - size.width / 2 - 16))
             let y = nearTop ? anchor.maxY + 17 + size.height / 2 : anchor.minY - 17 - size.height / 2
