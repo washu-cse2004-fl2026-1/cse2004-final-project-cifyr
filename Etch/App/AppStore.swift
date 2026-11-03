@@ -51,6 +51,14 @@ final class AppStore: ObservableObject {
     // does both on the main thread and re-renders the editor, which stalls the next word's ink.
     private static let writingRefreshInterval: TimeInterval = 20
     private var lastWritingRefreshAt: [UUID: TimeInterval] = [:]
+    // Every window's root view asks for a load; a second one would replace the library already being edited.
+    private var loadStarted = false
+    // Set when library.json and its backup both failed to decode. Saving the empty library then would overwrite
+    // both, so library saves stop until the app is relaunched.
+    private(set) var libraryLoadFailed = false
+    // The open editor's settle-and-flush, run first by a suspend save so ink a gesture holds is written too.
+    private var suspendPreparation: (owner: UUID, run: @MainActor () async -> Void)?
+    private(set) var suspendTaskID: UIBackgroundTaskIdentifier = .invalid
 
     init(repository: NoteRepository = NoteRepository(), autosaveInterval: Duration = .seconds(5)) {
         self.repository = repository
@@ -79,6 +87,11 @@ final class AppStore: ObservableObject {
     }
 
     func load() async {
+        guard !loadStarted else {
+            logger.info("Library load asked for again; keeping the library already open")
+            return
+        }
+        loadStarted = true
         logger.info("Opening local notebook library")
         defer { isLoaded = true }
         startAutosave()
@@ -108,6 +121,7 @@ final class AppStore: ObservableObject {
             if UserDefaults.standard.bool(forKey: "EtchOpenPractice") { await openPracticeNotebook() }
             #endif
         } catch {
+            libraryLoadFailed = true
             report("Could not open your library", error)
         }
     }
@@ -213,9 +227,14 @@ final class AppStore: ObservableObject {
     }
 
     func openNotebook(id: UUID) async {
-        guard let index = library.notebooks.firstIndex(where: { $0.id == id }) else { return }
+        guard library.notebooks.contains(where: { $0.id == id }) else { return }
         // Whatever the last notebook still holds goes to disk before the next one reads anything.
         await saveUnsavedDrawings(reason: "opening notebook \(id.uuidString)")
+        // Looked up again: the library can change while the ink saves.
+        guard let index = library.notebooks.firstIndex(where: { $0.id == id }) else {
+            logger.error("Notebook \(id.uuidString, privacy: .public) went away while opening it")
+            return
+        }
         library.notebooks[index].lastOpenedAt = .now
         selectedNotebookID = id
         UserDefaults.standard.set(id.uuidString, forKey: Self.lastNotebookKey)
@@ -371,9 +390,9 @@ final class AppStore: ObservableObject {
         let defaults = UserDefaults.standard
         if let rawID = defaults.string(forKey: Self.practiceNotebookKey),
            let id = UUID(uuidString: rawID),
-           let index = library.notebooks.firstIndex(where: { $0.id == id }) {
+           library.notebooks.contains(where: { $0.id == id }) {
             if defaults.integer(forKey: Self.practiceVersionKey) < PracticeSheet.version {
-                await refreshPracticeSheets(notebookIndex: index)
+                await refreshPracticeSheets(notebookID: id)
             }
             logger.info("Opening existing practice notebook \(id.uuidString, privacy: .public)")
             await openNotebook(id: id)
@@ -381,8 +400,8 @@ final class AppStore: ObservableObject {
         }
         let notebook = Notebook.make(name: "Practice", cover: .moss)
         library.notebooks.append(notebook)
-        guard await refreshPracticeSheets(notebookIndex: library.notebooks.count - 1) else {
-            library.notebooks.removeLast()
+        guard await refreshPracticeSheets(notebookID: notebook.id) else {
+            library.notebooks.removeAll { $0.id == notebook.id }
             return
         }
         defaults.set(notebook.id.uuidString, forKey: Self.practiceNotebookKey)
@@ -393,8 +412,7 @@ final class AppStore: ObservableObject {
 
     // Draws each practice sheet as a page background, adding pages when there are new sheets. Ink on them is kept.
     @discardableResult
-    private func refreshPracticeSheets(notebookIndex: Int) async -> Bool {
-        let notebookID = library.notebooks[notebookIndex].id
+    private func refreshPracticeSheets(notebookID: UUID) async -> Bool {
         for sheet in PracticeSheet.sheets.indices {
             guard let png = PracticeSheet.renderPNG(sheet: sheet) else {
                 logger.error("Practice sheet \(sheet) rendered no PNG data")
@@ -404,6 +422,11 @@ final class AppStore: ObservableObject {
             do {
                 let filename = try await repository.saveAsset(png, fileExtension: "png", notebookID: notebookID)
                 let asset = PageBackgroundAsset(kind: .image, filename: filename, pageIndex: nil)
+                // Looked up after every save: other notebooks can come and go meanwhile.
+                guard let notebookIndex = library.notebooks.firstIndex(where: { $0.id == notebookID }) else {
+                    logger.error("Practice notebook \(notebookID.uuidString, privacy: .public) went away while its sheets were drawn")
+                    return false
+                }
                 if sheet < library.notebooks[notebookIndex].pages.count {
                     library.notebooks[notebookIndex].pages[sheet].backgroundAsset = asset
                 } else {
@@ -416,6 +439,7 @@ final class AppStore: ObservableObject {
                 return false
             }
         }
+        guard let notebookIndex = library.notebooks.firstIndex(where: { $0.id == notebookID }) else { return false }
         library.notebooks[notebookIndex].updatedAt = .now
         UserDefaults.standard.set(PracticeSheet.version, forKey: Self.practiceVersionKey)
         await persistLibrary(operation: "refresh practice sheets")
@@ -512,16 +536,49 @@ final class AppStore: ObservableObject {
         }
     }
 
+    // For exports and previews: a page that can't be read shows blank there, and the error is reported.
     func loadDrawing(notebookID: UUID, pageID: UUID) async -> PKDrawing {
+        await readDrawing(notebookID: notebookID, pageID: pageID) ?? PKDrawing()
+    }
+
+    // The page's newest ink: still queued, or on disk once any write under way lands. Nil when the file and every kept
+    // version fail to read; an editor must then refuse ink on the page, or the next save would replace the file.
+    func readDrawing(notebookID: UUID, pageID: UUID) async -> PKDrawing? {
+        let key = PageKey(notebookID: notebookID, pageID: pageID)
+        while let running = pageWrites[key] { await running.value }
+        if let queued = unsavedDrawings[key] {
+            logger.info("Page \(pageID.uuidString, privacy: .public) read from ink still waiting to save (\(queued.strokes.count) strokes)")
+            return queued
+        }
+        let failure: Error
         do {
             guard let data = try await repository.loadDrawing(notebookID: notebookID, pageID: pageID) else {
                 return PKDrawing()
             }
             return try PKDrawing(data: data)
         } catch {
-            report("Could not load this page's drawing", error)
-            return PKDrawing()
+            logger.error("Page \(pageID.uuidString, privacy: .public) of notebook \(notebookID.uuidString, privacy: .public) failed to load: \(String(reflecting: error), privacy: .public)")
+            failure = error
         }
+        do {
+            for version in try await repository.drawingVersions(notebookID: notebookID, pageID: pageID) {
+                do {
+                    let drawing = try PKDrawing(data: Data(contentsOf: version))
+                    logger.notice("Page \(pageID.uuidString, privacy: .public) recovered from kept copy \(version.lastPathComponent, privacy: .public) with \(drawing.strokes.count) strokes")
+                    presentedError = AppError(
+                        title: "Page restored from an earlier copy",
+                        message: "This page's file couldn't be read (\(failure.localizedDescription)), so its copy from \(version.deletingPathExtension().lastPathComponent) is shown."
+                    )
+                    return drawing
+                } catch {
+                    logger.error("Kept copy \(version.lastPathComponent, privacy: .public) of page \(pageID.uuidString, privacy: .public) failed to load too: \(String(reflecting: error), privacy: .public)")
+                }
+            }
+        } catch {
+            logger.error("Could not list kept copies of page \(pageID.uuidString, privacy: .public): \(String(reflecting: error), privacy: .public)")
+        }
+        report("Could not load this page's drawing; it won't take ink until it can be read", failure)
+        return nil
     }
 
     func scheduleDrawingSave(notebookID: UUID, pageID: UUID, drawing: PKDrawing) {
@@ -572,16 +629,42 @@ final class AppStore: ObservableObject {
         }
     }
 
-    // The app may be suspended right after it leaves the foreground; ask for time to finish writing.
+    // `owner` lets an editor that's leaving clear only its own preparation, not the next editor's.
+    func setSuspendPreparation(owner: UUID, _ run: @escaping @MainActor () async -> Void) {
+        suspendPreparation = (owner, run)
+    }
+
+    func clearSuspendPreparation(owner: UUID) {
+        if suspendPreparation?.owner == owner { suspendPreparation = nil }
+    }
+
+    // The app may be suspended right after it leaves the foreground; ask for time to finish writing. The open editor
+    // settles first, inside that time, so ink a gesture holds off the page is written too.
     func saveBeforeSuspending() {
-        guard hasUnsavedDrawings else { return }
-        let taskID = UIApplication.shared.beginBackgroundTask(withName: "Save ink") {
-            Logger(subsystem: "com.cadenwarren.etch", category: "app-store").error("Ran out of background time while saving ink")
+        guard hasUnsavedDrawings || suspendPreparation != nil else { return }
+        guard suspendTaskID == .invalid else {
+            logger.debug("A suspend save is already running")
+            return
         }
+        suspendTaskID = UIApplication.shared.beginBackgroundTask(withName: "Save ink") { [weak self] in
+            MainActor.assumeIsolated {
+                self?.logger.error("Ran out of background time while saving ink")
+                self?.endSuspendTask()
+            }
+        }
+        logger.info("Saving before the app is suspended; background task \(self.suspendTaskID.rawValue)")
+        let preparation = suspendPreparation?.run
         Task {
+            await preparation?()
             await saveUnsavedDrawings(reason: "app left the foreground")
-            UIApplication.shared.endBackgroundTask(taskID)
+            endSuspendTask()
         }
+    }
+
+    private func endSuspendTask() {
+        guard suspendTaskID != .invalid else { return }
+        UIApplication.shared.endBackgroundTask(suspendTaskID)
+        suspendTaskID = .invalid
     }
 
     private func writeUnsavedDrawing(_ key: PageKey, whileWriting: Bool) async {
@@ -765,7 +848,7 @@ final class AppStore: ObservableObject {
                 return true
             }
             lastWritingRefreshAt[notebookID] = now
-            if let notebookIndex = library.notebooks.firstIndex(where: { $0.id == notebookID }),
+            if !libraryLoadFailed, let notebookIndex = library.notebooks.firstIndex(where: { $0.id == notebookID }),
                let pageIndex = library.notebooks[notebookIndex].pages.firstIndex(where: { $0.id == pageID }) {
                 library.notebooks[notebookIndex].pages[pageIndex].updatedAt = .now
                 library.notebooks[notebookIndex].updatedAt = .now
@@ -781,6 +864,11 @@ final class AppStore: ObservableObject {
     }
 
     private func persistLibrary(operation: String) async {
+        guard !libraryLoadFailed else {
+            logger.error("Not saving the library to \(operation, privacy: .public): it failed to load, and saving would overwrite it")
+            presentedError = AppError(title: "Library not saved", message: "Your library couldn't be read, so changes to it aren't saved. Restart Etch to try reading it again.")
+            return
+        }
         do {
             try await repository.saveLibrary(library)
         } catch {

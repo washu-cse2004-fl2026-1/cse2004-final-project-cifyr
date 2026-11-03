@@ -5,7 +5,6 @@ import UniformTypeIdentifiers
 
 struct NotebookEditorView: View {
     @EnvironmentObject private var store: AppStore
-    @Environment(\.scenePhase) private var scenePhase
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let notebookID: UUID
 
@@ -19,6 +18,8 @@ struct NotebookEditorView: View {
     @State private var drawingsRevision: UInt64 = 0
     // Pages changed since the last flush; a reference so marking one doesn't re-render the editor.
     @State private var unsavedPages = PageIDSet()
+    // Names this editor's suspend hook in the store, so a closing editor never clears the next one's.
+    @State private var editorID = UUID()
     @State private var assetURLs: [UUID: URL] = [:]
     @State private var activePageID: UUID?
     @State private var showingControls = false
@@ -248,14 +249,17 @@ struct NotebookEditorView: View {
         .alert(item: $exportError) { error in
             Alert(title: Text(error.title), message: Text(error.message), dismissButton: .default(Text("OK")))
         }
-        .onChange(of: scenePhase) { _, phase in
-            guard phase != .active else { return }
-            settleGestures()
-            Task { await flushAllDrawings() }
-        }
+        // Leaving the foreground is handled by the store's suspend save, which runs this editor's settle and flush
+        // inside its background time (configureSession).
         .onDisappear {
             settleGestures()
-            Task { await flushAllDrawings() }
+            let editorID = editorID
+            Task {
+                await flushAllDrawings()
+                store.clearSuspendPreparation(owner: editorID)
+                // The session's closures and undo steps hold this view; dropping them frees the notebook's ink.
+                session.detachFromEditor()
+            }
         }
     }
 
@@ -563,8 +567,14 @@ struct NotebookEditorView: View {
             liftInk: { strokes, images, pageID in canvasController.liftInk(strokes, images: images, on: pageID) },
             moveLiftedInk: { transform in canvasController.moveLiftedInk(transform) },
             dropLiftedInk: { canvasController.dropLiftedInk() },
-            isInkInFlight: { PencilActivity.isDown || canvasController.hasInkInFlight }
+            isInkInFlight: { PencilActivity.isDown || canvasController.hasInkInFlight },
+            isLoaded: { [drawings] pageID in drawings.isLoaded(pageID) }
         )
+        // Captures only references: the store outlives this view and must not keep it alive.
+        store.setSuspendPreparation(owner: editorID) { [session, drawings, unsavedPages, store, notebookID] in
+            Self.settle(session)
+            await Self.flush(drawings, unsaved: unsavedPages, session: session, store: store, notebookID: notebookID)
+        }
     }
 
     // Picked by holding the Pencil still and sliding onto an ink; one undo step, like a menu pick.
@@ -674,6 +684,10 @@ struct NotebookEditorView: View {
     }
 
     private func settleGestures() {
+        Self.settle(session)
+    }
+
+    private static func settle(_ session: InkGestureSession) {
         session.flushDeferred()
         session.dismissProposal(reason: "editor left")
         session.endSelection()
@@ -688,13 +702,13 @@ struct NotebookEditorView: View {
     }
 
     // A page whose stored ink hasn't loaded holds only part of its ink; saving it would overwrite the file. Its load
-    // saves the two together instead.
+    // saves the two together instead. Ink a gesture holds off the page (glowing marks, a drag) is saved with it.
     private func scheduleSave(_ drawing: PKDrawing, for pageID: UUID) {
         guard drawings.isLoaded(pageID) else {
             logger.debug("Page \(pageID.uuidString, privacy: .public) changed before its stored ink loaded; saving after the load")
             return
         }
-        store.scheduleDrawingSave(notebookID: notebookID, pageID: pageID, drawing: drawing)
+        store.scheduleDrawingSave(notebookID: notebookID, pageID: pageID, drawing: session.persistableDrawing(for: pageID, shown: drawing))
     }
 
     private func strokeCommitted(pageID: UUID, before: PKDrawing, after: PKDrawing, penHold: TimeInterval) {
@@ -713,8 +727,6 @@ struct NotebookEditorView: View {
         unsavedPages.ids.insert(pageID)
         countStrokes(drawing, on: pageID)
         canvasController.applyDrawing(drawing, to: pageID)
-        // Lifted ink is put back (and saved) when the drag ends; a save mid-drag would leave it out.
-        guard session.liftedPageID != pageID else { return }
         scheduleSave(drawing, for: pageID)
     }
 
@@ -841,16 +853,20 @@ struct NotebookEditorView: View {
         }
         for page in ordered {
             if !drawings.isLoaded(page.id) {
-                let stored = await store.loadDrawing(notebookID: notebookID, pageID: page.id)
-                if let loaded = drawings.finishLoading(page.id, stored: stored) {
-                    needsRender = true
-                    countStrokes(loaded.drawing, on: page.id)
-                    if loaded.keptLive > 0 {
-                        // Saves wait for the load, so the page's ink is saved now, stored and new together.
-                        logger.info("Page \(page.id.uuidString, privacy: .public) got ink while loading: kept \(loaded.keptLive) new strokes over \(stored.strokes.count) stored")
-                        unsavedPages.ids.insert(page.id)
-                        store.scheduleDrawingSave(notebookID: notebookID, pageID: page.id, drawing: loaded.drawing)
+                // Unreadable ink leaves the page unloaded, taking no ink, so nothing overwrites its file.
+                if let stored = await store.readDrawing(notebookID: notebookID, pageID: page.id) {
+                    if let loaded = drawings.finishLoading(page.id, stored: stored) {
+                        needsRender = true
+                        countStrokes(loaded.drawing, on: page.id)
+                        if loaded.keptLive > 0 {
+                            // Saves wait for the load, so the page's ink is saved now, stored and new together.
+                            logger.info("Page \(page.id.uuidString, privacy: .public) got ink while loading: kept \(loaded.keptLive) new strokes over \(stored.strokes.count) stored")
+                            unsavedPages.ids.insert(page.id)
+                            scheduleSave(loaded.drawing, for: page.id)
+                        }
                     }
+                } else {
+                    logger.error("Page \(page.id.uuidString, privacy: .public) stays closed to ink: its stored ink couldn't be read")
                 }
             }
             for image in page.images where imageURLs[image.filename] == nil && newImageURLs[image.filename] == nil {
@@ -878,16 +894,21 @@ struct NotebookEditorView: View {
     // Saves only pages changed since the last flush, each as it stands when its turn comes, so ink written while an
     // earlier page saves isn't overwritten by an older copy.
     private func flushAllDrawings() async {
-        let pageIDs = unsavedPages.ids
-        unsavedPages.ids.removeAll()
+        await Self.flush(drawings, unsaved: unsavedPages, session: session, store: store, notebookID: notebookID)
+    }
+
+    // Static so the store's suspend hook can run it without holding the view.
+    private static func flush(_ drawings: PageDrawings, unsaved: PageIDSet, session: InkGestureSession, store: AppStore, notebookID: UUID) async {
+        let pageIDs = unsaved.ids
+        unsaved.ids.removeAll()
         for pageID in pageIDs {
             guard drawings.isLoaded(pageID) else {
                 // Saved with its stored ink once that loads.
-                unsavedPages.ids.insert(pageID)
+                unsaved.ids.insert(pageID)
                 continue
             }
             guard let drawing = drawings[pageID] else { continue }
-            await store.saveDrawingImmediately(notebookID: notebookID, pageID: pageID, drawing: drawing)
+            await store.saveDrawingImmediately(notebookID: notebookID, pageID: pageID, drawing: session.persistableDrawing(for: pageID, shown: drawing))
         }
     }
 
@@ -903,7 +924,7 @@ struct NotebookEditorView: View {
             shareURL = try await ExportService.pagePNG(
                 notebook: notebook,
                 page: page,
-                drawing: drawings[pageID] ?? PKDrawing(),
+                drawing: session.persistableDrawing(for: pageID, shown: drawings[pageID] ?? PKDrawing()),
                 store: store
             )
         } catch {

@@ -45,6 +45,13 @@ final class EditorHistoryController: ObservableObject {
         return true
     }
 
+    // Steps hold closures over the editor; a closed editor drops them so its pages and ink can be freed.
+    func removeAll() {
+        undoEntries.removeAll()
+        redoEntries.removeAll()
+        refreshAvailability()
+    }
+
     var newestName: String? { undoEntries.last?.name }
 
     func undo() {

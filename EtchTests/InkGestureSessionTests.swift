@@ -396,6 +396,122 @@ struct InkGestureSessionTests {
         #expect(harness.drawing.strokes.allSatisfy { $0.transform.tx == 0 })
     }
 
+    // Found in review: undoing a pick replayed the page as it was at the pick. Picked before the page's ink loaded,
+    // that was an empty page, and the undo wiped the stored ink.
+    @Test func undoingAPickMadeBeforeThePageLoadedLeavesItsInk() async throws {
+        let harness = GestureHarness()
+        var loaded = false
+        harness.session.environment.isLoaded = { _ in loaded }
+        harness.session.performMenuAction(.color(.red), pageID: harness.pageID)
+        harness.session.performMenuAction(.width(12), pageID: harness.pageID)
+        loaded = true
+        let stored = InkGestureSynthesizer.handwriting("notes", origin: CGPoint(x: 120, y: 200))
+        harness.drawing = PKDrawing(strokes: stored)
+
+        harness.history.undo()
+        harness.history.undo()
+        #expect(harness.tools.colorName == "Black")
+        #expect(harness.tools.penWidth == DrawingToolConfiguration.defaultPenWidth)
+        #expect(harness.drawing.strokes.map(\.id) == stored.map(\.id), "undoing the picks leaves the page alone")
+        harness.history.redo()
+        #expect(harness.drawing.strokes.map(\.id) == stored.map(\.id))
+    }
+
+    @Test func pastingOntoAPageStillLoadingIsRefused() async throws {
+        let harness = GestureHarness()
+        await harness.writeAndCircle("hi")
+        await harness.tapProposal()
+        harness.session.copySelection()
+        harness.session.endSelection()
+        let other = UUID()
+        var otherDrawing = PKDrawing()
+        harness.session.environment.isLoaded = { $0 != other }
+        let apply = harness.session.environment.applyDrawing
+        harness.session.environment.applyDrawing = { drawing, pageID in
+            if pageID == other { otherDrawing = drawing } else { apply(drawing, pageID) }
+        }
+        let steps = harness.history.canUndo
+
+        harness.session.performMenuAction(.paste, pageID: other)
+        #expect(otherDrawing.strokes.isEmpty, "nothing lands on a page whose ink isn't in yet")
+        #expect(harness.session.selection == nil)
+        #expect(harness.history.canUndo == steps)
+
+        harness.session.performMenuAction(.paste, pageID: harness.pageID)
+        #expect(harness.session.selection != nil, "a loaded page still takes the paste")
+    }
+
+    // Saves go through persistableDrawing, as the editor's do. Found in review: the marks hidden while a proposal glows
+    // and the strokes lifted for a drag were saved as erased.
+    @Test func savesWhileAGestureHoldsInkKeepEveryStroke() async throws {
+        let harness = GestureHarness()
+        var saved = PKDrawing()
+        harness.session.environment.applyDrawing = { [unowned harness] drawing, pageID in
+            harness.drawing = drawing
+            saved = harness.session.persistableDrawing(for: pageID, shown: drawing)
+        }
+        let word = InkGestureSynthesizer.handwriting("hello", origin: CGPoint(x: 120, y: 200))
+        harness.pencil(word)
+        harness.session.flushDeferred()
+        let loop = InkGestureSynthesizer.loop(around: InkGestureSynthesizer.bounds(of: word))
+        harness.pencil([loop])
+        await harness.waitForRecognition()
+        #expect(harness.session.pendingSelection != nil)
+        #expect(!harness.drawing.strokes.contains { $0.id == loop.id }, "the canvas hides the loop while it glows")
+        #expect(saved.strokes.map(\.id) == (word + [loop]).map(\.id), "the save keeps it, in its place")
+
+        await harness.tapProposal()
+        #expect(saved.strokes.map(\.id) == word.map(\.id), "a used loop is gone from the save too")
+
+        harness.session.moveSelection(by: CGPoint(x: 40, y: 0), finished: false)
+        #expect(harness.drawing.strokes.isEmpty, "the canvas shows the word lifted off the page")
+        #expect(saved.strokes.map(\.id) == word.map(\.id), "the save keeps the word where it was")
+        #expect(saved.strokes.allSatisfy { $0.transform.tx == 0 })
+        let midDrag = harness.session.persistableDrawing(for: harness.pageID, shown: harness.drawing)
+        #expect(midDrag.strokes.map(\.id) == word.map(\.id), "an autosave or flush mid-drag keeps it too")
+        #expect(harness.session.persistableDrawing(for: UUID(), shown: PKDrawing()).strokes.isEmpty, "other pages are untouched")
+
+        harness.session.moveSelection(by: CGPoint(x: 80, y: 0), finished: true)
+        #expect(saved.strokes.count == word.count)
+        #expect(saved.strokes.allSatisfy { $0.transform.tx == 80 })
+        #expect(saved.strokes.map(\.id) == harness.drawing.strokes.map(\.id))
+        harness.history.undo()
+        #expect(harness.drawing.strokes.map(\.id) == word.map(\.id), "undo history is as before")
+    }
+
+    @Test func confirmedCommandMarksAreNotSavedBack() async throws {
+        let harness = GestureHarness()
+        var saved = PKDrawing()
+        harness.session.environment.applyDrawing = { [unowned harness] drawing, pageID in
+            harness.drawing = drawing
+            saved = harness.session.persistableDrawing(for: pageID, shown: drawing)
+        }
+        let proposal = await harness.writeAndCircle("red")
+        #expect(proposal?.proposal.kind == .semantic(.color(.red)))
+        #expect(!saved.strokes.isEmpty)
+        await harness.tapProposal()
+        #expect(harness.tools.colorName == "Red")
+        #expect(saved.strokes.isEmpty, "the circled word and its loop leave the saved page")
+    }
+
+    // Found in review: the editor's closures and undo steps kept every closed notebook in memory.
+    @Test func detachingFromTheEditorLetsItGo() async throws {
+        final class Editor {}
+        let harness = GestureHarness()
+        var editor: Editor? = Editor()
+        weak let watched = editor
+        harness.session.environment.showStatus = { [editor] _ in _ = editor }
+        harness.pencil([InkGestureSynthesizer.line(from: CGPoint(x: 300, y: 700), to: CGPoint(x: 520, y: 760))])
+        harness.session.flushDeferred()
+        editor = nil
+        #expect(watched != nil)
+        #expect(harness.history.canUndo)
+
+        harness.session.detachFromEditor()
+        #expect(watched == nil)
+        #expect(!harness.history.canUndo)
+    }
+
     @Test func copyThenCircledPastePlacesEditableInk() async throws {
         let harness = GestureHarness()
         await harness.writeAndCircle("hi")

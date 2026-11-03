@@ -174,6 +174,160 @@ struct AppStoreTests {
         #expect(await store.loadDrawing(notebookID: notebookID, pageID: pageID).strokes.count == 1)
     }
 
+    // Each window's root view loads the store; a second load used to replace the library being edited.
+    @Test func aSecondLoadKeepsTheLibraryAlreadyOpen() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        let repository = NoteRepository(rootURL: root)
+        let store = AppStore(repository: repository)
+        await store.load()
+        let opened = store.library.notebooks.map(\.id)
+        try await repository.saveLibrary(LibrarySnapshot())
+
+        await store.load()
+        #expect(!opened.isEmpty)
+        #expect(store.library.notebooks.map(\.id) == opened)
+    }
+
+    // Found in review: with a write failing, reopening the notebook read the older file, and the next stroke replaced
+    // the queued ink with it.
+    @Test func readingAPageReturnsInkStillWaitingToSave() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        let store = AppStore(repository: NoteRepository(rootURL: root))
+        await store.load()
+        let notebookID = try #require(await store.createNotebook(name: "Queued", paper: .ruled))
+        let pageID = try #require(store.library.notebooks.first { $0.id == notebookID }?.pages.first?.id)
+        let notebookFolder = root.appendingPathComponent("Notebooks/\(notebookID.uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: notebookFolder, withIntermediateDirectories: true)
+        try Data("x".utf8).write(to: notebookFolder.appendingPathComponent("Drawings"))
+        let ink = PKDrawing(strokes: [InkGestureSynthesizer.line(from: CGPoint(x: 10, y: 10), to: CGPoint(x: 200, y: 40))])
+
+        await store.saveDrawingImmediately(notebookID: notebookID, pageID: pageID, drawing: ink)
+        #expect(store.hasUnsavedDrawings, "the write failed and the ink waits")
+        store.presentedError = nil
+
+        let read = try #require(await store.readDrawing(notebookID: notebookID, pageID: pageID))
+        #expect(read.strokes.map(\.id) == ink.strokes.map(\.id))
+        #expect(await store.loadDrawing(notebookID: notebookID, pageID: pageID).strokes.count == 1)
+    }
+
+    @Test func anUnreadablePageComesBackFromItsNewestKeptCopy() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        let repository = NoteRepository(rootURL: root)
+        let store = AppStore(repository: repository)
+        let notebookID = UUID()
+        let pageID = UUID()
+        let older = PKDrawing(strokes: [InkGestureSynthesizer.line(from: CGPoint(x: 10, y: 10), to: CGPoint(x: 200, y: 40))])
+        let newer = PKDrawing(strokes: older.strokes + [InkGestureSynthesizer.tap(at: CGPoint(x: 300, y: 300))])
+        try await repository.saveDrawing(older.dataRepresentation(), notebookID: notebookID, pageID: pageID)
+        try await repository.saveDrawing(newer.dataRepresentation(), notebookID: notebookID, pageID: pageID)
+        #expect(try await repository.drawingVersions(notebookID: notebookID, pageID: pageID).count == 1)
+        let file = root.appendingPathComponent("Notebooks/\(notebookID.uuidString)/Drawings/\(pageID.uuidString).drawing")
+        try Data("not a drawing".utf8).write(to: file)
+
+        let read = try #require(await store.readDrawing(notebookID: notebookID, pageID: pageID))
+        #expect(read.strokes.map(\.id) == older.strokes.map(\.id))
+        #expect(store.presentedError != nil, "the writer is told the page came from an earlier copy")
+    }
+
+    // Found in review: a page that failed to decode loaded as empty, and the next stroke overwrote its file.
+    @Test func anUnreadablePageWithNoCopyIsNotReadAsEmpty() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        let repository = NoteRepository(rootURL: root)
+        let store = AppStore(repository: repository)
+        let notebookID = UUID()
+        let pageID = UUID()
+        try await repository.saveDrawing(Data("not a drawing".utf8), notebookID: notebookID, pageID: pageID)
+
+        #expect(await store.readDrawing(notebookID: notebookID, pageID: pageID) == nil)
+        #expect(store.presentedError != nil)
+        #expect(await store.readDrawing(notebookID: UUID(), pageID: UUID())?.strokes.isEmpty == true, "a missing file is an empty page")
+    }
+
+    // Found in review: with library.json and its backup both unreadable, the next save replaced both with an empty library.
+    @Test func aLibraryThatFailedToLoadIsNeverOverwritten() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        let primary = root.appendingPathComponent("library.json")
+        let backup = root.appendingPathComponent("library.backup.json")
+        try Data("damaged primary".utf8).write(to: primary)
+        try Data("damaged backup".utf8).write(to: backup)
+        let store = AppStore(repository: NoteRepository(rootURL: root))
+
+        await store.load()
+        #expect(store.libraryLoadFailed)
+        #expect(store.library.notebooks.isEmpty, "no starter notebook is made over a library that failed to load")
+        let notebookID = try #require(await store.createNotebook(name: "After", paper: .ruled))
+        let pageID = try #require(store.library.notebooks.first?.pages.first?.id)
+        await store.saveDrawingImmediately(notebookID: notebookID, pageID: pageID, drawing: PKDrawing(strokes: [InkGestureSynthesizer.tap(at: CGPoint(x: 5, y: 5))]))
+
+        #expect(try Data(contentsOf: primary) == Data("damaged primary".utf8))
+        #expect(try Data(contentsOf: backup) == Data("damaged backup".utf8))
+    }
+
+    // The editor's settle (putting back ink a gesture holds) runs inside the suspend save's background time.
+    @Test func suspendSaveRunsTheEditorsPreparationFirstAndEndsItsTask() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        let repository = NoteRepository(rootURL: root)
+        let store = AppStore(repository: repository)
+        await store.load()
+        let notebookID = try #require(await store.createNotebook(name: "Suspend", paper: .ruled))
+        let pageID = try #require(store.library.notebooks.first { $0.id == notebookID }?.pages.first?.id)
+        let ink = PKDrawing(strokes: [InkGestureSynthesizer.line(from: CGPoint(x: 10, y: 10), to: CGPoint(x: 200, y: 40))])
+        let owner = UUID()
+        let runs = Counter()
+        #expect(!store.hasUnsavedDrawings)
+        store.setSuspendPreparation(owner: owner) {
+            runs.value += 1
+            store.scheduleDrawingSave(notebookID: notebookID, pageID: pageID, drawing: ink)
+        }
+
+        store.saveBeforeSuspending()
+        for _ in 0..<200 where runs.value == 0 || store.hasUnsavedDrawings || store.suspendTaskID != .invalid {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        #expect(runs.value == 1)
+        #expect(store.suspendTaskID == .invalid, "the background task is ended")
+        let saved = try #require(try await repository.loadDrawing(notebookID: notebookID, pageID: pageID))
+        #expect(try PKDrawing(data: saved).strokes.count == 1, "ink queued by the preparation is written in the same save")
+
+        store.clearSuspendPreparation(owner: UUID())
+        store.saveBeforeSuspending()
+        for _ in 0..<200 where runs.value == 1 || store.hasUnsavedDrawings || store.suspendTaskID != .invalid {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        #expect(runs.value == 2, "another editor's clear leaves this one's preparation")
+        store.clearSuspendPreparation(owner: owner)
+        store.saveBeforeSuspending()
+        #expect(store.suspendTaskID == .invalid, "nothing to save and no editor: no background task")
+    }
+
+    private final class Counter {
+        var value = 0
+    }
+
+    // Found in review: openNotebook held the notebook's index across the save, so a notebook deleted meanwhile made it
+    // stamp the wrong notebook or index past the end.
+    @Test func openingANotebookSurvivesTheLibraryChangingMeanwhile() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        let store = AppStore(repository: NoteRepository(rootURL: root))
+        await store.load()
+        let starterPage = try #require(store.library.notebooks.first?.pages.first?.id)
+        let starter = try #require(store.library.notebooks.first?.id)
+        let doomed = try #require(await store.createNotebook(name: "Doomed", paper: .ruled))
+        let target = try #require(await store.createNotebook(name: "Target", paper: .ruled))
+        // Ink waiting to save makes the open wait on a write, which is when the delete gets in.
+        store.scheduleDrawingSave(notebookID: starter, pageID: starterPage, drawing: PKDrawing(strokes: [InkGestureSynthesizer.tap(at: CGPoint(x: 5, y: 5))]))
+
+        let open = Task { await store.openNotebook(id: target) }
+        let delete = Task { await store.deleteNotebook(id: doomed) }
+        await open.value
+        await delete.value
+
+        #expect(store.selectedNotebookID == target)
+        #expect(store.library.notebooks.first { $0.id == target }?.lastOpenedAt != nil)
+        #expect(!store.library.notebooks.contains { $0.id == doomed })
+    }
+
     @Test func firstPageSaveRebuildsCachedPreview() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
         let repository = NoteRepository(rootURL: root)
@@ -235,7 +389,9 @@ struct AppStoreTests {
     }
 }
 
+// Serialized: both tests share the practice notebook keys in UserDefaults.standard.
 @MainActor
+@Suite(.serialized)
 struct PracticeNotebookTests {
     @Test func practiceNotebookIsCreatedOnceAndReopened() async throws {
         UserDefaults.standard.removeObject(forKey: AppStore.practiceNotebookKey)
@@ -271,5 +427,34 @@ struct PracticeNotebookTests {
         await store.openPracticeNotebook()
         #expect(store.selectedNotebook?.pages.map(\.id) == practice.pages.map(\.id))
         #expect(store.selectedNotebook?.pages.first?.backgroundAsset != practice.pages.first?.backgroundAsset, "sheet redrawn")
+    }
+
+    // Found in review: redrawing the sheets held the notebook's index across each image save.
+    @Test func redrawingSheetsSurvivesAnotherNotebookBeingDeleted() async throws {
+        UserDefaults.standard.removeObject(forKey: AppStore.practiceNotebookKey)
+        UserDefaults.standard.removeObject(forKey: AppStore.practiceVersionKey)
+        defer {
+            UserDefaults.standard.removeObject(forKey: AppStore.practiceNotebookKey)
+            UserDefaults.standard.removeObject(forKey: AppStore.practiceVersionKey)
+        }
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        let store = AppStore(repository: NoteRepository(rootURL: root))
+        await store.load()
+        let doomed = try #require(await store.createNotebook(name: "Doomed", paper: .ruled))
+        await store.openPracticeNotebook()
+        let practice = try #require(store.selectedNotebook)
+        UserDefaults.standard.set(PracticeSheet.version - 1, forKey: AppStore.practiceVersionKey)
+        store.closeNotebook()
+
+        let open = Task { await store.openPracticeNotebook() }
+        let delete = Task { await store.deleteNotebook(id: doomed) }
+        await open.value
+        await delete.value
+
+        let redrawn = try #require(store.library.notebooks.first { $0.id == practice.id })
+        #expect(store.selectedNotebookID == practice.id)
+        #expect(redrawn.pages.map(\.id) == practice.pages.map(\.id))
+        #expect(redrawn.pages.first?.backgroundAsset != practice.pages.first?.backgroundAsset, "sheet redrawn")
+        #expect(!store.library.notebooks.contains { $0.id == doomed })
     }
 }

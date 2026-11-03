@@ -18,6 +18,25 @@ struct EditorHistoryControllerTests {
         withExtendedLifetime(watch) {}
     }
 
+    // A closed editor's steps captured the editor; clearing them must let what they held go.
+    @Test func removeAllDropsEveryStepAndWhatItHeld() {
+        final class Held {}
+        let history = EditorHistoryController()
+        var held: Held? = Held()
+        weak let watched = held
+        history.record(name: "First", undo: { [held] in _ = held }, redo: {})
+        history.record(name: "Second", undo: {}, redo: {})
+        history.undo()
+        held = nil
+        #expect(history.canUndo && history.canRedo)
+        #expect(watched != nil, "the step still holds it")
+
+        history.removeAll()
+        #expect(!history.canUndo)
+        #expect(!history.canRedo)
+        #expect(watched == nil)
+    }
+
     @Test func undoAndRedoReplayOneRecordedAction() {
         let history = EditorHistoryController()
         var value = 2

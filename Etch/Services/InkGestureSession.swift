@@ -30,6 +30,8 @@ final class InkGestureSession: ObservableObject {
         var now: () -> TimeInterval = { ProcessInfo.processInfo.systemUptime }
         // A stroke is being drawn or hasn't landed in its page's drawing yet; the drawing mustn't be swapped under it.
         var isInkInFlight: () -> Bool = { false }
+        // False until the page's stored ink is read; until then `drawing` holds only part of the page.
+        var isLoaded: (UUID) -> Bool = { _ in true }
     }
 
     static let inkPasteboardType = "com.cadenwarren.etch.ink"
@@ -83,7 +85,7 @@ final class InkGestureSession: ObservableObject {
     private var strokeSerial: UInt64 = 0
     private var mathTask: Task<Void, Never>?
     private var drag: SelectionDrag?
-    // The page whose selected ink is off it for a drag; saving it then would write the page without that ink.
+    // The page whose selected ink is off it for a drag; persistableDrawing puts that ink back for saves.
     var liftedPageID: UUID? { drag?.pageID }
     private var recordCache: [UUID: InkGestureStrokeRecord] = [:]
 
@@ -597,6 +599,8 @@ final class InkGestureSession: ObservableObject {
 
         logger.info("Confirmed proposal \(String(describing: current.proposal.kind), privacy: .public)")
         trace.log("confirm", pageID: current.pageID, fields: ["kind": String(describing: current.proposal.kind)])
+        // Cleared before the page changes: the marks are used up, and a save while the proposal stood would put them back.
+        clearProposal()
         switch current.proposal.kind {
         case .semantic(let action):
             confirmSemantic(action, proposal: current)
@@ -612,7 +616,6 @@ final class InkGestureSession: ObservableObject {
             recordStateChange(name: "Change color", pageID: current.pageID, before: current.beforeGesture, after: cleaned) { [weak self] undo in
                 self?.tools.inkColor = undo ? oldColor : newColor
             }
-            clearProposal()
             environment.showStatus(tools.colorName)
             reach(.colorCycled)
         case .previousColor:
@@ -625,11 +628,9 @@ final class InkGestureSession: ObservableObject {
             recordStateChange(name: "Change color", pageID: current.pageID, before: current.beforeGesture, after: cleaned) { [weak self] undo in
                 self?.tools.inkColor = undo ? oldColor : newColor
             }
-            clearProposal()
             environment.showStatus(tools.colorName)
             reach(.colorCycled)
         case .writeAnswer(let answer, let origin, let xHeight):
-            clearProposal()
             let drawing = environment.drawing(current.pageID)
             // Written in the ink and width of the "=", so the answer matches the writer's hand.
             let equals = drawing.strokes.first { current.proposal.triggerStrokeIDs.contains($0.id) }
@@ -651,14 +652,12 @@ final class InkGestureSession: ObservableObject {
         case .undo, .redo:
             dissolve(current.proposal.triggerStrokeIDs, of: current)
             environment.applyDrawing(current.beforeGesture, current.pageID)
-            clearProposal()
             if case .undo = current.proposal.kind { history.undo() } else { history.redo() }
             reach(current.proposal.kind == .undo ? .undone : .redone)
             environment.showStatus(current.proposal.kind == .undo ? "Undone" : "Redone")
         case .togglePenEraser:
             dissolve(current.proposal.triggerStrokeIDs, of: current)
             environment.applyDrawing(current.beforeGesture, current.pageID)
-            clearProposal()
             togglePenEraser()
         }
     }
@@ -829,9 +828,6 @@ final class InkGestureSession: ObservableObject {
             environment.images(selection.pageID).filter { selection.imageIDs.contains($0.id) }.map { ($0.id, $0.frame) },
             uniquingKeysWith: { first, _ in first }
         )
-        // The floating picture goes up before the strokes leave, so there's never a frame without the ink.
-        environment.liftInk(originals, frames, selection.pageID)
-        if !originals.isEmpty { environment.applyDrawing(removing(selection.strokeIDs, from: drawing), selection.pageID) }
         let started = SelectionDrag(
             name: name,
             pageID: selection.pageID,
@@ -842,7 +838,11 @@ final class InkGestureSession: ObservableObject {
             outline: selection.outline,
             reshapes: reshapes
         )
+        // Set before the strokes leave, so a save of the stripped page already counts them (persistableDrawing).
         drag = started
+        // The floating picture goes up before the strokes leave, so there's never a frame without the ink.
+        environment.liftInk(originals, frames, selection.pageID)
+        if !originals.isEmpty { environment.applyDrawing(removing(selection.strokeIDs, from: drawing), selection.pageID) }
         return started
     }
 
@@ -1197,8 +1197,6 @@ final class InkGestureSession: ObservableObject {
         let outline = triggers.map { Self.finePoints(of: $0) }
         let widths = triggers.flatMap { Array($0.path).map(\.size.width) }.sorted()
         let outlineWidth = widths.isEmpty ? 3 : widths[widths.count / 2]
-        // The overlay draws the marks as a moving dashed line until they're tapped or written past.
-        if hidesTriggers { environment.applyDrawing(removing(triggerStrokeIDs, from: after), pageID) }
         let glow: InkGestureGlow = if case .selection = kind { .selection } else { .action }
         logger.info("Proposal \(String(describing: kind), privacy: .public) at \(Self.describe(bounds), privacy: .public)")
         trace.log("propose", pageID: pageID, fields: ["kind": String(describing: kind), "bounds": Self.describe(bounds)])
@@ -1218,6 +1216,9 @@ final class InkGestureSession: ObservableObject {
             outline: outline,
             outlineWidth: outlineWidth
         )
+        // The overlay draws the marks as a moving dashed line until they're tapped or written past. Hidden only once the
+        // proposal is set, so a save of the page already counts them (persistableDrawing).
+        if hidesTriggers { environment.applyDrawing(removing(triggerStrokeIDs, from: after), pageID) }
         environment.feedback()
     }
 
@@ -1230,11 +1231,11 @@ final class InkGestureSession: ObservableObject {
     // MARK: Actions
 
     private func confirmSemantic(_ action: InkGestureSemanticAction, proposal: InkGestureActiveProposal) {
+        clearProposal()
         let removedIDs = proposal.proposal.triggerStrokeIDs.union(proposal.selectedStrokeIDs)
         let cleaned = removing(removedIDs, from: proposal.drawingWithGesture)
         dissolve(removedIDs, of: proposal)
         environment.applyDrawing(cleaned, proposal.pageID)
-        clearProposal()
         if case .menu = action {
             recordDrawingChange(pageID: proposal.pageID, before: proposal.beforeGesture, after: cleaned, name: "Write")
             openMenu(pageID: proposal.pageID, anchor: proposal.proposal.bounds)
@@ -1252,6 +1253,14 @@ final class InkGestureSession: ObservableObject {
         flushDeferred()
         if proposal != nil { dismissProposal(reason: "menu action") }
         finishDrag()
+        // An unloaded page's `drawing` is only part of it: pasting onto it, or a step that later puts it back, would
+        // replace the stored ink. Picks that only change tools record no ink (recordStateChange).
+        if case .paste = action, !environment.isLoaded(pageID) {
+            logger.info("Paste refused: page \(pageID.uuidString, privacy: .public) is still loading its ink")
+            closeMenu()
+            environment.showStatus("This page is still opening")
+            return
+        }
         logger.info("Menu action \(String(describing: action), privacy: .public)")
         trace.log("menu-action", pageID: pageID, fields: ["action": String(describing: action)])
         let current = environment.drawing(pageID)
@@ -1336,11 +1345,11 @@ final class InkGestureSession: ObservableObject {
         case .paste:
             paste(at: CGPoint(x: anchor.midX, y: anchor.midY), pageID: pageID, base: cleaned, before: before)
         case .undo:
-            environment.applyDrawing(before, pageID)
+            if environment.isLoaded(pageID) { environment.applyDrawing(before, pageID) }
             history.undo()
             environment.showStatus("Undone")
         case .redo:
-            environment.applyDrawing(before, pageID)
+            if environment.isLoaded(pageID) { environment.applyDrawing(before, pageID) }
             history.redo()
             environment.showStatus("Redone")
         case .newPage:
@@ -1378,10 +1387,10 @@ final class InkGestureSession: ObservableObject {
     }
 
     private func beginSelection(_ ids: Set<UUID>, from proposal: InkGestureActiveProposal) {
+        clearProposal()
         let cleaned = removing(proposal.proposal.triggerStrokeIDs, from: proposal.drawingWithGesture)
         environment.applyDrawing(cleaned, proposal.pageID)
         recordDrawingChange(pageID: proposal.pageID, before: proposal.beforeGesture, after: cleaned, name: "Select ink")
-        clearProposal()
         let loop = Self.loopOutline(of: proposal)
         let images = environment.images(proposal.pageID)
         let enclosedImages = Self.images(images, enclosedBy: loop)
@@ -1433,12 +1442,15 @@ final class InkGestureSession: ObservableObject {
         after: PKDrawing,
         apply: @escaping (_ undo: Bool) -> Void
     ) {
+        // Most state changes leave the ink as it was; putting back a snapshot then would drop ink written since, or
+        // empty a page whose ink hadn't loaded when the snapshot was taken.
+        let inkChanged = before.strokes.map(\.id) != after.strokes.map(\.id)
         history.record(name: name) { [weak self] in
             apply(true)
-            self?.environment.applyDrawing(before, pageID)
+            if inkChanged { self?.environment.applyDrawing(before, pageID) }
         } redo: { [weak self] in
             apply(false)
-            self?.environment.applyDrawing(after, pageID)
+            if inkChanged { self?.environment.applyDrawing(after, pageID) }
         }
     }
 
@@ -1558,10 +1570,37 @@ final class InkGestureSession: ObservableObject {
         ])
     }
 
+    // MARK: Saving
+
+    // The page as it belongs on disk: `shown` plus the proposal marks hidden while they glow and the strokes lifted for
+    // a drag, in their places before the drag. The canvas and undo history keep `shown`; only saves use this.
+    func persistableDrawing(for pageID: UUID, shown: PKDrawing) -> PKDrawing {
+        var drawing = shown
+        if let current = proposal, current.pageID == pageID {
+            let hidden = Self.hiddenStrokes(of: current, visible: drawing)
+            if !hidden.isEmpty { drawing = Self.merging(hidden, into: drawing, order: current.drawingWithGesture) }
+        }
+        if let drag, drag.pageID == pageID, !drag.originals.isEmpty {
+            drawing = Self.merging(drag.originals, into: drawing, order: drag.pageBefore)
+        }
+        return drawing
+    }
+
+    // Lets go of everything the closing editor handed in, so the editor (its pages, ink and undo steps) can be freed.
+    func detachFromEditor() {
+        logger.info("Session detached from its editor")
+        environment = Environment()
+        history.removeAll()
+    }
+
     // MARK: Helpers
 
     private func hiddenStrokes(of current: InkGestureActiveProposal) -> [PKStroke] {
-        let visible = Set(environment.drawing(current.pageID).strokes.map(\.id))
+        Self.hiddenStrokes(of: current, visible: environment.drawing(current.pageID))
+    }
+
+    private static func hiddenStrokes(of current: InkGestureActiveProposal, visible drawing: PKDrawing) -> [PKStroke] {
+        let visible = Set(drawing.strokes.map(\.id))
         return current.drawingWithGesture.strokes.filter {
             current.proposal.triggerStrokeIDs.contains($0.id) && !visible.contains($0.id)
         }

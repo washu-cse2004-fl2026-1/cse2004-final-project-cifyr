@@ -166,4 +166,40 @@ struct NoteRepositoryTests {
         #expect(versions.count == NoteRepository.versionsKept)
         #expect(try Data(contentsOf: versions[0]).first == 10, "newest first: the copy replaced by the last save")
     }
+
+    // Found in review: "...Z-2.drawing" sorted before "...Z.drawing", so two copies kept in one second were listed (and
+    // pruned) oldest first.
+    @Test func copiesKeptInOneSecondListNewestFirstAndPruneTheOldest() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        let repository = NoteRepository(rootURL: root)
+        let notebookID = UUID()
+        let pageID = UUID()
+        let second = Date(timeIntervalSince1970: 1_800_000_000)
+
+        // Each full page followed by a near-empty one keeps a copy of the full page, all stamped the same second.
+        let kept = NoteRepository.versionsKept + 1
+        for index in 0..<kept {
+            try await repository.saveDrawing(Data(repeating: UInt8(index), count: 3000), notebookID: notebookID, pageID: pageID, now: second)
+            try await repository.saveDrawing(Data(repeating: 255, count: 100), notebookID: notebookID, pageID: pageID, now: second)
+        }
+
+        let versions = try await repository.drawingVersions(notebookID: notebookID, pageID: pageID)
+        #expect(versions.count == NoteRepository.versionsKept)
+        let firstBytes = try versions.map { try Data(contentsOf: $0).first }
+        #expect(firstBytes == (1..<kept).reversed().map { UInt8($0) }, "newest first, and the oldest copy is the one dropped")
+        #expect(versions.allSatisfy { !$0.lastPathComponent.hasSuffix("Z-2.drawing") }, "suffixes are zero-padded")
+    }
+
+    // A save that dies after backing up the library but before writing the new one leaves only the backup.
+    @Test func aMissingLibraryFileLoadsItsBackup() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        let repository = NoteRepository(rootURL: root)
+        let fixedDate = Date(timeIntervalSince1970: 1_700_000_000)
+        let first = LibrarySnapshot(notebooks: [Notebook.make(name: "Backed Up", now: fixedDate)])
+        try await repository.saveLibrary(first)
+        try await repository.saveLibrary(LibrarySnapshot(notebooks: first.notebooks + [Notebook.make(name: "Second", now: fixedDate)]))
+        try FileManager.default.removeItem(at: root.appendingPathComponent("library.json"))
+
+        #expect(try await repository.loadLibrary() == first)
+    }
 }

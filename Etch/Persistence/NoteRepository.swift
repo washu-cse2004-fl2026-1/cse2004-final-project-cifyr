@@ -45,7 +45,12 @@ actor NoteRepository {
         let url = rootURL.appendingPathComponent("library.json")
         let backupURL = rootURL.appendingPathComponent("library.backup.json")
         logger.debug("Loading library metadata from \(url.path, privacy: .private)")
-        guard fileManager.fileExists(atPath: url.path) else { return LibrarySnapshot() }
+        guard fileManager.fileExists(atPath: url.path) else {
+            // A save that died between the backup and the new copy leaves only the backup.
+            guard fileManager.fileExists(atPath: backupURL.path) else { return LibrarySnapshot() }
+            logger.error("library.json is missing but its backup exists; loading the backup")
+            return try decodeLibrary(at: backupURL)
+        }
 
         do {
             return try decodeLibrary(at: url)
@@ -90,7 +95,20 @@ actor NoteRepository {
         guard fileManager.fileExists(atPath: directory.path) else { return [] }
         return try fileManager.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)
             .filter { $0.pathExtension == "drawing" }
-            .sorted { $0.lastPathComponent > $1.lastPathComponent }
+            .sorted(by: Self.newerVersion)
+    }
+
+    // Plain name order puts "...Z-02.drawing" before "...Z.drawing", the older copy of the same second; this compares
+    // the stamp, then the suffix as a number.
+    static func newerVersion(_ lhs: URL, _ rhs: URL) -> Bool {
+        let left = versionKey(lhs), right = versionKey(rhs)
+        return left.stamp != right.stamp ? left.stamp > right.stamp : left.suffix > right.suffix
+    }
+
+    private static func versionKey(_ url: URL) -> (stamp: String, suffix: Int) {
+        let name = url.deletingPathExtension().lastPathComponent
+        guard let dash = name.firstIndex(of: "-") else { return (name, 1) }
+        return (String(name[..<dash]), Int(name[name.index(after: dash)...]) ?? 1)
     }
 
     static let versionsKept = 8
@@ -105,7 +123,7 @@ actor NoteRepository {
         try fileManager.createDirectory(at: versions, withIntermediateDirectories: true)
         let existing = try fileManager.contentsOfDirectory(at: versions, includingPropertiesForKeys: nil)
             .filter { $0.pathExtension == "drawing" }
-            .sorted { $0.lastPathComponent > $1.lastPathComponent }
+            .sorted(by: Self.newerVersion)
         let newest = existing.first.flatMap {
             try? Self.versionStamp.parse(String($0.deletingPathExtension().lastPathComponent.prefix { $0 != "-" }))
         }
@@ -117,12 +135,12 @@ actor NoteRepository {
         var suffix = 1
         while fileManager.fileExists(atPath: versions.appendingPathComponent(name).path) {
             suffix += 1
-            name = "\(stamp)-\(suffix).drawing"
+            name = "\(stamp)-\(String(format: "%02d", suffix)).drawing"
         }
         try fileManager.copyItem(at: url, to: versions.appendingPathComponent(name))
         logger.info("Kept a \(oldSize) byte version of page \(pageID.uuidString, privacy: .public) (\(shrinks ? "save drops most of it" : "periodic", privacy: .public))")
         for old in (existing + [versions.appendingPathComponent(name)])
-            .sorted(by: { $0.lastPathComponent > $1.lastPathComponent })
+            .sorted(by: Self.newerVersion)
             .dropFirst(Self.versionsKept) {
             try fileManager.removeItem(at: old)
         }
