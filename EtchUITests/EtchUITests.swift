@@ -405,14 +405,14 @@ final class EtchUITests: XCTestCase {
         XCTAssertTrue(island.waitForExistence(timeout: 5))
         let before = island.frame
         XCTAssertGreaterThan(before.height, before.width, "upright on the side edge")
-        // Dragging another button leaves the island where it is.
-        let notebooks = app.buttons["open-switcher"].coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
-        notebooks.press(forDuration: 0.05, thenDragTo: notebooks.withOffset(CGVector(dx: 260, dy: -520)), withVelocity: 1600, thenHoldForDuration: 0)
+        // Dragging the pen button leaves the island where it is.
+        let pen = app.buttons["Writing controls"].coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+        pen.press(forDuration: 0.05, thenDragTo: pen.withOffset(CGVector(dx: 260, dy: -520)), withVelocity: 1600, thenHoldForDuration: 0)
         sleep(1)
-        XCTAssertEqual(island.frame, before, "only the pen button carries the island")
+        XCTAssertEqual(island.frame, before, "only the notebooks button carries the island")
 
-        // Grabbed by the pen button, it's thrown.
-        let grab = app.buttons["Writing controls"].coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+        // Grabbed by the notebooks button, it's thrown.
+        let grab = app.buttons["open-switcher"].coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
         grab.press(forDuration: 0.05, thenDragTo: grab.withOffset(CGVector(dx: 260, dy: -520)), withVelocity: 1600, thenHoldForDuration: 0)
         XCTAssertTrue(predicateWait { island.frame.minY < 120 && island.frame.width > island.frame.height }, "frame: \(island.frame)")
         XCTAssertFalse(app.descendants(matching: .any)["ink-menu"].exists, "throwing the island presses nothing")

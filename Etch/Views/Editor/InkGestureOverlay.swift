@@ -63,7 +63,7 @@ struct InkGestureOverlay: View {
                     .buttonStyle(.plain)
                     .accessibilityIdentifier("ink-proposal")
                     .accessibilityValue(proposal.label)
-                    .fingerOnly { Task { await session.confirmProposal() } }
+                    .tappedByFingerOrPencil { Task { await session.confirmProposal() } }
                     .position(x: clampedX(rect.midX), y: max(92, rect.minY - 25))
                 }
             }

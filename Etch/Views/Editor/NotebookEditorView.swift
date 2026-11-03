@@ -463,6 +463,13 @@ struct NotebookEditorView: View {
             .accessibilityLabel("Notebooks")
             .accessibilityHint("Shows every notebook to switch to, and the library")
             .accessibilityIdentifier("open-switcher")
+            // Only the notebooks button carries the island, so a slip off undo or a hold on the pen never moves it.
+            // Measured on screen, since the button moves with the finger.
+            .simultaneousGesture(
+                DragGesture(minimumDistance: 12, coordinateSpace: .global)
+                    .onChanged { value in islandDrag = value.translation }
+                    .onEnded { value in throwIsland(from: center, by: value, in: area) }
+            )
 
             FingerOnlyButton(action: toggleToolMenu, selected: session.menu?.beside == true, name: "Pens and paper", holdSlide: inkFanSlide) {
                 ZStack(alignment: .bottomTrailing) {
@@ -478,14 +485,6 @@ struct NotebookEditorView: View {
                 .animation(reduceMotion ? nil : .easeInOut(duration: 0.25), value: tools.colorName)
             }
             .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { railToolFrame = $0 }
-            // Only the pen button carries the island, so a slip off the other buttons never moves it. Measured on
-            // screen, since the button moves with the finger.
-            .simultaneousGesture(
-                DragGesture(minimumDistance: 12, coordinateSpace: .global)
-                    // A finger sliding out of the ink fan isn't throwing the island.
-                    .onChanged { value in if inkFan == nil { islandDrag = value.translation } }
-                    .onEnded { value in if inkFan == nil, islandDrag != .zero { throwIsland(from: center, by: value, in: area) } }
-            )
             .accessibilityLabel("Writing controls")
             .accessibilityValue("\(tools.tool.title), \(tools.colorName), \(inkWidthLabel(tools.penWidth)) point")
 

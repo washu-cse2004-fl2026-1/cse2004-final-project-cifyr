@@ -205,6 +205,11 @@ extension View {
         modifier(FingerOnlyModifier(action: action, name: name, allowsPencil: false))
     }
 
+    // A tap by finger or Pencil acts.
+    func tappedByFingerOrPencil(_ action: @escaping () -> Void) -> some View {
+        modifier(FingerOnlyModifier(action: action, name: nil, allowsPencil: true))
+    }
+
     // A tap by finger or Pencil acts; holding shows the name instead.
     func namedOnHold(_ name: String, action: @escaping () -> Void) -> some View {
         modifier(FingerOnlyModifier(action: action, name: name, allowsPencil: true))
