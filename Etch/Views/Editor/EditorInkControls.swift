@@ -308,7 +308,7 @@ struct SelectionActionPalette: View {
         role: ButtonRole? = nil,
         action: @escaping () -> Void
     ) -> some View {
-        // Icons only; holding one shows its name.
+        // Icons only; holding one shows its name. The Pencil can tap them too: the bar only shows once ink is selected.
         Button(role: role, action: action) {
             Image(systemName: symbol)
                 .font(.system(size: 17, weight: .medium))
@@ -318,7 +318,7 @@ struct SelectionActionPalette: View {
         .buttonStyle(.plain)
         .foregroundStyle(role == .destructive ? EtchTheme.destructive : EtchTheme.ink)
         .accessibilityLabel(title)
-        .fingerOnly(action, name: title)
+        .namedOnHold(title, action: action)
     }
 }
 
