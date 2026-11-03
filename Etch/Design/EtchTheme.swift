@@ -177,6 +177,8 @@ struct FingerOnlyButton<Label: View>: View {
     var selected = false
     // Shown while a finger holds the button, since the button itself is only an icon.
     var name: String?
+    // Holding the button and sliding reports the finger instead of showing the name.
+    var holdSlide: HoldSlide?
     @ViewBuilder let label: () -> Label
     @State private var isPressed = false
     @State private var showsName = false
@@ -189,7 +191,7 @@ struct FingerOnlyButton<Label: View>: View {
             .overlay {
                 FingerTouchArea(isPressed: $isPressed, onTap: {
                     if isEnabled { action() }
-                }, onHold: name == nil ? nil : { showsName = $0 })
+                }, onHold: name == nil || holdSlide != nil ? nil : { showsName = $0 }, holdSlide: holdSlide)
                 .hoverEffect(.highlight)
             }
             .overlay(alignment: .top) { HeldName(name: name, shown: showsName) }
@@ -223,6 +225,15 @@ private struct FingerOnlyModifier: ViewModifier {
             }
             .overlay(alignment: .top) { HeldName(name: name, shown: showsName) }
     }
+}
+
+// A finger held on a control, then slid: where it started, where it is (window points), and where it let go, or nil
+// when the touch was cancelled.
+struct HoldSlide {
+    var delay: Duration = .milliseconds(280)
+    let began: (CGPoint) -> Void
+    let moved: (CGPoint) -> Void
+    let ended: (CGPoint?) -> Void
 }
 
 // A small label above an icon while it's held, clear of the finger on it.
@@ -284,6 +295,7 @@ private struct FingerTouchArea: UIViewRepresentable {
     @Binding var isPressed: Bool
     let onTap: () -> Void
     var onHold: ((Bool) -> Void)?
+    var holdSlide: HoldSlide?
     var allowsPencil = false
 
     func makeUIView(context: Context) -> UIView {
@@ -334,7 +346,15 @@ private struct FingerTouchArea: UIViewRepresentable {
                 parent.isPressed = true
                 held = false
                 holdTask?.cancel()
-                if parent.onHold != nil {
+                if let slide = parent.holdSlide {
+                    holdTask = Task { @MainActor [weak self, weak recognizer] in
+                        try? await Task.sleep(for: slide.delay)
+                        guard let self, let recognizer, !Task.isCancelled else { return }
+                        self.held = true
+                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                        slide.began(recognizer.location(in: nil))
+                    }
+                } else if parent.onHold != nil {
                     holdTask = Task { @MainActor [weak self] in
                         try? await Task.sleep(for: .milliseconds(400))
                         guard let self, !Task.isCancelled else { return }
@@ -343,6 +363,10 @@ private struct FingerTouchArea: UIViewRepresentable {
                     }
                 }
             case .changed:
+                if held, let slide = parent.holdSlide {
+                    slide.moved(screenPoint)
+                    return
+                }
                 parent.isPressed = inside
                 if let began, began.point.distance(to: screenPoint) >= 10 { holdTask?.cancel() }
             case .ended:
@@ -355,7 +379,7 @@ private struct FingerTouchArea: UIViewRepresentable {
                 began = nil
                 if held {
                     held = false
-                    parent.onHold?(false)
+                    if let slide = parent.holdSlide { slide.ended(screenPoint) } else { parent.onHold?(false) }
                 } else if inside, isTap {
                     parent.onTap()
                 }
@@ -364,7 +388,7 @@ private struct FingerTouchArea: UIViewRepresentable {
                 holdTask?.cancel()
                 if held {
                     held = false
-                    parent.onHold?(false)
+                    if let slide = parent.holdSlide { slide.ended(nil) } else { parent.onHold?(false) }
                 }
             }
         }

@@ -53,7 +53,7 @@ extension PagedNotebookCanvasContainerView {
 
     // While the Pencil rests, preview what lifting will do: scribbled ink fades out, a rough shape shows its clean form.
     func pencilHeld(_ points: [CGPoint]) {
-        guard colorPicker == nil, configuration.kind != .eraser, configuration.kind != .lasso, let last = points.last else { return }
+        guard configuration.kind != .eraser, configuration.kind != .lasso, let last = points.last else { return }
         showHoldFeedback(at: last)
         guard let first = points.first,
               let surface = pageViews.values.first(where: { $0.bounds.contains($0.convert(first, from: self)) }) else { return }

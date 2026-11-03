@@ -326,38 +326,30 @@ struct PagedNotebookCanvasLayoutTests {
         #expect(NotebookCanvasLayout.settledPageZoom(1.2, fit: fit) == 1.2, "zoomed in stays in")
     }
 
-    @MainActor
-    @Test func colorPickerPutsTwoInksAboveTheTipAndTwoBelow() {
-        let area = CGRect(x: 0, y: 24, width: 1024, height: 1342)
-        let tip = CGPoint(x: 500, y: 900)
-        let offsets = PencilColorPickerView.offsets(for: tip, in: area)
-        #expect(offsets.count == PencilColorPickerView.inks.count)
-        #expect(offsets.filter { $0 < 0 }.count == 2 && offsets.filter { $0 > 0 }.count == 2)
-        #expect(offsets.allSatisfy { abs($0) >= PencilColorPickerView.cell }, "no slot sits on the tip")
-        let frame = PencilColorPickerView.frame(for: tip, in: area)
-        #expect(frame.minY < 900 && frame.maxY > 900 && abs(frame.midX - 500) < 1)
-        #expect(PencilColorPickerView.offsets(for: CGPoint(x: 500, y: 60), in: area).allSatisfy { $0 > 0 }, "all below near the top")
-        #expect(PencilColorPickerView.offsets(for: CGPoint(x: 500, y: 1340), in: area).allSatisfy { $0 < 0 }, "all above near the bottom")
-        #expect(PencilColorPickerView.frame(for: CGPoint(x: 4, y: 900), in: area).minX >= 8, "kept on screen")
+    @Test func inkFanOpensTowardThePageAndPicksTheSliceTheFingerIsIn() {
+        let area = CGRect(x: 0, y: 0, width: 1000, height: 1300)
+        let fan = IslandInkFan(center: CGPoint(x: 40, y: 650), area: area)
+        #expect(fan.angles.count == IslandInkFan.inks.count)
+        for index in fan.angles.indices {
+            let swatch = fan.position(of: index)
+            #expect(swatch.x > fan.center.x, "a fan from the left edge opens to the right")
+            #expect(fan.index(at: swatch) == index)
+            let past = CGPoint(x: fan.center.x + (swatch.x - fan.center.x) * 2, y: fan.center.y + (swatch.y - fan.center.y) * 2)
+            #expect(fan.index(at: past) == index, "sliding past an ink still picks it")
+        }
+        #expect(fan.index(at: CGPoint(x: 60, y: 660)) == nil, "letting go near the button picks nothing")
+        #expect(fan.index(at: CGPoint(x: -60, y: 650)) == nil, "nothing behind the button")
     }
 
-    @MainActor
-    @Test func colorPickerFindsTheInkASlideReaches() {
-        let area = CGRect(x: 0, y: 24, width: 1024, height: 1342)
-        let tip = CGPoint(x: 500, y: 900)
-        let picker = PencilColorPickerView(colors: PencilColorPickerView.inks, current: .black)
-        picker.place(tip: tip, in: area)
-        func index(_ dx: CGFloat, _ dy: CGFloat) -> Int? {
-            picker.cellIndex(at: CGPoint(x: tip.x + dx - picker.frame.minX, y: tip.y + dy - picker.frame.minY))
+    @Test func inkFanFromACornerStaysOnScreen() {
+        let area = CGRect(x: 0, y: 0, width: 1000, height: 1300)
+        for corner in [CGPoint(x: 40, y: 40), CGPoint(x: 960, y: 1260), CGPoint(x: 500, y: 1270)] {
+            let fan = IslandInkFan(center: corner, area: area)
+            for index in fan.angles.indices {
+                let swatch = fan.position(of: index)
+                #expect(area.insetBy(dx: IslandInkFan.swatch / 2, dy: IslandInkFan.swatch / 2).contains(swatch), "\(swatch) from \(corner)")
+            }
         }
-        #expect(index(0, 0) == nil, "lifting without sliding picks nothing")
-        #expect(index(0, 18) == nil)
-        #expect(index(0, -58) == 0)
-        #expect(index(0, -106) == 1)
-        #expect(index(14, 60) == 2, "a slightly off slide still counts")
-        #expect(index(0, 106) == 3)
-        #expect(index(0, 200) == nil)
-        #expect(index(48, 60) == nil, "a stroke drifting sideways is writing, not a pick")
     }
 }
 
@@ -378,132 +370,6 @@ struct WritingHandTests {
         #expect(!wobbled, "a wobble within 4 pt is still resting")
         #expect(rest.remaining(until: 0.25, at: restedAt + 0.2) > 0)
         #expect(rest.remaining(until: 0.25, at: restedAt + 0.26) <= 0)
-    }
-
-    // Shown just before the slides below set off at 10 s, as the still press shows it.
-    private func placedPicker() -> (PencilColorPickerView, CGPoint) {
-        let picker = PencilColorPickerView(colors: PencilColorPickerView.inks, current: .black)
-        let tip = CGPoint(x: 500, y: 900)
-        picker.place(tip: tip, in: CGRect(x: 0, y: 24, width: 1024, height: 1342))
-        picker.shownAt = 9.9
-        return (picker, tip)
-    }
-
-    // A pause before a tall "l": the stem runs down through two inks and lifts without stopping on either.
-    @Test func letterStemThroughThePickerPicksNothing() {
-        let (picker, tip) = placedPicker()
-        #expect(!strokeArms(picker, from: tip, down: 120, step: 6, every: 0.008), "the stroke is never dropped")
-        #expect(picker.lift(at: 10 + 21 * 0.008) == nil, "it lifts while still moving")
-        #expect(picker.pickedIndex == nil, "lifting picks nothing")
-    }
-
-    // Reported: sliding onto an ink and lifting sooner than the dwell picked nothing and left the slide as a line.
-    @Test(arguments: [(58.0, 2), (-58.0, 0), (106.0, 3)])
-    func quickSlideAndLiftPicksTheInk(offset: Double, expected: Int) {
-        let (picker, tip) = placedPicker()
-        let target = CGPoint(x: tip.x, y: tip.y + CGFloat(offset))
-        var time: TimeInterval = 10
-        for step in 1...12 {
-            time += 0.01
-            let point = CGPoint(x: tip.x, y: tip.y + CGFloat(offset) * CGFloat(step) / 12)
-            picker.track(index(of: point, in: picker), point: point, at: time)
-        }
-        picker.track(index(of: target, in: picker), point: CGPoint(x: target.x + 1, y: target.y), at: time + 0.05)
-        #expect(!picker.arm(at: time + 0.07), "lifted before the dwell")
-        #expect(picker.lift(at: time + 0.07) == expected)
-        #expect(picker.pickedIndex == expected)
-        #expect(picker.lift(at: time + 0.5) == expected, "decided once, whoever sees the lift first")
-    }
-
-    @Test func slideSetOffLongAfterThePickerShowedIsWriting() {
-        let (picker, tip) = placedPicker()
-        picker.shownAt = 9
-        let onRed = CGPoint(x: tip.x, y: tip.y + 58)
-        picker.track(index(of: onRed, in: picker), point: onRed, at: 10)
-        #expect(picker.startedLate)
-        #expect(!picker.arm(at: 10.5), "a line begun after a long rest and held on an ink keeps its stroke")
-        #expect(picker.lift(at: 10.5) == nil)
-    }
-
-    @Test func slideThatWandersSidewaysPicksNothing() {
-        let (picker, tip) = placedPicker()
-        let aside = CGPoint(x: tip.x + 50, y: tip.y + 30)
-        picker.track(index(of: aside, in: picker), point: aside, at: 10.05)
-        let onRed = CGPoint(x: tip.x, y: tip.y + 58)
-        picker.track(index(of: onRed, in: picker), point: onRed, at: 10.1)
-        #expect(!picker.arm(at: 10.4))
-        #expect(picker.lift(at: 10.4) == nil)
-    }
-
-    @Test func liftLongAfterThePickerShowedNeedsTheDwell() {
-        let (picker, tip) = placedPicker()
-        let setOff = CGPoint(x: tip.x, y: tip.y + 20)
-        picker.track(index(of: setOff, in: picker), point: setOff, at: 10)
-        let onRed = CGPoint(x: tip.x, y: tip.y + 58)
-        picker.track(index(of: onRed, in: picker), point: onRed, at: 10.8)
-        #expect(!picker.startedLate)
-        #expect(picker.lift(at: 10.95) == nil, "past the quick pick's second, and never armed")
-    }
-
-    @Test func liftOnTheEdgeOfAnInkPicksNothing() {
-        let (picker, tip) = placedPicker()
-        let edge = CGPoint(x: tip.x, y: tip.y + 36)
-        #expect(index(of: edge, in: picker) == 2, "the stroke ends on the ink's edge")
-        picker.track(index(of: edge, in: picker), point: edge, at: 10.1)
-        #expect(picker.lift(at: 10.3) == nil, "a short stem ending at the near edge isn't a slide to the ink")
-    }
-
-    // Reported: a box's side or a long stem drawn at diagram speed after a still start vanished mid-stroke, since
-    // crossing a swatch took longer than the dwell.
-    @Test(arguments: [150.0, 200.0, 300.0])
-    func slowLineThroughThePickerKeepsItsStroke(speed: Double) {
-        let (picker, tip) = placedPicker()
-        let step = 2.0
-        #expect(!strokeArms(picker, from: tip, down: 130, step: CGFloat(step), every: step / speed), "a stroke at \(speed) pt/s is never dropped")
-        #expect(picker.pickedIndex == nil)
-    }
-
-    @Test func restingOnAnInkArmsThePicker() {
-        let (picker, tip) = placedPicker()
-        let onRed = CGPoint(x: tip.x, y: tip.y + 58)
-        picker.track(index(of: onRed, in: picker), point: onRed, at: 10)
-        #expect(!picker.arm(at: 10.05))
-        #expect(picker.pickedIndex == nil)
-        // A tip held on an ink still wobbles a little.
-        let wobble = CGPoint(x: onRed.x + 2, y: onRed.y - 1.5)
-        picker.track(index(of: wobble, in: picker), point: wobble, at: 10.1)
-        #expect(picker.arm(at: 10 + PencilColorPickerView.dwell))
-        #expect(picker.pickedIndex == 2)
-        let onGreen = CGPoint(x: tip.x, y: tip.y + 106)
-        picker.track(index(of: onGreen, in: picker), point: onGreen, at: 10.3)
-        #expect(picker.pickedIndex == 3, "once armed, sliding on to another ink picks that one")
-    }
-
-    @Test func movingWithinAnInkRestartsItsRest() {
-        let (picker, tip) = placedPicker()
-        let top = CGPoint(x: tip.x, y: tip.y + 44)
-        picker.track(index(of: top, in: picker), point: top, at: 10)
-        let lower = CGPoint(x: tip.x, y: tip.y + 64)
-        picker.track(index(of: lower, in: picker), point: lower, at: 10.12)
-        #expect(index(of: top, in: picker) == index(of: lower, in: picker), "both points are on the same ink")
-        #expect(!picker.arm(at: 10 + PencilColorPickerView.dwell), "the tip moved 20 pt, so it hasn't rested yet")
-        #expect(picker.arm(at: 10.12 + PencilColorPickerView.dwell))
-    }
-
-    private func index(of point: CGPoint, in picker: PencilColorPickerView) -> Int? {
-        picker.cellIndex(at: CGPoint(x: point.x - picker.frame.minX, y: point.y - picker.frame.minY))
-    }
-
-    // Moves the tip straight down from `tip` as the observer reports it, checking the arm at every sample.
-    private func strokeArms(_ picker: PencilColorPickerView, from tip: CGPoint, down distance: CGFloat, step: CGFloat, every interval: TimeInterval) -> Bool {
-        var time: TimeInterval = 10
-        for dy in stride(from: CGFloat(0), through: distance, by: step) {
-            time += interval
-            let point = CGPoint(x: tip.x, y: tip.y + dy)
-            picker.track(index(of: point, in: picker), point: point, at: time)
-            if picker.arm(at: time) { return true }
-        }
-        return picker.stoppedInk
     }
 
     @Test func historyTapsRightAfterWritingAreTheHand() {

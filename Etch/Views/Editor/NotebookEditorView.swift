@@ -35,6 +35,9 @@ struct NotebookEditorView: View {
     @State private var showingSwitcher = false
     @State private var tourHint: String?
     @State private var railToolFrame: CGRect = .zero
+    @State private var inkFan: IslandInkFan?
+    // The island's area in window points, to place the ink fan from where the finger is.
+    @State private var chromeFrame: CGRect = .zero
     @State private var writing = WritingActivity()
     @AppStorage(WritingHand.storageKey) private var writingHandRaw = ""
     // Empty until the island is thrown somewhere; then the edge it docked on and how far along it.
@@ -86,7 +89,6 @@ struct NotebookEditorView: View {
                 ),
                 onEdgeSwipe: { setSwitcher(visible: true) },
                 onPencilActivity: pencilActivity,
-                onPencilColorPick: pickPencilColor,
                 selectionContains: selectionContains(_:),
                 onSelectionDrag: dragSelection,
                 onSelectionPinch: pinchSelection
@@ -409,11 +411,16 @@ struct NotebookEditorView: View {
                 .modifier(IslandWritingFade(activity: writing, dragging: islandDrag != .zero, reduceMotion: reduceMotion))
                 .position(x: center.x + islandDrag.width, y: center.y + islandDrag.height)
                 .simultaneousGesture(
+                    // A finger sliding out of the ink fan isn't throwing the island.
                     DragGesture(minimumDistance: 12, coordinateSpace: .local)
-                        .onChanged { value in islandDrag = value.translation }
-                        .onEnded { value in throwIsland(from: center, by: value, in: area) }
+                        .onChanged { value in if inkFan == nil { islandDrag = value.translation } }
+                        .onEnded { value in if inkFan == nil, islandDrag != .zero { throwIsland(from: center, by: value, in: area) } }
                 )
+            if let inkFan {
+                IslandInkFanView(fan: inkFan, current: tools.inkColor, reduceMotion: reduceMotion)
+            }
         }
+        .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { chromeFrame = $0 }
         .padding(12)
     }
 
@@ -462,7 +469,7 @@ struct NotebookEditorView: View {
             .accessibilityHint("Shows every notebook to switch to, and the library")
             .accessibilityIdentifier("open-switcher")
 
-            FingerOnlyButton(action: toggleToolMenu, selected: session.menu?.beside == true, name: "Pens and paper") {
+            FingerOnlyButton(action: toggleToolMenu, selected: session.menu?.beside == true, name: "Pens and paper", holdSlide: inkFanSlide) {
                 ZStack(alignment: .bottomTrailing) {
                     Image(systemName: tools.tool.symbol)
                         .contentTransition(.symbolEffect(.replace.downUp))
@@ -516,6 +523,39 @@ struct NotebookEditorView: View {
 
     private func pencilActivity(_ down: Bool) {
         writing.pencil(down: down)
+    }
+
+    private func local(_ point: CGPoint) -> CGPoint {
+        CGPoint(x: point.x - chromeFrame.minX, y: point.y - chromeFrame.minY)
+    }
+
+    private var inkFanSlide: HoldSlide {
+        HoldSlide(
+            began: { _ in
+                if session.menu != nil { session.closeMenu() }
+                let button = CGPoint(x: railToolFrame.midX, y: railToolFrame.midY)
+                inkFan = IslandInkFan(center: local(button), area: CGRect(origin: .zero, size: chromeFrame.size))
+                logger.debug("Ink fan opened from the island at \(button.debugDescription, privacy: .public)")
+            },
+            moved: { point in
+                guard var fan = inkFan else { return }
+                let index = fan.index(at: local(point))
+                guard index != fan.highlighted else { return }
+                fan.highlighted = index
+                inkFan = fan
+                if index != nil { UISelectionFeedbackGenerator().selectionChanged() }
+            },
+            ended: { point in
+                defer { inkFan = nil }
+                guard let fan = inkFan, let point, let index = fan.index(at: local(point)) else {
+                    logger.debug("Ink fan closed without a pick")
+                    return
+                }
+                let ink = IslandInkFan.inks[index]
+                logger.info("Picked \(ink.name, privacy: .public) from the island ink fan")
+                pickPencilColor(ink)
+            }
+        )
     }
 
     private func toggleToolMenu() {

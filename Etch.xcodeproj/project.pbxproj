@@ -17,8 +17,8 @@
 		152BD258FB5497FCEDB0F293 /* GestureTour.swift in Sources */ = {isa = PBXBuildFile; fileRef = DAA3BA03F7074F29A84866FB /* GestureTour.swift */; };
 		16342A07E84B55473E91C93E /* PagedNotebookCanvasContainerView+Scrolling.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8394B72C6AE8E344731DDEFA /* PagedNotebookCanvasContainerView+Scrolling.swift */; };
 		18AA0C4AA14B6FAEE3C20A7B /* NotebookSwitcherGroupingTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 51AF49A664AFAFCD975ED047 /* NotebookSwitcherGroupingTests.swift */; };
+		1C7B98B6777740F9E725C168 /* IslandInkFan.swift in Sources */ = {isa = PBXBuildFile; fileRef = E93965F6D0457C4B5B2CD314 /* IslandInkFan.swift */; };
 		1D5F7EDD4DF9A082542A63BA /* CanvasStrokeCommitTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = B80372534979B22A0409EDF1 /* CanvasStrokeCommitTests.swift */; };
-		222C28836972ED6F2EB1203E /* PencilColorPickerView.swift in Sources */ = {isa = PBXBuildFile; fileRef = AB68A07C720C7F79854A974B /* PencilColorPickerView.swift */; };
 		22AAF1FE16593577DFE89F8B /* CircleControlTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = D6A2AB52CF4EF1C5A6ACF357 /* CircleControlTests.swift */; };
 		25912E4026789068B6E4FF76 /* NotebookCanvasLayout.swift in Sources */ = {isa = PBXBuildFile; fileRef = 78017188833B59A8C4C00E6C /* NotebookCanvasLayout.swift */; };
 		2B3977E7B68ABEC2A548F1A8 /* HandQuestionView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 71DE204F8A492FCD6F0EEA92 /* HandQuestionView.swift */; };
@@ -152,7 +152,6 @@
 		9DE20293FCAD2C5EC8B61930 /* InkGestureEngineTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = InkGestureEngineTests.swift; sourceTree = "<group>"; };
 		A13AFE306978698C5585409A /* LibraryModels.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LibraryModels.swift; sourceTree = "<group>"; };
 		A8ECA50E2AEC7B5009F0C7FF /* MotionTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MotionTests.swift; sourceTree = "<group>"; };
-		AB68A07C720C7F79854A974B /* PencilColorPickerView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PencilColorPickerView.swift; sourceTree = "<group>"; };
 		ACFDE1143A4F75B5BD79DC60 /* Etch.app */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.application; path = Etch.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		B22D63E531771B43D935E8E6 /* ExportService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ExportService.swift; sourceTree = "<group>"; };
 		B23118F52A83D2F1C43579B0 /* ipad-air-attempts.drawing */ = {isa = PBXFileReference; path = "ipad-air-attempts.drawing"; sourceTree = "<group>"; };
@@ -178,6 +177,7 @@
 		DFD5D934166ABD3C4579B189 /* DrawingToolState.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DrawingToolState.swift; sourceTree = "<group>"; };
 		E016FCF59C6EB7317BFFB4BF /* PagedNotebookCanvasContainerView+AutoScroll.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "PagedNotebookCanvasContainerView+AutoScroll.swift"; sourceTree = "<group>"; };
 		E4D549E1A0AEE7320DDEF3EB /* PagedNotebookCanvasContainerView+InkEffects.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "PagedNotebookCanvasContainerView+InkEffects.swift"; sourceTree = "<group>"; };
+		E93965F6D0457C4B5B2CD314 /* IslandInkFan.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = IslandInkFan.swift; sourceTree = "<group>"; };
 		EB723790E115169E989856FB /* EditorHistoryControllerTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EditorHistoryControllerTests.swift; sourceTree = "<group>"; };
 		EBC92329E66F6BB631953F39 /* CanvasSystemMenuTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CanvasSystemMenuTests.swift; sourceTree = "<group>"; };
 		F7E146BFB9EAA8A2DFACD659 /* NotebookExportTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NotebookExportTests.swift; sourceTree = "<group>"; };
@@ -334,7 +334,6 @@
 				3B0770290C23EC36448EF47B /* PagedNotebookCanvasContainerView+Gestures.swift */,
 				E4D549E1A0AEE7320DDEF3EB /* PagedNotebookCanvasContainerView+InkEffects.swift */,
 				8394B72C6AE8E344731DDEFA /* PagedNotebookCanvasContainerView+Scrolling.swift */,
-				AB68A07C720C7F79854A974B /* PencilColorPickerView.swift */,
 				9B9DB2EA2CA99A3AF2E1F4EB /* PencilTouchObservers.swift */,
 			);
 			path = Canvas;
@@ -349,6 +348,7 @@
 				71DE204F8A492FCD6F0EEA92 /* HandQuestionView.swift */,
 				74C044650994358A95175484 /* InkGestureOverlay.swift */,
 				089E0A7102E5414AC56B76CE /* InkMenuView.swift */,
+				E93965F6D0457C4B5B2CD314 /* IslandInkFan.swift */,
 				DFADCAD56A275B7D0B4FF0F2 /* NotebookEditorSupport.swift */,
 				65520C90EA5BDE8C58E0B64F /* NotebookEditorView.swift */,
 				87FE9A4AA350B77FE12B5232 /* PaperBackgroundView.swift */,
@@ -551,6 +551,7 @@
 				523A65ABFFB14A6C90740BD9 /* InkMath.swift in Sources */,
 				3B89FD643C62CE42115400CB /* InkMenuView.swift in Sources */,
 				983D03BA7FBD10C31ECDC81D /* InkShapeRecognizer.swift in Sources */,
+				1C7B98B6777740F9E725C168 /* IslandInkFan.swift in Sources */,
 				953EBA93C30E8340A6FE3FB5 /* LibraryModels.swift in Sources */,
 				752DC7264CDF53808A0192A4 /* LibraryView.swift in Sources */,
 				9AC98302041E4C6E6E791896 /* NewNotebookSheet.swift in Sources */,
@@ -569,7 +570,6 @@
 				16342A07E84B55473E91C93E /* PagedNotebookCanvasContainerView+Scrolling.swift in Sources */,
 				7A3D615006A61E49190F30E7 /* PagedNotebookCanvasContainerView.swift in Sources */,
 				064B4BF8EE912E623B5F3E3C /* PaperBackgroundView.swift in Sources */,
-				222C28836972ED6F2EB1203E /* PencilColorPickerView.swift in Sources */,
 				0B418C1A7B8BC71D114B7CEE /* PencilTouchObservers.swift in Sources */,
 				75703C6E9C346AFDBCA3C9E6 /* PlacedImagesView.swift in Sources */,
 				FC7D0A93C2C858A49C8AA0E1 /* PracticeSheet.swift in Sources */,

@@ -57,13 +57,6 @@ final class PagedNotebookCanvasContainerView: UIView {
     var onViewportChanged: () -> Void = {}
     var onEdgeSwipe: () -> Void = {}
     var onPencilActivity: (Bool) -> Void = { _ in }
-    var onPencilColorPick: (InkNamedColor) -> Void = { _ in }
-    var colorPicker: PencilColorPickerView?
-    var colorPickerArmTask: Task<Void, Never>?
-    // The color picker dropped the stroke of the touch now on the glass, so that touch lands nothing.
-    var dropsInkTouch = false
-    // A quick slide picked an ink at this lift; the stroke it drew, begun before then, is dropped when it lands.
-    var pickerStrokeLiftedAt: Date?
     // A scroll or zoom this view started with animation is still moving the page.
     var animatesScroll = false
     // Whether a point in this view's points is on the selection the overlay draws.
@@ -188,8 +181,6 @@ final class PagedNotebookCanvasContainerView: UIView {
         pencilTouches.onTouchEnded = { [weak self] touch in self?.pencilTouchEnded(touch) }
         pencilTouches.onHold = { [weak self] points in self?.pencilHeld(points) }
         pencilTouches.onHoldReleased = { [weak self] in self?.clearHoldPreview() }
-        pencilTouches.onStillPress = { [weak self] location in self?.showColorPicker(at: location) }
-        pencilTouches.onMoved = { [weak self] location in self?.trackColorPicker(at: location) }
         pencilTouches.holdThreshold = InkGestureSession.holdThreshold
         addGestureRecognizer(pencilTouches)
 

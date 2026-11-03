@@ -779,6 +779,31 @@ final class EtchUITests: XCTestCase {
     }
 
     @MainActor
+    func testHoldingThePenButtonFansInksToSlideTo() throws {
+        XCUIDevice.shared.orientation = .portrait
+        let app = launchApp(hasCompletedInkGuide: true)
+        let controls = app.buttons["Writing controls"]
+        XCTAssertTrue(controls.waitForExistence(timeout: 5))
+        XCTAssertTrue(waitForValue(containing: "Black", of: controls))
+
+        // The fan opens toward the middle of the screen; red sits just past the middle of its four inks.
+        let button = CGPoint(x: controls.frame.midX, y: controls.frame.midY)
+        let facing = atan2(app.frame.midY - button.y, app.frame.midX - button.x)
+        let red = facing + .pi / 5.5 * 0.5
+        let start = controls.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+        let target = start.withOffset(CGVector(dx: 120 * cos(red), dy: 120 * sin(red)))
+        start.press(forDuration: 0.7, thenDragTo: target, withVelocity: .slow, thenHoldForDuration: 0.3)
+        XCTAssertTrue(waitForValue(containing: "Red", of: controls), "sliding to red and letting go picks it: \(controls.value ?? "nil")")
+        XCTAssertFalse(app.descendants(matching: .any)["ink-menu"].exists, "a hold doesn't open the menu")
+        XCTAssertFalse(app.descendants(matching: .any)["ink-fan-red"].exists, "the fan closes")
+
+        // Letting go back on the button picks nothing.
+        start.press(forDuration: 0.7, thenDragTo: start.withOffset(CGVector(dx: 4, dy: 4)))
+        Thread.sleep(forTimeInterval: 0.5)
+        XCTAssertTrue((controls.value as? String ?? "").contains("Red"))
+    }
+
+    @MainActor
     func testToolGlyphOpensTheSameMenu() throws {
         XCUIDevice.shared.orientation = .landscapeLeft
         let app = launchApp(hasCompletedInkGuide: true)

@@ -16,12 +16,6 @@ final class PencilTouchObserver: UIGestureRecognizer {
     var onTouchEnded: (Touch) -> Void = { _ in }
     var onHold: ([CGPoint]) -> Void = { _ in }
     var onHoldReleased: () -> Void = {}
-    // The tip pressed and kept still from the start: the color picker.
-    var onStillPress: (CGPoint) -> Void = { _ in }
-    var onMoved: (CGPoint) -> Void = { _ in }
-    // Short, so hold, slide and lift fit in half a second; writing never rests this long without moving at its start.
-    static let stillPressDuration: TimeInterval = 0.25
-    private var stillPressTask: Task<Void, Never>?
     private var points: [CGPoint] = []
     private var holdFired = false
     var holdThreshold: TimeInterval = 0.25
@@ -49,12 +43,6 @@ final class PencilTouchObserver: UIGestureRecognizer {
         holdFired = false
         holdTask?.cancel()
         holdTask = nil
-        stillPressTask?.cancel()
-        stillPressTask = Task { @MainActor [weak self] in
-            try? await Task.sleep(for: .seconds(Self.stillPressDuration))
-            guard let self, !Task.isCancelled, self.state == .possible, self.travel < 6 else { return }
-            self.onStillPress(self.lastLocation)
-        }
         onTouchBegan()
     }
 
@@ -64,8 +52,6 @@ final class PencilTouchObserver: UIGestureRecognizer {
         points += (event.coalescedTouches(for: touch) ?? [touch]).map { $0.location(in: view) }
         travel += hypot(location.x - lastLocation.x, location.y - lastLocation.y)
         lastLocation = location
-        if travel >= 6 { stillPressTask?.cancel() }
-        onMoved(location)
         guard rest.moved(to: location, at: touch.timestamp) else { return }
         if holdFired {
             // Drawing on after a hold cancels it: the previewed erase or shape is undone.
@@ -94,7 +80,6 @@ final class PencilTouchObserver: UIGestureRecognizer {
     override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent) {
         holdTask?.cancel()
         holdTask = nil
-        stillPressTask?.cancel()
         if let touch = touches.first {
             onTouchEnded(Touch(
                 location: lastLocation,
@@ -110,7 +95,6 @@ final class PencilTouchObserver: UIGestureRecognizer {
     override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent) {
         holdTask?.cancel()
         holdTask = nil
-        stillPressTask?.cancel()
         if let touch = touches.first {
             onTouchEnded(Touch(location: lastLocation, duration: touch.timestamp - startedAt, travel: travel, endedAt: touch.timestamp, restingTime: 0))
         }

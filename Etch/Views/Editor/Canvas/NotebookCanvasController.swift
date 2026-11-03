@@ -88,7 +88,6 @@ struct PagedNotebookCanvasView: UIViewRepresentable {
     var history: CanvasHistoryActions = CanvasHistoryActions()
     var onEdgeSwipe: () -> Void = {}
     var onPencilActivity: (Bool) -> Void = { _ in }
-    var onPencilColorPick: (InkNamedColor) -> Void = { _ in }
     var selectionContains: (CGPoint) -> Bool = { _ in false }
     var onSelectionDrag: (CGPoint, SelectionDragPhase) -> Void = { _, _ in }
     var onSelectionPinch: (SelectionPinch, SelectionDragPhase) -> Void = { _, _ in }
@@ -106,7 +105,6 @@ struct PagedNotebookCanvasView: UIViewRepresentable {
         view.onEdgeSwipe = onEdgeSwipe
         view.onPencilActivity = onPencilActivity
         view.selectionContains = selectionContains
-        view.onPencilColorPick = onPencilColorPick
         view.onSelectionDrag = onSelectionDrag
         view.onSelectionPinch = onSelectionPinch
         view.onViewportChanged = { [weak controller] in controller?.viewport.changed() }
@@ -127,7 +125,6 @@ struct PagedNotebookCanvasView: UIViewRepresentable {
         view.onEdgeSwipe = onEdgeSwipe
         view.onPencilActivity = onPencilActivity
         view.selectionContains = selectionContains
-        view.onPencilColorPick = onPencilColorPick
         view.onSelectionDrag = onSelectionDrag
         view.onSelectionPinch = onSelectionPinch
         view.update(pages: pages, mode: mode, configuration: configuration)
