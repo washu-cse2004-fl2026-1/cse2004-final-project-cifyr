@@ -407,16 +407,10 @@ struct NotebookEditorView: View {
         GeometryReader { proxy in
             let area = CGRect(origin: .zero, size: proxy.size)
             let center = islandCenter(in: area)
-            island
+            island(throwingFrom: center, in: area)
                 .onGeometryChange(for: CGSize.self) { $0.size } action: { islandSize = $0 }
                 .modifier(IslandWritingFade(activity: writing, dragging: islandDrag != .zero, reduceMotion: reduceMotion))
                 .position(x: center.x + islandDrag.width, y: center.y + islandDrag.height)
-                .simultaneousGesture(
-                    // A finger sliding out of the ink fan isn't throwing the island.
-                    DragGesture(minimumDistance: 12, coordinateSpace: .local)
-                        .onChanged { value in if inkFan == nil { islandDrag = value.translation } }
-                        .onEnded { value in if inkFan == nil, islandDrag != .zero { throwIsland(from: center, by: value, in: area) } }
-                )
             if let inkFan {
                 IslandInkFanView(fan: inkFan, current: tools.inkColor, reduceMotion: reduceMotion)
             }
@@ -460,7 +454,7 @@ struct NotebookEditorView: View {
     }
 
     // Everything reached for mid-sentence, in one island under the free hand: notebooks, tools, then undo and redo.
-    private var island: some View {
+    private func island(throwingFrom center: CGPoint, in area: CGRect) -> some View {
         let layout = islandEdge.isVertical ? AnyLayout(VStackLayout(spacing: 2)) : AnyLayout(HStackLayout(spacing: 2))
         return layout {
             FingerOnlyButton(action: { setSwitcher(visible: !showingSwitcher) }, selected: showingSwitcher, name: "Notebooks") {
@@ -484,6 +478,14 @@ struct NotebookEditorView: View {
                 .animation(reduceMotion ? nil : .easeInOut(duration: 0.25), value: tools.colorName)
             }
             .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { railToolFrame = $0 }
+            // Only the pen button carries the island, so a slip off the other buttons never moves it. Measured on
+            // screen, since the button moves with the finger.
+            .simultaneousGesture(
+                DragGesture(minimumDistance: 12, coordinateSpace: .global)
+                    // A finger sliding out of the ink fan isn't throwing the island.
+                    .onChanged { value in if inkFan == nil { islandDrag = value.translation } }
+                    .onEnded { value in if inkFan == nil, islandDrag != .zero { throwIsland(from: center, by: value, in: area) } }
+            )
             .accessibilityLabel("Writing controls")
             .accessibilityValue("\(tools.tool.title), \(tools.colorName), \(inkWidthLabel(tools.penWidth)) point")
 

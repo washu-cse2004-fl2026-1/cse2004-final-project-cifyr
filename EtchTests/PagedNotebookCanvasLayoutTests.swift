@@ -407,6 +407,14 @@ struct WritingHandTests {
         #expect(!PencilActivity.isWritingHand(radius: 20, at: lift + 0.3, pencilDown: false, lastLiftAt: lift), "a fingertip right after writing still undoes")
         #expect(!PencilActivity.isWritingHand(radius: 52, at: lift + 4, pencilDown: false, lastLiftAt: lift), "UI tests' wide taps long after any Pencil use")
     }
+
+    // Reported: the faded island needed a tap to wake it before a second tap acted.
+    @Test func islandAnswersAFingerPadRightAfterWriting() {
+        #expect(!PencilActivity.isHandOnIsland(radius: 52, pencilDown: false), "a flat finger pad just after writing taps")
+        #expect(!PencilActivity.isHandOnIsland(radius: 20, pencilDown: false))
+        #expect(PencilActivity.isHandOnIsland(radius: 20, pencilDown: true), "nothing lands while the Pencil writes")
+        #expect(PencilActivity.isHandOnIsland(radius: 80, pencilDown: false), "a palm on it does nothing")
+    }
 }
 
 @MainActor

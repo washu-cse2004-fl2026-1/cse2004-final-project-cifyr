@@ -191,7 +191,7 @@ struct FingerOnlyButton<Label: View>: View {
             .overlay {
                 FingerTouchArea(isPressed: $isPressed, onTap: {
                     if isEnabled { action() }
-                }, onHold: name == nil || holdSlide != nil ? nil : { showsName = $0 }, holdSlide: holdSlide)
+                }, onHold: name == nil || holdSlide != nil ? nil : { showsName = $0 }, holdSlide: holdSlide, answersRightAfterWriting: true)
                 .hoverEffect(.highlight)
             }
             .overlay(alignment: .top) { HeldName(name: name, shown: showsName) }
@@ -277,6 +277,15 @@ enum PencilActivity {
 
     // The same rule the canvas uses for its own taps: nothing lands while the Pencil is down, and a palm-sized touch
     // within 3 s of writing is the hand. UI tests' synthetic taps read large but never follow Pencil use.
+    // Larger than any fingertip or finger pad: only a palm or the side of the hand reads this big.
+    static let palmOnlyRadius: CGFloat = 60
+
+    // The island answers a finger pad right after writing, even while it's faded; only the Pencil on the glass or a
+    // palm holds it off.
+    static func isHandOnIsland(radius: CGFloat, pencilDown: Bool) -> Bool {
+        pencilDown || radius > palmOnlyRadius
+    }
+
     static func isWritingHand(radius: CGFloat, at time: TimeInterval) -> Bool {
         isWritingHand(radius: radius, at: time, pencilDown: isDown, lastLiftAt: lastLiftAt)
     }
@@ -297,6 +306,8 @@ private struct FingerTouchArea: UIViewRepresentable {
     var onHold: ((Bool) -> Void)?
     var holdSlide: HoldSlide?
     var allowsPencil = false
+    // The island sits under the free hand: a finger reaching for it straight after writing means it, faded or not.
+    var answersRightAfterWriting = false
 
     func makeUIView(context: Context) -> UIView {
         let view = allowsPencil ? UIView() : PencilPassthroughView()
@@ -327,7 +338,10 @@ private struct FingerTouchArea: UIViewRepresentable {
         init(parent: FingerTouchArea) { self.parent = parent }
 
         func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
-            guard touch.type == .direct, PencilActivity.isWritingHand(radius: touch.majorRadius, at: touch.timestamp) else { return true }
+            let hand = parent.answersRightAfterWriting
+                ? PencilActivity.isHandOnIsland(radius: touch.majorRadius, pencilDown: PencilActivity.isDown)
+                : PencilActivity.isWritingHand(radius: touch.majorRadius, at: touch.timestamp)
+            guard touch.type == .direct, hand else { return true }
             Logger(subsystem: "com.cadenwarren.etch", category: "controls").debug("Ignoring a \(touch.majorRadius) pt touch on a control while writing")
             return false
         }
