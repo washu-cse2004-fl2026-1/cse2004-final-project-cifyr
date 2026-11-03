@@ -344,11 +344,7 @@ struct EditorControlsSheet: View {
     @AppStorage(InkGestureTrace.enabledKey) private var gestureDiagnostics = false
     @AppStorage(WritingHand.storageKey) private var writingHand = WritingHand.right.rawValue
 
-    private let colors = [
-        Color(red: 0.07, green: 0.07, blue: 0.07),
-        Color(red: 0.76, green: 0.18, blue: 0.16),
-        Color(red: 0.12, green: 0.33, blue: 0.72)
-    ]
+    private let colors = InkNamedColor.palette
 
     var body: some View {
         NavigationStack {
@@ -367,7 +363,7 @@ struct EditorControlsSheet: View {
                                 colorIndex = index
                             } label: {
                                 Circle()
-                                    .fill(colors[index])
+                                    .fill(Color(uiColor: colors[index].uiColor))
                                     .frame(width: 36, height: 36)
                                     .overlay {
                                         if colorIndex == index {
@@ -377,7 +373,7 @@ struct EditorControlsSheet: View {
                                     .overlay { Circle().stroke(EtchTheme.ink.opacity(0.18)) }
                             }
                             .buttonStyle(.plain)
-                            .accessibilityLabel(["Black", "Red", "Blue"][index])
+                            .accessibilityLabel(colors[index].title)
                             .accessibilityValue(colorIndex == index ? "Selected" : "")
                         }
                     }

@@ -8,8 +8,8 @@ struct GestureTourProgressTests {
     @Test func onlyTheMatchingGestureFinishesAStep() {
         var progress = GestureTourProgress()
         #expect(progress.step?.id == "loop", "the tour opens on the core gesture")
-        let handled1 = progress.handle(.gesture(.wrote))
-        #expect(!handled1, "writing alone isn't the step")
+        let handled1 = progress.handle(.gesture(.shapeCleaned))
+        #expect(!handled1, "another gesture isn't the step")
         let handled2 = progress.handle(.gesture(.command(.paper(.grid))))
         #expect(!handled2, "the loop step wants a color or size")
         let handled3 = progress.handle(.gesture(.command(.color(.red))))
@@ -97,12 +97,14 @@ struct GestureMilestoneTests {
         #expect(harness.session.milestone?.milestone == .undone)
     }
 
-    @Test func writingReportsWroteAndEachEventIsNew() {
+    @Test func writingReportsNothingAndEachEventIsNew() {
         let harness = GestureHarness()
         harness.pencil(InkGestureSynthesizer.handwriting("a", origin: CGPoint(x: 100, y: 200)))
+        #expect(harness.session.milestone == nil, "plain writing isn't a milestone")
+        harness.session.undo()
         let first = harness.session.milestone
-        harness.pencil(InkGestureSynthesizer.handwriting("b", origin: CGPoint(x: 140, y: 200)))
-        #expect(first?.milestone == .wrote)
+        harness.session.undo()
+        #expect(first?.milestone == .undone)
         #expect(harness.session.milestone != first, "a repeated milestone is still a new event")
     }
 

@@ -1,8 +1,23 @@
+import Combine
 import Testing
 @testable import Etch
 
 @MainActor
 struct EditorHistoryControllerTests {
+    // Each publish re-renders the editor, so steps that leave undo and redo as they were stay quiet.
+    @Test func flagsPublishOnlyWhenTheyChange() {
+        let history = EditorHistoryController()
+        var changes = 0
+        let watch = history.objectWillChange.sink { changes += 1 }
+        history.record(name: "First", undo: {}, redo: {})
+        history.record(name: "Second", undo: {}, redo: {})
+        history.record(name: "Third", undo: {}, redo: {})
+        #expect(changes == 1, "only the first step turns undo on")
+        history.undo()
+        #expect(changes == 2, "redo turns on; undo stays on")
+        withExtendedLifetime(watch) {}
+    }
+
     @Test func undoAndRedoReplayOneRecordedAction() {
         let history = EditorHistoryController()
         var value = 2

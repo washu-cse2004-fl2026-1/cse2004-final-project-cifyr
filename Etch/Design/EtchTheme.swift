@@ -1,9 +1,9 @@
+import OSLog
 import SwiftUI
 import UIKit
 
 enum EtchTheme {
     enum Space {
-        static let xxs: CGFloat = 4
         static let xs: CGFloat = 8
         static let sm: CGFloat = 12
         static let md: CGFloat = 16
@@ -122,26 +122,7 @@ enum EtchTheme {
     }
 }
 
-struct EtchCardModifier: ViewModifier {
-    func body(content: Content) -> some View {
-        content
-            .background(EtchTheme.panel)
-            .clipShape(RoundedRectangle(cornerRadius: EtchTheme.Radius.card, style: .continuous))
-            .overlay {
-                RoundedRectangle(cornerRadius: EtchTheme.Radius.card, style: .continuous)
-                    .stroke(EtchTheme.line, lineWidth: 1)
-            }
-            .shadow(
-                color: EtchTheme.Elevation.cardColor,
-                radius: EtchTheme.Elevation.cardRadius,
-                y: EtchTheme.Elevation.cardY
-            )
-    }
-}
-
 extension View {
-    func etchCard() -> some View { modifier(EtchCardModifier()) }
-
     // Every surface that floats over the page: solid, a hairline edge, one shadow. Material read grey over cream paper.
     func etchFloating<S: InsettableShape>(_ shape: S) -> some View {
         background(EtchTheme.elevatedPanel, in: shape)
@@ -151,23 +132,6 @@ extension View {
 
     func etchFloatingCard() -> some View {
         etchFloating(RoundedRectangle(cornerRadius: EtchTheme.Radius.card, style: .continuous))
-    }
-}
-
-struct EtchIconButtonStyle: ButtonStyle {
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    var selected = false
-
-    func makeBody(configuration: Configuration) -> some View {
-        configuration.label
-            .font(.system(size: 17, weight: .semibold))
-            .foregroundStyle(selected ? EtchTheme.onAccent : EtchTheme.ink)
-            .frame(width: 44, height: 44)
-            .background(selected ? EtchTheme.accentFill : Color.clear, in: Circle())
-            .etchFloating(Circle())
-            .opacity(configuration.isPressed ? 0.75 : 1)
-            .scaleEffect(configuration.isPressed && !reduceMotion ? 0.96 : 1)
-            .animation(reduceMotion ? nil : .snappy(duration: 0.16), value: configuration.isPressed)
     }
 }
 
@@ -283,6 +247,39 @@ private struct HeldName: View {
     }
 }
 
+// When the Pencil last wrote, for controls outside the canvas: a thumb or palm resting on one while writing isn't a tap.
+@MainActor
+enum PencilActivity {
+    private(set) static var isDown = false
+    private(set) static var lastBeganAt: TimeInterval = -.infinity
+    private(set) static var lastLiftAt: TimeInterval = -.infinity
+
+    static func began(at time: TimeInterval = ProcessInfo.processInfo.systemUptime) {
+        isDown = true
+        lastBeganAt = time
+    }
+
+    static func ended(at time: TimeInterval) {
+        isDown = false
+        lastLiftAt = time
+    }
+
+    // The same rule the canvas uses for its own taps: nothing lands while the Pencil is down, and a palm-sized touch
+    // within 3 s of writing is the hand. UI tests' synthetic taps read large but never follow Pencil use.
+    static func isWritingHand(radius: CGFloat, at time: TimeInterval) -> Bool {
+        isWritingHand(radius: radius, at: time, pencilDown: isDown, lastLiftAt: lastLiftAt)
+    }
+
+    static func isWritingHand(radius: CGFloat, at time: TimeInterval, pencilDown: Bool, lastLiftAt: TimeInterval) -> Bool {
+        pencilDown || (radius > PagedNotebookCanvasContainerView.palmRadius && time - lastLiftAt < 3)
+    }
+
+    // The Pencil wrote while a finger was down, so that finger was the hand resting, not a tap.
+    static func wroteDuringTouch(since began: TimeInterval) -> Bool {
+        isDown || lastBeganAt >= began
+    }
+}
+
 private struct FingerTouchArea: UIViewRepresentable {
     @Binding var isPressed: Bool
     let onTap: () -> Void
@@ -298,6 +295,7 @@ private struct FingerTouchArea: UIViewRepresentable {
             NSNumber(value: UITouch.TouchType.direct.rawValue),
             NSNumber(value: UITouch.TouchType.indirectPointer.rawValue)
         ] + (allowsPencil ? [NSNumber(value: UITouch.TouchType.pencil.rawValue)] : [])
+        press.delegate = context.coordinator
         view.addGestureRecognizer(press)
         return view
     }
@@ -309,12 +307,18 @@ private struct FingerTouchArea: UIViewRepresentable {
     func makeCoordinator() -> Coordinator { Coordinator(parent: self) }
 
     @MainActor
-    final class Coordinator: NSObject {
+    final class Coordinator: NSObject, UIGestureRecognizerDelegate {
         var parent: FingerTouchArea
         private var began: (time: TimeInterval, point: CGPoint)?
         private var holdTask: Task<Void, Never>?
         private var held = false
         init(parent: FingerTouchArea) { self.parent = parent }
+
+        func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
+            guard touch.type == .direct, PencilActivity.isWritingHand(radius: touch.majorRadius, at: touch.timestamp) else { return true }
+            Logger(subsystem: "com.cadenwarren.etch", category: "controls").debug("Ignoring a \(touch.majorRadius) pt touch on a control while writing")
+            return false
+        }
 
         // A tap, not a resting thumb: short and nearly still. The rail sits where the free thumb rests.
         @objc func pressed(_ recognizer: UILongPressGestureRecognizer) {
@@ -344,7 +348,10 @@ private struct FingerTouchArea: UIViewRepresentable {
             case .ended:
                 parent.isPressed = false
                 holdTask?.cancel()
-                let isTap = began.map { ProcessInfo.processInfo.systemUptime - $0.time < 0.5 && $0.point.distance(to: screenPoint) < 10 } ?? false
+                let isTap = began.map {
+                    ProcessInfo.processInfo.systemUptime - $0.time < 0.5 && $0.point.distance(to: screenPoint) < 10 &&
+                        !PencilActivity.wroteDuringTouch(since: $0.time)
+                } ?? false
                 began = nil
                 if held {
                     held = false

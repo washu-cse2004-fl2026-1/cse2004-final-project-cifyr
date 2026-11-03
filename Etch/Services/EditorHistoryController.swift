@@ -61,20 +61,15 @@ final class EditorHistoryController: ObservableObject {
         refreshAvailability()
     }
 
-    func clear() {
-        undoEntries.removeAll()
-        redoEntries.removeAll()
-        refreshAvailability()
-    }
-
     private func replay(_ operation: () -> Void) {
         isReplaying = true
         operation()
         isReplaying = false
     }
 
+    // @Published fires on every assignment; most steps leave both flags as they were, and each firing re-renders the editor.
     private func refreshAvailability() {
-        canUndo = !undoEntries.isEmpty
-        canRedo = !redoEntries.isEmpty
+        if canUndo != !undoEntries.isEmpty { canUndo = !undoEntries.isEmpty }
+        if canRedo != !redoEntries.isEmpty { canRedo = !redoEntries.isEmpty }
     }
 }

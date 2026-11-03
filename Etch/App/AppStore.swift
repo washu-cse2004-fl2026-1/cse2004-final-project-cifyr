@@ -35,11 +35,29 @@ final class AppStore: ObservableObject {
 
     private let repository: NoteRepository
     private let logger = Logger(subsystem: "com.cadenwarren.etch", category: "app-store")
-    private var saveTasks: [UUID: Task<Void, Never>] = [:]
-
-    init(repository: NoteRepository = NoteRepository()) {
-        self.repository = repository
+    private struct PageKey: Hashable {
+        let notebookID: UUID
+        let pageID: UUID
     }
+    private var saveTasks: [PageKey: Task<Void, Never>] = [:]
+    // The newest ink not yet on disk, per page. The store holds it rather than the editor, so it outlives a notebook
+    // switch or a closed editor until it is written.
+    private var unsavedDrawings: [PageKey: PKDrawing] = [:]
+    // One write per page at a time, so an older copy can never land after a newer one.
+    private var pageWrites: [PageKey: Task<Void, Never>] = [:]
+    private let autosaveInterval: Duration
+    private var autosaveTask: Task<Void, Never>?
+    // Saves while writing touch the published library and redraw the notebook's preview at most this often; each
+    // does both on the main thread and re-renders the editor, which stalls the next word's ink.
+    private static let writingRefreshInterval: TimeInterval = 20
+    private var lastWritingRefreshAt: [UUID: TimeInterval] = [:]
+
+    init(repository: NoteRepository = NoteRepository(), autosaveInterval: Duration = .seconds(5)) {
+        self.repository = repository
+        self.autosaveInterval = autosaveInterval
+    }
+
+    var hasUnsavedDrawings: Bool { !unsavedDrawings.isEmpty || !pageWrites.isEmpty }
 
     var notebooks: [Notebook] {
         library.notebooks
@@ -63,6 +81,7 @@ final class AppStore: ObservableObject {
     func load() async {
         logger.info("Opening local notebook library")
         defer { isLoaded = true }
+        startAutosave()
         do {
             library = try await repository.loadLibrary()
             var starterNotebookID: UUID?
@@ -182,6 +201,10 @@ final class AppStore: ObservableObject {
     }
 
     func deleteNotebook(id: UUID) async {
+        for key in Array(unsavedDrawings.keys) where key.notebookID == id {
+            saveTasks[key]?.cancel()
+            unsavedDrawings[key] = nil
+        }
         library.notebooks.removeAll { $0.id == id }
         notebookPreviews[id] = nil
         UserDefaults.standard.removeObject(forKey: Self.lastPageKeyPrefix + id.uuidString)
@@ -191,6 +214,8 @@ final class AppStore: ObservableObject {
 
     func openNotebook(id: UUID) async {
         guard let index = library.notebooks.firstIndex(where: { $0.id == id }) else { return }
+        // Whatever the last notebook still holds goes to disk before the next one reads anything.
+        await saveUnsavedDrawings(reason: "opening notebook \(id.uuidString)")
         library.notebooks[index].lastOpenedAt = .now
         selectedNotebookID = id
         UserDefaults.standard.set(id.uuidString, forKey: Self.lastNotebookKey)
@@ -200,6 +225,7 @@ final class AppStore: ObservableObject {
     func closeNotebook() {
         selectedNotebookID = nil
         UserDefaults.standard.removeObject(forKey: Self.lastNotebookKey)
+        Task { await saveUnsavedDrawings(reason: "notebook closed") }
     }
 
     func lastPageID(for notebookID: UUID) -> UUID? {
@@ -446,17 +472,6 @@ final class AppStore: ObservableObject {
         library.notebooks[notebookIndex].updatedAt = .now
     }
 
-    func reorderPages(notebookID: UUID, from offsets: IndexSet, to destination: Int) async {
-        guard let index = library.notebooks.firstIndex(where: { $0.id == notebookID }) else { return }
-        library.notebooks[index].pages.move(fromOffsets: offsets, toOffset: destination)
-        for pageIndex in library.notebooks[index].pages.indices {
-            library.notebooks[index].pages[pageIndex].order = pageIndex
-            library.notebooks[index].pages[pageIndex].title = "Page \(pageIndex + 1)"
-        }
-        library.notebooks[index].updatedAt = .now
-        await persistLibrary(operation: "reorder pages in \(notebookID.uuidString)")
-    }
-
     func updatePagePaper(notebookID: UUID, pageID: UUID, paper: PaperStyle) async {
         guard let notebookIndex = library.notebooks.firstIndex(where: { $0.id == notebookID }),
               let pageIndex = library.notebooks[notebookIndex].pages.firstIndex(where: { $0.id == pageID }) else { return }
@@ -510,8 +525,10 @@ final class AppStore: ObservableObject {
     }
 
     func scheduleDrawingSave(notebookID: UUID, pageID: UUID, drawing: PKDrawing) {
-        saveTasks[pageID]?.cancel()
-        saveTasks[pageID] = Task { [weak self] in
+        let key = PageKey(notebookID: notebookID, pageID: pageID)
+        unsavedDrawings[key] = drawing
+        saveTasks[key]?.cancel()
+        saveTasks[key] = Task { [weak self] in
             do {
                 try await Task.sleep(for: .milliseconds(450))
             } catch is CancellationError {
@@ -521,14 +538,70 @@ final class AppStore: ObservableObject {
                 return
             }
             guard !Task.isCancelled else { return }
-            let data = drawing.dataRepresentation()
-            await self?.saveDrawingData(data, notebookID: notebookID, pageID: pageID)
+            await self?.writeUnsavedDrawing(key, whileWriting: true)
         }
     }
 
     func saveDrawingImmediately(notebookID: UUID, pageID: UUID, drawing: PKDrawing) async {
-        saveTasks[pageID]?.cancel()
-        await saveDrawingData(drawing.dataRepresentation(), notebookID: notebookID, pageID: pageID)
+        let key = PageKey(notebookID: notebookID, pageID: pageID)
+        unsavedDrawings[key] = drawing
+        saveTasks[key]?.cancel()
+        await writeUnsavedDrawing(key, whileWriting: false)
+    }
+
+    // Writes every page still waiting, and waits for writes already under way, so the ink is on disk on return.
+    func saveUnsavedDrawings(reason: String, whileWriting: Bool = false) async {
+        let keys = Set(unsavedDrawings.keys).union(pageWrites.keys)
+        guard !keys.isEmpty else { return }
+        logger.info("Saving \(keys.count) pages with unsaved ink: \(reason, privacy: .public)")
+        for key in keys {
+            if unsavedDrawings[key] != nil { saveTasks[key]?.cancel() }
+            await writeUnsavedDrawing(key, whileWriting: whileWriting)
+        }
+    }
+
+    // Writing nonstop keeps restarting the debounced save; this caps how much a crash can lose.
+    private func startAutosave() {
+        guard autosaveTask == nil else { return }
+        autosaveTask = Task { [weak self, autosaveInterval] in
+            while !Task.isCancelled {
+                try? await Task.sleep(for: autosaveInterval)
+                guard let self else { return }
+                await self.saveUnsavedDrawings(reason: "autosave", whileWriting: true)
+            }
+        }
+    }
+
+    // The app may be suspended right after it leaves the foreground; ask for time to finish writing.
+    func saveBeforeSuspending() {
+        guard hasUnsavedDrawings else { return }
+        let taskID = UIApplication.shared.beginBackgroundTask(withName: "Save ink") {
+            Logger(subsystem: "com.cadenwarren.etch", category: "app-store").error("Ran out of background time while saving ink")
+        }
+        Task {
+            await saveUnsavedDrawings(reason: "app left the foreground")
+            UIApplication.shared.endBackgroundTask(taskID)
+        }
+    }
+
+    private func writeUnsavedDrawing(_ key: PageKey, whileWriting: Bool) async {
+        while let running = pageWrites[key] { await running.value }
+        guard let drawing = unsavedDrawings.removeValue(forKey: key) else { return }
+        let write = Task { [weak self] in
+            guard let self else { return }
+            defer { self.pageWrites[key] = nil }
+            let data = await Self.serialized(drawing)
+            let saved = await self.saveDrawingData(data, drawing: drawing, notebookID: key.notebookID, pageID: key.pageID, whileWriting: whileWriting)
+            // A failed write keeps the ink queued for the next try, unless newer ink took its place.
+            if !saved, self.unsavedDrawings[key] == nil { self.unsavedDrawings[key] = drawing }
+        }
+        pageWrites[key] = write
+        await write.value
+    }
+
+    // Encoding a full page takes milliseconds; off the main thread it can't hold up the stroke being drawn.
+    private static func serialized(_ drawing: PKDrawing) async -> Data {
+        await Task.detached(priority: .userInitiated) { drawing.dataRepresentation() }.value
     }
 
     func assetURL(notebookID: UUID, asset: PageBackgroundAsset) async -> URL? {
@@ -671,29 +744,40 @@ final class AppStore: ObservableObject {
         }
     }
 
-    func repositoryAssetURL(notebookID: UUID, filename: String) async throws -> URL {
-        try await repository.assetURL(notebookID: notebookID, filename: filename)
-    }
-
     func repositoryExportURL(filename: String) async throws -> URL {
         try await repository.exportURL(filename: filename)
     }
 
-    private func saveDrawingData(_ data: Data, notebookID: UUID, pageID: UUID) async {
+    // `whileWriting` saves (the debounced ones) refresh dates and the preview only now and then; a save on leaving the
+    // notebook always does.
+    @discardableResult
+    private func saveDrawingData(_ data: Data, drawing: PKDrawing, notebookID: UUID, pageID: UUID, whileWriting: Bool) async -> Bool {
         do {
             try await repository.saveDrawing(data, notebookID: notebookID, pageID: pageID)
+        } catch {
+            report("Could not save page \(pageID.uuidString)", error)
+            return false
+        }
+        do {
+            let now = ProcessInfo.processInfo.systemUptime
+            if whileWriting, now - (lastWritingRefreshAt[notebookID] ?? -.infinity) < Self.writingRefreshInterval {
+                logger.debug("Saved page \(pageID.uuidString, privacy: .public); library and preview refresh later")
+                return true
+            }
+            lastWritingRefreshAt[notebookID] = now
             if let notebookIndex = library.notebooks.firstIndex(where: { $0.id == notebookID }),
                let pageIndex = library.notebooks[notebookIndex].pages.firstIndex(where: { $0.id == pageID }) {
                 library.notebooks[notebookIndex].pages[pageIndex].updatedAt = .now
                 library.notebooks[notebookIndex].updatedAt = .now
                 try await repository.saveLibrary(library)
                 if pageIndex == 0 {
-                    await refreshNotebookPreview(id: notebookID, drawingData: data)
+                    await refreshNotebookPreview(id: notebookID, drawing: drawing)
                 }
             }
         } catch {
-            report("Could not save page \(pageID.uuidString)", error)
+            report("Saved page \(pageID.uuidString) but could not update the library", error)
         }
+        return true
     }
 
     private func persistLibrary(operation: String) async {
@@ -719,20 +803,19 @@ final class AppStore: ObservableObject {
         }
     }
 
-    private func refreshNotebookPreview(id notebookID: UUID, drawingData: Data? = nil) async {
+    private func refreshNotebookPreview(id notebookID: UUID, drawing knownDrawing: PKDrawing? = nil) async {
         guard let notebook = library.notebooks.first(where: { $0.id == notebookID }),
               let page = notebook.pages.sorted(by: { $0.order < $1.order }).first else {
             notebookPreviews[notebookID] = nil
             return
         }
         do {
-            let storedDrawingData: Data?
-            if let drawingData {
-                storedDrawingData = drawingData
+            let drawing: PKDrawing
+            if let knownDrawing {
+                drawing = knownDrawing
             } else {
-                storedDrawingData = try await repository.loadDrawing(notebookID: notebookID, pageID: page.id)
+                drawing = try await repository.loadDrawing(notebookID: notebookID, pageID: page.id).map { try PKDrawing(data: $0) } ?? PKDrawing()
             }
-            let drawing = try storedDrawingData.map { try PKDrawing(data: $0) } ?? PKDrawing()
             let assetURL: URL? = if let asset = page.backgroundAsset {
                 try await repository.assetURL(notebookID: notebookID, filename: asset.filename)
             } else {

@@ -146,7 +146,6 @@ struct PageSize: Codable, Equatable, Sendable {
     var height: Double
 
     static let portrait = PageSize(width: 1536, height: 2048)
-    static let landscape = PageSize(width: 2048, height: 1536)
 
     var cgSize: CGSize { CGSize(width: width, height: height) }
 }

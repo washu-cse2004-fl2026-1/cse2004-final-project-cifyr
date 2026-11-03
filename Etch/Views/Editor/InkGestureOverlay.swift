@@ -40,6 +40,7 @@ struct InkGestureOverlay: View {
                     .accessibilityLabel(proposal.proposal.kind.isSelection ? "Looped ink, tap to select" : proposal.label)
 
                 // Every dashed line says what a tap will do; looped plain ink shows its selection and buttons instead.
+                // Finger only: the label sits over the line above, and the Pencil writing there must reach the page.
                 if !proposal.isReading, session.pendingSelection == nil {
                     Button {
                         Task { await session.confirmProposal() }
@@ -57,9 +58,10 @@ struct InkGestureOverlay: View {
                             .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
-                    .position(x: clampedX(rect.midX), y: max(92, rect.minY - 25))
                     .accessibilityIdentifier("ink-proposal")
                     .accessibilityValue(proposal.label)
+                    .fingerOnly { Task { await session.confirmProposal() } }
+                    .position(x: clampedX(rect.midX), y: max(92, rect.minY - 25))
                 }
             }
 

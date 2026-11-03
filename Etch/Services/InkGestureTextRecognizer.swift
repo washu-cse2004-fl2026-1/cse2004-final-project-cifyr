@@ -25,7 +25,6 @@ extension InkGestureTextRecognizing {
     }
 }
 
-@available(iOS 27.0, *)
 actor InkGestureTextRecognizer: InkGestureTextRecognizing {
     private let recognizer: PKStrokeRecognizer
     private let logger = Logger(subsystem: "com.cadenwarren.etch", category: "text-recognizer")
@@ -146,7 +145,6 @@ actor InkGestureTextRecognizer: InkGestureTextRecognizing {
     }
 }
 
-@available(iOS 27.0, *)
 extension PKStrokeRecognizer {
     // Search results aren't Sendable, so they're reduced to a number here, on the recognizer's own actor.
     func coverage(of query: String, strokeIDs: Set<UUID>, fullWordsOnly: Bool = true) async -> Double {

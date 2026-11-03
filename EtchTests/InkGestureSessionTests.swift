@@ -1,3 +1,4 @@
+import Combine
 import PencilKit
 import Testing
 @testable import Etch
@@ -475,13 +476,12 @@ struct InkGestureSessionTests {
         }
     }
 
-    @Test func doubleTapRecognizedTwiceOnlyTogglesOnce() async throws {
+    @Test func tipTripleTapTogglesTheEraser() async throws {
         let harness = GestureHarness()
         let start = Date()
         harness.pencil([InkGestureSynthesizer.tap(at: CGPoint(x: 300, y: 300), start: start)])
         harness.pencil([InkGestureSynthesizer.tap(at: CGPoint(x: 302, y: 300), start: start.addingTimeInterval(0.2))])
         harness.pencil([InkGestureSynthesizer.tap(at: CGPoint(x: 301, y: 302), start: start.addingTimeInterval(0.4))])
-        harness.session.pencilDoubleTapped()
         #expect(harness.tools.tool == .eraser)
     }
 
@@ -492,10 +492,6 @@ struct InkGestureSessionTests {
         #expect(harness.tools.tool == .eraser)
         harness.now = 10.2
         harness.session.eraserTap(at: 10.2, location: CGPoint(x: 404, y: 398))
-        #expect(harness.tools.tool == .pen)
-
-        // A second detector reporting the same taps must not toggle a second time.
-        harness.session.pencilDoubleTapped()
         #expect(harness.tools.tool == .pen)
     }
 
@@ -704,6 +700,187 @@ struct InkMenuGestureTests {
         #expect(harness.tools.tool == .highlighter)
         harness.history.undo()
         #expect(harness.tools.tool == .eraser)
+    }
+}
+
+// Gestures that start like ordinary writing wait for the writer to pause, and never take ink away mid-word.
+@MainActor
+struct GestureFalseStartTests {
+    // A loop left open is reported only when the tour or diagnostics show it; otherwise every stroke would re-render
+    // the editor for a message nobody sees.
+    @Test func rejectionsStayQuietUnlessSomethingShowsThem() {
+        func openArc(around center: CGPoint) -> PKStroke {
+            let points = stride(from: 0.0, through: 1.5 * Double.pi, by: Double.pi / 24).map {
+                CGPoint(x: center.x + 60 * cos($0), y: center.y + 60 * sin($0))
+            }
+            return InkGestureSynthesizer.polyline(points)
+        }
+        let harness = GestureHarness()
+        harness.session.reportsRejections = false
+        var changes = 0
+        let watch = harness.session.objectWillChange.sink { changes += 1 }
+        harness.pencil([openArc(around: CGPoint(x: 300, y: 300))])
+        #expect(harness.session.lastRejection == nil)
+        #expect(changes == 0, "plain ink publishes nothing")
+
+        harness.session.reportsRejections = true
+        harness.pencil([openArc(around: CGPoint(x: 600, y: 300))])
+        #expect(harness.session.lastRejection?.hasPrefix("Loop:") == true, "\(harness.session.lastRejection ?? "none")")
+        withExtendedLifetime(watch) {}
+    }
+
+    private func bar(x: CGFloat, at start: Date) -> PKStroke {
+        InkGestureSynthesizer.line(from: CGPoint(x: x, y: 600), to: CGPoint(x: x + 1, y: 660), start: start)
+    }
+
+    @Test func capitalHIsWritingNotColorBars() async throws {
+        let harness = GestureHarness()
+        let start = Date()
+        let strokes = [
+            bar(x: 400, at: start),
+            bar(x: 424, at: start.addingTimeInterval(0.3)),
+            InkGestureSynthesizer.line(from: CGPoint(x: 400, y: 630), to: CGPoint(x: 424, y: 631), start: start.addingTimeInterval(0.6))
+        ]
+        for stroke in strokes {
+            harness.pencil([stroke])
+            #expect(harness.session.proposal == nil, "no stroke of the H is hidden while it's written")
+            #expect(harness.drawing.strokes.count == strokes.prefix { $0.id != stroke.id }.count + 1)
+        }
+        harness.session.flushDeferred()
+        #expect(harness.session.proposal == nil)
+        #expect(harness.drawing.strokes.map(\.id) == strokes.map(\.id))
+    }
+
+    @Test func twoBarsAndAPauseStillOfferTheNextColor() async throws {
+        let harness = GestureHarness()
+        let start = Date()
+        harness.pencil([bar(x: 400, at: start), bar(x: 424, at: start.addingTimeInterval(0.3))])
+        #expect(harness.drawing.strokes.count == 2)
+        harness.session.flushDeferred()
+        #expect(harness.session.proposal?.proposal.kind == .cycleColor)
+        let next = harness.tools.cycledColor(by: 1)
+        await harness.tapProposal()
+        #expect(harness.tools.inkColor == next)
+        #expect(harness.drawing.strokes.isEmpty)
+    }
+
+    @Test func thetaBesideWritingIsNotADial() async throws {
+        let harness = GestureHarness()
+        let word = InkGestureSynthesizer.handwriting("sin", origin: CGPoint(x: 100, y: 700))
+        harness.pencil(word)
+        harness.session.flushDeferred()
+        let center = CGPoint(x: InkGestureSynthesizer.bounds(of: word).maxX + 30, y: 688)
+        let circle = InkGestureSynthesizer.loop(around: CGRect(origin: center, size: .zero), padding: 22, gapFraction: 0.02)
+        let line = InkGestureSynthesizer.line(from: CGPoint(x: center.x - 24, y: center.y), to: CGPoint(x: center.x + 24, y: center.y + 1), start: Date().addingTimeInterval(0.5))
+        harness.pencil([circle, line])
+        harness.session.flushDeferred()
+        #expect(harness.session.proposal == nil)
+        #expect(harness.drawing.strokes.count == word.count + 2)
+    }
+
+    @Test func dialFollowedByMoreWritingStaysInk() async throws {
+        let harness = GestureHarness()
+        let center = CGPoint(x: 500, y: 700)
+        let circle = InkGestureSynthesizer.loop(around: CGRect(origin: center, size: .zero), padding: 42, gapFraction: 0.02)
+        let line = InkGestureSynthesizer.line(from: CGPoint(x: center.x - 46, y: center.y), to: CGPoint(x: center.x + 46, y: center.y), start: Date().addingTimeInterval(0.6))
+        harness.pencil([circle, line])
+        #expect(harness.session.proposal == nil, "the dial waits for a pause")
+        harness.pencil(InkGestureSynthesizer.handwriting("x", origin: CGPoint(x: 600, y: 720)))
+        harness.session.flushDeferred()
+        #expect(harness.session.proposal == nil)
+        #expect(harness.drawing.strokes.count == 2 + InkGestureSynthesizer.handwriting("x", origin: .zero).count)
+    }
+
+    // Zoomed in, the dots of "..." are only a few page points apart, so the triple-tap radius is measured on screen.
+    @Test func ellipsisWrittenZoomedInIsNotATripleTap() async throws {
+        let harness = GestureHarness()
+        harness.session.environment.zoomScale = { 2 }
+        let start = Date()
+        let dots = (0..<3).map { InkGestureSynthesizer.tap(at: CGPoint(x: 400 + CGFloat($0) * 6, y: 500), start: start.addingTimeInterval(Double($0) * 0.15)) }
+        for dot in dots {
+            harness.now = InkGestureSession.record(for: dot).endedAt
+            harness.pencil([dot])
+        }
+        harness.session.flushDeferred()
+        #expect(harness.tools.tool == .pen)
+        #expect(harness.drawing.strokes.count == 3)
+    }
+
+    @Test func tripleTapOnOneSpotStillSwitchesWhenZoomedIn() async throws {
+        let harness = GestureHarness()
+        harness.session.environment.zoomScale = { 2 }
+        let start = Date()
+        let taps = (0..<3).map { InkGestureSynthesizer.tap(at: CGPoint(x: 400 + CGFloat($0) * 0.8, y: 500), start: start.addingTimeInterval(Double($0) * 0.15)) }
+        for tap in taps {
+            harness.now = InkGestureSession.record(for: tap).endedAt
+            harness.pencil([tap])
+        }
+        #expect(harness.tools.tool == .eraser)
+        #expect(harness.drawing.strokes.isEmpty)
+    }
+
+    @Test func menuLineWaitsForThePencilToLift() async throws {
+        let harness = GestureHarness()
+        harness.session.deferWindow = .milliseconds(10)
+        harness.session.controlPairWindow = .milliseconds(10)
+        var pencilDown = false
+        harness.session.environment.isInkInFlight = { pencilDown }
+        let line = InkGestureSynthesizer.line(from: CGPoint(x: 300, y: 900), to: CGPoint(x: 620, y: 902))
+        harness.pencil([line])
+        pencilDown = true
+        try await Task.sleep(for: .milliseconds(150))
+        #expect(harness.session.proposal == nil, "nothing is taken off the page while the next stroke is drawn")
+        #expect(harness.drawing.strokes.map(\.id) == [line.id])
+        pencilDown = false
+        try await Task.sleep(for: .milliseconds(250))
+        #expect(harness.session.proposal?.proposal.kind == .semantic(.menu))
+    }
+
+    // A tap waiting on handwriting recognition could confirm, and take ink off the page, under the next stroke.
+    @Test func confirmWaitsForAStrokeInFlight() async throws {
+        let harness = GestureHarness()
+        let line = InkGestureSynthesizer.line(from: CGPoint(x: 300, y: 900), to: CGPoint(x: 620, y: 902))
+        harness.pencil([line])
+        harness.session.flushDeferred()
+        #expect(harness.session.proposal?.proposal.kind == .semantic(.menu))
+        let shown = harness.drawing.strokes.map(\.id)
+        var inFlight = true
+        harness.session.environment.isInkInFlight = { inFlight }
+        let tap = Task { await harness.tapProposal() }
+        try await Task.sleep(for: .milliseconds(150))
+        #expect(harness.session.menu == nil, "nothing is confirmed while a stroke is on its way")
+        #expect(harness.drawing.strokes.map(\.id) == shown)
+        inFlight = false
+        await tap.value
+        #expect(harness.session.menu != nil)
+    }
+
+    // Many plain strokes are held back a moment; each hold must not re-render the whole editor.
+    @Test func heldStrokeChangesOnlyTheUndoButtonsState() async throws {
+        let harness = GestureHarness()
+        harness.session.reportsRejections = false
+        var sessionChanges = 0
+        var pendingChanges = 0
+        let watchers = [
+            harness.session.objectWillChange.sink { sessionChanges += 1 },
+            harness.session.pendingInk.objectWillChange.sink { pendingChanges += 1 }
+        ]
+        harness.pencil([InkGestureSynthesizer.line(from: CGPoint(x: 300, y: 700), to: CGPoint(x: 710, y: 704))])
+        #expect(harness.session.hasPendingInk)
+        #expect(pendingChanges == 1)
+        #expect(sessionChanges == 0, "the editor observes the session")
+        withExtendedLifetime(watchers) {}
+    }
+
+    @Test func dismissedLoopReturnsToItsPlaceInTheStack() {
+        let a = InkGestureSynthesizer.tap(at: CGPoint(x: 10, y: 10))
+        let loop = InkGestureSynthesizer.tap(at: CGPoint(x: 20, y: 20))
+        let b = InkGestureSynthesizer.tap(at: CGPoint(x: 30, y: 30))
+        let later = InkGestureSynthesizer.tap(at: CGPoint(x: 40, y: 40))
+        let merged = InkGestureSession.merging([loop], into: PKDrawing(strokes: [a, b, later]), order: PKDrawing(strokes: [a, loop, b]))
+        #expect(merged.strokes.map(\.id) == [a, loop, b, later].map(\.id))
+        let atFront = InkGestureSession.merging([a], into: PKDrawing(strokes: [loop, b]), order: PKDrawing(strokes: [a, loop, b]))
+        #expect(atFront.strokes.map(\.id) == [a, loop, b].map(\.id))
     }
 }
 

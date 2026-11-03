@@ -57,7 +57,7 @@ enum InkShapeRecognizer {
 
     static func shape(for points: [CGPoint]) -> InkShape? {
         guard points.count >= 4, let first = points.first, let last = points.last else { return nil }
-        let bounds = points.reduce(CGRect.null) { $0.union(CGRect(origin: $1, size: .zero)) }
+        let bounds = points.bounds
         let size = max(bounds.width, bounds.height)
         guard size >= minimumSize else { return nil }
         let length = pathLength(points)
@@ -106,7 +106,7 @@ enum InkShapeRecognizer {
     // A quick back-and-forth stroke: long for its size and reversing direction many times.
     static func isScribble(_ points: [CGPoint]) -> Bool {
         guard points.count >= 8 else { return false }
-        let bounds = points.reduce(CGRect.null) { $0.union(CGRect(origin: $1, size: .zero)) }
+        let bounds = points.bounds
         let size = max(bounds.width, bounds.height)
         guard size >= 36, pathLength(points) >= size * 2.6 else { return false }
         return max(reversals(points, along: \.x), reversals(points, along: \.y)) >= 4
@@ -115,24 +115,51 @@ enum InkShapeRecognizer {
     // Many tight passes back and forth, like ////: a deliberate scratch-out that needs no hold. A quick zigzag
     // (shading, a few passes) still needs the hold.
     static func isDenseScribble(_ points: [CGPoint]) -> Bool {
-        guard isScribble(points) else { return false }
-        let bounds = points.reduce(CGRect.null) { $0.union(CGRect(origin: $1, size: .zero)) }
+        guard let (passes, amplitude, advance) = scribblePasses(points), passes >= 9, amplitude >= 28 else { return false }
+        return advance / CGFloat(passes) <= amplitude * 0.33
+    }
+
+    // A scribble's passes along its dominant axis, how far each reaches, and how far the scribble travels across them.
+    private static func scribblePasses(_ points: [CGPoint]) -> (passes: Int, amplitude: CGFloat, advance: CGFloat)? {
+        guard isScribble(points) else { return nil }
+        let bounds = points.bounds
         let alongX = reversals(points, along: \.x), alongY = reversals(points, along: \.y)
-        let (passes, amplitude, advance) = alongY >= alongX
+        return alongY >= alongX
             ? (alongY + 1, bounds.height, bounds.width)
             : (alongX + 1, bounds.width, bounds.height)
-        guard passes >= 9, amplitude >= 28 else { return false }
-        return advance / CGFloat(passes) <= amplitude * 0.33
+    }
+
+    // Handwriting scribbles too: a cursive "mum" reverses a dozen times and is several times longer than it is wide.
+    // So a scratch-out must lie over ink that mostly fills it; a word written beside a dot or the end of another word
+    // erases nothing.
+    static func scratchedOut(by scribble: [CGPoint], content: [InkGestureStrokeRecord]) -> Set<UUID> {
+        let covered = strokesScribbled(by: scribble, content: content)
+        guard !covered.isEmpty else { return [] }
+        let area = scribble.bounds
+        let coveredBounds = content.filter { covered.contains($0.id) }.reduce(CGRect.null) { $0.union($1.bounds) }
+        let overlap = coveredBounds.intersection(area)
+        guard !overlap.isNull, overlap.width * overlap.height >= area.width * area.height * 0.4 else { return [] }
+        return covered
+    }
+
+    // A scratch over empty paper that takes itself away: many passes packed tighter than handwriting, whose arches
+    // (the humps of "m", "n", "u") advance about a fifth to a half of their height per pass.
+    static func isSelfErasingScratch(_ points: [CGPoint]) -> Bool {
+        guard let (passes, amplitude, advance) = scribblePasses(points) else { return false }
+        return passes >= 9 && amplitude >= 28 && advance / CGFloat(passes) <= amplitude * 0.15
     }
 
     // Strokes mostly inside the scratch-out that the scribble actually passes over.
     static func strokesScribbled(by scribble: [CGPoint], content: [InkGestureStrokeRecord]) -> Set<UUID> {
-        let area = scribble.reduce(CGRect.null) { $0.union(CGRect(origin: $1, size: .zero)) }.insetBy(dx: -8, dy: -8)
+        let area = scribble.bounds.insetBy(dx: -8, dy: -8)
         return Set(content.filter { stroke in
             guard stroke.bounds.intersects(area), !stroke.points.isEmpty else { return false }
             let inside = stroke.points.filter { area.contains($0) }.count
             guard CGFloat(inside) / CGFloat(stroke.points.count) >= 0.5 else { return false }
-            return stroke.points.contains { point in scribble.contains { $0.distance(to: point) <= 14 } }
+            // Only scribble points within reach of the stroke's bounds can pass over it; the rest needn't be compared.
+            let reach = stroke.bounds.insetBy(dx: -14, dy: -14)
+            let near = scribble.filter { reach.contains($0) }
+            return stroke.points.contains { point in near.contains { $0.distance(to: point) <= 14 } }
         }.map(\.id))
     }
 
@@ -157,7 +184,7 @@ enum InkShapeRecognizer {
 
     static func isControlCircle(_ points: [CGPoint]) -> Bool {
         guard points.count >= 8, let first = points.first, let last = points.last else { return false }
-        let bounds = points.reduce(CGRect.null) { $0.union(CGRect(origin: $1, size: .zero)) }
+        let bounds = points.bounds
         let small = min(bounds.width, bounds.height)
         return small >= 36 && max(bounds.width, bounds.height) / small <= 1.9 &&
             first.distance(to: last) <= max(24, small * 0.4) &&
@@ -167,7 +194,7 @@ enum InkShapeRecognizer {
     // An empty circle crossed by a straight line through its middle; the line's angle picks the control.
     static func circleControl(loop: [CGPoint], line: [CGPoint]) -> CircleControl? {
         guard isControlCircle(loop) else { return nil }
-        let bounds = loop.reduce(CGRect.null) { $0.union(CGRect(origin: $1, size: .zero)) }
+        let bounds = loop.bounds
         let diameter = (bounds.width + bounds.height) / 2
         guard let segment = straightLine(line, minimumLength: diameter * 0.55),
               segment.start.distance(to: segment.end) <= diameter * 2.2 else { return nil }
@@ -183,7 +210,7 @@ enum InkShapeRecognizer {
     }
 
     static func pathLength(_ points: [CGPoint]) -> CGFloat {
-        zip(points, points.dropFirst()).reduce(0) { $0 + $1.0.distance(to: $1.1) }
+        points.pathLength
     }
 
     private static func reversals(_ points: [CGPoint], along axis: KeyPath<CGPoint, CGFloat>) -> Int {
@@ -254,7 +281,7 @@ enum InkShapeRecognizer {
             return min(angle, .pi / 2 - angle) <= .pi / 9
         }
         guard sidesNearAxes else { return corners }
-        let rect = corners.reduce(CGRect.null) { $0.union(CGRect(origin: $1, size: .zero)) }
+        let rect = corners.bounds
         return [
             CGPoint(x: rect.minX, y: rect.minY), CGPoint(x: rect.maxX, y: rect.minY),
             CGPoint(x: rect.maxX, y: rect.maxY), CGPoint(x: rect.minX, y: rect.maxY)

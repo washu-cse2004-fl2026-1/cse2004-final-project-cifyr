@@ -32,7 +32,7 @@ struct InkMenuView: View {
                 }
                 divider
                 ForEach(Self.widths, id: \.self) { width in
-                    item(label: "\(Self.format(width)) point", selected: tools.penWidth == Double(width)) {
+                    item(label: "\(inkWidthLabel(width)) point", selected: tools.penWidth == Double(width)) {
                         // Drawn in the current ink, so the dot previews the line.
                         Circle()
                             .fill(Color(uiColor: tools.color))
@@ -122,10 +122,6 @@ struct InkMenuView: View {
         // Icons only; holding one names it. The Pencil that drew the menu's bar can pick from it too.
         .namedOnHold(label, action: action)
         .accessibilityAddTraits(selected ? .isSelected : [])
-    }
-
-    private static func format(_ width: CGFloat) -> String {
-        width.rounded() == width ? "\(Int(width))" : String(format: "%.1f", width)
     }
 
     private static func gesturePaper(_ paper: PaperStyle) -> InkGesturePaper {

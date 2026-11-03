@@ -222,6 +222,8 @@ final class EtchUITests: XCTestCase {
         start.press(forDuration: 0.05, thenDragTo: end, withVelocity: 600, thenHoldForDuration: 0)
         XCTAssertTrue(waitForValue(containing: "1 strokes", of: workspace))
         XCTAssertTrue(undo.waitForEnabled(timeout: 3))
+        // Synthetic taps read palm-sized, and a palm-sized touch within 3 s of writing is the resting hand.
+        Thread.sleep(forTimeInterval: 3.2)
 
         undo.tap()
         XCTAssertTrue(waitForValue(containing: "0 strokes", of: workspace))

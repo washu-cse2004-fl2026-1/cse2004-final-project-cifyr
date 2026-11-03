@@ -88,6 +88,92 @@ struct AppStoreTests {
         #expect(store.notebookPreviews[notebookID] != nil)
     }
 
+    // Saves while writing land on disk every time but republish the library (and redraw the preview) only now and
+    // then, since each republish re-renders the editor under the next word.
+    @Test func savesWhileWritingDoNotRepublishTheLibraryEachTime() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        let repository = NoteRepository(rootURL: root)
+        let store = AppStore(repository: repository)
+        await store.load()
+        let notebookID = try #require(await store.createNotebook(name: "Writing", paper: .ruled))
+        let pageID = try #require(store.library.notebooks.first { $0.id == notebookID }?.pages.first?.id)
+        let first = PKDrawing(strokes: [InkGestureSynthesizer.line(from: CGPoint(x: 10, y: 10), to: CGPoint(x: 200, y: 40))])
+        store.scheduleDrawingSave(notebookID: notebookID, pageID: pageID, drawing: first)
+        try await Task.sleep(for: .milliseconds(800))
+        let stamped = store.library.notebooks.first { $0.id == notebookID }?.updatedAt
+
+        let second = PKDrawing(strokes: first.strokes + [InkGestureSynthesizer.tap(at: CGPoint(x: 300, y: 300))])
+        store.scheduleDrawingSave(notebookID: notebookID, pageID: pageID, drawing: second)
+        try await Task.sleep(for: .milliseconds(800))
+        #expect(store.library.notebooks.first { $0.id == notebookID }?.updatedAt == stamped)
+        #expect(await store.loadDrawing(notebookID: notebookID, pageID: pageID).strokes.count == 2, "the ink itself is saved")
+
+        await store.saveDrawingImmediately(notebookID: notebookID, pageID: pageID, drawing: second)
+        #expect(store.library.notebooks.first { $0.id == notebookID }?.updatedAt != stamped, "leaving the notebook refreshes it")
+    }
+
+    @Test func switchingNotebooksSavesInkStillWaitingToSave() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        let repository = NoteRepository(rootURL: root)
+        let store = AppStore(repository: repository)
+        await store.load()
+        let first = try #require(await store.createNotebook(name: "MTX", paper: .ruled))
+        let second = try #require(await store.createNotebook(name: "Other", paper: .ruled))
+        let pageID = try #require(store.library.notebooks.first { $0.id == first }?.pages.first?.id)
+        let ink = PKDrawing(strokes: [InkGestureSynthesizer.line(from: CGPoint(x: 10, y: 10), to: CGPoint(x: 200, y: 40))])
+
+        store.scheduleDrawingSave(notebookID: first, pageID: pageID, drawing: ink)
+        await store.openNotebook(id: second)
+
+        #expect(!store.hasUnsavedDrawings)
+        let saved = try #require(try await repository.loadDrawing(notebookID: first, pageID: pageID))
+        #expect(try PKDrawing(data: saved).strokes.count == 1, "the ink is on disk before the next notebook opens")
+    }
+
+    @Test func writingNonstopStillSavesEveryFewSeconds() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        let repository = NoteRepository(rootURL: root)
+        let store = AppStore(repository: repository, autosaveInterval: .milliseconds(300))
+        await store.load()
+        let notebookID = try #require(await store.createNotebook(name: "Lecture", paper: .ruled))
+        let pageID = try #require(store.library.notebooks.first { $0.id == notebookID }?.pages.first?.id)
+
+        // A stroke every 100 ms keeps restarting the 450 ms debounce, so only the autosave can write.
+        var strokes: [PKStroke] = []
+        for index in 0..<12 {
+            strokes.append(InkGestureSynthesizer.line(from: CGPoint(x: 10, y: 20 + index * 12), to: CGPoint(x: 200, y: 20 + index * 12)))
+            store.scheduleDrawingSave(notebookID: notebookID, pageID: pageID, drawing: PKDrawing(strokes: strokes))
+            try await Task.sleep(for: .milliseconds(100))
+        }
+
+        let saved = try #require(try await repository.loadDrawing(notebookID: notebookID, pageID: pageID))
+        #expect(try PKDrawing(data: saved).strokes.count >= 6, "a crash now loses at most the last autosave interval")
+    }
+
+    @Test func aFailedSaveStaysQueuedForTheNextTry() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        let repository = NoteRepository(rootURL: root)
+        let store = AppStore(repository: repository)
+        await store.load()
+        let notebookID = try #require(await store.createNotebook(name: "Blocked", paper: .ruled))
+        let pageID = try #require(store.library.notebooks.first { $0.id == notebookID }?.pages.first?.id)
+        // A file where the Drawings folder belongs makes the write fail.
+        let notebookFolder = root.appendingPathComponent("Notebooks/\(notebookID.uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: notebookFolder, withIntermediateDirectories: true)
+        let blocker = notebookFolder.appendingPathComponent("Drawings")
+        try Data("x".utf8).write(to: blocker)
+        let ink = PKDrawing(strokes: [InkGestureSynthesizer.line(from: CGPoint(x: 10, y: 10), to: CGPoint(x: 200, y: 40))])
+
+        await store.saveDrawingImmediately(notebookID: notebookID, pageID: pageID, drawing: ink)
+        #expect(store.hasUnsavedDrawings)
+        store.presentedError = nil
+
+        try FileManager.default.removeItem(at: blocker)
+        await store.saveUnsavedDrawings(reason: "retry")
+        #expect(!store.hasUnsavedDrawings)
+        #expect(await store.loadDrawing(notebookID: notebookID, pageID: pageID).strokes.count == 1)
+    }
+
     @Test func firstPageSaveRebuildsCachedPreview() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
         let repository = NoteRepository(rootURL: root)

@@ -20,6 +20,8 @@ struct DeviceStrokeReplayTests {
         #expect(strokes.count == 109)
 
         let harness = GestureHarness()
+        // Written at the page-fit zoom of an iPad Air in portrait.
+        harness.session.environment.zoomScale = { 0.5 }
         var commands: [Int: InkGestureSemanticAction] = [:]
         var toggles: Set<Int> = []
         for (index, stroke) in strokes.enumerated() {

@@ -136,15 +136,17 @@ enum InkMath {
     }
 
     // Two short level marks, one just above the other and drawn one after the other.
+    // One stroke of an "=": short, flat and straight.
+    static func isEqualsBar(_ record: InkGestureStrokeRecord) -> Bool {
+        let bounds = record.bounds
+        return bounds.width >= 8 && bounds.width <= 90 &&
+            bounds.height <= max(6, bounds.width * 0.3) &&
+            record.pathLength <= bounds.width * 1.35
+    }
+
     static func isEqualsSign(_ first: InkGestureStrokeRecord, _ second: InkGestureStrokeRecord) -> Bool {
         let a = first.bounds, b = second.bounds
-        func isBar(_ record: InkGestureStrokeRecord) -> Bool {
-            let bounds = record.bounds
-            return bounds.width >= 8 && bounds.width <= 90 &&
-                bounds.height <= max(6, bounds.width * 0.3) &&
-                record.pathLength <= bounds.width * 1.35
-        }
-        guard isBar(first), isBar(second), second.beganAt - first.endedAt <= 1.5 else { return false }
+        guard isEqualsBar(first), isEqualsBar(second), second.beganAt - first.endedAt <= 1.5 else { return false }
         let overlap = min(a.maxX, b.maxX) - max(a.minX, b.minX)
         let gap = abs(a.midY - b.midY)
         return overlap >= min(a.width, b.width) * 0.6 && gap >= 3 && gap <= max(24, max(a.width, b.width) * 0.9)

@@ -1,0 +1,185 @@
+import UIKit
+import UIKit.UIGestureRecognizerSubclass
+
+// Watches Pencil touches without claiming them, so taps that leave no ink still report where and how long they were.
+@MainActor
+final class PencilTouchObserver: UIGestureRecognizer {
+    struct Touch {
+        let location: CGPoint
+        let duration: TimeInterval
+        let travel: CGFloat
+        let endedAt: TimeInterval
+        let restingTime: TimeInterval
+    }
+
+    var onTouchBegan: () -> Void = {}
+    var onTouchEnded: (Touch) -> Void = { _ in }
+    var onHold: ([CGPoint]) -> Void = { _ in }
+    var onHoldReleased: () -> Void = {}
+    // The tip pressed and kept still from the start: the color picker.
+    var onStillPress: (CGPoint) -> Void = { _ in }
+    var onMoved: (CGPoint) -> Void = { _ in }
+    // Short, so hold, slide and lift fit in half a second; writing never rests this long without moving at its start.
+    static let stillPressDuration: TimeInterval = 0.25
+    private var stillPressTask: Task<Void, Never>?
+    private var points: [CGPoint] = []
+    private var holdFired = false
+    var holdThreshold: TimeInterval = 0.25
+    private var startedAt: TimeInterval = 0
+    private var lastLocation = CGPoint.zero
+    private var travel: CGFloat = 0
+    private var rest = PencilRest(anchor: .zero, startedAt: 0)
+    private var holdTask: Task<Void, Never>?
+
+    init() {
+        super.init(target: nil, action: nil)
+        allowedTouchTypes = [NSNumber(value: UITouch.TouchType.pencil.rawValue)]
+        cancelsTouchesInView = false
+        delaysTouchesBegan = false
+        delaysTouchesEnded = false
+    }
+
+    override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent) {
+        guard let touch = touches.first else { return }
+        startedAt = touch.timestamp
+        lastLocation = touch.location(in: view)
+        travel = 0
+        rest = PencilRest(anchor: lastLocation, startedAt: touch.timestamp)
+        points = [lastLocation]
+        holdFired = false
+        holdTask?.cancel()
+        holdTask = nil
+        stillPressTask?.cancel()
+        stillPressTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .seconds(Self.stillPressDuration))
+            guard let self, !Task.isCancelled, self.state == .possible, self.travel < 6 else { return }
+            self.onStillPress(self.lastLocation)
+        }
+        onTouchBegan()
+    }
+
+    override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent) {
+        guard let touch = touches.first else { return }
+        let location = touch.location(in: view)
+        points += (event.coalescedTouches(for: touch) ?? [touch]).map { $0.location(in: view) }
+        travel += hypot(location.x - lastLocation.x, location.y - lastLocation.y)
+        lastLocation = location
+        if travel >= 6 { stillPressTask?.cancel() }
+        onMoved(location)
+        guard rest.moved(to: location, at: touch.timestamp) else { return }
+        if holdFired {
+            // Drawing on after a hold cancels it: the previewed erase or shape is undone.
+            holdFired = false
+            onHoldReleased()
+        }
+        guard travel >= 20, holdTask == nil else { return }
+        // Fire the hold cue while the Pencil is still down, so the writer knows lifting now will snap or erase. One
+        // waiter covers the whole stroke: it sleeps until the current rest would be long enough and checks again,
+        // instead of a new task for every few points of travel.
+        holdTask = Task { @MainActor [weak self] in
+            while !Task.isCancelled {
+                guard let self, self.state == .possible else { return }
+                let wait = self.rest.remaining(until: self.holdThreshold, at: ProcessInfo.processInfo.systemUptime)
+                if wait <= 0 {
+                    self.holdTask = nil
+                    self.holdFired = true
+                    self.onHold(self.points)
+                    return
+                }
+                try? await Task.sleep(for: .seconds(wait))
+            }
+        }
+    }
+
+    override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent) {
+        holdTask?.cancel()
+        holdTask = nil
+        stillPressTask?.cancel()
+        if let touch = touches.first {
+            onTouchEnded(Touch(
+                location: lastLocation,
+                duration: touch.timestamp - startedAt,
+                travel: travel,
+                endedAt: touch.timestamp,
+                restingTime: travel >= 20 ? touch.timestamp - rest.startedAt : 0
+            ))
+        }
+        state = .failed
+    }
+
+    override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent) {
+        holdTask?.cancel()
+        holdTask = nil
+        stillPressTask?.cancel()
+        if let touch = touches.first {
+            onTouchEnded(Touch(location: lastLocation, duration: touch.timestamp - startedAt, travel: travel, endedAt: touch.timestamp, restingTime: 0))
+        }
+        state = .failed
+    }
+}
+
+// Where and since when the Pencil tip has stayed within 4 pt; moving further starts a new rest.
+struct PencilRest: Equatable {
+    private(set) var anchor: CGPoint
+    private(set) var startedAt: TimeInterval
+
+    init(anchor: CGPoint, startedAt: TimeInterval) {
+        self.anchor = anchor
+        self.startedAt = startedAt
+    }
+
+    // True when the tip left the rest spot, which restarts the rest here.
+    @discardableResult
+    mutating func moved(to location: CGPoint, at time: TimeInterval) -> Bool {
+        guard location.distance(to: anchor) > 4 else { return false }
+        anchor = location
+        startedAt = time
+        return true
+    }
+
+    // Seconds until the tip will have rested `threshold`; zero or less once it has.
+    func remaining(until threshold: TimeInterval, at time: TimeInterval) -> TimeInterval {
+        startedAt + threshold - time
+    }
+}
+
+// Notes whether a palm-sized touch is on the glass, without claiming any touch.
+@MainActor
+final class PalmTouchObserver: UIGestureRecognizer {
+    private var palms: Set<ObjectIdentifier> = []
+    var isPalmDown: Bool { !palms.isEmpty }
+
+    init() {
+        super.init(target: nil, action: nil)
+        allowedTouchTypes = [NSNumber(value: UITouch.TouchType.direct.rawValue)]
+        cancelsTouchesInView = false
+        delaysTouchesBegan = false
+        delaysTouchesEnded = false
+    }
+
+    override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent) { note(touches) }
+
+    // A palm often reads small as it lands and grows as the hand settles.
+    override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent) { note(touches) }
+
+    override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent) { lift(touches, event: event) }
+
+    override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent) { lift(touches, event: event) }
+
+    override func reset() {
+        super.reset()
+        palms.removeAll()
+    }
+
+    private func note(_ touches: Set<UITouch>) {
+        for touch in touches where touch.majorRadius > PagedNotebookCanvasContainerView.palmRadius {
+            palms.insert(ObjectIdentifier(touch))
+        }
+    }
+
+    private func lift(_ touches: Set<UITouch>, event: UIEvent) {
+        touches.forEach { palms.remove(ObjectIdentifier($0)) }
+        let stillDown = event.allTouches?.contains { $0.type == .direct && $0.phase != .ended && $0.phase != .cancelled } ?? false
+        if !stillDown { state = .failed }
+    }
+}

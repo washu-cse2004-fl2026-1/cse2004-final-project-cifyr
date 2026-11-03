@@ -347,6 +347,7 @@ struct UndoHistoryTests {
         let center = CGPoint(x: 500, y: 600)
         harness.pencil([InkGestureSynthesizer.loop(around: CGRect(x: center.x - 50, y: center.y - 50, width: 100, height: 100), padding: 0)])
         harness.pencil([InkGestureSynthesizer.line(from: CGPoint(x: center.x - 60, y: center.y + 60), to: CGPoint(x: center.x + 60, y: center.y - 60))])
+        harness.session.flushDeferred()
         #expect(harness.session.proposal?.proposal.kind == .undo)
         await harness.tapProposal()
         #expect(harness.drawing.strokes.count == word.count - 1)
@@ -385,6 +386,7 @@ struct ProposalExtensionTests {
             let x = 400 + CGFloat(index) * 22
             harness.pencil([InkGestureSynthesizer.line(from: CGPoint(x: x, y: 600), to: CGPoint(x: x + 1, y: 660), start: start.addingTimeInterval(Double(index) * 0.4))])
         }
+        harness.session.flushDeferred()
         #expect(harness.session.proposal?.proposal.kind == .previousColor)
         #expect(harness.session.proposal?.label == "Tap for blue")
         await harness.tapProposal()
@@ -402,12 +404,13 @@ struct ProposalExtensionTests {
         #expect(harness.tools.cycledColor(by: -1) == .blue)
     }
 
+    // A tight scratch packed closer than any handwriting; looser zigzags over empty paper stay (see WritingSurvivesTests).
     @Test func heldScribbleOverEmptyPaperRemovesItself() async throws {
         let harness = GestureHarness()
         harness.pencil(InkGestureSynthesizer.handwriting("keep", origin: CGPoint(x: 100, y: 200)))
         harness.session.flushDeferred()
         let before = harness.drawing.strokes.count
-        let zigzag = (0...10).map { CGPoint(x: 400 + CGFloat($0) * 9, y: $0 % 2 == 0 ? 560 : 610) }
+        let zigzag = (0...14).map { CGPoint(x: 400 + CGFloat($0) * 5, y: $0 % 2 == 0 ? 560 : 610) }
         harness.pencil([InkGestureSynthesizer.polyline(zigzag, hold: 0.35)])
         #expect(harness.drawing.strokes.count == before)
     }
@@ -459,5 +462,83 @@ struct TapSelectTests {
 
         harness.history.undo()
         #expect(harness.drawing.strokes.map(\.id) == [shape.id])
+    }
+}
+
+// Ordinary writing that happens to end in a pause, or to look like a gesture for a moment, stays on the page.
+@MainActor
+struct WritingSurvivesTests {
+    // One cursive stroke of `arches` humps (m, n, u), each `xHeight` tall and half as wide, the way "minimum" is joined.
+    static func cursive(arches: Int, xHeight: CGFloat, at origin: CGPoint, hold: TimeInterval = 0.3) -> PKStroke {
+        var points: [CGPoint] = []
+        for arch in 0..<arches {
+            for step in 0...8 {
+                let t = CGFloat(step) / 8
+                points.append(CGPoint(x: origin.x + (CGFloat(arch) + t) * xHeight * 0.5, y: origin.y - sin(t * .pi) * xHeight))
+            }
+        }
+        return InkGestureSynthesizer.polyline(points, hold: hold)
+    }
+
+    @Test(arguments: [24.0, 32.0, 48.0])
+    func heldCursiveWordOnEmptyPaperStays(xHeight: Double) async throws {
+        let harness = GestureHarness()
+        let word = Self.cursive(arches: 12, xHeight: CGFloat(xHeight), at: CGPoint(x: 200, y: 400))
+        #expect(InkShapeRecognizer.isScribble(InkGestureSession.finePoints(of: word)), "the word reads as a scribble, so the guard is what keeps it")
+        harness.pencil([word])
+        harness.session.flushDeferred()
+        #expect(harness.drawing.strokes.map(\.id) == [word.id])
+    }
+
+    @Test func heldCursiveWordBesideOtherInkErasesNothing() async throws {
+        let harness = GestureHarness()
+        let earlier = InkGestureSynthesizer.handwriting("so", origin: CGPoint(x: 100, y: 400), style: InkGestureSynthesizer.Style(xHeight: 32))
+        let dot = InkGestureSynthesizer.tap(at: CGPoint(x: 250, y: 360))
+        harness.pencil(earlier + [dot])
+        harness.session.flushDeferred()
+        let word = Self.cursive(arches: 10, xHeight: 32, at: CGPoint(x: 190, y: 400))
+        harness.pencil([word])
+        harness.session.flushDeferred()
+        #expect(Set(harness.drawing.strokes.map(\.id)) == Set((earlier + [dot, word]).map(\.id)))
+    }
+
+    @Test func highlighterPassesOverTextKeepTheText() async throws {
+        let harness = GestureHarness()
+        let word = InkGestureSynthesizer.handwriting("note", origin: CGPoint(x: 100, y: 600))
+        harness.pencil(word)
+        harness.session.flushDeferred()
+        harness.tools.tool = .highlighter
+        let hatch = (0...14).map { CGPoint(x: 96 + CGFloat($0) * 7, y: $0 % 2 == 0 ? 556 : 612) }
+        let marker = InkGestureSynthesizer.polyline(hatch)
+        harness.pencil([marker])
+        harness.pencil([InkGestureSynthesizer.polyline(hatch.map { CGPoint(x: $0.x + 4, y: $0.y) }, hold: 0.4)])
+        harness.session.flushDeferred()
+        #expect(Set(word.map(\.id)).isSubset(of: Set(harness.drawing.strokes.map(\.id))))
+        #expect(harness.drawing.strokes.contains { $0.id == marker.id })
+    }
+
+    // A capital "O" or "0" written beside letters of its size and held is a letter; a box drawn bigger than the writing
+    // beside it still snaps.
+    @Test func heldLetterBesideWritingIsNotRedrawn() async throws {
+        let harness = GestureHarness()
+        let writing = InkGestureSynthesizer.handwriting("hi", origin: CGPoint(x: 100, y: 400), style: InkGestureSynthesizer.Style(xHeight: 30))
+        harness.pencil(writing)
+        harness.session.flushDeferred()
+        let right = InkGestureSynthesizer.bounds(of: writing).maxX + 12
+        let ring = (0...40).map { index -> CGPoint in
+            let angle = CGFloat(index) / 40 * 2 * .pi
+            return CGPoint(x: right + 22 + cos(angle) * 22, y: 370 + sin(angle) * 30)
+        }
+        let letter = InkGestureSynthesizer.polyline(ring, hold: 0.4)
+        harness.pencil([letter])
+        harness.session.flushDeferred()
+        #expect(harness.drawing.strokes.contains { $0.id == letter.id }, "the O stays as written")
+
+        let box = InkGestureSynthesizer.polyline([
+            CGPoint(x: 402, y: 598), CGPoint(x: 605, y: 604), CGPoint(x: 599, y: 752), CGPoint(x: 396, y: 746), CGPoint(x: 404, y: 606)
+        ], hold: 0.4)
+        harness.pencil([box])
+        harness.session.flushDeferred()
+        #expect(!harness.drawing.strokes.contains { $0.id == box.id }, "a box in clear space is still cleaned up")
     }
 }

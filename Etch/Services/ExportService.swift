@@ -40,20 +40,11 @@ enum ExportService {
             rendererContext.cgContext.saveGState()
             rendererContext.cgContext.scaleBy(x: scale, y: scale)
             renderBackground(page: page, assetURL: assetURL, in: rendererContext.cgContext, bounds: sourceBounds)
-            inkImage(drawing, from: sourceBounds, scale: scale).draw(in: sourceBounds)
+            drawing.lightImage(from: sourceBounds, scale: scale).draw(in: sourceBounds)
             rendererContext.cgContext.restoreGState()
         }
         guard let data = image.pngData() else { throw ExportError.couldNotCreatePNG }
         return data
-    }
-
-    // PencilKit adapts ink to dark mode when rendering; paper is always light, so render with light traits.
-    private static func inkImage(_ drawing: PKDrawing, from rect: CGRect, scale: CGFloat) -> UIImage {
-        var image = UIImage()
-        UITraitCollection(userInterfaceStyle: .light).performAsCurrent {
-            image = drawing.image(from: rect, scale: scale)
-        }
-        return image
     }
 
     // Page numbers count from 1, like the page labels. A range reaching past either end is clamped to the
@@ -95,7 +86,7 @@ enum ExportService {
                 context.beginPage(withBounds: bounds, pageInfo: [:])
                 renderBackground(page: page, assetURL: assetURL, in: context.cgContext, bounds: bounds)
                 renderImages(page.images, urls: urls)
-                inkImage(drawing, from: bounds, scale: 1).draw(in: bounds)
+                drawing.lightImage(from: bounds, scale: 1).draw(in: bounds)
             }
         }
         guard FileManager.default.fileExists(atPath: outputURL.path) else { throw ExportError.couldNotCreatePDF }
@@ -116,7 +107,7 @@ enum ExportService {
         let image = UIGraphicsImageRenderer(bounds: bounds, format: format).image { context in
             renderBackground(page: page, assetURL: assetURL, in: context.cgContext, bounds: bounds)
             renderImages(page.images, urls: urls)
-            inkImage(drawing, from: bounds, scale: 1).draw(in: bounds)
+            drawing.lightImage(from: bounds, scale: 1).draw(in: bounds)
         }
         guard let data = image.pngData() else { throw ExportError.couldNotCreatePNG }
         let outputURL = try await store.repositoryExportURL(filename: "\(sanitized(notebook.name))-page-\(page.order + 1).png")
@@ -156,7 +147,7 @@ enum ExportService {
             }
             renderBackground(page: page, assetURL: assetURL, in: context.cgContext, bounds: pageBounds)
             renderImages(page.images, urls: imageURLs)
-            inkImage(drawing, from: area, scale: scale).draw(in: area)
+            drawing.lightImage(from: area, scale: scale).draw(in: area)
         }
     }
 
@@ -181,7 +172,7 @@ enum ExportService {
         in context: CGContext,
         bounds: CGRect
     ) {
-        UIColor(red: 0.992, green: 0.978, blue: 0.941, alpha: 1).setFill()
+        PaperBackgroundView.paperColor.setFill()
         context.fill(bounds)
 
         guard let asset = page.backgroundAsset else {

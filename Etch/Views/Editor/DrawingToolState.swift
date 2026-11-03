@@ -44,9 +44,6 @@ struct DrawingToolConfiguration: Equatable {
 
 @MainActor
 final class InkToolState: ObservableObject {
-    static let palette: [UIColor] = InkNamedColor.palette.map(\.uiColor)
-    static let colorNames = InkNamedColor.palette.map(\.title)
-
     @Published var tool: DrawingToolKind = .pen
     @Published var previousTool: DrawingToolKind = .pen
     @Published var inkColor: InkNamedColor {

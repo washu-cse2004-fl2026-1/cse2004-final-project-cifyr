@@ -6,6 +6,9 @@ struct InkGestureStrokeRecord: Equatable, Sendable {
     let points: [CGPoint]
     let beganAt: TimeInterval
     let endedAt: TimeInterval
+    // Read many times per stroke by the classifiers; the points never change, so both are worked out once.
+    let bounds: CGRect
+    let pathLength: CGFloat
 
     init(
         id: UUID = UUID(),
@@ -17,18 +20,8 @@ struct InkGestureStrokeRecord: Equatable, Sendable {
         self.points = points
         self.beganAt = beganAt
         self.endedAt = endedAt
-    }
-
-    var bounds: CGRect {
-        points.reduce(into: CGRect.null) { bounds, point in
-            bounds = bounds.union(CGRect(origin: point, size: .zero))
-        }
-    }
-
-    var pathLength: CGFloat {
-        zip(points, points.dropFirst()).reduce(0) { length, pair in
-            length + pair.0.distance(to: pair.1)
-        }
+        bounds = points.bounds
+        pathLength = points.pathLength
     }
 }
 
@@ -64,7 +57,6 @@ enum InkGestureSemanticAction: Equatable, Sendable {
 }
 
 enum InkGestureMilestone: Equatable, Sendable {
-    case wrote
     case command(InkGestureSemanticAction)
     case toolSwitched(DrawingToolKind)
     case shapeCleaned
@@ -285,8 +277,8 @@ enum InkGestureEnclosureRecognizer {
             return evaluation
         }
 
-        let bounds = points.reduce(into: CGRect.null) { $0 = $0.union(CGRect(origin: $1, size: .zero)) }
-        let pathLength = zip(points, points.dropFirst()).reduce(0) { $0 + $1.0.distance(to: $1.1) }
+        let bounds = points.bounds
+        let pathLength = points.pathLength
         evaluation.bounds = bounds
         let minimum = min(bounds.width, bounds.height)
         let maximum = max(bounds.width, bounds.height)
@@ -325,7 +317,7 @@ enum InkGestureEnclosureRecognizer {
         let enclosureIDs = Set(strokes.map(\.id))
         var selected: Set<UUID> = []
         for stroke in content where !enclosureIDs.contains(stroke.id) && !stroke.points.isEmpty {
-            let samples = resample(stroke.points, targetCount: 24)
+            let samples = stroke.points.resampled(count: 24)
             let contained = samples.filter { pointInPolygon($0, polygon: polygon) }.count
             let ratio = CGFloat(contained) / CGFloat(samples.count)
             evaluation.containedRatios[stroke.id] = ratio
@@ -361,10 +353,10 @@ enum InkGestureEnclosureRecognizer {
         // Only a path that went all the way around can pass its own start; an arrow's barb folding back can't.
         guard abs(sweep(points)) >= 320 else { return gap }
         for (a, b) in zip(head, head.dropFirst()) {
-            gap = min(gap, distanceFromSegment(last, start: a, end: b))
+            gap = min(gap, last.distance(toSegment: a, b))
         }
         for (a, b) in zip(tail, tail.dropFirst()) {
-            gap = min(gap, distanceFromSegment(first, start: a, end: b))
+            gap = min(gap, first.distance(toSegment: a, b))
         }
         return gap
     }
@@ -372,7 +364,7 @@ enum InkGestureEnclosureRecognizer {
     // Degrees the path turns around the middle of its bounds, measured with the bounds squashed to a square
     // so long loops around a line of writing count the same as round ones.
     static func sweep(_ points: [CGPoint]) -> CGFloat {
-        let bounds = points.reduce(CGRect.null) { $0.union(CGRect(origin: $1, size: .zero)) }
+        let bounds = points.bounds
         let halfWidth = max(bounds.width / 2, 1), halfHeight = max(bounds.height / 2, 1)
         var total: CGFloat = 0
         var previous: CGFloat?
@@ -408,7 +400,7 @@ enum InkGestureEnclosureRecognizer {
         for index in 0..<(polygon.count - 1) {
             let start = polygon[index]
             let end = polygon[index + 1]
-            if distanceFromSegment(point, start: start, end: end) <= 2 {
+            if point.distance(toSegment: start, end) <= 2 {
                 return true
             }
             let crossesY = (start.y > point.y) != (end.y > point.y)
@@ -421,42 +413,6 @@ enum InkGestureEnclosureRecognizer {
         return inside
     }
 
-    private static func distanceFromSegment(_ point: CGPoint, start: CGPoint, end: CGPoint) -> CGFloat {
-        let delta = CGPoint(x: end.x - start.x, y: end.y - start.y)
-        let lengthSquared = delta.x * delta.x + delta.y * delta.y
-        guard lengthSquared > 0 else { return point.distance(to: start) }
-        let projection = ((point.x - start.x) * delta.x + (point.y - start.y) * delta.y) / lengthSquared
-        let t = min(1, max(0, projection))
-        let nearest = CGPoint(x: start.x + delta.x * t, y: start.y + delta.y * t)
-        return point.distance(to: nearest)
-    }
-
-    private static func resample(_ points: [CGPoint], targetCount: Int) -> [CGPoint] {
-        guard points.count > 1, targetCount > 1 else { return points }
-        let lengths = zip(points, points.dropFirst()).map { $0.distance(to: $1) }
-        let total = lengths.reduce(0, +)
-        guard total > 0 else { return [points[0]] }
-
-        return (0..<targetCount).map { index in
-            let target = total * CGFloat(index) / CGFloat(targetCount - 1)
-            var traversed: CGFloat = 0
-            for segmentIndex in lengths.indices {
-                let next = traversed + lengths[segmentIndex]
-                if target <= next || segmentIndex == lengths.indices.last {
-                    let segmentLength = max(lengths[segmentIndex], 0.001)
-                    let fraction = (target - traversed) / segmentLength
-                    let start = points[segmentIndex]
-                    let end = points[segmentIndex + 1]
-                    return CGPoint(
-                        x: start.x + (end.x - start.x) * fraction,
-                        y: start.y + (end.y - start.y) * fraction
-                    )
-                }
-                traversed = next
-            }
-            return points.last ?? .zero
-        }
-    }
 }
 
 enum InkGestureClassifier {
@@ -537,8 +493,6 @@ struct InkGestureProposal: Identifiable, Equatable, Sendable {
     let kind: InkGestureProposalKind
     let bounds: CGRect
     let triggerStrokeIDs: Set<UUID>
-    let generation: UInt64
-    let createdAt: TimeInterval
     let glow: InkGestureGlow
 
     init(
@@ -546,16 +500,12 @@ struct InkGestureProposal: Identifiable, Equatable, Sendable {
         kind: InkGestureProposalKind,
         bounds: CGRect,
         triggerStrokeIDs: Set<UUID>,
-        generation: UInt64,
-        createdAt: TimeInterval,
         glow: InkGestureGlow = .action
     ) {
         self.id = id
         self.kind = kind
         self.bounds = bounds
         self.triggerStrokeIDs = triggerStrokeIDs
-        self.generation = generation
-        self.createdAt = createdAt
         self.glow = glow
     }
 
@@ -564,37 +514,3 @@ struct InkGestureProposal: Identifiable, Equatable, Sendable {
     }
 }
 
-enum InkGestureTransientState: Equatable, Sendable {
-    case idle(generation: UInt64)
-    case proposed(InkGestureProposal)
-
-    var generation: UInt64 {
-        switch self {
-        case .idle(let generation): generation
-        case .proposed(let proposal): proposal.generation
-        }
-    }
-}
-
-struct InkGestureRecognitionGeneration: Equatable, Sendable {
-    private(set) var current: UInt64 = 0
-
-    mutating func next() -> UInt64 {
-        current &+= 1
-        return current
-    }
-
-    mutating func invalidate() {
-        current &+= 1
-    }
-
-    func isCurrent(_ candidate: UInt64) -> Bool {
-        candidate == current
-    }
-}
-
-extension CGPoint {
-    func distance(to other: CGPoint) -> CGFloat {
-        hypot(x - other.x, y - other.y)
-    }
-}

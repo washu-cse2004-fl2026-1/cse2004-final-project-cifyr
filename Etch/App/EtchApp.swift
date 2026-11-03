@@ -3,6 +3,7 @@ import SwiftUI
 @main
 struct EtchApp: App {
     @StateObject private var store: AppStore
+    @Environment(\.scenePhase) private var scenePhase
 
     init() {
         let rootURL = ProcessInfo.processInfo.environment["ETCH_UI_TEST_ROOT"].map {
@@ -27,6 +28,9 @@ struct EtchApp: App {
             RootView()
                 .environmentObject(store)
                 .task { await store.load() }
+        }
+        .onChange(of: scenePhase) { _, phase in
+            if phase != .active { store.saveBeforeSuspending() }
         }
     }
 }

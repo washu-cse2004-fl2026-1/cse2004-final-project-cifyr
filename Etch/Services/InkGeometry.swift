@@ -1,0 +1,73 @@
+import CoreGraphics
+import PencilKit
+import UIKit
+
+extension CGPoint {
+    func distance(to other: CGPoint) -> CGFloat {
+        hypot(x - other.x, y - other.y)
+    }
+
+    func distance(toSegment a: CGPoint, _ b: CGPoint) -> CGFloat {
+        let dx = b.x - a.x, dy = b.y - a.y
+        let lengthSquared = dx * dx + dy * dy
+        guard lengthSquared > 0 else { return distance(to: a) }
+        let t = max(0, min(1, ((x - a.x) * dx + (y - a.y) * dy) / lengthSquared))
+        return distance(to: CGPoint(x: a.x + t * dx, y: a.y + t * dy))
+    }
+}
+
+extension Array where Element == CGPoint {
+    var bounds: CGRect {
+        reduce(CGRect.null) { $0.union(CGRect(origin: $1, size: .zero)) }
+    }
+
+    var pathLength: CGFloat {
+        zip(self, dropFirst()).reduce(0) { $0 + $1.0.distance(to: $1.1) }
+    }
+
+    // Evenly spaced points along the polyline, in one pass, so two shapes can be compared or morphed point for point.
+    func resampled(count: Int) -> [CGPoint] {
+        guard self.count > 1, count > 1 else { return Array(repeating: first ?? .zero, count: Swift.max(count, 1)) }
+        let lengths = zip(self, dropFirst()).map { $0.distance(to: $1) }
+        let total = lengths.reduce(0, +)
+        guard total > 0 else { return Array(repeating: self[0], count: count) }
+        var result: [CGPoint] = []
+        result.reserveCapacity(count)
+        var segment = 0
+        var travelled: CGFloat = 0
+        for index in 0..<count {
+            let target = total * CGFloat(index) / CGFloat(count - 1)
+            while segment < lengths.count - 1, travelled + lengths[segment] < target {
+                travelled += lengths[segment]
+                segment += 1
+            }
+            let t = lengths[segment] > 0 ? Swift.min(1, (target - travelled) / lengths[segment]) : 0
+            let a = self[segment], b = self[segment + 1]
+            result.append(CGPoint(x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t))
+        }
+        return result
+    }
+}
+
+extension Sequence where Element == PKStroke {
+    var renderBounds: CGRect {
+        reduce(CGRect.null) { $0.union($1.renderBounds) }
+    }
+}
+
+extension PKDrawing {
+    // PencilKit adapts ink to dark mode when rendering; paper is always light, so ink renders with light traits.
+    @MainActor
+    func lightImage(from rect: CGRect, scale: CGFloat) -> UIImage {
+        var image = UIImage()
+        UITraitCollection(userInterfaceStyle: .light).performAsCurrent {
+            image = self.image(from: rect, scale: scale)
+        }
+        return image
+    }
+}
+
+// Pen widths read "3" or "2.5", never "3.0".
+func inkWidthLabel(_ width: CGFloat) -> String {
+    width.rounded() == width ? "\(Int(width))" : String(format: "%.1f", width)
+}

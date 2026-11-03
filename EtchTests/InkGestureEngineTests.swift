@@ -218,29 +218,13 @@ struct InkGestureEngineTests {
         let proposal = InkGestureProposal(
             kind: .semantic(.color(.red)),
             bounds: CGRect(x: 20, y: 30, width: 80, height: 50),
-            triggerStrokeIDs: [trigger],
-            generation: 7,
-            createdAt: 12.5
+            triggerStrokeIDs: [trigger]
         )
-        let state = InkGestureTransientState.proposed(proposal)
 
-        #expect(state.generation == 7)
         #expect(proposal.triggerStrokeIDs == Set([trigger]))
         #expect(proposal.glow == .action)
         #expect(proposal.acceptsFingerTap(at: CGPoint(x: 18, y: 52)))
         #expect(!proposal.acceptsFingerTap(at: CGPoint(x: 0, y: 0)))
-    }
-
-    @Test func staleRecognitionGenerationIsRejected() {
-        var generations = InkGestureRecognitionGeneration()
-        let first = generations.next()
-        let second = generations.next()
-
-        #expect(!generations.isCurrent(first))
-        #expect(generations.isCurrent(second))
-
-        generations.invalidate()
-        #expect(!generations.isCurrent(second))
     }
 
     private func stroke(

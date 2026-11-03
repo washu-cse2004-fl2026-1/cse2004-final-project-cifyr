@@ -162,23 +162,19 @@ enum PracticeSheet {
                 PKStroke(ink: guideInk, path: stroke.path, transform: stroke.transform, mask: stroke.mask)
             }
         }
-        var inkImage: UIImage?
-        // PencilKit inverts ink colors in Dark Mode; the page is always light.
-        UITraitCollection(userInterfaceStyle: .light).performAsCurrent {
-            inkImage = PKDrawing(strokes: strokes).image(from: CGRect(origin: .zero, size: pageSize), scale: scale)
-        }
+        let inkImage = PKDrawing(strokes: strokes).lightImage(from: CGRect(origin: .zero, size: pageSize), scale: scale)
 
         let format = UIGraphicsImageRendererFormat()
         format.scale = scale
         format.opaque = true
         let image = UIGraphicsImageRenderer(size: pageSize, format: format).image { context in
-            UIColor(red: 0.992, green: 0.978, blue: 0.941, alpha: 1).setFill()
+            PaperBackgroundView.paperColor.setFill()
             context.fill(CGRect(origin: .zero, size: pageSize))
             drawHeader(sheet)
             for (index, row) in sheet.rows.enumerated() {
                 drawRow(row, index: index, in: context.cgContext)
             }
-            inkImage?.draw(in: CGRect(origin: .zero, size: pageSize))
+            inkImage.draw(in: CGRect(origin: .zero, size: pageSize))
         }
         return image.pngData()
     }

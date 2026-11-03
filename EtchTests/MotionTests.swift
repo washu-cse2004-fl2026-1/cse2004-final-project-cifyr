@@ -47,11 +47,11 @@ struct MotionTests {
 
     @Test func resamplingKeepsEndsAndSpacing() {
         let line = [CGPoint(x: 0, y: 0), CGPoint(x: 10, y: 0), CGPoint(x: 10, y: 30)]
-        let points = PagedNotebookCanvasContainerView.resampled(line, count: 5)
+        let points = line.resampled(count: 5)
         #expect(points.count == 5)
         #expect(points.first == CGPoint(x: 0, y: 0))
         #expect(abs(points.last!.x - 10) < 0.001 && abs(points.last!.y - 30) < 0.001)
         #expect(abs(points[2].x - 10) < 0.001 && abs(points[2].y - 10) < 0.001, "halfway along the 40 pt path")
-        #expect(PagedNotebookCanvasContainerView.resampled([CGPoint(x: 3, y: 4)], count: 3) == Array(repeating: CGPoint(x: 3, y: 4), count: 3))
+        #expect([CGPoint(x: 3, y: 4)].resampled(count: 3) == Array(repeating: CGPoint(x: 3, y: 4), count: 3))
     }
 }

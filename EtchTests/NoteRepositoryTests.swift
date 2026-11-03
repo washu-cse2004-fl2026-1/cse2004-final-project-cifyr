@@ -38,7 +38,7 @@ struct NoteRepositoryTests {
         #expect(loaded.notebooks.first?.layoutMode == .pages)
     }
 
-    @Test func previewCacheCanBeInvalidated() async throws {
+    @Test func previewCacheRoundTrips() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
         let repository = NoteRepository(rootURL: root)
         let notebookID = UUID()
@@ -46,9 +46,6 @@ struct NoteRepositoryTests {
 
         try await repository.saveFirstPagePreview(expected, notebookID: notebookID)
         #expect(try await repository.loadFirstPagePreview(notebookID: notebookID) == expected)
-
-        try await repository.invalidateFirstPagePreview(notebookID: notebookID)
-        #expect(try await repository.loadFirstPagePreview(notebookID: notebookID) == nil)
     }
 
     @Test func drawingRoundTripIsIndependentFromLibraryMetadata() async throws {
@@ -129,5 +126,44 @@ struct NoteRepositoryTests {
 
         #expect(loaded.strokes.count == 1)
         #expect(loaded.bounds == expected.bounds)
+    }
+
+    @Test func aSaveThatDropsMostOfAPageKeepsTheOldCopy() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        let repository = NoteRepository(rootURL: root)
+        let notebookID = UUID()
+        let pageID = UUID()
+        let start = Date(timeIntervalSince1970: 1_800_000_000)
+        let full = Data(repeating: 1, count: 4096)
+        let fuller = Data(repeating: 2, count: 4200)
+
+        try await repository.saveDrawing(full, notebookID: notebookID, pageID: pageID, now: start)
+        #expect(try await repository.drawingVersions(notebookID: notebookID, pageID: pageID).isEmpty, "nothing to keep yet")
+        try await repository.saveDrawing(fuller, notebookID: notebookID, pageID: pageID, now: start.addingTimeInterval(1))
+        try await repository.saveDrawing(fuller, notebookID: notebookID, pageID: pageID, now: start.addingTimeInterval(2))
+        #expect(try await repository.drawingVersions(notebookID: notebookID, pageID: pageID).count == 1, "one version per ten minutes")
+
+        try await repository.saveDrawing(Data(repeating: 3, count: 100), notebookID: notebookID, pageID: pageID, now: start.addingTimeInterval(3))
+        let versions = try await repository.drawingVersions(notebookID: notebookID, pageID: pageID)
+        #expect(versions.count == 2)
+        #expect(try Data(contentsOf: versions[0]) == fuller, "the page as it was before the wipe")
+        #expect(try await repository.loadDrawing(notebookID: notebookID, pageID: pageID)?.count == 100)
+    }
+
+    @Test func keepsOnlyTheNewestVersions() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        let repository = NoteRepository(rootURL: root)
+        let notebookID = UUID()
+        let pageID = UUID()
+        let start = Date(timeIntervalSince1970: 1_800_000_000)
+
+        for index in 0..<12 {
+            let data = Data(repeating: UInt8(index), count: 3000)
+            try await repository.saveDrawing(data, notebookID: notebookID, pageID: pageID, now: start.addingTimeInterval(Double(index) * 660))
+        }
+
+        let versions = try await repository.drawingVersions(notebookID: notebookID, pageID: pageID)
+        #expect(versions.count == NoteRepository.versionsKept)
+        #expect(try Data(contentsOf: versions[0]).first == 10, "newest first: the copy replaced by the last save")
     }
 }

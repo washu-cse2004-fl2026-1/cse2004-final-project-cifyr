@@ -1,0 +1,129 @@
+import OSLog
+import SwiftUI
+import UIKit
+
+// The endless canvas surface reaches past the content view, left of and above the sheet; UIKit's hit test would stop
+// at the content view's bounds there and touches would never reach the canvas.
+@MainActor
+final class NotebookContentView: UIView {
+    override func point(inside point: CGPoint, with event: UIEvent?) -> Bool {
+        super.point(inside: point, with: event) || subviews.contains { !$0.isHidden && $0.frame.contains(point) }
+    }
+}
+
+// Drives a recenter frame by frame: the center moves evenly in page points and the zoom evenly in log space.
+@MainActor
+final class CanvasFlight: NSObject {
+    static let duration: CFTimeInterval = 0.45
+    private let from: (center: CGPoint, zoom: CGFloat)
+    private let to: (center: CGPoint, zoom: CGFloat)
+    private let step: (CGPoint, CGFloat, Bool) -> Void
+    private var link: CADisplayLink?
+    private var startedAt: CFTimeInterval?
+
+    init(from: (CGPoint, CGFloat), to: (CGPoint, CGFloat), step: @escaping (CGPoint, CGFloat, Bool) -> Void) {
+        self.from = (from.0, max(from.1, 0.0001))
+        self.to = (to.0, max(to.1, 0.0001))
+        self.step = step
+    }
+
+    func start() {
+        let link = CADisplayLink(target: self, selector: #selector(tick(_:)))
+        link.add(to: .main, forMode: .common)
+        self.link = link
+    }
+
+    // The display link holds its target, so it must be invalidated to let go.
+    func stop() {
+        link?.invalidate()
+        link = nil
+    }
+
+    @objc private func tick(_ link: CADisplayLink) {
+        let start = startedAt ?? link.timestamp
+        startedAt = start
+        let t = min(1, (link.timestamp - start) / Self.duration)
+        let eased = CGFloat(t < 0.5 ? 4 * t * t * t : 1 - pow(-2 * t + 2, 3) / 2)
+        let zoom = exp(log(from.zoom) + (log(to.zoom) - log(from.zoom)) * eased)
+        let center = CGPoint(
+            x: from.center.x + (to.center.x - from.center.x) * eased,
+            y: from.center.y + (to.center.y - from.center.y) * eased
+        )
+        if t >= 1 { stop() }
+        step(center, zoom, t >= 1)
+    }
+}
+
+@MainActor
+final class PageCreationPullIndicatorView: UIView {
+    private let progressView = UIProgressView(progressViewStyle: .bar)
+    private let label = UILabel()
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        backgroundColor = UIColor(EtchTheme.elevatedPanel).withAlphaComponent(0.96)
+        layer.cornerRadius = 18
+        layer.cornerCurve = .continuous
+        layer.borderWidth = 1
+        layer.borderColor = UIColor(EtchTheme.line).cgColor
+        alpha = 0
+        isUserInteractionEnabled = false
+        isAccessibilityElement = true
+        accessibilityLabel = "Pull to add a page"
+
+        label.font = .preferredFont(forTextStyle: .subheadline)
+        label.textAlignment = .center
+        label.textColor = UIColor(EtchTheme.ink)
+        label.text = "Pull to add a page"
+        addSubview(label)
+
+        progressView.trackTintColor = UIColor(EtchTheme.line).withAlphaComponent(0.45)
+        progressView.progressTintColor = UIColor(EtchTheme.accent)
+        progressView.layer.cornerRadius = 2
+        progressView.clipsToBounds = true
+        addSubview(progressView)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        label.frame = CGRect(x: 12, y: 6, width: bounds.width - 24, height: 27)
+        progressView.frame = CGRect(x: 20, y: 36, width: bounds.width - 40, height: 4)
+    }
+
+    func update(progress: CGFloat, armed: Bool) {
+        progressView.setProgress(Float(progress), animated: true)
+        if armed {
+            label.text = "Release to add a page"
+        } else if progress >= 1 {
+            label.text = "Hold to add a page"
+        } else {
+            label.text = "Pull to add a page"
+        }
+        accessibilityValue = armed ? "Ready" : "\(Int(progress * 100)) percent"
+        UIView.animate(withDuration: 0.14) {
+            self.alpha = progress > 0.04 ? 1 : 0
+            self.transform = progress > 0.04 ? .identity : CGAffineTransform(translationX: 0, y: 12)
+        }
+    }
+}
+
+// Two fingers landing together on a selection pinch the selection, so the page's zoom stands aside for them.
+@MainActor
+final class NotebookScrollView: UIScrollView {
+    var pinchBelongsElsewhere: (CGPoint) -> Bool = { _ in false }
+    var panBelongsToPalm: () -> Bool = { false }
+
+    override func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
+        if gestureRecognizer === pinchGestureRecognizer, pinchBelongsElsewhere(gestureRecognizer.location(in: superview)) {
+            return false
+        }
+        if gestureRecognizer === panGestureRecognizer || gestureRecognizer === pinchGestureRecognizer, panBelongsToPalm() {
+            Logger(subsystem: "com.cadenwarren.etch", category: "canvas").debug("Not scrolling: a resting palm is on the glass while writing")
+            return false
+        }
+        return super.gestureRecognizerShouldBegin(gestureRecognizer)
+    }
+}

@@ -68,13 +68,68 @@ actor NoteRepository {
         try data.write(to: libraryURL, options: .atomic)
     }
 
-    func saveDrawing(_ data: Data, notebookID: UUID, pageID: UUID) throws {
+    func saveDrawing(_ data: Data, notebookID: UUID, pageID: UUID, now: Date = .now) throws {
         logger.debug("Saving \(data.count) drawing bytes for notebook \(notebookID.uuidString, privacy: .public), page \(pageID.uuidString, privacy: .public)")
         let directory = try notebookDirectory(id: notebookID)
             .appendingPathComponent("Drawings", isDirectory: true)
         try fileManager.createDirectory(at: directory, withIntermediateDirectories: true)
-        try data.write(to: directory.appendingPathComponent("\(pageID.uuidString).drawing"), options: .atomic)
+        let url = directory.appendingPathComponent("\(pageID.uuidString).drawing")
+        do {
+            try keepVersion(of: url, replacingWith: data.count, pageID: pageID, in: directory, now: now)
+        } catch {
+            // A missed version shouldn't stop the save itself.
+            logger.error("Could not keep a version of page \(pageID.uuidString, privacy: .public): \(String(reflecting: error), privacy: .public)")
+        }
+        try data.write(to: url, options: .atomic)
     }
+
+    // Older copies of a page, newest first, so ink lost to a bad save can be brought back.
+    func drawingVersions(notebookID: UUID, pageID: UUID) throws -> [URL] {
+        let directory = try notebookDirectory(id: notebookID)
+            .appendingPathComponent("Drawings/Versions/\(pageID.uuidString)", isDirectory: true)
+        guard fileManager.fileExists(atPath: directory.path) else { return [] }
+        return try fileManager.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)
+            .filter { $0.pathExtension == "drawing" }
+            .sorted { $0.lastPathComponent > $1.lastPathComponent }
+    }
+
+    static let versionsKept = 8
+    static let versionInterval: TimeInterval = 10 * 60
+
+    // Copies the page as it stands before it's replaced: every ten minutes of writing, and whenever a save would
+    // drop more than half of it, the shape of a page wiped by mistake.
+    private func keepVersion(of url: URL, replacingWith newSize: Int, pageID: UUID, in directory: URL, now: Date) throws {
+        guard let attributes = try? fileManager.attributesOfItem(atPath: url.path),
+              let oldSize = (attributes[.size] as? NSNumber)?.intValue, oldSize > 0 else { return }
+        let versions = directory.appendingPathComponent("Versions/\(pageID.uuidString)", isDirectory: true)
+        try fileManager.createDirectory(at: versions, withIntermediateDirectories: true)
+        let existing = try fileManager.contentsOfDirectory(at: versions, includingPropertiesForKeys: nil)
+            .filter { $0.pathExtension == "drawing" }
+            .sorted { $0.lastPathComponent > $1.lastPathComponent }
+        let newest = existing.first.flatMap {
+            try? Self.versionStamp.parse(String($0.deletingPathExtension().lastPathComponent.prefix { $0 != "-" }))
+        }
+        let shrinks = oldSize > 2048 && newSize < oldSize / 2
+        let due = newest.map { now.timeIntervalSince($0) >= Self.versionInterval } ?? true
+        guard shrinks || due else { return }
+        let stamp = now.formatted(Self.versionStamp)
+        var name = "\(stamp).drawing"
+        var suffix = 1
+        while fileManager.fileExists(atPath: versions.appendingPathComponent(name).path) {
+            suffix += 1
+            name = "\(stamp)-\(suffix).drawing"
+        }
+        try fileManager.copyItem(at: url, to: versions.appendingPathComponent(name))
+        logger.info("Kept a \(oldSize) byte version of page \(pageID.uuidString, privacy: .public) (\(shrinks ? "save drops most of it" : "periodic", privacy: .public))")
+        for old in (existing + [versions.appendingPathComponent(name)])
+            .sorted(by: { $0.lastPathComponent > $1.lastPathComponent })
+            .dropFirst(Self.versionsKept) {
+            try fileManager.removeItem(at: old)
+        }
+    }
+
+    // File names sort in time order: 20261102T133000Z.drawing.
+    private static let versionStamp = Date.ISO8601FormatStyle(dateSeparator: .omitted, timeSeparator: .omitted, timeZone: .gmt)
 
     func loadDrawing(notebookID: UUID, pageID: UUID) throws -> Data? {
         let url = try notebookDirectory(id: notebookID)
@@ -95,12 +150,6 @@ actor NoteRepository {
         guard fileManager.fileExists(atPath: url.path) else { return nil }
         let data = try Data(contentsOf: url)
         return data.isEmpty ? nil : data
-    }
-
-    func invalidateFirstPagePreview(notebookID: UUID) throws {
-        let url = try firstPagePreviewURL(notebookID: notebookID)
-        guard fileManager.fileExists(atPath: url.path) else { return }
-        try Data().write(to: url, options: .atomic)
     }
 
     func importAsset(from sourceURL: URL, notebookID: UUID) throws -> String {

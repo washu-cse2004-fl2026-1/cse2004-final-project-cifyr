@@ -1,0 +1,325 @@
+import OSLog
+import PencilKit
+import UIKit
+
+// Routes system undo (three-finger swipe, Command-Z) to the editor's history. PencilKit would otherwise keep its own
+// stroke stack that knows nothing of gestures, and the two would restore different drawings.
+@MainActor
+private final class EditorUndoBridge: UndoManager {
+    var actions = CanvasHistoryActions()
+
+    override init() {
+        super.init()
+        disableUndoRegistration()
+    }
+
+    override var canUndo: Bool { actions.canUndo() }
+    override var canRedo: Bool { actions.canRedo() }
+    override func undo() { actions.undo() }
+    override func redo() { actions.redo() }
+}
+
+@MainActor
+final class PagedNotebookCanvasContainerView: UIView {
+    let scrollView = NotebookScrollView()
+    let contentView = NotebookContentView()
+    var pageViews: [UUID: NotebookPageSurfaceView] = [:]
+    // Canvas mode: the page points the scroll view can currently reach, and the zoom the page opens at.
+    var canvasExtent: CGRect?
+    var canvasHomeZoom: CGFloat = 1
+    var canvasFlight: CanvasFlight?
+    var orderedPageIDs: [UUID] = []
+    var mode = NotebookCanvasMode.pages
+    var configuration = DrawingToolConfiguration(kind: .pen, color: .black, width: 7, fingerDrawing: false)
+    var currentLayout: NotebookCanvasLayout?
+    var pageSizes: [CGSize] = []
+    var appliedMinimumZoom: CGFloat?
+    // The zoom that shows one whole page; the canvas's opening zoom in canvas mode.
+    var pageFitZoom: CGFloat { appliedMinimumZoom ?? scrollView.minimumZoomScale }
+    var lastRequestedTerminalPageID: UUID?
+    var previousActivePageID: UUID?
+    var pageCreationPullProgress: CGFloat = 0
+    var isPageCreationArmed = false
+    var pageCreationArmTask: Task<Void, Never>?
+    let pageCreationIndicator = PageCreationPullIndicatorView()
+    let logger = Logger(subsystem: "com.cadenwarren.etch", category: "canvas")
+    var lastPencilTouch: PencilTouchObserver.Touch?
+    var holdPreviewViews: [UIView] = []
+    var holdPreviewLayers: [CALayer] = []
+
+    var onDrawingChanged: (UUID, PKDrawing) -> Void = { _, _ in }
+    var onStrokeCommitted: (UUID, PKDrawing, PKDrawing, TimeInterval) -> Void = { _, _, _, _ in }
+    var onRequestNextPage: (UUID) -> Void = { _ in }
+    var onActivePageChanged: (UUID) -> Void = { _ in }
+    var onPencilAction: (UIPencilPreferredAction) -> Void = { _ in }
+    var onFingerTap: (UUID?, CGPoint) -> Void = { _, _ in }
+    var onEraserTap: (TimeInterval, TimeInterval, CGPoint, InkGestureSession.EraserTapPage?) -> Void = { _, _, _, _ in }
+    var onViewportChanged: () -> Void = {}
+    var onEdgeSwipe: () -> Void = {}
+    var onPencilActivity: (Bool) -> Void = { _ in }
+    var onPencilColorPick: (InkNamedColor) -> Void = { _ in }
+    var colorPicker: PencilColorPickerView?
+    var colorPickerArmTask: Task<Void, Never>?
+    // The color picker dropped the stroke of the touch now on the glass, so that touch lands nothing.
+    var dropsInkTouch = false
+    // A scroll or zoom this view started with animation is still moving the page.
+    var animatesScroll = false
+    // Whether a point in this view's points is on the selection the overlay draws.
+    var selectionContains: (CGPoint) -> Bool = { _ in false }
+    // Translation in page points: `.began` once on the first movement, then `.changed`, then `.ended` on lift.
+    var onSelectionDrag: (CGPoint, SelectionDragPhase) -> Void = { _, _ in }
+    var onSelectionPinch: (SelectionPinch, SelectionDragPhase) -> Void = { _, _ in }
+    let selectionPress = UILongPressGestureRecognizer()
+    let selectionPinch = UIPinchGestureRecognizer()
+    let selectionRotation = UIRotationGestureRecognizer()
+    var activeGrip: (start: CGPoint, moved: Bool)?
+    var activePinch: (anchor: CGPoint, last: CGPoint, began: Bool)?
+    var lifted: (pageID: UUID, view: UIImageView?, area: CGRect, images: [UUID: CGRect])?
+    var history = CanvasHistoryActions() {
+        didSet { undoBridge.actions = history }
+    }
+    private let undoBridge = EditorUndoBridge()
+    var fingerTapRecognizers: [UIGestureRecognizer] = []
+    var fingerTouchBeganAt: [ObjectIdentifier: TimeInterval] = [:]
+    var isPencilDown = false
+    var lastPencilLiftAt: TimeInterval = -.infinity
+    var scrollUnlockTask: Task<Void, Never>?
+    var holdPreviewTimeout: Task<Void, Never>?
+    private let palmTouches = PalmTouchObserver()
+    // Re-zooming PencilKit's canvas while a stroke is live drops ink, so a zoom change waits for the lift.
+    var renderScaleWaitsForLift = false
+
+    override var undoManager: UndoManager? { undoBridge }
+    // Three- and four-finger taps are Etch's undo and redo; the system's three-finger gestures would undo a second time.
+    override var editingInteractionConfiguration: UIEditingInteractionConfiguration { .none }
+
+    var activePageID: UUID?
+    var zoomScale: CGFloat { scrollView.zoomScale }
+    // The Pencil is down, or a stroke it drew hasn't landed in its page's drawing yet (on an iPad it lands after the
+    // lift). Swapping a page's drawing now can drop that stroke.
+    var hasInkInFlight: Bool { isPencilDown || pageViews.values.contains(where: \.hasInkInFlight) }
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        backgroundColor = UIColor(EtchTheme.shell)
+        clipsToBounds = true
+
+        scrollView.delegate = self
+        scrollView.backgroundColor = .clear
+        scrollView.alwaysBounceHorizontal = false
+        scrollView.alwaysBounceVertical = true
+        scrollView.bounces = true
+        scrollView.bouncesZoom = false
+        scrollView.decelerationRate = .normal
+        scrollView.delaysContentTouches = false
+        scrollView.canCancelContentTouches = true
+        scrollView.showsHorizontalScrollIndicator = false
+        scrollView.showsVerticalScrollIndicator = true
+        scrollView.contentInsetAdjustmentBehavior = .never
+        scrollView.maximumZoomScale = 4
+        scrollView.panGestureRecognizer.allowedTouchTypes = [
+            NSNumber(value: UITouch.TouchType.direct.rawValue),
+            NSNumber(value: UITouch.TouchType.indirectPointer.rawValue)
+        ]
+        scrollView.pinchGestureRecognizer?.allowedTouchTypes = [
+            NSNumber(value: UITouch.TouchType.direct.rawValue),
+            NSNumber(value: UITouch.TouchType.indirectPointer.rawValue)
+        ]
+
+        scrollView.addSubview(contentView)
+        addSubview(scrollView)
+        addSubview(pageCreationIndicator)
+
+        let fingerTap = UITapGestureRecognizer(target: self, action: #selector(handleFingerTap(_:)))
+        fingerTap.allowedTouchTypes = [NSNumber(value: UITouch.TouchType.direct.rawValue)]
+        fingerTap.cancelsTouchesInView = false
+        fingerTap.delegate = self
+        addGestureRecognizer(fingerTap)
+
+        // Three fingers undo and four redo; two-finger touches are pinches, and a pinch that barely moves reads as a tap.
+        let threeFingerTap = UITapGestureRecognizer(target: self, action: #selector(handleHistoryTap(_:)))
+        threeFingerTap.numberOfTouchesRequired = 3
+        let fourFingerTap = UITapGestureRecognizer(target: self, action: #selector(handleHistoryTap(_:)))
+        fourFingerTap.numberOfTouchesRequired = 4
+        for recognizer in [threeFingerTap, fourFingerTap] {
+            recognizer.allowedTouchTypes = [NSNumber(value: UITouch.TouchType.direct.rawValue)]
+            recognizer.cancelsTouchesInView = false
+            recognizer.delegate = self
+            addGestureRecognizer(recognizer)
+        }
+        fingerTapRecognizers = [fingerTap, threeFingerTap, fourFingerTap]
+
+        // A finger on a selection grabs it on touch-down, so a drag moves it from the first point with no slop.
+        selectionPress.addTarget(self, action: #selector(handleSelectionPress(_:)))
+        selectionPress.minimumPressDuration = 0
+        selectionPress.allowableMovement = .greatestFiniteMagnitude
+        selectionPress.allowedTouchTypes = [NSNumber(value: UITouch.TouchType.direct.rawValue)]
+        selectionPress.delegate = self
+        addGestureRecognizer(selectionPress)
+        scrollView.pinchBelongsElsewhere = { [weak self] point in self?.selectionContains(point) ?? false }
+        for recognizer in [selectionPinch, selectionRotation] as [UIGestureRecognizer] {
+            recognizer.addTarget(self, action: #selector(handleSelectionPinch(_:)))
+            recognizer.allowedTouchTypes = [NSNumber(value: UITouch.TouchType.direct.rawValue)]
+            recognizer.delegate = self
+            addGestureRecognizer(recognizer)
+        }
+
+        let edgeSwipe = UIScreenEdgePanGestureRecognizer(target: self, action: #selector(handleEdgeSwipe(_:)))
+        edgeSwipe.edges = .left
+        edgeSwipe.allowedTouchTypes = [NSNumber(value: UITouch.TouchType.direct.rawValue)]
+        edgeSwipe.delegate = self
+        addGestureRecognizer(edgeSwipe)
+
+        // A system double-tap recognizer also fires on short letter strokes like the stem and dot of an "i",
+        // so tip taps are judged from their size instead: ink marks in the session, touches here for the eraser.
+        let pencilTouches = PencilTouchObserver()
+        pencilTouches.delegate = self
+        pencilTouches.onTouchBegan = { [weak self] in self?.pencilTouchBegan() }
+        pencilTouches.onTouchEnded = { [weak self] touch in self?.pencilTouchEnded(touch) }
+        pencilTouches.onHold = { [weak self] points in self?.pencilHeld(points) }
+        pencilTouches.onHoldReleased = { [weak self] in self?.clearHoldPreview() }
+        pencilTouches.onStillPress = { [weak self] location in self?.showColorPicker(at: location) }
+        pencilTouches.onMoved = { [weak self] location in self?.trackColorPicker(at: location) }
+        pencilTouches.holdThreshold = InkGestureSession.holdThreshold
+        addGestureRecognizer(pencilTouches)
+
+        // Between words the scroll view listens again, and a resting palm that shifts would drag or zoom the page.
+        palmTouches.delegate = self
+        addGestureRecognizer(palmTouches)
+        scrollView.panBelongsToPalm = { [weak self] in
+            guard let self, self.palmTouches.isPalmDown else { return false }
+            return self.isPencilDown || ProcessInfo.processInfo.systemUptime - self.lastPencilLiftAt < 3
+        }
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        // Rotation, Split View and Stage Manager resizes keep the same page (or the same spot when zoomed in) in view.
+        let resized = currentLayout != nil && scrollView.frame.size != bounds.size && scrollView.frame.size != .zero
+        let anchorPageID = resized ? activePageID : nil
+        let anchorCenter = resized ? visibleContentCenter(zoomScale: scrollView.zoomScale) : nil
+        let wasAtMinimumZoom = abs(scrollView.zoomScale - pageFitZoom) < 0.01
+        // Assigning even an identical frame makes UIKit snap the offset back, which cancels the pull-to-add overscroll mid-drag.
+        if scrollView.frame != bounds { scrollView.frame = bounds }
+        pageCreationIndicator.frame = CGRect(
+            x: max(20, (bounds.width - 236) / 2),
+            y: bounds.height - 78,
+            width: min(236, bounds.width - 40),
+            height: 50
+        )
+        applyZoomLimitsIfNeeded()
+        centerZoomedContent()
+        #if DEBUG
+        applyTestZoomOnce()
+        #endif
+        if resized {
+            logger.info("Viewport resized to \(self.bounds.width)x\(self.bounds.height); keeping page \(anchorPageID?.uuidString ?? "none", privacy: .public)")
+            if wasAtMinimumZoom, mode == .pages, let anchorPageID {
+                scrollToPage(id: anchorPageID, animated: false)
+            } else {
+                restoreVisibleCenter(anchorCenter, zoomScale: scrollView.zoomScale)
+            }
+        }
+        updateActivePage()
+        updatePageCreationPull()
+    }
+
+    func update(
+        pages: [NotebookCanvasPage],
+        mode: NotebookCanvasMode,
+        configuration: DrawingToolConfiguration
+    ) {
+        let pageIDs = Set(pages.map(\.id))
+        pageViews.keys.filter { !pageIDs.contains($0) }.forEach { id in
+            pageViews.removeValue(forKey: id)?.removeFromSuperview()
+        }
+
+        var addedPages: [NotebookPageSurfaceView] = []
+        for item in pages {
+            let isNew = pageViews[item.id] == nil
+            let surface = pageViews[item.id] ?? makePageSurface(id: item.id)
+            if isNew, currentLayout != nil { addedPages.append(surface) }
+            surface.isEndless = mode == .canvas
+            surface.update(
+                page: item.page,
+                drawing: item.drawing,
+                assetURL: item.assetURL,
+                configuration: configuration,
+                showsPageChrome: mode == .pages,
+                isLoaded: item.isLoaded
+            )
+            surface.imagesView.update(item.liveImages ?? item.page.images, urls: item.imageURLs)
+            pageViews[item.id] = surface
+        }
+
+        let terminalPageChanged = orderedPageIDs.last != pages.last?.id
+        orderedPageIDs = pages.map(\.id)
+        self.mode = mode
+        self.configuration = configuration
+        pageSizes = pages.map { $0.page.size.cgSize }
+        scrollView.alwaysBounceVertical = mode == .pages
+        // An endless canvas has no length for an indicator to show.
+        scrollView.showsVerticalScrollIndicator = mode == .pages
+        configureFingerInput()
+        layoutPageSurfaces(items: pages)
+
+        if terminalPageChanged {
+            lastRequestedTerminalPageID = nil
+        }
+        addedPages.forEach(Self.slideIn)
+        updateActivePage()
+        updatePageCreationPull()
+    }
+
+    func viewRect(for pageRect: CGRect, on pageID: UUID) -> CGRect? {
+        guard let surface = pageViews[pageID] else { return nil }
+        return convert(pageRect, from: surface)
+    }
+
+    func viewPaths(for pagePaths: [[CGPoint]], on pageID: UUID) -> [[CGPoint]] {
+        guard let surface = pageViews[pageID] else { return [] }
+        return pagePaths.map { path in path.map { convert($0, from: surface) } }
+    }
+
+    func pagePoint(for viewPoint: CGPoint, on pageID: UUID) -> CGPoint? {
+        guard let surface = pageViews[pageID] else { return nil }
+        return surface.convert(viewPoint, from: self)
+    }
+
+    func visibleRect(on pageID: UUID) -> CGRect? {
+        guard let surface = pageViews[pageID] else { return nil }
+        let visibleInPage = surface.convert(bounds, from: self).intersection(surface.bounds)
+        return visibleInPage.isNull ? nil : visibleInPage
+    }
+
+    func applyDrawing(_ drawing: PKDrawing, to pageID: UUID) {
+        guard let surface = pageViews[pageID], !surface.isShowing(drawing) else { return }
+        logger.debug("Applying \(drawing.strokes.count) strokes to page \(pageID.uuidString, privacy: .public); canvas had \(surface.drawing.strokes.count), touch open: \(surface.drawingAtInteractionStart != nil)")
+        // The editor already holds this drawing and decides when to save it (never mid-drag).
+        surface.setDrawing(drawing)
+    }
+
+    private func makePageSurface(id: UUID) -> NotebookPageSurfaceView {
+        let surface = NotebookPageSurfaceView(pageID: id)
+        surface.canvasView.delegate = self
+        surface.onPencilAction = { [weak self] action in self?.onPencilAction(action) }
+        contentView.addSubview(surface)
+        surface.setRenderZoom(scrollView.zoomScale)
+        return surface
+    }
+
+    #if DEBUG
+    var testZoomApplied = false
+    #endif
+
+    // Each surface sets its own drawing policy when its configuration changes (surface.update).
+    private func configureFingerInput() {
+        let touches = configuration.fingerDrawing ? 2 : 1
+        if scrollView.panGestureRecognizer.minimumNumberOfTouches != touches {
+            scrollView.panGestureRecognizer.minimumNumberOfTouches = touches
+        }
+    }
+}

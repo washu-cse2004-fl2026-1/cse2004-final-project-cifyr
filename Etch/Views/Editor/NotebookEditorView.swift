@@ -13,7 +13,12 @@ struct NotebookEditorView: View {
     @StateObject private var history: EditorHistoryController
     @StateObject private var tools: InkToolState
     @StateObject private var session: InkGestureSession
-    @State private var drawings: [UUID: PKDrawing] = [:]
+    // Each page's ink. A reference, so ink the canvas drew (and already shows) doesn't re-render the whole editor on
+    // every stroke; changes the canvas must be handed bump `drawingsRevision` instead.
+    @State private var drawings = PageDrawings()
+    @State private var drawingsRevision: UInt64 = 0
+    // Pages changed since the last flush; a reference so marking one doesn't re-render the editor.
+    @State private var unsavedPages = PageIDSet()
     @State private var assetURLs: [UUID: URL] = [:]
     @State private var activePageID: UUID?
     @State private var showingControls = false
@@ -156,6 +161,7 @@ struct NotebookEditorView: View {
         }
         .task(id: pageLoadKey) { await loadNotebookPages() }
         .onAppear(perform: configureSession)
+        .onChange(of: wantsRejections, initial: true) { _, wants in session.reportsRejections = wants }
         // Choosing a writing hand puts the island back under the other hand.
         .onChange(of: writingHandRaw) { _, _ in islandEdgeRaw = "" }
         .onChange(of: session.milestone) { _, event in
@@ -262,16 +268,25 @@ struct NotebookEditorView: View {
     }
 
     private var canvasPages: [NotebookCanvasPage] {
+        // Read so SwiftUI re-renders when drawings the canvas doesn't show yet change.
+        _ = drawingsRevision
         let pages = canvasMode == .canvas ? Array(orderedPages.prefix(1)) : orderedPages
         return pages.map { page in
             NotebookCanvasPage(
                 page: page,
-                drawing: drawings[page.id] ?? PKDrawing(),
+                // One shared empty drawing: PKDrawing equality isn't by content, so a fresh one on every render would
+                // make each still-loading page's canvas reset, even under a stroke being drawn.
+                drawing: drawings[page.id] ?? PageDrawingLoad.empty,
                 assetURL: assetURLs[page.id],
                 imageURLs: imageURLs,
-                liveImages: liveImages[page.id]
+                liveImages: liveImages[page.id],
+                isLoaded: drawings.isLoaded(page.id)
             )
         }
+    }
+
+    private var wantsRejections: Bool {
+        gestureDiagnostics || store.tour?.step?.explainsMisses == true
     }
 
     private var canvasMode: NotebookCanvasMode {
@@ -306,7 +321,8 @@ struct NotebookEditorView: View {
     @ViewBuilder
     private var onboardingLayer: some View {
         if writingHand == nil {
-            handQuestion
+            HandQuestionView(onPick: pickHand)
+                .transition(.opacity)
         } else if let tour = store.tour {
             GestureTourCard(
                 progress: tour,
@@ -450,7 +466,7 @@ struct NotebookEditorView: View {
             }
             .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { railToolFrame = $0 }
             .accessibilityLabel("Writing controls")
-            .accessibilityValue("\(tools.tool.title), \(tools.colorName), \(formattedWidth) point")
+            .accessibilityValue("\(tools.tool.title), \(tools.colorName), \(inkWidthLabel(tools.penWidth)) point")
 
             // An endless canvas is easy to get lost on; this flies back to the ink.
             if canvasMode == .canvas {
@@ -468,12 +484,7 @@ struct NotebookEditorView: View {
                 .padding(islandEdge.isVertical ? .vertical : .horizontal, 3)
                 .accessibilityHidden(true)
 
-            // Enabled while a stroke is still held back for a possible gesture, so a tap right after writing undoes it.
-            FingerOnlyButton(action: { session.undo() }, isEnabled: history.canUndo || session.hasPendingInk, name: "Undo") {
-                Image(systemName: "arrow.uturn.backward")
-            }
-            .accessibilityLabel("Undo")
-            .accessibilityIdentifier("undo")
+            IslandUndoButton(pendingInk: session.pendingInk, canUndo: history.canUndo) { session.undo() }
 
             // Redo appears only after an undo; most of the time there's nothing to redo, and it would sit greyed out.
             if history.canRedo {
@@ -516,59 +527,10 @@ struct NotebookEditorView: View {
         }
     }
 
-    // Asked once, before anything else: which side the rail belongs on.
-    private var handQuestion: some View {
-        ZStack {
-            Color.black.opacity(0.08)
-                .ignoresSafeArea()
-                .accessibilityHidden(true)
-            VStack(spacing: 16) {
-                VStack(spacing: 6) {
-                    Text("Which hand do you write with?")
-                        .font(.title3.weight(.semibold))
-                        .foregroundStyle(EtchTheme.ink)
-                    Text("Your tools and undo go under your other hand, out of the way of your writing.")
-                        .font(.subheadline)
-                        .foregroundStyle(EtchTheme.muted)
-                        .multilineTextAlignment(.center)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-                HStack(spacing: 12) {
-                    ForEach(WritingHand.allCases) { hand in
-                        Button {
-                            withAnimation(reduceMotion ? nil : .snappy(duration: 0.3)) { writingHandRaw = hand.rawValue }
-                            // A first-time writer goes straight into the tour; the loop gesture is the app's core.
-                            if !hasCompletedInkGuide, store.tour == nil { startTour() }
-                        } label: {
-                            VStack(spacing: 10) {
-                                Image(systemName: "hand.raised")
-                                    .font(.system(size: 30, weight: .regular))
-                                    .scaleEffect(x: hand == .left ? -1 : 1, y: 1)
-                                Text(hand.title)
-                                    .font(.headline)
-                            }
-                            .foregroundStyle(EtchTheme.ink)
-                            .frame(maxWidth: .infinity, minHeight: 104)
-                            .background(EtchTheme.elevatedPanel, in: RoundedRectangle(cornerRadius: EtchTheme.Radius.panel, style: .continuous))
-                            .overlay { RoundedRectangle(cornerRadius: EtchTheme.Radius.panel, style: .continuous).stroke(EtchTheme.line) }
-                            .contentShape(RoundedRectangle(cornerRadius: EtchTheme.Radius.panel, style: .continuous))
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityIdentifier(hand == .left ? "hand-left" : "hand-right")
-                    }
-                }
-                Text("Change it anytime: tool button, then ···")
-                    .font(.caption)
-                    .foregroundStyle(EtchTheme.muted)
-            }
-            .padding(24)
-            .frame(maxWidth: 440)
-            .etchFloatingCard()
-            .padding(.horizontal, 24)
-            .accessibilityElement(children: .contain)
-            .accessibilityIdentifier("hand-question")
-        }
-        .transition(.opacity)
+    private func pickHand(_ hand: WritingHand) {
+        withAnimation(reduceMotion ? nil : .snappy(duration: 0.3)) { writingHandRaw = hand.rawValue }
+        // A first-time writer goes straight into the tour; the loop gesture is the app's core.
+        if !hasCompletedInkGuide, store.tour == nil { startTour() }
     }
 
     private var workspaceAccessibilityValue: String {
@@ -579,10 +541,6 @@ struct NotebookEditorView: View {
         value += ", \(strokeCounts.values.reduce(0, +)) strokes"
         #endif
         return value
-    }
-
-    private var formattedWidth: String {
-        tools.penWidth.rounded() == tools.penWidth ? "\(Int(tools.penWidth))" : String(format: "%.1f", tools.penWidth)
     }
 
     private func configureSession() {
@@ -604,7 +562,8 @@ struct NotebookEditorView: View {
             setImages: { images, pageID, persist in setImages(images, on: pageID, persist: persist) },
             liftInk: { strokes, images, pageID in canvasController.liftInk(strokes, images: images, on: pageID) },
             moveLiftedInk: { transform in canvasController.moveLiftedInk(transform) },
-            dropLiftedInk: { canvasController.dropLiftedInk() }
+            dropLiftedInk: { canvasController.dropLiftedInk() },
+            isInkInFlight: { PencilActivity.isDown || canvasController.hasInkInFlight }
         )
     }
 
@@ -720,9 +679,21 @@ struct NotebookEditorView: View {
         session.endSelection()
     }
 
+    // The canvas already shows this drawing, so no render is asked for.
     private func drawingChanged(pageID: UUID, drawing: PKDrawing) {
         drawings[pageID] = drawing
+        unsavedPages.ids.insert(pageID)
         countStrokes(drawing, on: pageID)
+        scheduleSave(drawing, for: pageID)
+    }
+
+    // A page whose stored ink hasn't loaded holds only part of its ink; saving it would overwrite the file. Its load
+    // saves the two together instead.
+    private func scheduleSave(_ drawing: PKDrawing, for pageID: UUID) {
+        guard drawings.isLoaded(pageID) else {
+            logger.debug("Page \(pageID.uuidString, privacy: .public) changed before its stored ink loaded; saving after the load")
+            return
+        }
         store.scheduleDrawingSave(notebookID: notebookID, pageID: pageID, drawing: drawing)
     }
 
@@ -738,11 +709,13 @@ struct NotebookEditorView: View {
 
     private func applyDrawing(_ drawing: PKDrawing, to pageID: UUID) {
         drawings[pageID] = drawing
+        drawingsRevision &+= 1
+        unsavedPages.ids.insert(pageID)
         countStrokes(drawing, on: pageID)
         canvasController.applyDrawing(drawing, to: pageID)
         // Lifted ink is put back (and saved) when the drag ends; a save mid-drag would leave it out.
         guard session.liftedPageID != pageID else { return }
-        store.scheduleDrawingSave(notebookID: notebookID, pageID: pageID, drawing: drawing)
+        scheduleSave(drawing, for: pageID)
     }
 
     private func setActivePage(_ pageID: UUID) {
@@ -764,7 +737,13 @@ struct NotebookEditorView: View {
         session.flushDeferred()
         session.dismissProposal(reason: "page added")
         guard let newPageID = await store.addPage(to: notebookID) else { return }
-        drawings[newPageID] = PKDrawing()
+        // The page can show before this resumes; keep any ink already on it. The shared empty drawing is the one the
+        // new page already shows, so its canvas isn't reset. A new page has nothing stored to wait for.
+        if drawings[newPageID] == nil { drawings[newPageID] = PageDrawingLoad.empty }
+        if !drawings.isLoaded(newPageID) {
+            drawings.markLoaded(newPageID)
+            drawingsRevision &+= 1
+        }
         activePageID = newPageID
         store.setLastPageID(newPageID, for: notebookID)
         if scrollToNewPage {
@@ -780,8 +759,10 @@ struct NotebookEditorView: View {
             return
         }
         settleGestures()
-        let drawing = drawings[pageID] ?? PKDrawing()
-        await store.saveDrawingImmediately(notebookID: notebookID, pageID: pageID, drawing: drawing)
+        // An unloaded page's file already holds its ink; saving the partial drawing would empty it.
+        if drawings.isLoaded(pageID) {
+            await store.saveDrawingImmediately(notebookID: notebookID, pageID: pageID, drawing: drawings[pageID] ?? PKDrawing())
+        }
         guard let removed = await store.deletePage(notebookID: notebookID, pageID: pageID) else {
             showStatus("Couldn't delete this page")
             return
@@ -838,19 +819,55 @@ struct NotebookEditorView: View {
         }
     }
 
+    // The page the notebook opens on loads first, then the rest in order. Each page takes ink once its stored ink is
+    // in (NotebookCanvasPage.isLoaded). Renders are batched, since each one updates every page and a long notebook
+    // would otherwise re-render once per page while the first strokes are written.
     private func loadNotebookPages() async {
         let pages = canvasMode == .canvas ? Array(orderedPages.prefix(1)) : orderedPages
-        for page in pages {
-            if drawings[page.id] == nil {
-                let drawing = await store.loadDrawing(notebookID: notebookID, pageID: page.id)
-                drawings[page.id] = drawing
-                countStrokes(drawing, on: page.id)
-            }
-            await loadImageURLs(for: page)
-            if let asset = page.backgroundAsset, assetURLs[page.id] == nil {
-                assetURLs[page.id] = await store.assetURL(notebookID: notebookID, asset: asset)
-            }
+        let opening = activePageID ?? store.lastPageID(for: notebookID)
+        let ordered = pages.filter { $0.id == opening } + pages.filter { $0.id != opening }
+        var newAssetURLs: [UUID: URL] = [:]
+        var newImageURLs: [String: URL] = [:]
+        var renderedAt = -TimeInterval.infinity
+        var needsRender = false
+        func render() {
+            if !newAssetURLs.isEmpty { assetURLs.merge(newAssetURLs) { $1 } }
+            if !newImageURLs.isEmpty { imageURLs.merge(newImageURLs) { $1 } }
+            newAssetURLs = [:]
+            newImageURLs = [:]
+            drawingsRevision &+= 1
+            needsRender = false
+            renderedAt = ProcessInfo.processInfo.systemUptime
         }
+        for page in ordered {
+            if !drawings.isLoaded(page.id) {
+                let stored = await store.loadDrawing(notebookID: notebookID, pageID: page.id)
+                if let loaded = drawings.finishLoading(page.id, stored: stored) {
+                    needsRender = true
+                    countStrokes(loaded.drawing, on: page.id)
+                    if loaded.keptLive > 0 {
+                        // Saves wait for the load, so the page's ink is saved now, stored and new together.
+                        logger.info("Page \(page.id.uuidString, privacy: .public) got ink while loading: kept \(loaded.keptLive) new strokes over \(stored.strokes.count) stored")
+                        unsavedPages.ids.insert(page.id)
+                        store.scheduleDrawingSave(notebookID: notebookID, pageID: page.id, drawing: loaded.drawing)
+                    }
+                }
+            }
+            for image in page.images where imageURLs[image.filename] == nil && newImageURLs[image.filename] == nil {
+                if let url = await store.imageURL(notebookID: notebookID, filename: image.filename) {
+                    newImageURLs[image.filename] = url
+                    needsRender = true
+                }
+            }
+            if let asset = page.backgroundAsset, assetURLs[page.id] == nil, newAssetURLs[page.id] == nil,
+               let url = await store.assetURL(notebookID: notebookID, asset: asset) {
+                newAssetURLs[page.id] = url
+                needsRender = true
+            }
+            if needsRender, ProcessInfo.processInfo.systemUptime - renderedAt >= 0.15 { render() }
+        }
+        if needsRender { render() }
+        logger.debug("Loaded \(pages.count) pages; \(self.drawings.loaded.count) hold their stored ink")
         if activePageID == nil {
             let saved = store.lastPageID(for: notebookID)
             activePageID = pages.contains(where: { $0.id == saved }) ? saved : pages.first?.id
@@ -858,8 +875,18 @@ struct NotebookEditorView: View {
         if let activePageID { store.setLastPageID(activePageID, for: notebookID) }
     }
 
+    // Saves only pages changed since the last flush, each as it stands when its turn comes, so ink written while an
+    // earlier page saves isn't overwritten by an older copy.
     private func flushAllDrawings() async {
-        for (pageID, drawing) in drawings {
+        let pageIDs = unsavedPages.ids
+        unsavedPages.ids.removeAll()
+        for pageID in pageIDs {
+            guard drawings.isLoaded(pageID) else {
+                // Saved with its stored ink once that loads.
+                unsavedPages.ids.insert(pageID)
+                continue
+            }
+            guard let drawing = drawings[pageID] else { continue }
             await store.saveDrawingImmediately(notebookID: notebookID, pageID: pageID, drawing: drawing)
         }
     }
@@ -881,12 +908,6 @@ struct NotebookEditorView: View {
             )
         } catch {
             exportError = AppError(title: "PNG export failed", message: error.localizedDescription)
-        }
-    }
-
-    private func loadImageURLs(for page: NotePage) async {
-        for image in page.images where imageURLs[image.filename] == nil {
-            imageURLs[image.filename] = await store.imageURL(notebookID: notebookID, filename: image.filename)
         }
     }
 
@@ -970,7 +991,7 @@ struct NotebookEditorView: View {
     private func runAutoScrollIfRequested() async {
         guard UserDefaults.standard.bool(forKey: "EtchAutoScroll") else { return }
         let opened = ContinuousClock.now
-        while drawings.count < orderedPages.count { try? await Task.sleep(for: .milliseconds(20)) }
+        while drawings.loaded.count < orderedPages.count { try? await Task.sleep(for: .milliseconds(20)) }
         print("ETCH-PERF opened \(orderedPages.count) pages in \(ContinuousClock.now - opened)")
         try? await Task.sleep(for: .seconds(3))
         canvasController.runAutoScroll()
@@ -1025,10 +1046,4 @@ struct NotebookEditorView: View {
         session.strokeCommitted(pageID: pageID, before: before, after: after)
     }
     #endif
-}
-
-enum IslandEdge: String {
-    case left, right, top, bottom
-
-    var isVertical: Bool { self == .left || self == .right }
 }

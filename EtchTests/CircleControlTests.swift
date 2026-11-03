@@ -32,6 +32,7 @@ struct CircleControlTests {
         let harness = GestureHarness()
         harness.pencil([circle()])
         harness.pencil([line(degrees: CGFloat(degrees))])
+        harness.session.flushDeferred()
         #expect(harness.session.proposal?.proposal.kind == kind, "\(degrees) degrees")
         #expect(harness.session.proposal?.proposal.triggerStrokeIDs.count == 2)
     }
@@ -40,6 +41,8 @@ struct CircleControlTests {
         let harness = GestureHarness()
         harness.pencil([line(degrees: 90, start: Date())])
         harness.pencil([circle()])
+        harness.session.flushDeferred()
+        harness.session.flushDeferred()
         #expect(harness.session.proposal?.proposal.kind == .semantic(.tool(.marker)))
     }
 
@@ -47,6 +50,7 @@ struct CircleControlTests {
         let harness = GestureHarness()
         harness.pencil([circle()])
         harness.pencil([line(degrees: 90)])
+        harness.session.flushDeferred()
         await harness.tapProposal()
         #expect(harness.tools.tool == .highlighter)
         #expect(harness.drawing.strokes.isEmpty)
@@ -59,6 +63,7 @@ struct CircleControlTests {
         harness.session.flushDeferred()
         harness.pencil([circle()])
         harness.pencil([line(degrees: 135)])
+        harness.session.flushDeferred()
         await harness.tapProposal()
         #expect(harness.drawing.strokes.count == word.count - 1, "undo takes back the last stroke of the word, not the circle")
         #expect(Set(harness.drawing.strokes.map(\.id)) == Set(word.dropLast().map(\.id)))

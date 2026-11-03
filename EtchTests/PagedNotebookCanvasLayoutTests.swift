@@ -288,3 +288,156 @@ struct PagedNotebookCanvasLayoutTests {
         #expect(index(48, 60) == nil, "a stroke drifting sideways is writing, not a pick")
     }
 }
+
+// Touches that look like taps or picks while the writing hand is busy.
+@MainActor
+struct WritingHandTests {
+    // Writing keeps restarting the rest, so the hold never comes due mid-stroke; a still tip makes it due once.
+    @Test func pencilRestNeedsTheTipToStayPut() {
+        var rest = PencilRest(anchor: .zero, startedAt: 0)
+        for step in 1...250 {
+            let time = Double(step) * 0.004
+            let restarted = rest.moved(to: CGPoint(x: CGFloat(step) * 5, y: 0), at: time)
+            #expect(restarted)
+            #expect(rest.remaining(until: 0.25, at: time) > 0)
+        }
+        let restedAt = 250 * 0.004
+        let wobbled = rest.moved(to: CGPoint(x: 1252, y: 2), at: restedAt + 0.1)
+        #expect(!wobbled, "a wobble within 4 pt is still resting")
+        #expect(rest.remaining(until: 0.25, at: restedAt + 0.2) > 0)
+        #expect(rest.remaining(until: 0.25, at: restedAt + 0.26) <= 0)
+    }
+
+    private func placedPicker() -> (PencilColorPickerView, CGPoint) {
+        let picker = PencilColorPickerView(colors: PencilColorPickerView.inks, current: .black)
+        let tip = CGPoint(x: 500, y: 900)
+        picker.place(tip: tip, in: CGRect(x: 0, y: 24, width: 1024, height: 1342))
+        return (picker, tip)
+    }
+
+    // A pause before a tall "l": the stem runs down through two inks and lifts without stopping on either.
+    @Test func letterStemThroughThePickerPicksNothing() {
+        let (picker, tip) = placedPicker()
+        #expect(!strokeArms(picker, from: tip, down: 120, step: 6, every: 0.008), "the stroke is never dropped")
+        #expect(picker.pickedIndex == nil, "lifting picks nothing")
+    }
+
+    // Reported: a box's side or a long stem drawn at diagram speed after a still start vanished mid-stroke, since
+    // crossing a swatch took longer than the dwell.
+    @Test(arguments: [150.0, 200.0, 300.0])
+    func slowLineThroughThePickerKeepsItsStroke(speed: Double) {
+        let (picker, tip) = placedPicker()
+        let step = 2.0
+        #expect(!strokeArms(picker, from: tip, down: 130, step: CGFloat(step), every: step / speed), "a stroke at \(speed) pt/s is never dropped")
+        #expect(picker.pickedIndex == nil)
+    }
+
+    @Test func restingOnAnInkArmsThePicker() {
+        let (picker, tip) = placedPicker()
+        let onRed = CGPoint(x: tip.x, y: tip.y + 58)
+        picker.track(index(of: onRed, in: picker), point: onRed, at: 10)
+        #expect(!picker.arm(at: 10.05))
+        #expect(picker.pickedIndex == nil)
+        // A tip held on an ink still wobbles a little.
+        let wobble = CGPoint(x: onRed.x + 2, y: onRed.y - 1.5)
+        picker.track(index(of: wobble, in: picker), point: wobble, at: 10.1)
+        #expect(picker.arm(at: 10 + PencilColorPickerView.dwell))
+        #expect(picker.pickedIndex == 2)
+        let onGreen = CGPoint(x: tip.x, y: tip.y + 106)
+        picker.track(index(of: onGreen, in: picker), point: onGreen, at: 10.3)
+        #expect(picker.pickedIndex == 3, "once armed, sliding on to another ink picks that one")
+    }
+
+    @Test func movingWithinAnInkRestartsItsRest() {
+        let (picker, tip) = placedPicker()
+        let top = CGPoint(x: tip.x, y: tip.y + 44)
+        picker.track(index(of: top, in: picker), point: top, at: 10)
+        let lower = CGPoint(x: tip.x, y: tip.y + 64)
+        picker.track(index(of: lower, in: picker), point: lower, at: 10.12)
+        #expect(index(of: top, in: picker) == index(of: lower, in: picker), "both points are on the same ink")
+        #expect(!picker.arm(at: 10 + PencilColorPickerView.dwell), "the tip moved 20 pt, so it hasn't rested yet")
+        #expect(picker.arm(at: 10.12 + PencilColorPickerView.dwell))
+    }
+
+    private func index(of point: CGPoint, in picker: PencilColorPickerView) -> Int? {
+        picker.cellIndex(at: CGPoint(x: point.x - picker.frame.minX, y: point.y - picker.frame.minY))
+    }
+
+    // Moves the tip straight down from `tip` as the observer reports it, checking the arm at every sample.
+    private func strokeArms(_ picker: PencilColorPickerView, from tip: CGPoint, down distance: CGFloat, step: CGFloat, every interval: TimeInterval) -> Bool {
+        var time: TimeInterval = 10
+        for dy in stride(from: CGFloat(0), through: distance, by: step) {
+            time += interval
+            let point = CGPoint(x: tip.x, y: tip.y + dy)
+            picker.track(index(of: point, in: picker), point: point, at: time)
+            if picker.arm(at: time) { return true }
+        }
+        return picker.stoppedInk
+    }
+
+    @Test func historyTapsRightAfterWritingAreTheHand() {
+        let lift: TimeInterval = 100
+        #expect(PagedNotebookCanvasContainerView.isPalmTap(touches: 3, beganAt: lift + 0.4, pencilDown: false, lastPencilLiftAt: lift))
+        #expect(!PagedNotebookCanvasContainerView.isPalmTap(touches: 3, beganAt: lift + 1, pencilDown: false, lastPencilLiftAt: lift))
+        #expect(!PagedNotebookCanvasContainerView.isPalmTap(touches: 1, beganAt: lift + 0.4, pencilDown: false, lastPencilLiftAt: lift), "a one-finger tap soon after writing still lands")
+        #expect(PagedNotebookCanvasContainerView.isPalmTap(touches: 1, beganAt: lift + 5, pencilDown: true, lastPencilLiftAt: lift))
+    }
+
+    @Test func islandIgnoresTheWritingHand() {
+        let lift: TimeInterval = 100
+        #expect(PencilActivity.isWritingHand(radius: 20, at: lift - 1, pencilDown: true, lastLiftAt: lift - 2), "nothing lands while the Pencil writes")
+        #expect(PencilActivity.isWritingHand(radius: 52, at: lift + 1, pencilDown: false, lastLiftAt: lift), "a palm soon after writing")
+        #expect(!PencilActivity.isWritingHand(radius: 20, at: lift + 0.3, pencilDown: false, lastLiftAt: lift), "a fingertip right after writing still undoes")
+        #expect(!PencilActivity.isWritingHand(radius: 52, at: lift + 4, pencilDown: false, lastLiftAt: lift), "UI tests' wide taps long after any Pencil use")
+    }
+}
+
+@MainActor
+struct PageDrawingLoadTests {
+    // Ink written on a page before its file finished loading stays, on top of the stored ink.
+    @Test func inkWrittenWhileThePageLoadedIsKept() {
+        let stored = [InkGestureSynthesizer.tap(at: CGPoint(x: 10, y: 10)), InkGestureSynthesizer.tap(at: CGPoint(x: 20, y: 20))]
+        let written = InkGestureSynthesizer.tap(at: CGPoint(x: 30, y: 30))
+        let merged = PageDrawingLoad.merge(loaded: PKDrawing(strokes: stored), live: PKDrawing(strokes: [written]))
+        #expect(merged.strokes.map(\.id) == (stored + [written]).map(\.id))
+        #expect(PageDrawingLoad.merge(loaded: PKDrawing(strokes: stored), live: nil).strokes.map(\.id) == stored.map(\.id))
+        #expect(PageDrawingLoad.merge(loaded: PKDrawing(strokes: stored), live: PKDrawing(strokes: stored)).strokes.count == 2, "no stroke twice")
+    }
+
+    // Reported as ink vanishing: a page written on before the loader reached it had its stored ink replaced.
+    @Test func inkPutOnAPageBeforeItLoadedIsMergedWithItsStoredInk() throws {
+        let drawings = PageDrawings()
+        let pageID = UUID()
+        let stored = [InkGestureSynthesizer.tap(at: CGPoint(x: 10, y: 10)), InkGestureSynthesizer.tap(at: CGPoint(x: 20, y: 20))]
+        let written = InkGestureSynthesizer.tap(at: CGPoint(x: 30, y: 30))
+        drawings[pageID] = PKDrawing(strokes: [written])
+        #expect(!drawings.isLoaded(pageID), "ink on the page doesn't make it loaded")
+        let loaded = try #require(drawings.finishLoading(pageID, stored: PKDrawing(strokes: stored)))
+        #expect(loaded.drawing.strokes.map(\.id) == (stored + [written]).map(\.id))
+        #expect(loaded.keptLive == 1, "the merge is saved")
+        #expect(drawings.isLoaded(pageID))
+        #expect(drawings.finishLoading(pageID, stored: PKDrawing()) == nil, "a restarted load doesn't replace the page")
+        #expect(drawings[pageID]?.strokes.map(\.id) == (stored + [written]).map(\.id))
+    }
+
+    @Test func pageWithNothingStoredKeepsTheDrawingItShows() throws {
+        let drawings = PageDrawings()
+        let blank = UUID()
+        let loaded = try #require(drawings.finishLoading(blank, stored: PKDrawing()))
+        #expect(loaded.drawing == PageDrawingLoad.empty, "the canvas showing the shared empty drawing isn't reset")
+        #expect(loaded.keptLive == 0)
+        let written = UUID()
+        let live = PKDrawing(strokes: [InkGestureSynthesizer.tap(at: CGPoint(x: 30, y: 30))])
+        drawings[written] = live
+        let kept = try #require(drawings.finishLoading(written, stored: PKDrawing()))
+        #expect(kept.drawing == live, "the page keeps showing its own ink")
+        #expect(kept.keptLive == 1, "saves waited for the load, so the ink is saved now")
+    }
+
+    @Test func unloadedPagesShareOneEmptyDrawing() {
+        #expect(PageDrawingLoad.empty == PageDrawingLoad.empty)
+        // Records the premise: if fresh empty drawings ever compare equal, the shared one is no longer needed.
+        let freshAreEqual = PKDrawing() == PKDrawing()
+        print("PKDrawing() == PKDrawing(): \(freshAreEqual)")
+    }
+}
