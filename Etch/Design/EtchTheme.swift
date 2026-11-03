@@ -169,8 +169,8 @@ struct EtchPrimaryButtonStyle: ButtonStyle {
     }
 }
 
-// Makes a control respond to fingers only: the Pencil writes, the finger acts, so a Pencil landing on a button
-// mid-sentence can never press it. Keeps the wrapped view's look and VoiceOver action.
+// An island button: a finger or the Pencil presses it. A palm resting on it while writing never does. Keeps the
+// wrapped view's look and VoiceOver action.
 struct FingerOnlyButton<Label: View>: View {
     let action: () -> Void
     var isEnabled = true
@@ -191,7 +191,7 @@ struct FingerOnlyButton<Label: View>: View {
             .overlay {
                 FingerTouchArea(isPressed: $isPressed, onTap: {
                     if isEnabled { action() }
-                }, onHold: name == nil || pressSlide != nil ? nil : { showsName = $0 }, pressSlide: pressSlide, answersRightAfterWriting: true)
+                }, onHold: name == nil || pressSlide != nil ? nil : { showsName = $0 }, pressSlide: pressSlide, allowsPencil: true, answersRightAfterWriting: true)
                 .hoverEffect(.highlight)
             }
             .overlay(alignment: .top) { HeldName(name: name, shown: showsName) }

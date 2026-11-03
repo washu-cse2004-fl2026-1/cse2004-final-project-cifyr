@@ -1,5 +1,6 @@
 import CoreGraphics
 import PencilKit
+import SwiftUI
 import UIKit
 import Testing
 @testable import Etch
@@ -414,6 +415,27 @@ struct WritingHandTests {
         #expect(!PencilActivity.isHandOnIsland(radius: 20, pencilDown: false))
         #expect(PencilActivity.isHandOnIsland(radius: 20, pencilDown: true), "nothing lands while the Pencil writes")
         #expect(PencilActivity.isHandOnIsland(radius: 80, pencilDown: false), "a palm on it does nothing")
+    }
+
+    // Asked for on the iPad: the Pencil can work every island button, not only a finger.
+    @Test func islandButtonsTakeThePencil() throws {
+        let host = UIHostingController(rootView: FingerOnlyButton(action: {}, name: "Redo") { Text("R") })
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 200, height: 200))
+        window.rootViewController = host
+        window.makeKeyAndVisible()
+        host.view.layoutIfNeeded()
+        let press = try #require(Self.views(in: host.view).flatMap { $0.gestureRecognizers ?? [] }
+            .first { type(of: $0) == UILongPressGestureRecognizer.self })
+        let types = press.allowedTouchTypes.map(\.intValue)
+        #expect(types.contains(UITouch.TouchType.pencil.rawValue), "\(types)")
+        #expect(types.contains(UITouch.TouchType.direct.rawValue))
+        let area = try #require(press.view)
+        #expect(!String(describing: type(of: area)).contains("PencilPassthrough"), "the Pencil lands on the button, not the page")
+        window.isHidden = true
+    }
+
+    private static func views(in view: UIView) -> [UIView] {
+        [view] + view.subviews.flatMap { views(in: $0) }
     }
 }
 
