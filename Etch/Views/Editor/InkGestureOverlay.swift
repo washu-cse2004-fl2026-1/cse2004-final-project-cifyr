@@ -94,6 +94,7 @@ struct InkGestureOverlay: View {
 
                 // While the loop is still being read it may turn out to be a command, so the buttons wait for that.
                 if !dragging, session.proposal?.isReading != true {
+                    let fillable = session.fillableSelection
                     SelectionActionPalette(
                         isArea: session.selection?.isArea == true,
                         onCopy: {
@@ -116,9 +117,10 @@ struct InkGestureOverlay: View {
                             act {
                                 if let adopted = session.selection { onShare(adopted) }
                             }
-                        }
+                        },
+                        fill: fillable.map { target in (target.ink, { ink in act { session.fillSelection(with: ink) } }) }
                     )
-                    .position(palettePosition(for: frame))
+                    .position(palettePosition(for: frame, fillable: fillable != nil))
                 }
             }
 
@@ -198,9 +200,9 @@ struct InkGestureOverlay: View {
 
     // Above the selection; below when there's no room. Always fully on screen and
     // off the tool rail.
-    private func palettePosition(for frame: CGRect) -> CGPoint {
+    private func palettePosition(for frame: CGRect, fillable: Bool) -> CGPoint {
         let viewport = canvasController.viewportSize
-        let half = SelectionActionPalette.width / 2
+        let half = SelectionActionPalette.width(fillable: fillable) / 2
         let railInset: CGFloat = 82
         let minX = (writingHand == WritingHand.left.rawValue ? 16 : railInset) + half
         let maxX = viewport.width - (writingHand == WritingHand.left.rawValue ? railInset : 16) - half

@@ -46,9 +46,14 @@ final class PagedNotebookCanvasContainerView: UIView {
     var lastPencilTouch: PencilTouchObserver.Touch?
     var holdPreviewViews: [UIView] = []
     var holdPreviewLayers: [CALayer] = []
+    // A held stroke that snapped to a clean shape, following the tip until it lifts.
+    var liveShape: LiveShape?
+    // The snap took this touch's ink from PencilKit, so no stroke will land for it.
+    var shapeTakesTouch = false
 
     var onDrawingChanged: (UUID, PKDrawing) -> Void = { _, _ in }
     var onStrokeCommitted: (UUID, PKDrawing, PKDrawing, TimeInterval) -> Void = { _, _, _, _ in }
+    var onShapePlaced: (UUID, String) -> Void = { _, _ in }
     var onRequestNextPage: (UUID) -> Void = { _ in }
     var onActivePageChanged: (UUID) -> Void = { _ in }
     var onPencilAction: (UIPencilPreferredAction) -> Void = { _ in }
@@ -181,6 +186,7 @@ final class PagedNotebookCanvasContainerView: UIView {
         pencilTouches.onTouchEnded = { [weak self] touch in self?.pencilTouchEnded(touch) }
         pencilTouches.onHold = { [weak self] points in self?.pencilHeld(points) }
         pencilTouches.onHoldReleased = { [weak self] in self?.clearHoldPreview() }
+        pencilTouches.onHoldMoved = { [weak self] location in self?.moveLiveShape(to: location) ?? false }
         pencilTouches.holdThreshold = InkGestureSession.holdThreshold
         addGestureRecognizer(pencilTouches)
 

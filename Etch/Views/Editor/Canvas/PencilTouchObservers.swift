@@ -16,6 +16,8 @@ final class PencilTouchObserver: UIGestureRecognizer {
     var onTouchEnded: (Touch) -> Void = { _ in }
     var onHold: ([CGPoint]) -> Void = { _ in }
     var onHoldReleased: () -> Void = {}
+    // Moving on after a hold; true when the snapped shape follows the tip, so the hold stays.
+    var onHoldMoved: (CGPoint) -> Bool = { _ in false }
     private var points: [CGPoint] = []
     private var holdFired = false
     var holdThreshold: TimeInterval = 0.25
@@ -52,6 +54,7 @@ final class PencilTouchObserver: UIGestureRecognizer {
         points += (event.coalescedTouches(for: touch) ?? [touch]).map { $0.location(in: view) }
         travel += hypot(location.x - lastLocation.x, location.y - lastLocation.y)
         lastLocation = location
+        if holdFired, onHoldMoved(location) { return }
         guard rest.moved(to: location, at: touch.timestamp) else { return }
         if holdFired {
             // Drawing on after a hold cancels it: the previewed erase or shape is undone.

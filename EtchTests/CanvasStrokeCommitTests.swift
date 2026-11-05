@@ -164,6 +164,63 @@ struct CanvasStrokeCommitTests {
 }
 
 @MainActor
+struct LiveShapeTests {
+    private func lift(_ fixture: CanvasFixture, at point: CGPoint) {
+        fixture.container.canvasViewDidEndUsingTool(fixture.canvas)
+        fixture.container.pencilTouchEnded(PencilTouchObserver.Touch(location: point, duration: 1, travel: 300, endedAt: ProcessInfo.processInfo.systemUptime, restingTime: 0.3))
+    }
+
+    // Draw a rough line, hold, then keep moving: the far end follows the tip and lifting lands one clean line.
+    @Test func aHeldLineFollowsTheTipAndLandsClean() throws {
+        let fixture = CanvasFixture()
+        var placed: [String] = []
+        fixture.container.onShapePlaced = { _, name in placed.append(name) }
+        let surface = try #require(fixture.canvas.superview)
+        let rough = (0...60).map { CGPoint(x: 100 + CGFloat($0) * 4, y: 300 + sin(CGFloat($0) * 0.4) * 2) }
+        let inView = rough.map { surface.convert($0, to: fixture.container) }
+        fixture.container.canvasViewDidBeginUsingTool(fixture.canvas)
+        fixture.container.pencilHeld(inView)
+        #expect(fixture.container.liveShape?.shape.name == "line")
+        #expect(fixture.container.moveLiveShape(to: surface.convert(CGPoint(x: 420, y: 460), to: fixture.container)))
+        lift(fixture, at: .zero)
+
+        #expect(fixture.commits.count == 1)
+        let added = try #require(fixture.commits.first?.after.strokes.last)
+        let points = InkGestureSession.finePoints(of: added)
+        #expect(points.first.map { $0.distance(to: CGPoint(x: 100, y: 300)) < 1 } == true, "it starts where the line began")
+        #expect(points.last.map { $0.distance(to: CGPoint(x: 420, y: 460)) < 1 } == true, "and ends where the tip lifted: \(String(describing: points.last))")
+        #expect(fixture.container.liveShape == nil)
+        #expect(placed == ["line"])
+    }
+
+    @Test func writingAfterAShapeCommitsOnItsOwn() throws {
+        let fixture = CanvasFixture()
+        let surface = try #require(fixture.canvas.superview)
+        let rough = (0...60).map { surface.convert(CGPoint(x: 100 + CGFloat($0) * 4, y: 300), to: fixture.container) }
+        fixture.container.canvasViewDidBeginUsingTool(fixture.canvas)
+        fixture.container.pencilHeld(rough)
+        lift(fixture, at: .zero)
+        #expect(fixture.commits.count == 1)
+
+        fixture.container.canvasViewDidBeginUsingTool(fixture.canvas)
+        let next = fixture.addStrokeAsPencilKitWould(at: CGPoint(x: 100, y: 600))
+        fixture.container.canvasViewDidEndUsingTool(fixture.canvas)
+        #expect(fixture.commits.count == 2)
+        let second = try #require(fixture.commits.last)
+        #expect(Set(second.after.strokes.map(\.id)).subtracting(second.before.strokes.map(\.id)) == [next.id], "only the new writing, the shape already landed")
+    }
+
+    @Test func aScribbleNeverSnapsToAShape() throws {
+        let fixture = CanvasFixture()
+        let surface = try #require(fixture.canvas.superview)
+        let zigzag = (0...40).map { surface.convert(CGPoint(x: 100 + CGFloat($0) * 6, y: $0 % 2 == 0 ? 300 : 360), to: fixture.container) }
+        fixture.container.canvasViewDidBeginUsingTool(fixture.canvas)
+        fixture.container.pencilHeld(zigzag)
+        #expect(fixture.container.liveShape == nil)
+    }
+}
+
+@MainActor
 private final class CanvasFixture {
     let container = PagedNotebookCanvasContainerView(frame: CGRect(x: 0, y: 0, width: 1024, height: 1366))
     let canvas: PKCanvasView

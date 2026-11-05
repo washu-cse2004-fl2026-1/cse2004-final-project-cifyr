@@ -130,8 +130,11 @@ extension InkGestureSession {
     static func stroke(for shape: InkShape, like original: PKStroke) -> PKStroke {
         let reference = Array(original.path)
         let sizes = reference.map(\.size.width).sorted()
-        let width = sizes.isEmpty ? 3 : sizes[sizes.count / 2]
-        let template = reference.first
+        return stroke(for: shape, ink: original.ink, width: sizes.isEmpty ? 3 : sizes[sizes.count / 2],
+                      template: reference.first, created: original.path.creationDate)
+    }
+
+    static func stroke(for shape: InkShape, ink: PKInk, width: CGFloat, template: PKStrokePoint? = nil, created: Date = Date()) -> PKStroke {
         let points = shape.outline().enumerated().map { index, location in
             PKStrokePoint(
                 location: location,
@@ -143,7 +146,7 @@ extension InkGestureSession {
                 altitude: template?.altitude ?? .pi / 2
             )
         }
-        return PKStroke(ink: original.ink, path: PKStrokePath(controlPoints: points, creationDate: original.path.creationDate))
+        return PKStroke(ink: ink, path: PKStrokePath(controlPoints: points, creationDate: created))
     }
 
     static func record(for stroke: PKStroke) -> InkGestureStrokeRecord {
@@ -217,7 +220,10 @@ extension InkGestureSession {
         placed images: [PageImage] = [],
         pageID: UUID
     ) -> InkGestureSelection? {
-        let inkBounds = drawing.strokes.filter { ids.contains($0.id) }.renderBounds
+        // A shape and its fill go together, however either was picked.
+        let ids = ShapeFill.partners(of: ids, in: drawing.strokes)
+        let selected = drawing.strokes.filter { ids.contains($0.id) }
+        let inkBounds = selected.reduce(CGRect.null) { $0.union(ShapeFill.isFill($1) ? ShapeFill.area(of: $1) : $1.renderBounds) }
         let bounds = images.filter { imageIDs.contains($0.id) }.reduce(inkBounds) { $0.union($1.frame) }
         guard !bounds.isNull else { return nil }
         return InkGestureSelection(pageID: pageID, strokeIDs: ids, imageIDs: imageIDs, bounds: bounds)

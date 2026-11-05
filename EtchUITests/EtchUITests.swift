@@ -361,6 +361,34 @@ final class EtchUITests: XCTestCase {
     }
 
     @MainActor
+    func testATappedSquareFillsWithAnInkAndClears() throws {
+        XCUIDevice.shared.orientation = .portrait
+        let app = launchApp(hasCompletedInkGuide: true, syntheticGesture: "@square")
+        let workspace = app.otherElements["notebook-pages-workspace"]
+        XCTAssertTrue(waitForValue(containing: "1 strokes", of: workspace, timeout: 8))
+        workspace.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+        let selection = app.descendants(matching: .any)["ink-selection"]
+        XCTAssertTrue(selection.waitForExistence(timeout: 3))
+        let blue = app.buttons["fill-blue"]
+        XCTAssertTrue(blue.waitForExistence(timeout: 3), "one selected square offers fill inks")
+
+        blue.tap()
+        XCTAssertTrue(waitForValue(containing: "2 strokes", of: workspace), "the fill is a stroke of its own")
+        let middle = CGPoint(x: selection.frame.midX, y: selection.frame.midY)
+        selection.tap()
+        XCTAssertTrue(selection.waitForNonExistence(timeout: 3))
+        sleep(1)
+        let pixel = color(at: middle, in: app.screenshot().image)
+        XCTAssertGreaterThan(Int(pixel.blue) - Int(pixel.red), 25, "the square is tinted blue inside: \(pixel)")
+        keepScreenshot(of: app, named: "Etch Filled Square")
+
+        workspace.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+        XCTAssertTrue(app.buttons["Clear fill"].waitForExistence(timeout: 3), "the blue dot now clears the fill")
+        app.buttons["Clear fill"].tap()
+        XCTAssertTrue(waitForValue(containing: "1 strokes", of: workspace))
+    }
+
+    @MainActor
     func testFirstLaunchAsksForTheWritingHandAndMovesTheRail() throws {
         XCUIDevice.shared.orientation = .portrait
         let app = launchApp(hasCompletedInkGuide: true, writingHand: nil)
@@ -1076,6 +1104,16 @@ final class EtchUITests: XCTestCase {
         }
         guard drawn else { return false }
         return stride(from: 0, to: pixels.count, by: 4).contains { pixels[$0] < 90 && pixels[$0 + 1] < 90 && pixels[$0 + 2] < 90 }
+    }
+
+    private func color(at point: CGPoint, in image: UIImage) -> (red: UInt8, green: UInt8, blue: UInt8) {
+        guard let cgImage = image.cgImage else { return (0, 0, 0) }
+        let scale = CGFloat(cgImage.width) / image.size.width
+        var pixel = [UInt8](repeating: 0, count: 4)
+        let context = CGContext(data: &pixel, width: 1, height: 1, bitsPerComponent: 8, bytesPerRow: 4,
+                                space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
+        context.draw(cgImage, in: CGRect(x: -point.x * scale, y: -(CGFloat(cgImage.height) - point.y * scale - 1), width: CGFloat(cgImage.width), height: CGFloat(cgImage.height)))
+        return (pixel[0], pixel[1], pixel[2])
     }
 
     // Dark pixels inside `rect` (in screen points) of a screenshot.

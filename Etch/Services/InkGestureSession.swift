@@ -364,6 +364,13 @@ final class InkGestureSession: ObservableObject {
         return true
     }
 
+    // The canvas snapped a held stroke while the Pencil was down and committed the clean shape as the stroke written.
+    func shapePlaced(_ name: String, pageID: UUID) {
+        logger.info("Held stroke landed as a \(name, privacy: .public)")
+        reach(.shapeCleaned)
+        trace.log("shape", pageID: pageID, fields: ["shape": name, "live": "1"])
+    }
+
     // Erases the ink a scribble passes over, provided that ink mostly fills the scribble (see scratchedOut).
     private func scratchOut(_ stroke: PKStroke, points: [CGPoint], commit: NotebookStrokeCommit, reason: String) -> Bool {
         let area = points.bounds
@@ -782,6 +789,41 @@ final class InkGestureSession: ObservableObject {
         recordPageChange(pageID: selection.pageID, before: drawing, after: updated, imagesBefore: images, imagesAfter: updatedImages, name: "Delete")
         self.selection = nil
         environment.showStatus("Deleted")
+    }
+
+    // The one closed shape selected, which the bar offers to fill, and the ink it's filled with now.
+    var fillableSelection: (outline: UUID, ink: InkNamedColor?)? {
+        guard let selection, selection.imageIDs.isEmpty, !selection.strokeIDs.isEmpty else { return nil }
+        let strokes = environment.drawing(selection.pageID).strokes.filter { selection.strokeIDs.contains($0.id) }
+        let outlines = strokes.filter { !ShapeFill.isFill($0) }
+        guard outlines.count == 1, let outline = outlines.first, ShapeFill.outline(of: outline) != nil else { return nil }
+        return (outline.id, ShapeFill.fill(of: outline, among: strokes).flatMap(ShapeFill.ink(of:)))
+    }
+
+    // Fills the selected shape with a tint of `ink`; the ink it's already filled with takes the fill away.
+    func fillSelection(with ink: InkNamedColor) {
+        finishDrag()
+        guard let selection, let target = fillableSelection else { return }
+        let drawing = environment.drawing(selection.pageID)
+        var strokes = drawing.strokes
+        guard let outline = strokes.first(where: { $0.id == target.outline }), let shape = ShapeFill.outline(of: outline) else { return }
+        if let existing = ShapeFill.fill(of: outline, among: strokes) { strokes.removeAll { $0.id == existing.id } }
+        var ids: Set<UUID> = [outline.id]
+        if target.ink != ink {
+            let fill = ShapeFill.stroke(inside: shape, ink: ink)
+            // Under the outline and under anything already written inside it, so the tint never covers ink.
+            let area = shape.bounds
+            let index = strokes.firstIndex { $0.id == outline.id || $0.renderBounds.intersects(area) } ?? strokes.count
+            strokes.insert(fill, at: index)
+            ids.insert(fill.id)
+        }
+        let updated = PKDrawing(strokes: strokes)
+        environment.applyDrawing(updated, selection.pageID)
+        recordDrawingChange(pageID: selection.pageID, before: drawing, after: updated, name: target.ink == ink ? "Clear fill" : "Fill")
+        logger.info("\(target.ink == ink ? "Cleared the fill of" : "Filled \(ink.name) into", privacy: .public) the selected shape at \(Self.describe(shape.bounds), privacy: .public)")
+        trace.log("fill", pageID: selection.pageID, fields: ["ink": target.ink == ink ? "none" : ink.key])
+        self.selection = Self.selection(of: ids, in: updated, pageID: selection.pageID) ?? selection
+        environment.feedback()
     }
 
     // Puts a captured picture on the page, selected, so one drag takes it wherever it should go.

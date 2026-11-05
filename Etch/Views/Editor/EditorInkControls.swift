@@ -141,7 +141,7 @@ struct GestureWalkthroughSheet: View {
                         number: "06",
                         symbol: "square.on.circle",
                         title: "Clean up a shape",
-                        detail: "Draw a rough box, circle, triangle, or line and keep the Pencil still for a moment. The clean shape appears while you hold; lift to keep it, or keep drawing to cancel. Lift right away to keep the stroke as drawn."
+                        detail: "Draw a rough box, circle, triangle, or line and keep the Pencil still for a moment: it becomes the clean shape. Keep moving to adjust it before you lift. A line's end follows the tip and settles level, upright or diagonal; a box or circle grows and turns with it. Lift right away to keep the stroke as drawn."
                     )
                     GestureWalkthroughCard(
                         number: "07",
@@ -182,8 +182,8 @@ struct GestureWalkthroughSheet: View {
                     GestureWalkthroughCard(
                         number: "13",
                         symbol: "arrow.up.left.and.arrow.down.right",
-                        title: "Move and resize shapes",
-                        detail: "Tap a drawn shape, line, or captured picture with one finger to select it. Drag it with one finger to move it, or pinch and twist with two fingers to resize and turn it. The line keeps its thickness."
+                        title: "Move, resize and fill shapes",
+                        detail: "Tap a drawn shape, line, or captured picture with one finger to select it. Drag it with one finger to move it, or pinch and twist with two fingers to resize and turn it. The line keeps its thickness. A selected box or circle shows ink dots: tap one to fill it, or tap its own ink again to clear it."
                     )
                     GestureWalkthroughCard(
                         number: "14",
@@ -285,9 +285,11 @@ struct SelectionActionPalette: View {
     let onDelete: () -> Void
     var onCapture: () -> Void = {}
     var onShare: () -> Void = {}
+    // Set when one closed shape is selected: its fill inks follow the buttons, the current one marked.
+    var fill: (current: InkNamedColor?, pick: (InkNamedColor) -> Void)?
 
-    // Five 44 pt icons and the padding: the overlay keeps the whole bar on screen and off the island.
-    static let width: CGFloat = 236
+    // Five 44 pt icons and the padding, plus the fill inks: the overlay keeps the whole bar on screen and off the island.
+    static func width(fillable: Bool) -> CGFloat { 236 + (fillable ? 13 + CGFloat(ShapeFill.inks.count) * 36 : 0) }
     static let height: CGFloat = 50
 
     var body: some View {
@@ -297,9 +299,37 @@ struct SelectionActionPalette: View {
             paletteButton("Capture", symbol: "photo.badge.plus", action: onCapture)
             paletteButton("Share", symbol: "square.and.arrow.up", action: onShare)
             if !isArea { paletteButton("Delete", symbol: "trash", role: .destructive, action: onDelete) }
+            if let fill {
+                Rectangle()
+                    .fill(EtchTheme.ink.opacity(0.12))
+                    .frame(width: 1, height: 26)
+                    .padding(.horizontal, 6)
+                ForEach(ShapeFill.inks, id: \.key) { ink in
+                    fillDot(ink, current: fill.current == ink) { fill.pick(ink) }
+                }
+            }
         }
         .padding(4)
         .etchFloating(Capsule())
+    }
+
+    // A tinted dot ringed in its ink, the way the fill will look; the shape's current fill wears a thicker ring.
+    private func fillDot(_ ink: InkNamedColor, current: Bool, action: @escaping () -> Void) -> some View {
+        let color = Color(uiColor: ink.uiColor)
+        let title = current ? "Clear fill" : "Fill \(ink.name)"
+        return Button(action: action) {
+            Circle()
+                .fill(color.opacity(ShapeFill.opacity))
+                .overlay { Circle().stroke(color, lineWidth: current ? 3 : 1.5) }
+                .frame(width: 24, height: 24)
+                .frame(width: 34, height: 42)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(title)
+        .accessibilityIdentifier("fill-\(ink.key)")
+        .accessibilityAddTraits(current ? .isSelected : [])
+        .namedOnHold(title, action: action)
     }
 
     private func paletteButton(

@@ -51,7 +51,7 @@ extension PagedNotebookCanvasContainerView {
         }
     }
 
-    // While the Pencil rests, preview what lifting will do: scribbled ink fades out, a rough shape shows its clean form.
+    // While the Pencil rests, show what lifting will do: scribbled ink fades out, a rough shape becomes its clean form.
     func pencilHeld(_ points: [CGPoint]) {
         guard configuration.kind != .eraser, configuration.kind != .lasso, let last = points.last else { return }
         showHoldFeedback(at: last)
@@ -72,28 +72,12 @@ extension PagedNotebookCanvasContainerView {
                 return
             }
         }
+        // As at lift, a scribble is never a shape, whatever the tool.
+        guard !InkShapeRecognizer.isScribble(hand) else { return }
         let held = pagePoints.bounds
-        if let shape = InkShapeRecognizer.shape(for: pagePoints), !InkGestureSession.isWritingSized(held, beside: surface.drawing) {
-            logger.debug("Previewing a clean \(shape.name, privacy: .public)")
-            let outline = shape.outline()
-            let preview = CAShapeLayer()
-            preview.path = Self.path(through: outline)
-            // The rough stroke pulls itself into the clean shape rather than the shape popping in.
-            if !Self.reducesMotion {
-                let morph = CABasicAnimation(keyPath: "path")
-                morph.fromValue = Self.path(through: pagePoints.resampled(count: 120))
-                morph.toValue = Self.path(through: outline.resampled(count: 120))
-                morph.duration = 0.24
-                morph.timingFunction = CAMediaTimingFunction(controlPoints: 0.2, 0.9, 0.3, 1)
-                preview.add(morph, forKey: "morph")
-            }
-            preview.fillColor = UIColor.clear.cgColor
-            preview.strokeColor = UIColor(EtchTheme.accent).withAlphaComponent(0.75).cgColor
-            preview.lineWidth = 3
-            preview.lineCap = .round
-            preview.lineJoin = .round
-            surface.layer.addSublayer(preview)
-            holdPreviewLayers.append(preview)
+        if let shape = InkShapeRecognizer.shape(for: pagePoints), !InkGestureSession.isWritingSized(held, beside: surface.drawing),
+           let tip = pagePoints.last {
+            startLiveShape(shape, rough: pagePoints, tip: tip, on: surface)
         }
     }
 

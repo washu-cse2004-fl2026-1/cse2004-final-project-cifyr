@@ -76,6 +76,7 @@ struct NotebookEditorView: View {
                 controller: canvasController,
                 onDrawingChanged: drawingChanged,
                 onStrokeCommitted: strokeCommitted,
+                onShapePlaced: { pageID, name in session.shapePlaced(name, pageID: pageID) },
                 onRequestNextPage: requestNextPage,
                 onActivePageChanged: setActivePage,
                 onPencilAction: handlePencilAction,

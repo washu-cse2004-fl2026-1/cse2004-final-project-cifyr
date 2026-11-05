@@ -5,14 +5,44 @@ enum InkShape: Equatable, Sendable {
     case line(CGPoint, CGPoint)
     case polyline([CGPoint])
     case polygon([CGPoint])
-    case ellipse(center: CGPoint, radiusX: CGFloat, radiusY: CGFloat)
+    case ellipse(center: CGPoint, radiusX: CGFloat, radiusY: CGFloat, rotation: CGFloat)
 
     var name: String {
         switch self {
         case .line: "line"
         case .polyline: "angle"
         case .polygon(let corners): corners.count == 3 ? "triangle" : corners.count == 4 ? "rectangle" : "shape"
-        case .ellipse(_, let rx, let ry): abs(rx - ry) < 0.5 ? "circle" : "oval"
+        case .ellipse(_, let rx, let ry, _): abs(rx - ry) < 0.5 ? "circle" : "oval"
+        }
+    }
+
+    var isClosed: Bool {
+        switch self {
+        case .polygon, .ellipse: true
+        case .line, .polyline: false
+        }
+    }
+
+    var center: CGPoint {
+        switch self {
+        case .line(let a, let b): CGPoint(x: (a.x + b.x) / 2, y: (a.y + b.y) / 2)
+        case .polyline(let points), .polygon(let points): CGPoint(x: points.bounds.midX, y: points.bounds.midY)
+        case .ellipse(let center, _, _, _): center
+        }
+    }
+
+    // Scaled by `scale` and turned by `angle` about `pivot`.
+    func scaled(_ scale: CGFloat, turnedBy angle: CGFloat, about pivot: CGPoint) -> InkShape {
+        let move = { (point: CGPoint) -> CGPoint in
+            let dx = (point.x - pivot.x) * scale, dy = (point.y - pivot.y) * scale
+            return CGPoint(x: pivot.x + dx * cos(angle) - dy * sin(angle), y: pivot.y + dx * sin(angle) + dy * cos(angle))
+        }
+        switch self {
+        case .line(let a, let b): return .line(move(a), move(b))
+        case .polyline(let points): return .polyline(points.map(move))
+        case .polygon(let corners): return .polygon(corners.map(move))
+        case .ellipse(let center, let rx, let ry, let rotation):
+            return .ellipse(center: move(center), radiusX: rx * scale, radiusY: ry * scale, rotation: rotation + angle)
         }
     }
 
@@ -25,11 +55,12 @@ enum InkShape: Equatable, Sendable {
             return Self.densify(points, spacing: spacing)
         case .polygon(let corners):
             return Self.densify(corners + [corners[0]], spacing: spacing)
-        case .ellipse(let center, let rx, let ry):
+        case .ellipse(let center, let rx, let ry, let rotation):
             let count = max(36, Int(2 * .pi * max(rx, ry) / spacing))
             return (0...count).map { index in
                 let angle = -CGFloat.pi / 2 + 2 * .pi * CGFloat(index) / CGFloat(count)
-                return CGPoint(x: center.x + cos(angle) * rx, y: center.y + sin(angle) * ry)
+                let x = cos(angle) * rx, y = sin(angle) * ry
+                return CGPoint(x: center.x + x * cos(rotation) - y * sin(rotation), y: center.y + x * sin(rotation) + y * cos(rotation))
             }
         }
     }
@@ -65,7 +96,7 @@ enum InkShapeRecognizer {
 
         if chord >= minimumSize, length <= chord * 1.2,
            points.allSatisfy({ distance(from: $0, toLineThrough: first, last) <= max(5, chord * 0.07) }) {
-            return .line(first, last)
+            return .line(first, InkShapeFollow.magnetized(last, from: first).point)
         }
 
         let isClosed = chord <= max(16, (bounds.width + bounds.height) * 0.18)
@@ -92,9 +123,9 @@ enum InkShapeRecognizer {
         let aspect = rx / ry
         if aspect > 0.85, aspect < 1.18 {
             let radius = (rx + ry) / 2
-            return .ellipse(center: center, radiusX: radius, radiusY: radius)
+            return .ellipse(center: center, radiusX: radius, radiusY: radius, rotation: 0)
         }
-        return .ellipse(center: center, radiusX: rx, radiusY: ry)
+        return .ellipse(center: center, radiusX: rx, radiusY: ry, rotation: 0)
     }
 
     // A quick back-and-forth stroke: long for its size and reversing direction many times. A path that winds around
@@ -345,10 +376,57 @@ enum InkShapeRecognizer {
             return min(angle, .pi / 2 - angle) <= .pi / 9
         }
         guard sidesNearAxes else { return corners }
-        let rect = corners.bounds
+        var rect = corners.bounds
+        // Sides within a tenth of each other were meant equal.
+        if abs(rect.width - rect.height) <= max(rect.width, rect.height) * 0.1 {
+            let side = (rect.width + rect.height) / 2
+            rect = CGRect(x: rect.midX - side / 2, y: rect.midY - side / 2, width: side, height: side)
+        }
         return [
             CGPoint(x: rect.minX, y: rect.minY), CGPoint(x: rect.maxX, y: rect.minY),
             CGPoint(x: rect.maxX, y: rect.maxY), CGPoint(x: rect.minX, y: rect.maxY)
         ]
+    }
+}
+
+// After a shape snaps, the Pencil keeps moving it until it lifts: a line's far end and an angle's last corner follow the
+// tip, and a closed shape grows and turns about its center so the spot that was under the tip stays under it.
+struct InkShapeFollow {
+    // Within 5 degrees of level, upright or a diagonal, a line settles on it; a closed shape settles unturned.
+    static let magnet: CGFloat = .pi / 36
+
+    let base: InkShape
+    let anchor: CGPoint
+
+    func shape(at tip: CGPoint) -> (shape: InkShape, magnetized: Bool) {
+        switch base {
+        case .line(let start, _):
+            let end = Self.magnetized(tip, from: start)
+            return (.line(start, end.point), end.magnetized)
+        case .polyline(let points):
+            guard points.count >= 2 else { return (base, false) }
+            let end = Self.magnetized(tip, from: points[points.count - 2])
+            return (.polyline(Array(points.dropLast()) + [end.point]), end.magnetized)
+        case .polygon, .ellipse:
+            let pivot = base.center
+            let from = anchor.distance(to: pivot), to = tip.distance(to: pivot)
+            // Too near the middle to read a size or a turn from.
+            guard from >= 12, to >= 1 else { return (base, true) }
+            var turn = atan2(tip.y - pivot.y, tip.x - pivot.x) - atan2(anchor.y - pivot.y, anchor.x - pivot.x)
+            turn = atan2(sin(turn), cos(turn))
+            let settled = abs(turn) <= Self.magnet
+            if settled { turn = 0 }
+            return (base.scaled(min(max(to / from, 0.05), 40), turnedBy: turn, about: pivot), settled)
+        }
+    }
+
+    // `end` swung onto the nearest multiple of 45 degrees around `start` when it's within the magnet.
+    static func magnetized(_ end: CGPoint, from start: CGPoint) -> (point: CGPoint, magnetized: Bool) {
+        let length = start.distance(to: end)
+        guard length >= 1 else { return (end, false) }
+        let angle = atan2(end.y - start.y, end.x - start.x)
+        let nearest = (angle / (.pi / 4)).rounded() * (.pi / 4)
+        guard abs(angle - nearest) <= magnet else { return (end, false) }
+        return (CGPoint(x: start.x + cos(nearest) * length, y: start.y + sin(nearest) * length), true)
     }
 }

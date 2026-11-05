@@ -80,6 +80,7 @@ struct PagedNotebookCanvasView: UIViewRepresentable {
     let controller: NotebookCanvasController
     var onDrawingChanged: (UUID, PKDrawing) -> Void
     var onStrokeCommitted: (UUID, PKDrawing, PKDrawing, TimeInterval) -> Void = { _, _, _, _ in }
+    var onShapePlaced: (UUID, String) -> Void = { _, _ in }
     var onRequestNextPage: (UUID) -> Void
     var onActivePageChanged: (UUID) -> Void = { _ in }
     var onPencilAction: (UIPencilPreferredAction) -> Void = { _ in }
@@ -96,6 +97,7 @@ struct PagedNotebookCanvasView: UIViewRepresentable {
         let view = PagedNotebookCanvasContainerView()
         view.onDrawingChanged = onDrawingChanged
         view.onStrokeCommitted = onStrokeCommitted
+        view.onShapePlaced = onShapePlaced
         view.onRequestNextPage = onRequestNextPage
         view.onActivePageChanged = onActivePageChanged
         view.onPencilAction = onPencilAction
@@ -116,6 +118,7 @@ struct PagedNotebookCanvasView: UIViewRepresentable {
     func updateUIView(_ view: PagedNotebookCanvasContainerView, context: Context) {
         view.onDrawingChanged = onDrawingChanged
         view.onStrokeCommitted = onStrokeCommitted
+        view.onShapePlaced = onShapePlaced
         view.onRequestNextPage = onRequestNextPage
         view.onActivePageChanged = onActivePageChanged
         view.onPencilAction = onPencilAction

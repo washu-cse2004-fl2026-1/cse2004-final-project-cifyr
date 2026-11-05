@@ -19,6 +19,7 @@ extension PagedNotebookCanvasContainerView: PKCanvasViewDelegate {
     func canvasViewDidBeginUsingTool(_ canvasView: PKCanvasView) {
         guard let page = pageViews.values.first(where: { $0.canvasView === canvasView }) else { return }
         activePageID = page.pageID
+        shapeTakesTouch = false
         if page.drawingAtInteractionStart != nil {
             expireUnlandedInkTouches(on: page)
             if page.inkTouchesAwaitingStrokes > 0, !page.interactionLanded() {
@@ -41,7 +42,9 @@ extension PagedNotebookCanvasContainerView: PKCanvasViewDelegate {
         guard let page = pageViews.values.first(where: { $0.canvasView === canvasView }),
               page.drawingAtInteractionStart != nil else { return }
         page.isUsingTool = false
-        if configuration.kind == .pen || configuration.kind == .highlighter {
+        if shapeTakesTouch {
+            logger.debug("Touch ended whose stroke became a live shape; not waiting for it")
+        } else if configuration.kind == .pen || configuration.kind == .highlighter {
             page.inkTouchEnds.append(Date())
         }
         if page.interactionLanded() {
@@ -83,6 +86,7 @@ extension PagedNotebookCanvasContainerView: PKCanvasViewDelegate {
     }
 
     func pencilTouchEnded(_ touch: PencilTouchObserver.Touch) {
+        placeLiveShape()
         isPencilDown = false
         PencilActivity.ended(at: touch.endedAt)
         onPencilActivity(false)
@@ -119,13 +123,14 @@ extension PagedNotebookCanvasContainerView: PKCanvasViewDelegate {
         if expired > 0 { logger.info("Gave up on \(expired) stroke(s) that never landed on page \(page.pageID.uuidString, privacy: .public)") }
     }
 
-    private func commitInteraction(on page: NotebookPageSurfaceView, reason: String) {
+    // `hold` overrides how long the Pencil rested before lifting, which otherwise comes from the last touch.
+    func commitInteraction(on page: NotebookPageSurfaceView, reason: String, hold override: TimeInterval? = nil) {
         guard let before = page.drawingAtInteractionStart else { return }
         page.drawingAtInteractionStart = nil
         let after = page.drawing
         guard before != after else { return }
         let now = ProcessInfo.processInfo.systemUptime
-        let hold = lastPencilTouch.map { abs(now - $0.endedAt) <= 0.6 ? $0.restingTime : 0 } ?? 0
+        let hold = override ?? lastPencilTouch.map { abs(now - $0.endedAt) <= 0.6 ? $0.restingTime : 0 } ?? 0
         logger.debug("Committing Pencil interaction on page \(page.pageID.uuidString, privacy: .public): \(reason, privacy: .public), rested \(hold)")
         onStrokeCommitted(page.pageID, before, after, hold)
         clearHoldPreview()

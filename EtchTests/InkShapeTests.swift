@@ -35,7 +35,7 @@ struct InkShapeRecognizerTests {
             return CGPoint(x: 300 + cos(angle) * radius * 1.06, y: 300 + sin(angle) * radius)
         }
         let shape = try #require(InkShapeRecognizer.shape(for: points))
-        guard case .ellipse(_, let rx, let ry) = shape else { Issue.record("got \(shape)"); return }
+        guard case .ellipse(_, let rx, let ry, _) = shape else { Issue.record("got \(shape)"); return }
         #expect(rx == ry)
     }
 
@@ -45,7 +45,7 @@ struct InkShapeRecognizerTests {
             return CGPoint(x: 300 + cos(angle) * 40, y: 300 + sin(angle) * 80)
         }
         let shape = try #require(InkShapeRecognizer.shape(for: points))
-        guard case .ellipse(_, let rx, let ry) = shape else { Issue.record("got \(shape)"); return }
+        guard case .ellipse(_, let rx, let ry, _) = shape else { Issue.record("got \(shape)"); return }
         #expect(ry > rx * 1.5)
     }
 
@@ -60,7 +60,11 @@ struct InkShapeRecognizerTests {
             let t = CGFloat(index) / 100
             return CGPoint(x: 100 + 300 * t, y: 300 + 12 * t + sin(t * 9) * 4)
         }
-        #expect(InkShapeRecognizer.shape(for: points) == .line(points.first!, points.last!))
+        // It slopes under 3 degrees, so it also settles level, keeping its length.
+        guard case .line(let start, let end) = try #require(InkShapeRecognizer.shape(for: points)) else { Issue.record("not a line"); return }
+        #expect(start == points.first!)
+        #expect(end.y == start.y)
+        #expect(abs(start.distance(to: end) - points.first!.distance(to: points.last!)) < 0.001)
     }
 
     @Test func letterSizedMarksAreNotShapes() {
@@ -676,5 +680,76 @@ struct ScratchOutReachTests {
         #expect(harness.session.proposal == nil)
         #expect(harness.tools.tool == .pen)
         #expect(harness.drawing.strokes.map(\.id) == [box.id, diagonal.id])
+    }
+}
+
+struct InkShapeFollowTests {
+    @Test func aLineDrawnNearlyLevelSnapsLevel() throws {
+        let points = (0...60).map { CGPoint(x: 100 + CGFloat($0) * 4, y: 200 + CGFloat($0) * 0.25) }
+        guard case .line(let start, let end) = try #require(InkShapeRecognizer.shape(for: points)) else { Issue.record("not a line"); return }
+        #expect(abs(end.y - start.y) < 0.001, "a 3.6 degree slope settles level")
+    }
+
+    @Test func aLineKeepsItsSlopeOutsideTheMagnet() throws {
+        let points = (0...60).map { CGPoint(x: 100 + CGFloat($0) * 4, y: 200 + CGFloat($0) * 1.2) }
+        guard case .line(let start, let end) = try #require(InkShapeRecognizer.shape(for: points)) else { Issue.record("not a line"); return }
+        #expect(abs((end.y - start.y) / (end.x - start.x) - 0.3) < 0.01)
+    }
+
+    @Test func movingOnMovesTheFarEndOfALine() {
+        let follow = InkShapeFollow(base: .line(CGPoint(x: 100, y: 100), CGPoint(x: 300, y: 100)), anchor: CGPoint(x: 300, y: 100))
+        let free = follow.shape(at: CGPoint(x: 260, y: 220))
+        #expect(free.shape == .line(CGPoint(x: 100, y: 100), CGPoint(x: 260, y: 220)))
+        #expect(!free.magnetized)
+        let diagonal = follow.shape(at: CGPoint(x: 300, y: 290))
+        guard case .line(_, let end) = diagonal.shape else { Issue.record("not a line"); return }
+        #expect(diagonal.magnetized)
+        #expect(abs((end.x - 100) - (end.y - 100)) < 0.001, "pulled onto 45 degrees")
+        #expect(abs(end.distance(to: CGPoint(x: 100, y: 100)) - CGPoint(x: 300, y: 290).distance(to: CGPoint(x: 100, y: 100))) < 0.001, "keeping its length")
+    }
+
+    @Test func movingOnMovesTheLastCornerOfAnAngle() {
+        let corners = [CGPoint(x: 100, y: 100), CGPoint(x: 200, y: 200), CGPoint(x: 300, y: 120)]
+        let follow = InkShapeFollow(base: .polyline(corners), anchor: corners[2])
+        guard case .polyline(let moved) = follow.shape(at: CGPoint(x: 340, y: 60)).shape else { Issue.record("not an angle"); return }
+        #expect(Array(moved.prefix(2)) == Array(corners.prefix(2)))
+        #expect(moved[2] == CGPoint(x: 340, y: 60))
+    }
+
+    @Test func aClosedShapeGrowsAndTurnsWithTheTip() {
+        let square = InkShape.polygon([CGPoint(x: 100, y: 100), CGPoint(x: 200, y: 100), CGPoint(x: 200, y: 200), CGPoint(x: 100, y: 200)])
+        let follow = InkShapeFollow(base: square, anchor: CGPoint(x: 200, y: 200))
+        guard case .polygon(let doubled) = follow.shape(at: CGPoint(x: 250, y: 250)).shape else { Issue.record("not a polygon"); return }
+        #expect(doubled[0] == CGPoint(x: 50, y: 50) && doubled[2] == CGPoint(x: 250, y: 250), "\(doubled)")
+
+        let slightly = follow.shape(at: CGPoint(x: 200 + 50 * cos(0.05) - 50 * sin(0.05) - 50, y: 200))
+        #expect(slightly.magnetized, "a small wobble doesn't turn it")
+
+        let turned = follow.shape(at: CGPoint(x: 150, y: 150 + 50 * 2.squareRoot()))
+        guard case .polygon(let corners) = turned.shape else { Issue.record("not a polygon"); return }
+        #expect(!turned.magnetized)
+        #expect(abs(corners[2].x - 150) < 0.001 && abs(corners[2].y - (150 + 50 * 2.squareRoot())) < 0.001, "the corner under the tip stays under it")
+    }
+
+    @Test func anOvalTurnsAndACircleOnlyGrows() {
+        let oval = InkShape.ellipse(center: CGPoint(x: 200, y: 200), radiusX: 80, radiusY: 40, rotation: 0)
+        let turned = InkShapeFollow(base: oval, anchor: CGPoint(x: 280, y: 200)).shape(at: CGPoint(x: 200, y: 360)).shape
+        guard case .ellipse(_, let rx, let ry, let rotation) = turned else { Issue.record("not an ellipse"); return }
+        #expect(abs(rx - 160) < 0.001 && abs(ry - 80) < 0.001)
+        #expect(abs(rotation - .pi / 2) < 0.001)
+        let outline = turned.outline()
+        #expect(abs(outline.bounds.height - 320) < 2 && abs(outline.bounds.width - 160) < 2, "drawn turned: \(outline.bounds)")
+    }
+
+    @Test func nearlyEqualSidesMakeASquare() throws {
+        let points = (0...4).flatMap { side -> [CGPoint] in
+            let corners = [CGPoint(x: 100, y: 100), CGPoint(x: 210, y: 100), CGPoint(x: 210, y: 202), CGPoint(x: 100, y: 202), CGPoint(x: 100, y: 104)]
+            guard side < 4 else { return [] }
+            let a = corners[side], b = corners[side + 1]
+            return (0..<30).map { CGPoint(x: a.x + (b.x - a.x) * CGFloat($0) / 30, y: a.y + (b.y - a.y) * CGFloat($0) / 30) }
+        } + [CGPoint(x: 100, y: 104)]
+        guard case .polygon(let corners) = try #require(InkShapeRecognizer.shape(for: points)) else { Issue.record("not a polygon"); return }
+        let bounds = corners.bounds
+        #expect(abs(bounds.width - bounds.height) < 0.001, "\(bounds)")
     }
 }
