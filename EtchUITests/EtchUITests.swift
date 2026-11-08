@@ -277,13 +277,14 @@ final class EtchUITests: XCTestCase {
 
         app.buttons["open-switcher"].tap()
         XCTAssertTrue(app.descendants(matching: .any)["notebook-switcher"].waitForExistence(timeout: 3))
-        XCTAssertTrue(app.staticTexts["Recent"].exists)
         let folders = app.buttons.matching(identifier: "switcher-folder")
         let biology = folders["Folder Biology, 1 notebook"]
         XCTAssertTrue(biology.exists, "headers: \(folders.allElementsBoundByIndex.map(\.label))")
         XCTAssertEqual(biology.value as? String, "expanded", "the current notebook's folder starts open")
         let unfiled = folders["Not in a folder, 1 notebook"]
         XCTAssertTrue(unfiled.exists)
+        // Recent only lists what no open folder shows; the unfiled group's state is remembered per device.
+        XCTAssertEqual(app.staticTexts["Recent"].exists, unfiled.value as? String == "collapsed")
         sleep(1)
         keepScreenshot(of: app, named: "Etch Notebook Sidebar Folders")
 
@@ -293,7 +294,9 @@ final class EtchUITests: XCTestCase {
         let before = rows.count
         unfiled.tap()
         XCTAssertEqual(unfiled.value as? String, wasExpanded ? "collapsed" : "expanded")
-        XCTAssertEqual(rows.count, before + (wasExpanded ? -1 : 1))
+        // The notebook moves between its folder and Recent rather than showing twice or vanishing.
+        XCTAssertEqual(rows.count, before)
+        XCTAssertEqual(app.staticTexts["Recent"].exists, wasExpanded)
         if wasExpanded { unfiled.tap() }
         sleep(1)
         keepScreenshot(of: app, named: "Etch Notebook Sidebar Folders Expanded")

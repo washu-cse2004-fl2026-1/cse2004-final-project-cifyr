@@ -107,7 +107,12 @@ struct NewNotebookSheet: View {
 
                     field("Paper") { paperPicker }
 
-                    field("Spine") { spinePicker }
+                    // Label and swatches share one line, so the whole sheet fits without scrolling.
+                    HStack {
+                        Text("Spine").font(.headline)
+                        Spacer(minLength: EtchTheme.Space.md)
+                        spinePicker
+                    }
                 }
                 .padding(EtchTheme.Space.xl)
             }
@@ -235,7 +240,8 @@ struct NewNotebookSheet: View {
                         .fill(EtchTheme.coverColor(style))
                         .frame(width: 38, height: 38)
                         .overlay { if form.cover == style { Circle().stroke(.white, lineWidth: 3).padding(4) } }
-                        .overlay { Circle().stroke(EtchTheme.ink.opacity(0.15)) }
+                        // Ink is light in dark mode, so the ring keeps the black spine visible on a dark sheet.
+                        .overlay { Circle().strokeBorder(EtchTheme.ink.opacity(0.25), lineWidth: 1) }
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel(style.rawValue.capitalized + " cover")

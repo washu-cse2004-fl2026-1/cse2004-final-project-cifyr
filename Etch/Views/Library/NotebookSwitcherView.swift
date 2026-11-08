@@ -116,7 +116,9 @@ struct NotebookSwitcherView: View {
 
     private var items: [SwitcherItem] {
         let memory = SwitcherFolderMemory(encoded: folderMemoryRaw)
-        return NotebookSwitcherGrouping.sections(for: store.library, current: currentNotebookID).flatMap { section -> [SwitcherItem] in
+        let sections = NotebookSwitcherGrouping.sections(for: store.library, current: currentNotebookID)
+        let shown = NotebookSwitcherGrouping.withoutRepeats(sections) { memory.isExpanded($0, currentNotebookID: currentNotebookID) }
+        return shown.flatMap { section -> [SwitcherItem] in
             let expanded = memory.isExpanded(section, currentNotebookID: currentNotebookID)
             let header: [SwitcherItem] = section.kind == .all ? [] : [.header(section, expanded: expanded)]
             return header + (expanded ? section.notebooks.map { .notebook(sectionID: section.id, $0) } : [])
@@ -317,6 +319,17 @@ enum NotebookSwitcherGrouping {
             sections.append(SwitcherSection(kind: .unfiled, title: "Not in a folder", notebooks: unfiled))
         }
         return sections
+    }
+
+    // Recent is for notebooks that are out of sight. One already listed in an open folder below it would only
+    // show twice, so it's left out, and Recent goes away when nothing is left in it.
+    static func withoutRepeats(_ sections: [SwitcherSection], isExpanded: (SwitcherSection) -> Bool) -> [SwitcherSection] {
+        let visible = Set(sections.filter { $0.kind != .recent && isExpanded($0) }.flatMap { $0.notebooks.map(\.id) })
+        return sections.compactMap { section in
+            guard section.kind == .recent else { return section }
+            let remaining = section.notebooks.filter { !visible.contains($0.id) }
+            return remaining.isEmpty ? nil : SwitcherSection(kind: .recent, title: section.title, notebooks: remaining)
+        }
     }
 
     static func isMoreRecent(_ lhs: Notebook, _ rhs: Notebook) -> Bool {
