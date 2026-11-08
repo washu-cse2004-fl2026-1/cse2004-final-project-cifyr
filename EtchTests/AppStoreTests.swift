@@ -33,6 +33,45 @@ struct AppStoreTests {
         #expect(reloaded.notebooks.first(where: { $0.id == notebookID })?.pages.count == 1)
     }
 
+    @Test func renamedFolderKeepsItsNotebooks() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        let repository = NoteRepository(rootURL: root)
+        let store = AppStore(repository: repository)
+        await store.load()
+        let folderID = try #require(await store.createFolder(name: "School"))
+        let notebookID = try #require(await store.createNotebook(name: "Biology", paper: .ruled))
+        await store.moveNotebook(id: notebookID, to: folderID)
+
+        await store.renameFolder(id: folderID, name: "  Fall term ")
+        await store.renameFolder(id: folderID, name: "   ")
+        let reloaded = try await repository.loadLibrary()
+
+        #expect(reloaded.folders.first { $0.id == folderID }?.name == "Fall term")
+        #expect(reloaded.notebooks.first { $0.id == notebookID }?.folderID == folderID)
+        #expect(store.notebookCount(inFolder: folderID) == 1)
+    }
+
+    @Test func deletingAFolderKeepsEverythingInsideIt() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        let repository = NoteRepository(rootURL: root)
+        let store = AppStore(repository: repository)
+        await store.load()
+        let school = try #require(await store.createFolder(name: "School"))
+        let biology = try #require(await store.createFolder(name: "Biology", parentID: school))
+        let labs = try #require(await store.createFolder(name: "Labs", parentID: biology))
+        let notes = try #require(await store.createNotebook(name: "Cells", paper: .ruled))
+        await store.moveNotebook(id: notes, to: biology)
+        store.selectedFolderID = biology
+
+        await store.deleteFolder(id: biology)
+        let reloaded = try await repository.loadLibrary()
+
+        #expect(!reloaded.folders.contains { $0.id == biology })
+        #expect(reloaded.notebooks.first { $0.id == notes }?.folderID == school, "the notebook moves up, not out")
+        #expect(reloaded.folders.first { $0.id == labs }?.parentID == school)
+        #expect(store.selectedFolderID == school, "the view follows to where the notebooks went")
+    }
+
     @Test func deletedPageComesBackWhereItWas() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
         let repository = NoteRepository(rootURL: root)

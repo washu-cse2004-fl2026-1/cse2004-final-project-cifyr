@@ -133,6 +133,16 @@ extension View {
     func etchFloatingCard() -> some View {
         etchFloating(RoundedRectangle(cornerRadius: EtchTheme.Radius.card, style: .continuous))
     }
+
+    // The one text field look in sheets, matching the folder picker beside it.
+    func etchField(minHeight: CGFloat = 48) -> some View {
+        padding(.horizontal, EtchTheme.Space.md)
+            .frame(minHeight: minHeight)
+            .background(EtchTheme.panel, in: RoundedRectangle(cornerRadius: EtchTheme.Radius.control, style: .continuous))
+            .overlay {
+                RoundedRectangle(cornerRadius: EtchTheme.Radius.control, style: .continuous).stroke(EtchTheme.line)
+            }
+    }
 }
 
 // Buttons inside the tool rail: no circle of their own, a soft fill when pressed or showing an open menu.
@@ -164,6 +174,23 @@ struct EtchPrimaryButtonStyle: ButtonStyle {
             .padding(.horizontal, 18)
             .frame(minHeight: 44)
             .background(EtchTheme.accentFill.opacity(configuration.isPressed ? 0.8 : 1), in: Capsule())
+            .opacity(isEnabled ? 1 : 0.4)
+            .contentShape(Capsule())
+    }
+}
+
+// The primary button's quieter partner: same capsule, no fill.
+struct EtchSecondaryButtonStyle: ButtonStyle {
+    @Environment(\.isEnabled) private var isEnabled
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .font(.system(size: 15, weight: .semibold))
+            .foregroundStyle(EtchTheme.ink)
+            .padding(.horizontal, 16)
+            .frame(minHeight: 44)
+            .background(configuration.isPressed ? EtchTheme.accentSoft : EtchTheme.elevatedPanel, in: Capsule())
+            .overlay { Capsule().strokeBorder(EtchTheme.line) }
             .opacity(isEnabled ? 1 : 0.4)
             .contentShape(Capsule())
     }

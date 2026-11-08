@@ -16,34 +16,35 @@ struct NotebookSwitcherView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: EtchTheme.Space.sm) {
-            HStack(spacing: 8) {
+            HStack(spacing: 2) {
                 Text("Notebooks")
                     .font(.title3.weight(.semibold))
                     .foregroundStyle(EtchTheme.ink)
-                Spacer()
-                // Flat inside the panel: only top-level surfaces float.
-                Button(action: onLibrary) {
-                    Image(systemName: "square.grid.2x2")
-                        .font(.system(size: 15, weight: .semibold))
-                        .foregroundStyle(EtchTheme.ink)
-                        .frame(width: 36, height: 36)
-                        .background(EtchTheme.panel, in: Circle())
-                        .frame(width: 44, height: 44)
-                        .contentShape(Circle())
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel("Open the library")
-                .accessibilityIdentifier("switcher-library")
-            }
-
-            HStack(spacing: 0) {
-                actionButton("New notebook", systemImage: "plus") { sheet = .newNotebook }
+                    .lineLimit(1)
+                    .layoutPriority(1)
+                Spacer(minLength: 0)
+                // Flat inside the panel: only top-level surfaces float. Icons keep the header one line at any width.
+                headerButton("plus", label: "New notebook") { sheet = .newNotebook }
                     .accessibilityIdentifier("switcher-new-notebook")
                 if let current = store.library.notebooks.first(where: { $0.id == currentNotebookID }) {
-                    actionButton("Export", systemImage: "square.and.arrow.up") { sheet = .export(current) }
-                        .accessibilityLabel("Export \(current.name)")
+                    headerButton("square.and.arrow.up", label: "Export \(current.name)") { sheet = .export(current) }
                         .accessibilityIdentifier("switcher-export-current")
                 }
+                // Words, not a grid glyph: it's the one way out of the notebook.
+                Button(action: onLibrary) {
+                    Text("Library")
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(EtchTheme.ink)
+                        .padding(.horizontal, 12)
+                        .frame(height: 36)
+                        .background(EtchTheme.panel, in: Capsule())
+                        .frame(minHeight: 44)
+                        .contentShape(Capsule())
+                }
+                .buttonStyle(.plain)
+                .hoverEffect(.highlight)
+                .accessibilityLabel("Open the library")
+                .accessibilityIdentifier("switcher-library")
             }
 
             ScrollView {
@@ -98,22 +99,24 @@ struct NotebookSwitcherView: View {
         store.library.notebooks.first { $0.id == currentNotebookID }?.folderID
     }
 
-    private func actionButton(_ title: String, systemImage: String, action: @escaping () -> Void) -> some View {
+    private func headerButton(_ systemImage: String, label: String, action: @escaping () -> Void) -> some View {
         Button(action: action) {
-            Label(title, systemImage: systemImage)
-                .font(.subheadline.weight(.semibold))
-                .foregroundStyle(EtchTheme.accent)
-                .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
-                .padding(.horizontal, 12)
-                // An action, not a state: no fill, so it can't be mistaken for the selected notebook below.
-                .contentShape(Rectangle())
+            Image(systemName: systemImage)
+                .font(.system(size: 15, weight: .semibold))
+                .foregroundStyle(EtchTheme.ink)
+                .frame(width: 36, height: 36)
+                .background(EtchTheme.panel, in: Circle())
+                .frame(width: 44, height: 44)
+                .contentShape(Circle())
         }
         .buttonStyle(.plain)
+        .accessibilityLabel(label)
+        .hoverEffect(.highlight)
     }
 
     private var items: [SwitcherItem] {
         let memory = SwitcherFolderMemory(encoded: folderMemoryRaw)
-        return NotebookSwitcherGrouping.sections(for: store.library).flatMap { section -> [SwitcherItem] in
+        return NotebookSwitcherGrouping.sections(for: store.library, current: currentNotebookID).flatMap { section -> [SwitcherItem] in
             let expanded = memory.isExpanded(section, currentNotebookID: currentNotebookID)
             let header: [SwitcherItem] = section.kind == .all ? [] : [.header(section, expanded: expanded)]
             return header + (expanded ? section.notebooks.map { .notebook(sectionID: section.id, $0) } : [])
@@ -277,8 +280,9 @@ enum NotebookSwitcherGrouping {
     static let recentLimit = 3
 
     // Recent, then each folder that holds notebooks (by full path, so nested folders sit under their parent),
-    // then notebooks without a folder. A notebook in Recent also stays in its folder.
-    static func sections(for library: LibrarySnapshot, recentLimit: Int = recentLimit) -> [SwitcherSection] {
+    // then notebooks without a folder. A notebook in Recent also stays in its folder. The open notebook is left
+    // out of Recent: it's already in front of the writer, so Recent holds the ones to go back to.
+    static func sections(for library: LibrarySnapshot, recentLimit: Int = recentLimit, current: UUID? = nil) -> [SwitcherSection] {
         let byRecency = library.notebooks.sorted(by: isMoreRecent)
         let folderIDs = Set(library.folders.map(\.id))
         var filed: [UUID: [Notebook]] = [:]
@@ -296,7 +300,7 @@ enum NotebookSwitcherGrouping {
         }
 
         var sections: [SwitcherSection] = []
-        let recent = byRecency.filter { $0.lastOpenedAt != nil }.prefix(recentLimit)
+        let recent = byRecency.filter { $0.lastOpenedAt != nil && $0.id != current }.prefix(recentLimit)
         if !recent.isEmpty {
             sections.append(SwitcherSection(kind: .recent, title: "Recent", notebooks: Array(recent)))
         }

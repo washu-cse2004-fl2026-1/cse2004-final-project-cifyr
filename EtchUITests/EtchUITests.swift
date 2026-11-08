@@ -738,7 +738,8 @@ final class EtchUITests: XCTestCase {
         XCTAssertTrue(app.descendants(matching: .any)["gesture-tour"].waitForNonExistence(timeout: 3))
 
         openLibrary(in: app)
-        XCTAssertTrue(app.staticTexts["Tour"].waitForExistence(timeout: 5), "the tour ran in its own notebook")
+        let tourCard = app.buttons.matching(identifier: "notebook-card").matching(NSPredicate(format: "label BEGINSWITH 'Tour'")).firstMatch
+        XCTAssertTrue(tourCard.waitForExistence(timeout: 5), "the tour ran in its own notebook")
     }
 
     @MainActor
@@ -792,7 +793,7 @@ final class EtchUITests: XCTestCase {
 
         openLibrary(in: app)
         XCTAssertTrue(app.staticTexts["Cell Biology Slides"].waitForExistence(timeout: 5))
-        XCTAssertTrue(app.buttons["Biology"].exists || app.staticTexts["Biology"].exists, "the folder was created")
+        XCTAssertTrue(folderRow("Biology", in: app).exists, "the folder was created")
     }
 
     @MainActor
@@ -1020,7 +1021,9 @@ final class EtchUITests: XCTestCase {
         XCTAssertTrue(folderName.waitForExistence(timeout: 3))
         folderName.typeText("Physics")
         app.buttons["Save"].tap()
-        XCTAssertTrue(app.staticTexts["Physics"].waitForExistence(timeout: 3))
+        let physics = folderRow("Physics", in: app)
+        XCTAssertTrue(physics.waitForExistence(timeout: 3))
+        XCTAssertEqual(physics.value as? String, "0 notebooks")
 
         let card = app.buttons["notebook-card"].firstMatch
         XCTAssertTrue(card.waitForExistence(timeout: 3))
@@ -1035,10 +1038,31 @@ final class EtchUITests: XCTestCase {
         card.press(forDuration: 1.0)
         app.buttons["Move to Folder"].tap()
         app.buttons["Physics"].firstMatch.tap()
-        app.staticTexts["Physics"].firstMatch.tap()
+        physics.tap()
         XCTAssertTrue(app.staticTexts["Lab Notes"].waitForExistence(timeout: 3), "moved notebook shows inside its folder")
+        XCTAssertEqual(physics.value as? String, "1 notebook")
 
-        app.buttons["Notebooks"].firstMatch.tap()
+        app.buttons["folder-options"].tap()
+        app.buttons["Rename Folder"].tap()
+        let renamed = app.textFields["Folder name"]
+        XCTAssertTrue(renamed.waitForExistence(timeout: 3))
+        renamed.clearAndType("Mechanics")
+        app.buttons["Save"].tap()
+        let mechanics = folderRow("Mechanics", in: app)
+        XCTAssertTrue(mechanics.waitForExistence(timeout: 3))
+        XCTAssertTrue(app.staticTexts["Mechanics"].exists, "the folder's title follows the rename")
+
+        // Deleting a folder keeps what was in it.
+        let library = app.buttons["library-all"]
+        let before = library.value as? String
+        mechanics.press(forDuration: 1.0)
+        app.buttons["Delete Folder"].firstMatch.tap()
+        XCTAssertTrue(app.staticTexts["Its notebook stays in your library. Nothing inside is deleted."].waitForExistence(timeout: 3), "deleting a folder asks first")
+        app.buttons["Delete Folder"].firstMatch.tap()
+        XCTAssertTrue(mechanics.waitForNonExistence(timeout: 3))
+        XCTAssertEqual(library.value as? String, before, "no notebook went with the folder")
+        XCTAssertTrue(app.staticTexts["Library"].waitForExistence(timeout: 3), "the view leaves the deleted folder")
+
         let search = app.searchFields.firstMatch
         search.tap()
         search.typeText("zzz")
@@ -1228,6 +1252,10 @@ final class EtchUITests: XCTestCase {
         let item = app.descendants(matching: .any)["ink-menu"].buttons["Gestures"]
         XCTAssertTrue(item.waitForExistence(timeout: 3))
         item.tap()
+    }
+
+    private func folderRow(_ name: String, in app: XCUIApplication) -> XCUIElement {
+        app.buttons.matching(identifier: "library-folder").matching(NSPredicate(format: "label == %@", name)).firstMatch
     }
 
     private func openLibrary(in app: XCUIApplication) {

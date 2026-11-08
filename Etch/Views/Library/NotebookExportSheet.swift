@@ -108,23 +108,18 @@ struct NotebookExportSheet: View {
                     pagesSection
                 }
 
-                Section {
-                    if options.allowsPNG {
+                // Only a single page has a choice of format; anything longer is a PDF and needs no row saying so.
+                if options.allowsPNG {
+                    Section("Format") {
                         Picker("Format", selection: $options.format) {
                             Text("PDF").tag(NotebookExportOptions.Format.pdf)
                             Text("PNG").tag(NotebookExportOptions.Format.png)
                         }
                         .pickerStyle(.segmented)
                         .accessibilityIdentifier("export-format")
-                    } else {
-                        LabeledContent("Format", value: "PDF")
                     }
-                } header: {
-                    Text("Format")
-                } footer: {
-                    if !options.allowsPNG { Text("Pick a single page to export it as a PNG picture.") }
+                    .listRowBackground(EtchTheme.elevatedPanel)
                 }
-                .listRowBackground(EtchTheme.elevatedPanel)
             }
             .scrollContentBackground(.hidden)
             .background(EtchTheme.canvas)
@@ -189,7 +184,7 @@ struct NotebookExportSheet: View {
         } header: {
             Text("Pages")
         } footer: {
-            Text(options.summary)
+            Text(options.allowsPNG ? options.summary : "\(options.summary) as a PDF. A single page can also be a PNG.")
         }
         .listRowBackground(EtchTheme.elevatedPanel)
     }

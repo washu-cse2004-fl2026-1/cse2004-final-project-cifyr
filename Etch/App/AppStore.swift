@@ -70,18 +70,11 @@ final class AppStore: ObservableObject {
     var hasUnsavedDrawings: Bool { !unsavedDrawings.isEmpty || !pageWrites.isEmpty }
     var isAutosaveArmed: Bool { autosaveTask != nil }
 
+    // Most recently opened or written in first, the same order as the sidebar in the editor.
     var notebooks: [Notebook] {
         library.notebooks
             .filter { !$0.isQuickNote && ($0.folderID == selectedFolderID || selectedFolderID == nil) }
-            .sorted { $0.updatedAt > $1.updatedAt }
-    }
-
-    var recentNotebooks: [Notebook] {
-        library.notebooks
-            .filter { !$0.isQuickNote && $0.lastOpenedAt != nil }
-            .sorted { ($0.lastOpenedAt ?? .distantPast) > ($1.lastOpenedAt ?? .distantPast) }
-            .prefix(5)
-            .map { $0 }
+            .sorted(by: NotebookSwitcherGrouping.isMoreRecent)
     }
 
     var selectedNotebook: Notebook? {
@@ -198,6 +191,35 @@ final class AppStore: ObservableObject {
     // "School / Biology" for nested folders, so same-named folders can be told apart.
     func folderPath(_ folderID: UUID) -> String {
         library.folderPath(folderID)
+    }
+
+    func renameFolder(id: UUID, name: String) async {
+        guard let index = library.folders.firstIndex(where: { $0.id == id }) else { return }
+        let cleanName = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleanName.isEmpty else { return }
+        logger.info("Renaming folder \(id.uuidString, privacy: .public) from \(self.library.folders[index].name, privacy: .public) to \(cleanName, privacy: .public)")
+        library.folders[index].name = cleanName
+        await persistLibrary(operation: "rename folder \(id.uuidString)")
+    }
+
+    // Removing a folder never removes ink: its notebooks and folders move up to where the folder was.
+    func deleteFolder(id: UUID) async {
+        guard let folder = library.folders.first(where: { $0.id == id }) else { return }
+        let notebookCount = library.notebooks.filter { $0.folderID == id }.count
+        logger.info("Deleting folder \(id.uuidString, privacy: .public) \(folder.name, privacy: .public); \(notebookCount) notebooks move to \(folder.parentID?.uuidString ?? "no folder", privacy: .public)")
+        for index in library.notebooks.indices where library.notebooks[index].folderID == id {
+            library.notebooks[index].folderID = folder.parentID
+        }
+        for index in library.folders.indices where library.folders[index].parentID == id {
+            library.folders[index].parentID = folder.parentID
+        }
+        library.folders.removeAll { $0.id == id }
+        if selectedFolderID == id { selectedFolderID = folder.parentID }
+        await persistLibrary(operation: "delete folder \(id.uuidString)")
+    }
+
+    func notebookCount(inFolder folderID: UUID) -> Int {
+        library.notebooks.filter { !$0.isQuickNote && $0.folderID == folderID }.count
     }
 
     func renameNotebook(id: UUID, name: String) async {

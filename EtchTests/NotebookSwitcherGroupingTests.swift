@@ -55,6 +55,19 @@ struct NotebookSwitcherGroupingTests {
         #expect(!sections.contains { $0.kind == .folder(empty.id) })
     }
 
+    @Test func recentLeavesOutTheOpenNotebook() {
+        let school = folder("School")
+        let open = notebook("Open", folder: school.id, opened: 90)
+        let before = notebook("Before", opened: 80)
+        let earlier = notebook("Earlier", opened: 70)
+        let library = LibrarySnapshot(folders: [school], notebooks: [open, before, earlier])
+
+        let sections = NotebookSwitcherGrouping.sections(for: library, current: open.id)
+
+        #expect(sections.first?.notebooks.map(\.name) == ["Before", "Earlier"])
+        #expect(sections.first { $0.kind == .folder(school.id) }?.notebooks.map(\.name) == ["Open"], "it stays in its folder")
+    }
+
     @Test func notebookInAMissingFolderShowsAsUnfiled() {
         let real = folder("Real")
         let filed = notebook("Filed", folder: real.id)

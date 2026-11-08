@@ -1,3 +1,4 @@
+import OSLog
 import SwiftUI
 import UniformTypeIdentifiers
 
@@ -8,11 +9,16 @@ struct LibraryView: View {
     @State private var sheet: LibrarySheet?
     @State private var importingPDF = false
     @State private var notebookToDelete: Notebook?
+    @State private var folderToDelete: NotebookFolder?
+    @State private var dropTarget: UUID?
+    private let logger = Logger(subsystem: "com.cadenwarren.etch", category: "library")
 
     var body: some View {
         NavigationSplitView {
             sidebar
-                .navigationSplitViewColumnWidth(min: 220, ideal: 260, max: 310)
+                .navigationSplitViewColumnWidth(min: 220, ideal: 250, max: 300)
+                // The keyboard is for the search field; squeezing the sidebar under it stacks its header on its rows.
+                .ignoresSafeArea(.keyboard)
         } detail: {
             libraryContent
         }
@@ -32,6 +38,12 @@ struct LibraryView: View {
                 NameEntrySheet(title: "Rename Notebook", prompt: "Notebook name", initialValue: notebook.name) { name in
                     await store.renameNotebook(id: notebook.id, name: name)
                 }
+            case .renameFolder(let folder):
+                NameEntrySheet(title: "Rename Folder", prompt: "Folder name", initialValue: folder.name) { name in
+                    await store.renameFolder(id: folder.id, name: name)
+                }
+            case .export(let notebook):
+                NotebookExportSheet(notebook: notebook, currentPageID: store.lastPageID(for: notebook.id))
             }
         }
         .fileImporter(isPresented: $importingPDF, allowedContentTypes: [.pdf]) { result in
@@ -58,315 +70,490 @@ struct LibraryView: View {
         } message: {
             Text("The notebook will be removed from Etch. This cannot be undone in the app.")
         }
+        .confirmationDialog(
+            "Delete the folder \(folderToDelete?.name ?? "")?",
+            isPresented: Binding(get: { folderToDelete != nil }, set: { if !$0 { folderToDelete = nil } }),
+            titleVisibility: .visible
+        ) {
+            Button("Delete Folder", role: .destructive) {
+                guard let folderToDelete else { return }
+                Task { await store.deleteFolder(id: folderToDelete.id) }
+                self.folderToDelete = nil
+            }
+            Button("Cancel", role: .cancel) { folderToDelete = nil }
+        } message: {
+            if let folderToDelete {
+                Text(folderDeleteMessage(for: folderToDelete))
+            }
+        }
     }
 
+    // MARK: Sidebar
+
     private var sidebar: some View {
-        List(selection: $store.selectedFolderID) {
+        List {
             Section {
-                Button {
+                SidebarRow(
+                    title: "Notebooks",
+                    systemImage: "square.grid.2x2",
+                    count: store.library.notebooks.filter { !$0.isQuickNote }.count,
+                    selected: store.selectedFolderID == nil
+                ) {
                     store.selectedFolderID = nil
-                } label: {
-                    Label("Notebooks", systemImage: "square.grid.2x2")
                 }
-                .listRowBackground(store.selectedFolderID == nil ? EtchTheme.accentSoft : Color.clear)
+                .accessibilityIdentifier("library-all")
 
-                Button {
+                SidebarRow(title: "Quick Note", systemImage: "bolt") {
                     Task { await store.openQuickNote() }
-                } label: {
-                    Label("Quick Note", systemImage: "bolt.fill")
                 }
-
-                Button {
-                    Task { await store.startTour() }
-                } label: {
-                    Label("Tour", systemImage: "hand.point.up.left")
-                }
-                .accessibilityIdentifier("library-tour")
-
-                if !store.recentNotebooks.isEmpty {
-                    Menu {
-                        ForEach(store.recentNotebooks) { notebook in
-                            Button(notebook.name) { Task { await store.openNotebook(id: notebook.id) } }
-                        }
-                    } label: {
-                        Label("Recent", systemImage: "clock")
-                    }
-                    .tint(EtchTheme.ink)
-                }
+            } header: {
+                brand
             }
 
-            Section("Folders") {
-                ForEach(store.library.folders) { folder in
-                    Label(folder.name, systemImage: "folder")
-                        .tag(folder.id as UUID?)
+            Section {
+                ForEach(sortedFolders, id: \.folder.id) { entry in
+                    SidebarRow(
+                        title: entry.path,
+                        systemImage: dropTarget == entry.folder.id ? "folder.fill" : "folder",
+                        count: store.notebookCount(inFolder: entry.folder.id),
+                        selected: store.selectedFolderID == entry.folder.id,
+                        highlighted: dropTarget == entry.folder.id
+                    ) {
+                        store.selectedFolderID = entry.folder.id
+                    }
+                    .accessibilityIdentifier("library-folder")
+                    .contextMenu {
+                        Button { sheet = .renameFolder(entry.folder) } label: { Label("Rename", systemImage: "pencil") }
+                        Button(role: .destructive) { folderToDelete = entry.folder } label: { Label("Delete Folder", systemImage: "trash") }
+                    }
+                    // A notebook card dropped here moves into the folder.
+                    .dropDestination(for: String.self) { items, _ in
+                        move(items, to: entry.folder.id)
+                    } isTargeted: { targeted in
+                        if targeted { dropTarget = entry.folder.id } else if dropTarget == entry.folder.id { dropTarget = nil }
+                    }
                 }
-                Button {
+                SidebarRow(title: "New Folder", systemImage: "plus", quiet: true) {
                     sheet = .newFolder
-                } label: {
-                    Label("New Folder", systemImage: "folder.badge.plus")
-                        .foregroundStyle(EtchTheme.ink)
                 }
+            } header: {
+                Text("Folders")
+            }
+
+            // Learning the gestures is something to come back to, not a place in the library. A row of the list,
+            // not pinned to the bottom, so a short window scrolls it instead of stacking it on the folders.
+            Section {
+                SidebarRow(title: "Gesture tour", systemImage: "hand.point.up.left", quiet: true) {
+                    Task { await store.startTour() }
+                }
+                .accessibilityIdentifier("library-tour")
             }
         }
         .listStyle(.sidebar)
-        .listSectionSpacing(EtchTheme.Space.lg)
+        .listSectionSpacing(EtchTheme.Space.md)
         .scrollContentBackground(.hidden)
         .background(EtchTheme.shell)
-        .safeAreaInset(edge: .top) {
-            VStack(alignment: .leading, spacing: EtchTheme.Space.xs) {
-                HStack(spacing: EtchTheme.Space.sm) {
-                    Image(systemName: "scribble.variable")
-                        .font(.system(size: 17, weight: .bold))
-                        .foregroundStyle(EtchTheme.onAccent)
-                        .frame(width: 34, height: 34)
-                        .background(EtchTheme.accentFill, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
-                    Text("Etch")
-                        .font(.system(size: 20, weight: .bold))
-                }
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(.horizontal, EtchTheme.Space.lg)
-            .padding(.top, EtchTheme.Space.md)
-            .padding(.bottom, EtchTheme.Space.sm)
-        }
     }
+
+    // Part of the list rather than pinned above it, so a short window can't stack it on the rows below.
+    private var brand: some View {
+        HStack(spacing: EtchTheme.Space.sm) {
+            Image(systemName: "scribble.variable")
+                .font(.system(size: 15, weight: .bold))
+                .foregroundStyle(EtchTheme.onAccent)
+                .frame(width: 30, height: 30)
+                .background(EtchTheme.accentFill, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+            Text("Etch")
+                .font(.system(size: 19, weight: .bold))
+                .foregroundStyle(EtchTheme.ink)
+        }
+        .textCase(nil)
+        .padding(.bottom, EtchTheme.Space.xs)
+        .accessibilityElement(children: .combine)
+        .accessibilityAddTraits(.isHeader)
+    }
+
+    private var sortedFolders: [(folder: NotebookFolder, path: String)] {
+        store.library.folders
+            .map { ($0, store.folderPath($0.id)) }
+            .sorted { $0.1.localizedStandardCompare($1.1) == .orderedAscending }
+    }
+
+    private func move(_ items: [String], to folderID: UUID) -> Bool {
+        let ids = items.compactMap(UUID.init(uuidString:))
+        guard !ids.isEmpty else {
+            logger.error("Dropped items on folder \(folderID.uuidString, privacy: .public) aren't notebooks: \(items, privacy: .public)")
+            return false
+        }
+        logger.info("Moving \(ids.count) dropped notebooks into folder \(folderID.uuidString, privacy: .public)")
+        Task { for id in ids { await store.moveNotebook(id: id, to: folderID) } }
+        return true
+    }
+
+    private func folderDeleteMessage(for folder: NotebookFolder) -> String {
+        let count = store.notebookCount(inFolder: folder.id)
+        if count == 0 { return "The folder is empty." }
+        let notebooks = count == 1 ? "Its notebook" : "Its \(count) notebooks"
+        guard let parent = folder.parentID else { return "\(notebooks) \(count == 1 ? "stays" : "stay") in your library. Nothing inside is deleted." }
+        return "\(notebooks) \(count == 1 ? "moves" : "move") to \(store.folderPath(parent)). Nothing inside is deleted."
+    }
+
+    // MARK: Notebooks
 
     private var libraryContent: some View {
         GeometryReader { proxy in
             ScrollView {
-                LazyVStack(alignment: .leading, spacing: EtchTheme.Space.xl) {
+                VStack(alignment: .leading, spacing: EtchTheme.Space.lg) {
                     header
 
-                    // Recent only earns its space once it is not just a copy of the full list.
-                    if showsRecent {
-                        notebookSection(title: "Recent", notebooks: filteredRecent, compact: true)
+                    if shownNotebooks.isEmpty {
+                        emptyState
+                    } else {
+                        LazyVGrid(
+                            columns: [GridItem(.adaptive(minimum: cardMinimum(for: proxy.size.width), maximum: 240), spacing: EtchTheme.Space.lg, alignment: .top)],
+                            alignment: .leading,
+                            spacing: EtchTheme.Space.xl
+                        ) {
+                            ForEach(shownNotebooks) { notebook in
+                                card(for: notebook)
+                            }
+                        }
                     }
-
-                    // The title above already names the list; a second "Notebooks" only appears to separate it from Recent.
-                    notebookSection(
-                        title: showsRecent ? "Notebooks" : "",
-                        notebooks: filteredNotebooks,
-                        compact: false
-                    )
                 }
                 .frame(maxWidth: 1180, alignment: .leading)
                 .padding(.horizontal, contentPadding(for: proxy.size.width))
-                .padding(.top, EtchTheme.Space.lg)
+                .padding(.top, EtchTheme.Space.sm)
                 .padding(.bottom, EtchTheme.Space.xxl)
                 .frame(maxWidth: .infinity, alignment: .center)
             }
             .background(EtchTheme.canvas)
         }
-        .searchable(text: $searchText, placement: .navigationBarDrawer(displayMode: .always), prompt: "Search notebooks")
-        .toolbar {
-            ToolbarItemGroup(placement: .topBarTrailing) {
-                Button {
-                    importingPDF = true
-                } label: {
-                    // Text as well as the icon: it's the only door to PDF import.
-                    HStack(spacing: 6) {
-                        Image(systemName: "square.and.arrow.down")
-                        Text("Import PDF")
-                    }
-                    .font(.system(size: 15, weight: .semibold))
-                }
-                .accessibilityLabel("Import PDF")
+        .searchable(text: $searchText, placement: .navigationBarDrawer(displayMode: .always), prompt: "Search all notebooks")
+    }
+
+    private var header: some View {
+        ViewThatFits(in: .horizontal) {
+            HStack(alignment: .firstTextBaseline, spacing: EtchTheme.Space.md) {
+                headerTitle
+                Spacer(minLength: EtchTheme.Space.md)
+                headerActions
+            }
+            VStack(alignment: .leading, spacing: EtchTheme.Space.md) {
+                headerTitle
+                headerActions
             }
         }
     }
 
-    private var header: some View {
-        HStack(alignment: .center, spacing: EtchTheme.Space.lg) {
-            headerTitle
-            Spacer(minLength: EtchTheme.Space.lg)
+    private var headerTitle: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            HStack(alignment: .firstTextBaseline, spacing: EtchTheme.Space.xs) {
+                Text(title)
+                    .font(.system(size: 34, weight: .bold))
+                    .foregroundStyle(EtchTheme.ink)
+                    .lineLimit(1)
+                    .accessibilityAddTraits(.isHeader)
+                if let folder = selectedFolder {
+                    Menu {
+                        Button { sheet = .renameFolder(folder) } label: { Label("Rename Folder", systemImage: "pencil") }
+                        Button(role: .destructive) { folderToDelete = folder } label: { Label("Delete Folder", systemImage: "trash") }
+                    } label: {
+                        Image(systemName: "ellipsis.circle")
+                            .font(.system(size: 22, weight: .regular))
+                            .foregroundStyle(EtchTheme.muted)
+                            .frame(width: 44, height: 30)
+                            // A full 44 pt target without making the title row taller than in the library.
+                            .contentShape(Rectangle().inset(by: -7))
+                    }
+                    .accessibilityLabel("Folder options")
+                    .accessibilityIdentifier("folder-options")
+                }
+            }
+            // The empty search result says it in the middle of the page; once is enough.
+            if !(isSearching && shownNotebooks.isEmpty) {
+                Text(subtitle)
+                    .font(.subheadline)
+                    .foregroundStyle(EtchTheme.muted)
+                    .monospacedDigit()
+            }
+        }
+    }
+
+    private var headerActions: some View {
+        HStack(spacing: EtchTheme.Space.sm) {
+            Button { importingPDF = true } label: {
+                Label("Import PDF", systemImage: "square.and.arrow.down")
+            }
+            .buttonStyle(EtchSecondaryButtonStyle())
+            .accessibilityIdentifier("library-import-pdf")
             Button { sheet = .newNotebook } label: {
                 Label("New Notebook", systemImage: "plus")
             }
             .buttonStyle(EtchPrimaryButtonStyle())
         }
+        .fixedSize()
     }
 
-    private var headerTitle: some View {
-        Text(store.selectedFolderID.flatMap(folderName) ?? "Library")
-            .font(.system(size: 34, weight: .bold))
-            .foregroundStyle(EtchTheme.ink)
-            .accessibilityAddTraits(.isHeader)
+    private var title: String {
+        selectedFolder.map { store.folderPath($0.id) } ?? "Library"
+    }
+
+    private var subtitle: String {
+        let count = shownNotebooks.count
+        let notebooks = count == 1 ? "1 notebook" : "\(count) notebooks"
+        if isSearching { return "\(count == 1 ? "1 notebook matches" : "\(count) notebooks match") \u{201C}\(trimmedSearch)\u{201D} in all folders" }
+        return count == 0 ? "No notebooks yet" : notebooks
     }
 
     @ViewBuilder
-    private func notebookSection(title: String, notebooks: [Notebook], compact: Bool) -> some View {
-        VStack(alignment: .leading, spacing: EtchTheme.Space.sm) {
-            if !title.isEmpty {
-                Text(title)
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(EtchTheme.muted)
-            }
-
-            if notebooks.isEmpty {
+    private var emptyState: some View {
+        Group {
+            if isSearching {
+                ContentUnavailableView.search(text: trimmedSearch)
+            } else if let folder = selectedFolder {
                 ContentUnavailableView {
-                    Label(searchText.isEmpty ? "No notebooks here" : "No matches", systemImage: "book.closed")
+                    Label("Nothing in \(folder.name) yet", systemImage: "folder")
                 } description: {
-                    Text(searchText.isEmpty ? "Create a notebook or move one into this folder." : "Try another notebook name.")
+                    Text("Drag a notebook onto the folder in the sidebar, or make a new one here.")
                 } actions: {
-                    if searchText.isEmpty {
-                        Button("Create Notebook") { sheet = .newNotebook }
-                            .buttonStyle(.borderedProminent)
-                            .tint(EtchTheme.accentFill)
-                    }
-                }
-                .frame(maxWidth: .infinity, minHeight: 260)
-                .background(EtchTheme.panel, in: RoundedRectangle(cornerRadius: EtchTheme.Radius.card, style: .continuous))
-                .overlay {
-                    RoundedRectangle(cornerRadius: EtchTheme.Radius.card, style: .continuous)
-                        .stroke(EtchTheme.line)
+                    Button { sheet = .newNotebook } label: { Label("New Notebook", systemImage: "plus") }
+                        .buttonStyle(EtchPrimaryButtonStyle())
                 }
             } else {
-                LazyVGrid(
-                    columns: [GridItem(.adaptive(minimum: compact ? 200 : 220, maximum: 300), spacing: EtchTheme.Space.md)],
-                    spacing: EtchTheme.Space.md
-                ) {
-                    ForEach(notebooks) { notebook in
-                        Button {
-                            Task { await store.openNotebook(id: notebook.id) }
-                        } label: {
-                            NotebookCard(
-                                notebook: notebook,
-                                preview: store.notebookPreviews[notebook.id],
-                                compact: compact
-                            )
-                        }
-                            .buttonStyle(.plain)
-                            .accessibilityIdentifier("notebook-card")
-                            .contextMenu { contextMenu(for: notebook) }
-                            .accessibilityHint("Opens \(notebook.name)")
-                    }
+                ContentUnavailableView {
+                    Label("No notebooks yet", systemImage: "book.closed")
+                } description: {
+                    Text("Make a notebook to write in, or bring in a PDF to write on.")
+                } actions: {
+                    Button { sheet = .newNotebook } label: { Label("New Notebook", systemImage: "plus") }
+                        .buttonStyle(EtchPrimaryButtonStyle())
                 }
             }
         }
+        .frame(maxWidth: .infinity, minHeight: 320)
+    }
+
+    private func card(for notebook: Notebook) -> some View {
+        Button {
+            Task { await store.openNotebook(id: notebook.id) }
+        } label: {
+            NotebookCard(
+                notebook: notebook,
+                preview: store.notebookPreviews[notebook.id],
+                folder: showsFolderNames ? notebook.folderID.map { store.folderPath($0) } : nil
+            )
+        }
+        .buttonStyle(NotebookCardButtonStyle())
+        .accessibilityIdentifier("notebook-card")
+        .contextMenu { contextMenu(for: notebook) }
+        .draggable(notebook.id.uuidString) {
+            NotebookCard(notebook: notebook, preview: store.notebookPreviews[notebook.id], folder: nil)
+                .frame(width: 140)
+        }
+        .accessibilityHint("Opens \(notebook.name)")
     }
 
     @ViewBuilder
     private func contextMenu(for notebook: Notebook) -> some View {
         Button { Task { await store.openNotebook(id: notebook.id) } } label: { Label("Open", systemImage: "arrow.up.right") }
         Button { sheet = .rename(notebook) } label: { Label("Rename", systemImage: "pencil") }
-        Menu("Move to Folder") {
-            Button("No Folder") { Task { await store.moveNotebook(id: notebook.id, to: nil) } }
-            ForEach(store.library.folders) { folder in
-                Button(folder.name) { Task { await store.moveNotebook(id: notebook.id, to: folder.id) } }
+        Menu {
+            Button { Task { await store.moveNotebook(id: notebook.id, to: nil) } } label: {
+                Label("No Folder", systemImage: notebook.folderID == nil ? "checkmark" : "tray")
             }
+            ForEach(sortedFolders, id: \.folder.id) { entry in
+                Button { Task { await store.moveNotebook(id: notebook.id, to: entry.folder.id) } } label: {
+                    Label(entry.path, systemImage: notebook.folderID == entry.folder.id ? "checkmark" : "folder")
+                }
+            }
+        } label: {
+            Label("Move to Folder", systemImage: "folder")
         }
+        Button { sheet = .export(notebook) } label: { Label("Export", systemImage: "square.and.arrow.up") }
         Divider()
         Button(role: .destructive) { notebookToDelete = notebook } label: { Label("Delete", systemImage: "trash") }
     }
 
-    private var filteredNotebooks: [Notebook] {
-        let source = store.notebooks
-        guard !searchText.isEmpty else { return source }
-        return source.filter { $0.name.localizedStandardContains(searchText) }
+    private var trimmedSearch: String { searchText.trimmingCharacters(in: .whitespacesAndNewlines) }
+    private var isSearching: Bool { !trimmedSearch.isEmpty }
+
+    // Search looks through every notebook, wherever it's filed.
+    private var shownNotebooks: [Notebook] {
+        guard isSearching else { return store.notebooks }
+        return store.library.notebooks
+            .filter { !$0.isQuickNote && $0.name.localizedStandardContains(trimmedSearch) }
+            .sorted(by: NotebookSwitcherGrouping.isMoreRecent)
     }
 
-    private var filteredRecent: [Notebook] {
-        Array(store.recentNotebooks.prefix(4))
+    // Inside a folder every card shares it; elsewhere the folder tells same-named notebooks apart.
+    private var showsFolderNames: Bool { selectedFolder == nil || isSearching }
+
+    private var selectedFolder: NotebookFolder? {
+        store.selectedFolderID.flatMap { id in store.library.folders.first { $0.id == id } }
     }
 
-    private var showsRecent: Bool {
-        !filteredRecent.isEmpty && searchText.isEmpty && store.selectedFolderID == nil &&
-            filteredNotebooks.count > filteredRecent.count + 1
+    private func cardMinimum(for width: CGFloat) -> CGFloat {
+        if dynamicTypeSize.isAccessibilitySize { return 220 }
+        return width < 700 ? 150 : 170
     }
 
     private func contentPadding(for width: CGFloat) -> CGFloat {
         if dynamicTypeSize.isAccessibilitySize { return EtchTheme.Space.md }
-        return width < 700 ? EtchTheme.Space.md : EtchTheme.Space.xl
+        return width < 700 ? EtchTheme.Space.lg : EtchTheme.Space.xl
     }
-
-    private func folderName(_ id: UUID) -> String? {
-        store.library.folders.first(where: { $0.id == id })?.name
-    }
-
 }
 
 private enum LibrarySheet: Identifiable {
     case newNotebook
     case newFolder
     case rename(Notebook)
+    case renameFolder(NotebookFolder)
+    case export(Notebook)
 
     var id: String {
         switch self {
         case .newNotebook: "new-notebook"
         case .newFolder: "new-folder"
         case .rename(let notebook): "rename-\(notebook.id)"
+        case .renameFolder(let folder): "rename-folder-\(folder.id)"
+        case .export(let notebook): "export-\(notebook.id)"
         }
     }
 }
 
-private struct NotebookCard: View {
+// One sidebar line. Selection is a soft fill in the accent, the same for every row.
+private struct SidebarRow: View {
+    let title: String
+    let systemImage: String
+    var count: Int?
+    var selected = false
+    var highlighted = false
+    var quiet = false
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: EtchTheme.Space.sm) {
+                Image(systemName: systemImage)
+                    .font(.system(size: 16, weight: .medium))
+                    .foregroundStyle(selected || highlighted ? EtchTheme.accent : EtchTheme.muted)
+                    .frame(width: 24)
+                Text(title)
+                    .font(.body.weight(selected ? .semibold : .regular))
+                    .foregroundStyle(quiet ? EtchTheme.muted : EtchTheme.ink)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                Spacer(minLength: EtchTheme.Space.xs)
+                if let count {
+                    Text("\(count)")
+                        .font(.subheadline)
+                        .monospacedDigit()
+                        .foregroundStyle(EtchTheme.muted)
+                }
+            }
+            .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .listRowBackground(
+            RoundedRectangle(cornerRadius: EtchTheme.Radius.control, style: .continuous)
+                .fill(selected || highlighted ? EtchTheme.accentSoft : Color.clear)
+                .overlay {
+                    if highlighted {
+                        RoundedRectangle(cornerRadius: EtchTheme.Radius.control, style: .continuous).strokeBorder(EtchTheme.accent, lineWidth: 1.5)
+                    }
+                }
+                .padding(.horizontal, EtchTheme.Space.xs)
+        )
+        .accessibilityLabel(title)
+        .accessibilityValue(count.map { $0 == 1 ? "1 notebook" : "\($0) notebooks" } ?? "")
+        .accessibilityAddTraits(selected ? .isSelected : [])
+    }
+}
+
+// Cards sink a little under the finger, like pressing on a stack of paper.
+private struct NotebookCardButtonStyle: ButtonStyle {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .scaleEffect(configuration.isPressed && !reduceMotion ? 0.97 : 1)
+            .animation(reduceMotion ? nil : .snappy(duration: 0.16), value: configuration.isPressed)
+    }
+}
+
+// The notebook itself is the card: its first page, then its name and what's in it underneath.
+struct NotebookCard: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let notebook: Notebook
     let preview: UIImage?
-    let compact: Bool
+    let folder: String?
     @State private var hovering = false
 
+    private static let paper = Color(red: 0.992, green: 0.978, blue: 0.941)
+
     var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            HStack(spacing: 0) {
-                EtchTheme.coverColor(notebook.cover)
-                    .frame(width: 8)
-                ZStack {
-                    Color(red: 0.992, green: 0.978, blue: 0.941)
-                    if let preview {
-                        Image(uiImage: preview)
-                            .resizable()
-                            .scaledToFit()
-                            .padding(compact ? 8 : 10)
-                    } else {
-                        PaperSample(style: notebook.pages.first?.paper ?? .blank)
-                            .padding(compact ? 8 : 10)
-                    }
-                }
-            }
-            .frame(height: compact ? 132 : 168)
-            .clipped()
-            .accessibilityIdentifier("notebook-preview")
-
-            VStack(alignment: .leading, spacing: EtchTheme.Space.xs) {
-                Text(notebook.name)
-                    .font(compact ? .headline : .title3.weight(.semibold))
+        VStack(alignment: .leading, spacing: 10) {
+            cover
+            VStack(alignment: .leading, spacing: 3) {
+                Text(Self.wrappable(notebook.name))
+                    .font(.subheadline.weight(.semibold))
                     .foregroundStyle(EtchTheme.ink)
+                    .lineLimit(2)
+                    .multilineTextAlignment(.leading)
+                Text(details)
+                    .font(.caption)
+                    .foregroundStyle(EtchTheme.muted)
                     .lineLimit(1)
-
-                HStack {
-                    Label(
-                        notebook.layoutMode == .canvas
-                            ? "Canvas"
-                            : "\(notebook.pages.count) page\(notebook.pages.count == 1 ? "" : "s")",
-                        systemImage: notebook.layoutMode.symbol
-                    )
-                    Spacer()
-                    Text(notebook.updatedAt, format: .relative(presentation: .named))
-                        .lineLimit(1)
-                }
-                .font(.caption)
-                .foregroundStyle(EtchTheme.muted)
             }
-            .padding(.horizontal, EtchTheme.Space.md)
-            .padding(.vertical, EtchTheme.Space.sm)
+            .padding(.horizontal, 2)
         }
-        .background(EtchTheme.panel)
-        .clipShape(RoundedRectangle(cornerRadius: EtchTheme.Radius.card, style: .continuous))
+        .contentShape(Rectangle())
+        .onHover { hovering = $0 }
+        .accessibilityElement(children: .combine)
+    }
+
+    private var cover: some View {
+        ZStack {
+            Self.paper
+            if let preview {
+                Image(uiImage: preview)
+                    .resizable()
+                    .scaledToFit()
+            } else {
+                PaperSample(style: notebook.pages.first?.paper ?? .blank)
+            }
+        }
+        .overlay(alignment: .leading) {
+            EtchTheme.coverColor(notebook.cover).frame(width: 5)
+        }
+        .aspectRatio(0.77, contentMode: .fit)
+        .clipShape(RoundedRectangle(cornerRadius: EtchTheme.Radius.panel, style: .continuous))
         .overlay {
-            RoundedRectangle(cornerRadius: EtchTheme.Radius.card, style: .continuous)
-                .stroke(hovering ? EtchTheme.accent.opacity(0.45) : EtchTheme.line)
+            RoundedRectangle(cornerRadius: EtchTheme.Radius.panel, style: .continuous)
+                .strokeBorder(hovering ? EtchTheme.accent.opacity(0.45) : EtchTheme.line)
         }
         .shadow(
-            color: EtchTheme.Elevation.cardColor.opacity(hovering ? 1.35 : 0.7),
-            radius: hovering ? EtchTheme.Elevation.cardRadius : 7,
-            y: hovering ? EtchTheme.Elevation.cardY : 3
+            color: EtchTheme.Elevation.cardColor.opacity(hovering ? 1.4 : 0.8),
+            radius: hovering ? EtchTheme.Elevation.cardRadius : 6,
+            y: hovering ? EtchTheme.Elevation.cardY : 2
         )
-        .scaleEffect(hovering && !reduceMotion ? 1.008 : 1)
-        .contentShape(RoundedRectangle(cornerRadius: EtchTheme.Radius.card, style: .continuous))
-        .onHover { hovering = $0 }
         .animation(reduceMotion ? nil : .snappy(duration: 0.18), value: hovering)
-        .accessibilityElement(children: .combine)
+        .accessibilityIdentifier("notebook-preview")
+    }
+
+    // File names like "exam2_2024_student" have no spaces, so the line would break mid-word with a hyphen.
+    // A zero-width space after each underscore lets it wrap there instead.
+    static func wrappable(_ name: String) -> String {
+        name.replacingOccurrences(of: "_", with: "_\u{200B}")
+    }
+
+    private var details: String {
+        let size = notebook.layoutMode == .canvas
+            ? "Canvas"
+            : (notebook.pages.count == 1 ? "1 page" : "\(notebook.pages.count) pages")
+        let when = notebook.updatedAt.formatted(.relative(presentation: .named, unitsStyle: .narrow))
+        return [folder, size, when].compactMap { $0 }.joined(separator: " \u{00B7} ")
     }
 }
 
@@ -433,12 +620,15 @@ private struct NameEntrySheet: View {
 
     var body: some View {
         NavigationStack {
-            Form {
-                TextField(prompt, text: $value)
-                    .focused($isFocused)
-                    .submitLabel(.done)
-                    .onSubmit(save)
-            }
+            TextField(prompt, text: $value)
+                .focused($isFocused)
+                .submitLabel(.done)
+                .onSubmit(save)
+                .etchField()
+                .padding(.horizontal, EtchTheme.Space.lg)
+                .padding(.top, EtchTheme.Space.xs)
+                .frame(maxHeight: .infinity, alignment: .top)
+                .background(EtchTheme.canvas)
                 .onAppear { isFocused = true }
                 .navigationTitle(title)
                 .navigationBarTitleDisplayMode(.inline)
@@ -450,7 +640,8 @@ private struct NameEntrySheet: View {
                     }
                 }
         }
-        .presentationDetents([.height(220)])
+        // Sized to the one field: a taller sheet only adds empty space under it.
+        .presentationDetents([.height(150)])
     }
 
     private var trimmed: String { value.trimmingCharacters(in: .whitespacesAndNewlines) }

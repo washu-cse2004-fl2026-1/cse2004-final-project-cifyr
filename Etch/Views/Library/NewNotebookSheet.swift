@@ -72,24 +72,25 @@ struct NewNotebookSheet: View {
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: EtchTheme.Space.lg) {
-                    PaperSample(style: form.paper)
-                        .frame(height: form.layoutMode == .canvas ? 130 : 170)
-                        .frame(maxWidth: form.layoutMode == .canvas ? .infinity : 130)
-                        .frame(maxWidth: .infinity)
-                        .overlay(alignment: .leading) {
-                            EtchTheme.coverColor(form.cover).frame(width: 7)
-                        }
-                        .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
-                        .shadow(color: .black.opacity(0.1), radius: 14, y: 6)
-                        .animation(.snappy(duration: 0.2), value: form.layoutMode)
-                        .accessibilityHidden(true)
+                    HStack(alignment: .bottom, spacing: EtchTheme.Space.lg) {
+                        // The spine sits on the page itself, so it follows the page as the type changes its shape.
+                        PaperSample(style: form.paper)
+                            .overlay(alignment: .leading) {
+                                EtchTheme.coverColor(form.cover).frame(width: 5)
+                            }
+                            .clipShape(RoundedRectangle(cornerRadius: EtchTheme.Radius.control, style: .continuous))
+                            .frame(width: form.layoutMode == .canvas ? 112 : 66, height: 86)
+                            .shadow(color: .black.opacity(0.1), radius: 10, y: 4)
+                            .animation(.snappy(duration: 0.2), value: form.layoutMode)
+                            .accessibilityHidden(true)
 
-                    field("Name") {
-                        TextField(form.suggestedName, text: $form.name)
-                            .textFieldStyle(.roundedBorder)
-                            .textInputAutocapitalization(.words)
-                            .submitLabel(.done)
-                            .accessibilityIdentifier("new-notebook-name")
+                        field("Name") {
+                            TextField(form.suggestedName, text: $form.name)
+                                .textInputAutocapitalization(.words)
+                                .etchField()
+                                .submitLabel(.done)
+                                .accessibilityIdentifier("new-notebook-name")
+                        }
                     }
 
                     field("Type") {
@@ -186,7 +187,7 @@ struct NewNotebookSheet: View {
                     Image(systemName: "folder.badge.plus")
                         .foregroundStyle(EtchTheme.accent)
                     TextField("Folder name", text: $form.newFolderName)
-                        .textFieldStyle(.roundedBorder)
+                        .etchField(minHeight: 44)
                         .textInputAutocapitalization(.words)
                         .focused($newFolderFocused)
                         .submitLabel(.done)
