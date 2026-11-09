@@ -59,15 +59,12 @@ extension PagedNotebookCanvasContainerView {
               let surface = pageViews.values.first(where: { $0.bounds.contains($0.convert(first, from: self)) }) else { return }
         let pagePoints = points.map { surface.convert($0, from: self) }
         clearHoldPreview()
-        // Same rule the session applies at lift, so the preview never promises an erase that won't happen.
-        let scale = InkGestureSession.gestureScale(forZoom: scrollView.zoomScale)
-        let hand = pagePoints.map { CGPoint(x: $0.x * scale, y: $0.y * scale) }
-        if configuration.kind == .pen, InkShapeRecognizer.isScribble(hand) {
-            let area = pagePoints.bounds.insetBy(dx: -12, dy: -12)
-            let content = surface.drawing.strokes.filter { $0.renderBounds.intersects(area) }.map(InkGestureSession.record(for:))
-            let covered = InkShapeRecognizer.scratchedOut(by: pagePoints, content: content)
+        let hand = handScaled(pagePoints)
+        if configuration.kind == .pen {
+            let covered = scratchOut(pagePoints, hand: hand, held: true, on: surface)
             if !covered.isEmpty {
-                logger.debug("Previewing scratch-out of \(covered.count) strokes")
+                logger.debug("Previewing held scratch-out of \(covered.count) strokes")
+                scratchPreview = covered
                 showErasePreview(of: covered, on: surface)
                 return
             }
@@ -79,6 +76,35 @@ extension PagedNotebookCanvasContainerView {
            let tip = pagePoints.last {
             startLiveShape(shape, rough: pagePoints, tip: tip, on: surface)
         }
+    }
+
+    // While a scratch-out is still being drawn, the ink it will take away fades under it, so the lift holds no surprise.
+    func pencilDrawing(_ points: [CGPoint]) {
+        guard configuration.kind == .pen, let first = points.first,
+              let surface = pageViews.values.first(where: { $0.bounds.contains($0.convert(first, from: self)) }) else { return }
+        let pagePoints = points.map { surface.convert($0, from: self) }
+        let hand = handScaled(pagePoints)
+        let covered = InkShapeRecognizer.isLoopScratch(hand) || InkShapeRecognizer.isDenseScribble(hand)
+            ? scratchOut(pagePoints, hand: hand, held: false, on: surface)
+            : []
+        guard covered != scratchPreview else { return }
+        clearHoldPreview()
+        guard !covered.isEmpty else { return }
+        logger.debug("Fading \(covered.count) strokes under a scratch-out still being drawn")
+        scratchPreview = covered
+        showErasePreview(of: covered, on: surface)
+    }
+
+    // Same rule the session applies at lift, so a preview never promises an erase that won't happen.
+    private func scratchOut(_ pagePoints: [CGPoint], hand: [CGPoint], held: Bool, on surface: NotebookPageSurfaceView) -> Set<UUID> {
+        let area = pagePoints.bounds.insetBy(dx: -12, dy: -12)
+        let content = surface.drawing.strokes.filter { $0.renderBounds.intersects(area) }.map(InkGestureSession.record(for:))
+        return InkShapeRecognizer.scratchOut(pagePoints, hand: hand, held: held, content: content)
+    }
+
+    private func handScaled(_ pagePoints: [CGPoint]) -> [CGPoint] {
+        let scale = InkGestureSession.gestureScale(forZoom: scrollView.zoomScale)
+        return pagePoints.map { CGPoint(x: $0.x * scale, y: $0.y * scale) }
     }
 
     // A page added at the bottom rises into place. Layer animations leave the frame alone for layout.
@@ -170,6 +196,7 @@ extension PagedNotebookCanvasContainerView {
         holdPreviewLayers.forEach { $0.removeFromSuperlayer() }
         holdPreviewViews.removeAll()
         holdPreviewLayers.removeAll()
+        scratchPreview = []
     }
 
     private func showHoldFeedback(at location: CGPoint) {

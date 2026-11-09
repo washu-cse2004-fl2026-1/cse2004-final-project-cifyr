@@ -46,6 +46,8 @@ final class PagedNotebookCanvasContainerView: UIView {
     var lastPencilTouch: PencilTouchObserver.Touch?
     var holdPreviewViews: [UIView] = []
     var holdPreviewLayers: [CALayer] = []
+    // The strokes a scratch-out being drawn is fading, so the preview is redrawn only when that changes.
+    var scratchPreview: Set<UUID> = []
     // A held stroke that snapped to a clean shape, following the tip until it lifts.
     var liveShape: LiveShape?
     // The snap took this touch's ink from PencilKit, so no stroke will land for it.
@@ -185,6 +187,7 @@ final class PagedNotebookCanvasContainerView: UIView {
         pencilTouches.onTouchBegan = { [weak self] in self?.pencilTouchBegan() }
         pencilTouches.onTouchEnded = { [weak self] touch in self?.pencilTouchEnded(touch) }
         pencilTouches.onHold = { [weak self] points in self?.pencilHeld(points) }
+        pencilTouches.onDrawing = { [weak self] points in self?.pencilDrawing(points) }
         pencilTouches.onHoldReleased = { [weak self] in self?.clearHoldPreview() }
         pencilTouches.onHoldMoved = { [weak self] location in self?.moveLiveShape(to: location) ?? false }
         pencilTouches.holdThreshold = InkGestureSession.holdThreshold

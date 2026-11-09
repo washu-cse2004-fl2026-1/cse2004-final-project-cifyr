@@ -70,7 +70,7 @@ enum PracticeSheet {
         Row(title: "Triangle", detail: "Three rough sides, then hold still before lifting.") { rect in
             cleaned(roughPolygon([(0.5, 0), (1, 0.97), (0.02, 1), (0.46, 0.05)], in: rect), in: rect)
         },
-        Row(title: "Scratch out", detail: "Scribble over ink, then hold still, and it's erased. Scratch out hard (many tight passes) and it goes as you lift.") { rect in
+        Row(title: "Scratch out", detail: "Scribble loops or a hard back-and-forth over ink: it fades as you go and is erased when you lift. A light zigzag needs a moment's hold first.") { rect in
             let origin = CGPoint(x: rect.minX + 30, y: rect.midY + style.xHeight * 0.5)
             let word = InkGestureSynthesizer.handwriting("oops", origin: origin, style: style)
             let area = InkGestureSynthesizer.bounds(of: word).insetBy(dx: -6, dy: -6)

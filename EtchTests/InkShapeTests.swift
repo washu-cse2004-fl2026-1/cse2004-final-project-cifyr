@@ -290,6 +290,94 @@ struct ProposalOutlineTests {
 
 private final class ShapeFixtureMarker {}
 
+// Strokes from the iPad's gesture trace with the ink that lay under them: piled-loop scratch-outs that failed on the
+// device, loops drawn around an equation to select it, and writing beside ink, some of which the old rule erased.
+struct TraceScratchCase: Decodable, CustomTestStringConvertible, Sendable {
+    let name: String
+    let expect: String
+    let hold: Double
+    let note: String
+    let scribble: [[Double]]
+    let ink: [[[Double]]]
+
+    var testDescription: String { "\(name): \(note)" }
+
+    static let all: [TraceScratchCase] = {
+        guard let url = Bundle(for: ShapeFixtureMarker.self).url(forResource: "ipad-trace-scratch-outs", withExtension: "json"),
+              let data = try? Data(contentsOf: url),
+              let cases = try? JSONDecoder().decode([TraceScratchCase].self, from: data) else { return [] }
+        return cases
+    }()
+
+    static func points(_ raw: [[Double]]) -> [CGPoint] { raw.map { CGPoint(x: $0[0], y: $0[1]) } }
+}
+
+@MainActor
+struct TraceScratchOutTests {
+    @Test func fixtureLoaded() {
+        #expect(TraceScratchCase.all.count == 24)
+    }
+
+    @Test(arguments: TraceScratchCase.all)
+    func replay(_ trace: TraceScratchCase) async throws {
+        let harness = GestureHarness()
+        let ink = trace.ink.map { InkGestureSynthesizer.polyline(TraceScratchCase.points($0)) }
+        harness.drawing = PKDrawing(strokes: ink)
+        let scribble = InkGestureSynthesizer.polyline(TraceScratchCase.points(trace.scribble), hold: trace.hold)
+        harness.pencil([scribble])
+        harness.session.flushDeferred()
+        let remaining = Set(harness.drawing.strokes.map(\.id))
+        if trace.expect == "erase" {
+            #expect(!remaining.contains(scribble.id), "the scratch-out is gone")
+            #expect(remaining.count < ink.count, "the ink under it is erased")
+        } else {
+            #expect(Set(ink.map(\.id)).isSubset(of: remaining), "every stroke already on the page stays")
+        }
+    }
+
+    @Test func pilesOfLoopsAreAScratchButCursiveLoopsAreNot() {
+        // Five loops drifting a little: a scratch-out over one letter.
+        let pile = (0...200).map { index -> CGPoint in
+            let angle = CGFloat(index) / 40 * 2 * .pi
+            return CGPoint(x: 300 + CGFloat(index) * 0.1 + cos(angle) * 18, y: 300 + sin(angle) * 26)
+        }
+        #expect(InkShapeRecognizer.isLoopScratch(pile))
+        // "eeee": each loop moves on by most of its width.
+        let cursive = (0...160).map { index -> CGPoint in
+            let angle = CGFloat(index) / 40 * 2 * .pi
+            return CGPoint(x: 300 + CGFloat(index) * 0.75 + cos(angle) * 12, y: 300 + sin(angle) * 14)
+        }
+        #expect(!InkShapeRecognizer.isLoopScratch(cursive))
+    }
+
+    @Test func loopsDrawnOverAWordEraseItWithoutAHold() async throws {
+        let harness = GestureHarness()
+        harness.pencil(InkGestureSynthesizer.handwriting("note", origin: CGPoint(x: 100, y: 600)))
+        harness.session.flushDeferred()
+        harness.pencil(InkGestureSynthesizer.handwriting("keep", origin: CGPoint(x: 100, y: 800)))
+        harness.session.flushDeferred()
+        let word = InkGestureSynthesizer.bounds(of: InkGestureSynthesizer.handwriting("note", origin: CGPoint(x: 100, y: 600)))
+        let kept = harness.drawing.strokes.count - InkGestureSynthesizer.handwriting("note", origin: .zero).count
+        let loops = (0...320).map { index -> CGPoint in
+            let angle = CGFloat(index) / 40 * 2 * .pi
+            let x = word.minX + 10 + (word.width - 20) * CGFloat(index) / 320
+            return CGPoint(x: x + cos(angle) * 18, y: word.midY + sin(angle) * (word.height / 2 + 6))
+        }
+        harness.pencil([InkGestureSynthesizer.polyline(loops)])
+        #expect(harness.drawing.strokes.count == kept, "the word and the loops are gone, the other word stays")
+        harness.history.undo()
+        #expect(harness.drawing.strokes.count == kept + InkGestureSynthesizer.handwriting("note", origin: .zero).count)
+    }
+
+    @Test func writingBesideInkCrossesItOnceAtMost() {
+        let bar = [CGPoint(x: 100, y: 100), CGPoint(x: 100, y: 160)]
+        let across = [CGPoint(x: 80, y: 130), CGPoint(x: 120, y: 130)]
+        let zigzag = (0...6).map { CGPoint(x: $0 % 2 == 0 ? 80 : 120, y: 100 + CGFloat($0) * 10) }
+        #expect(InkShapeRecognizer.crossings(of: across, with: bar) == 1)
+        #expect(InkShapeRecognizer.crossings(of: zigzag, with: bar) == 6)
+    }
+}
+
 // Undo should always take back ink the writer can see, never replay a tool switch or a consumed command mark.
 @MainActor
 struct UndoHistoryTests {

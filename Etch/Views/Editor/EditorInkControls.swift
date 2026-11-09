@@ -147,7 +147,7 @@ struct GestureWalkthroughSheet: View {
                         number: "07",
                         symbol: "scribble",
                         title: "Scratch out",
-                        detail: "Scribble back and forth over ink, then hold the Pencil still. The ink under it fades out right away; lift to erase it, or keep drawing without lifting to bring it back. A held scribble on empty paper erases itself. Scratch out hard, many tight passes like ////, and the ink goes as soon as you lift, no hold needed. Undo brings ink back."
+                        detail: "Scribble over ink with loops piled on top of each other, or hard back and forth like ////. The ink under it fades while you scribble and is erased when you lift. A lighter zigzag needs the Pencil held still for a moment first. Writing beside ink never erases it, and a held scribble on empty paper erases itself. Undo brings ink back."
                     )
                     GestureWalkthroughCard(
                         number: "08",

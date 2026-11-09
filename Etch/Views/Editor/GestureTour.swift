@@ -74,7 +74,7 @@ enum GestureTour {
         GestureTourStep(
             id: "scratch",
             title: "Scratch out",
-            instruction: "Scribble over some ink, hold still, and lift. Keep drawing instead to bring it back.",
+            instruction: "Scribble loops or a zigzag over some ink and lift. A light zigzag needs a moment's hold first.",
             demo: TourDemo(marks: TourDemo.words("oops", at: CGPoint(x: 60, y: 72), role: .command) + [
                 .ink(TourDemo.scribble, .gesture),
                 .hold(TourDemo.scribble.last ?? .zero)

@@ -156,20 +156,139 @@ enum InkShapeRecognizer {
             : (alongX + 1, bounds.width, bounds.height)
     }
 
+    // Loops piled on top of each other over a word or letter, the way most scratch-outs on the iPad are drawn. Cursive
+    // loops ("ee", "ll") travel along the line, so they are short for their size; stacked loops are not.
+    static func isLoopScratch(_ points: [CGPoint]) -> Bool {
+        guard points.count >= 8 else { return false }
+        let bounds = points.bounds
+        let size = max(bounds.width, bounds.height)
+        guard size >= 22, pathLength(points) >= size * 4.5 else { return false }
+        return abs(turning(points)) >= 540
+    }
+
+    // What lifting the Pencil would erase. `points` are in page points; `hand` is the same stroke at the tuned zoom.
+    // Without a hold only an unmistakable scratch erases; a held zigzag needs less.
+    static func scratchOut(_ points: [CGPoint], hand: [CGPoint], held: Bool, content: [InkGestureStrokeRecord]) -> Set<UUID> {
+        if isLoopScratch(hand) {
+            let covered = loopedOut(by: points, content: content)
+            if !covered.isEmpty { return covered }
+        }
+        guard isDenseScribble(hand) || (held && isScribble(hand)) else { return [] }
+        return scratchedOut(by: points, content: content, minimumCrossings: held ? 2 : 3)
+    }
+
     // Handwriting scribbles too: a cursive "mum" reverses a dozen times and is several times longer than it is wide.
     // So a scratch-out must lie over ink that mostly fills it; a word written beside a dot or the end of another word
-    // erases nothing.
-    static func scratchedOut(by scribble: [CGPoint], content: [InkGestureStrokeRecord]) -> Set<UUID> {
-        let scribbled = strokesScribbled(by: scribble, content: content)
-        // Shading inside a drawn outline runs over the outline too, but it fills the shape instead of crossing it out.
-        let covered = content.filter { scribbled.contains($0.id) && !isShaded($0, by: scribble) }
+    // erases nothing. Writing beside ink crosses it once at most (a joining stroke, a t-bar), so a scratch must cross
+    // what it covers at least `minimumCrossings` times.
+    static func scratchedOut(by scribble: [CGPoint], content: [InkGestureStrokeRecord], minimumCrossings: Int = 2) -> Set<UUID> {
+        let covered = coveredInk(by: scribble, content: content)
         guard !covered.isEmpty else { return [] }
+        let contacts = covered.reduce(0) { $0 + contacts(of: scribble, with: $1.points) }
+        guard contacts >= minimumCrossings else { return [] }
         let area = scribble.bounds
         let coveredBounds = covered.reduce(CGRect.null) { $0.union($1.bounds) }
         let overlap = coveredBounds.intersection(area)
         let fills = !overlap.isNull && overlap.width * overlap.height >= area.width * area.height * 0.4
         guard fills || runsAcross(covered, bounds: coveredBounds, scribble: scribble) else { return [] }
         return Set(covered.map(\.id))
+    }
+
+    // Loops that circle a word without crossing it are a selection; loops that cross it pass after pass, or pass over
+    // nearly all of it (a "+" inside a few turns), scratch it out.
+    static func loopedOut(by loops: [CGPoint], content: [InkGestureStrokeRecord]) -> Set<UUID> {
+        let covered = coveredInk(by: loops, content: content)
+        guard !covered.isEmpty else { return [] }
+        let crossings = covered.map { crossings(of: loops, with: $0.points) }
+        let total = crossings.reduce(0, +)
+        let crossedShare = CGFloat(crossings.filter { $0 > 0 }.count) / CGFloat(covered.count)
+        let inkPoints = covered.flatMap(\.points)
+        let near = CGFloat(inkPoints.filter { point in loops.contains { $0.distance(to: point) <= 10 } }.count) / CGFloat(max(inkPoints.count, 1))
+        let crossesIt = total >= 3 && crossedShare >= 0.5
+        let sitsOnIt = near >= 0.8 && total >= 1
+        guard (near >= 0.6 || !scratchedOut(by: loops, content: covered, minimumCrossings: 0).isEmpty), crossesIt || sitsOnIt else {
+            return []
+        }
+        return Set(covered.map(\.id))
+    }
+
+    private static func coveredInk(by scribble: [CGPoint], content: [InkGestureStrokeRecord]) -> [InkGestureStrokeRecord] {
+        let scribbled = strokesScribbled(by: scribble, content: content)
+        // Shading inside a drawn outline runs over the outline too, but it fills the shape instead of crossing it out.
+        return content.filter { scribbled.contains($0.id) && !isShaded($0, by: scribble) }
+    }
+
+    // How many times a scribble goes over a stroke: crossings, or for passes running along it (a zigzag up and down an
+    // "l") the passes that touch it. A word written beside ink touches it with a pass or two, so one touch doesn't count.
+    static func contacts(of scribble: [CGPoint], with stroke: [CGPoint]) -> Int {
+        max(crossings(of: scribble, with: stroke), touchingPasses(of: scribble, with: stroke) - 1)
+    }
+
+    // The scribble's passes (pieces between reversals along its long axis) that come within 5 points of the stroke.
+    static func touchingPasses(of scribble: [CGPoint], with stroke: [CGPoint]) -> Int {
+        guard let first = scribble.first, !stroke.isEmpty else { return 0 }
+        let reach = stroke.bounds.insetBy(dx: -5, dy: -5)
+        let vertical = scribble.bounds.height >= scribble.bounds.width
+        func along(_ point: CGPoint) -> CGFloat { vertical ? point.y : point.x }
+        func touches(_ point: CGPoint) -> Bool {
+            stroke.count == 1
+                ? point.distance(to: stroke[0]) <= 5
+                : zip(stroke, stroke.dropFirst()).contains { point.distance(toSegment: $0, $1) <= 5 }
+        }
+        var count = 0
+        var touching = false
+        var direction: CGFloat = 0
+        var anchor = along(first)
+        for point in scribble {
+            let delta = along(point) - anchor
+            if abs(delta) >= 6 {
+                if direction != 0, delta.sign != direction.sign { touching = false }
+                direction = delta
+                anchor = along(point)
+            }
+            guard !touching, reach.contains(point), touches(point) else { continue }
+            touching = true
+            count += 1
+        }
+        return count
+    }
+
+    // Times the scribble's path crosses a stroke's path.
+    static func crossings(of scribble: [CGPoint], with stroke: [CGPoint]) -> Int {
+        guard stroke.count >= 2, scribble.count >= 2 else { return 0 }
+        let reach = stroke.bounds.insetBy(dx: -2, dy: -2)
+        var count = 0
+        for (a, b) in zip(scribble, scribble.dropFirst()) {
+            guard max(a.x, b.x) >= reach.minX, min(a.x, b.x) <= reach.maxX,
+                  max(a.y, b.y) >= reach.minY, min(a.y, b.y) <= reach.maxY else { continue }
+            for (c, d) in zip(stroke, stroke.dropFirst()) where segmentsCross(a, b, c, d) {
+                count += 1
+            }
+        }
+        return count
+    }
+
+    private static func segmentsCross(_ a: CGPoint, _ b: CGPoint, _ c: CGPoint, _ d: CGPoint) -> Bool {
+        func side(_ p: CGPoint, _ q: CGPoint, _ r: CGPoint) -> CGFloat { (q.x - p.x) * (r.y - p.y) - (q.y - p.y) * (r.x - p.x) }
+        return (side(c, d, a) > 0) != (side(c, d, b) > 0) && (side(a, b, c) > 0) != (side(a, b, d) > 0)
+    }
+
+    // Degrees the heading turns along the path. Steps under 2 points are skipped; there Pencil jitter sets the heading.
+    static func turning(_ points: [CGPoint]) -> CGFloat {
+        guard var last = points.first else { return 0 }
+        var total: CGFloat = 0
+        var heading: CGFloat?
+        for point in points.dropFirst() where point.distance(to: last) >= 2 {
+            let next = atan2(point.y - last.y, point.x - last.x)
+            last = point
+            if let heading {
+                var step = next - heading
+                if step > .pi { step -= 2 * .pi } else if step < -.pi { step += 2 * .pi }
+                total += step
+            }
+            heading = next
+        }
+        return total * 180 / .pi
     }
 
     // A line or small letter fills little of the scribble's box: it's scratched out when the scribble keeps running

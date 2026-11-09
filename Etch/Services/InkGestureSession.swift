@@ -220,8 +220,7 @@ final class InkGestureSession: ObservableObject {
         }
         // Only the pen scratches out: back-and-forth highlighter passes are how text gets highlighted.
         if records.count == 1, let stroke = commit.addedStrokes.first, tools.tool == .pen,
-           InkShapeRecognizer.isDenseScribble(handScaled(Self.finePoints(of: stroke))),
-           scratchOut(stroke, points: Self.finePoints(of: stroke), commit: commit, reason: "Dense scribble") {
+           scratchOut(stroke, held: false, commit: commit, reason: "Scratch") {
             return
         }
         if records.count == 1, let stroke = commit.addedStrokes.first, tools.tool != .eraser,
@@ -325,8 +324,8 @@ final class InkGestureSession: ObservableObject {
     private func handleHeldStroke(_ stroke: PKStroke, commit: NotebookStrokeCommit) -> Bool {
         let points = Self.finePoints(of: stroke)
         let hand = handScaled(points)
+        if tools.tool == .pen, scratchOut(stroke, held: true, commit: commit, reason: "Held scribble") { return true }
         if InkShapeRecognizer.isScribble(hand) {
-            if tools.tool == .pen, scratchOut(stroke, points: points, commit: commit, reason: "Held scribble") { return true }
             // A cursive word that ends in a pause scribbles too, so only a tight scratch over empty paper erases itself.
             guard tools.tool == .pen, InkShapeRecognizer.isSelfErasingScratch(hand) else {
                 logger.debug("Held scribble at \(Self.describe(stroke.renderBounds), privacy: .public) covers no ink; keeping it as writing")
@@ -371,20 +370,26 @@ final class InkGestureSession: ObservableObject {
         trace.log("shape", pageID: pageID, fields: ["shape": name, "live": "1"])
     }
 
-    // Erases the ink a scribble passes over, provided that ink mostly fills the scribble (see scratchedOut).
-    private func scratchOut(_ stroke: PKStroke, points: [CGPoint], commit: NotebookStrokeCommit, reason: String) -> Bool {
-        let area = points.bounds
-        let covered = InkShapeRecognizer.scratchedOut(by: points, content: strokeRecords(in: commit.before, near: area))
+    // Erases the ink a scribble or a pile of loops crosses out (see InkShapeRecognizer.scratchOut).
+    private func scratchOut(_ stroke: PKStroke, held: Bool, commit: NotebookStrokeCommit, reason: String) -> Bool {
+        let points = Self.finePoints(of: stroke)
+        let hand = handScaled(points)
+        let loops = InkShapeRecognizer.isLoopScratch(hand)
+        // Most strokes are writing; only a scratch-shaped one is worth comparing against the ink under it.
+        guard loops || InkShapeRecognizer.isDenseScribble(hand) || (held && InkShapeRecognizer.isScribble(hand)) else { return false }
+        let covered = InkShapeRecognizer.scratchOut(points, hand: hand, held: held, content: strokeRecords(in: commit.before, near: points.bounds))
         guard !covered.isEmpty else {
-            logger.debug("\(reason, privacy: .public) doesn't lie over ink it covers; keeping it as ink")
+            logger.debug("\(reason, privacy: .public) (\(loops ? "loops" : "zigzag", privacy: .public), held: \(held)) at \(Self.describe(stroke.renderBounds), privacy: .public) doesn't cross out the ink under it; keeping it as ink")
             return false
         }
         let cleaned = removing(covered.union([stroke.id]), from: commit.after)
         environment.dissolveInk(commit.before.strokes.filter { covered.contains($0.id) }, commit.pageID)
         environment.applyDrawing(cleaned, commit.pageID)
         recordDrawingChange(pageID: commit.pageID, before: commit.before, after: cleaned, name: "Scratch out")
-        logger.info("\(reason, privacy: .public) erased \(covered.count) strokes")
-        trace.log("scratch-out", pageID: commit.pageID, fields: ["erased": "\(covered.count)", "reason": reason])
+        logger.info("\(reason, privacy: .public) (\(loops ? "loops" : "zigzag", privacy: .public), held: \(held)) erased \(covered.count) strokes")
+        trace.log("scratch-out", pageID: commit.pageID, fields: [
+            "erased": "\(covered.count)", "reason": reason, "shape": loops ? "loops" : "zigzag", "held": held ? "1" : "0"
+        ])
         environment.feedback()
         environment.showStatus("Erased")
         reach(.scratchedOut)
