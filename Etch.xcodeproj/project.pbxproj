@@ -9,6 +9,7 @@
 /* Begin PBXBuildFile section */
 		03BF1924DC488BFB2CF68E89 /* EditorLatencyTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 23759F0A9B638939E292AC0E /* EditorLatencyTests.swift */; };
 		047D1FEF6C967B239FF2CE63 /* PagedNotebookCanvasLayoutTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 96ECCA2D7785FEAD4CD73021 /* PagedNotebookCanvasLayoutTests.swift */; };
+		05B0F282CF699CD2D468B489 /* ipad-trace-scratch-outs.json in Resources */ = {isa = PBXBuildFile; fileRef = 67385F5E571A5FB58D3C02EF /* ipad-trace-scratch-outs.json */; };
 		064B4BF8EE912E623B5F3E3C /* PaperBackgroundView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 87FE9A4AA350B77FE12B5232 /* PaperBackgroundView.swift */; };
 		0AF9C1E1D1C1007BE4167985 /* TextRecognitionTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C70D85119C6091E71472876B /* TextRecognitionTests.swift */; };
 		0B418C1A7B8BC71D114B7CEE /* PencilTouchObservers.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9B9DB2EA2CA99A3AF2E1F4EB /* PencilTouchObservers.swift */; };
@@ -138,6 +139,7 @@
 		649B6769A89A4FD064E88A21 /* EraseAndPenTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EraseAndPenTests.swift; sourceTree = "<group>"; };
 		65520C90EA5BDE8C58E0B64F /* NotebookEditorView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NotebookEditorView.swift; sourceTree = "<group>"; };
 		660225750F8B0C67BFF486EE /* InkGestureTrace.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = InkGestureTrace.swift; sourceTree = "<group>"; };
+		67385F5E571A5FB58D3C02EF /* ipad-trace-scratch-outs.json */ = {isa = PBXFileReference; lastKnownFileType = text.json; path = "ipad-trace-scratch-outs.json"; sourceTree = "<group>"; };
 		70A7A1E3802D3772ABA13B60 /* InkGestureSessionTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = InkGestureSessionTests.swift; sourceTree = "<group>"; };
 		71DE204F8A492FCD6F0EEA92 /* HandQuestionView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HandQuestionView.swift; sourceTree = "<group>"; };
 		72A9264286F9EA2AA493CE16 /* DeviceStrokeReplayTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DeviceStrokeReplayTests.swift; sourceTree = "<group>"; };
@@ -207,6 +209,7 @@
 				B23118F52A83D2F1C43579B0 /* ipad-air-attempts.drawing */,
 				D1C268A6146EEAC04C6A721B /* ipad-air-controls.drawing */,
 				0668E3CAB4BE5CD41731D267 /* ipad-air-scribble.drawing */,
+				67385F5E571A5FB58D3C02EF /* ipad-trace-scratch-outs.json */,
 			);
 			path = Fixtures;
 			sourceTree = "<group>";
@@ -526,6 +529,7 @@
 				54309BCE350D4E2C4DC09E0C /* ipad-air-attempts.drawing in Resources */,
 				80F28341C161F6599516E2BD /* ipad-air-controls.drawing in Resources */,
 				BBFAB8524AED6FD897D1945F /* ipad-air-scribble.drawing in Resources */,
+				05B0F282CF699CD2D468B489 /* ipad-trace-scratch-outs.json in Resources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
