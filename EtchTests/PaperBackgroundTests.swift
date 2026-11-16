@@ -13,8 +13,9 @@ struct PaperBackgroundTests {
         return view
     }
 
+    // The grain layer sits first, under the pattern.
     private func patternLayers(_ view: PaperBackgroundView) -> [CALayer] {
-        view.layer.sublayers?.first?.sublayers ?? []
+        view.layer.sublayers?.dropFirst().first?.sublayers ?? []
     }
 
     // No bitmap to redraw: each pattern is replicated layers, which scroll and zoom for free.

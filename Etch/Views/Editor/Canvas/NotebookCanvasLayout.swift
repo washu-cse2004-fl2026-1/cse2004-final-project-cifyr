@@ -63,10 +63,10 @@ struct NotebookCanvasLayout: Equatable {
     static let textureLimit: CGFloat = 16_384 - 64
     #endif
 
-    static let horizontalPadding: CGFloat = 56
-    static let verticalPadding: CGFloat = 56
-    static let pageGap: CGFloat = 44
-    static let pageFitMargin: CGFloat = 28
+    static let horizontalPadding: CGFloat = 28
+    static let verticalPadding: CGFloat = 36
+    static let pageGap: CGFloat = 20
+    static let pageFitMargin: CGFloat = 14
     static let pageCreationPullThreshold: CGFloat = 96
 
     static func pages(sizes: [CGSize]) -> NotebookCanvasLayout {

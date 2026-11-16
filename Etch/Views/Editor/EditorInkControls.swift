@@ -1,3 +1,4 @@
+import OSLog
 import SwiftUI
 
 struct InkGestureGuide: View {
@@ -294,34 +295,42 @@ struct SelectionActionPalette: View {
 
     var body: some View {
         HStack(spacing: 2) {
-            paletteButton("Copy", symbol: "doc.on.doc", action: onCopy)
-            if !isArea { paletteButton("Duplicate", symbol: "plus.square.on.square", action: onDuplicate) }
-            paletteButton("Capture", symbol: "photo.badge.plus", action: onCapture)
-            paletteButton("Share", symbol: "square.and.arrow.up", action: onShare)
-            if !isArea { paletteButton("Delete", symbol: "trash", role: .destructive, action: onDelete) }
+            paletteButton("Copy", action: onCopy) { ChromeGlyph(.copy, size: 26, seed: "selection-copy") }
+            if !isArea {
+                paletteButton("Duplicate", action: onDuplicate) { ChromeGlyph(.duplicate, size: 26, seed: "selection-duplicate") }
+            }
+            paletteButton("Capture", action: onCapture) { ChromeGlyph(.capture, size: 26, seed: "selection-capture") }
+            paletteButton("Share", action: onShare) { GraphiteIcon(.share, size: 26, seed: "selection-share") }
+            if !isArea {
+                paletteButton("Delete", role: .destructive, action: onDelete) {
+                    GraphiteIcon(.trash, size: 26, ink: .pencilRed, seed: "selection-delete")
+                }
+            }
             if let fill {
-                Rectangle()
-                    .fill(EtchTheme.ink.opacity(0.12))
-                    .frame(width: 1, height: 26)
-                    .padding(.horizontal, 6)
+                SketchLine(from: .top, to: .bottom, seed: "selection-divider", lineWidth: 1, ink: .faint, roughness: 0.4)
+                    .frame(width: 6, height: 26)
+                    .padding(.horizontal, 3.5)
+                    .accessibilityHidden(true)
                 ForEach(ShapeFill.inks, id: \.key) { ink in
                     fillDot(ink, current: fill.current == ink) { fill.pick(ink) }
                 }
             }
         }
         .padding(4)
-        .etchFloating(Capsule())
+        .etchFloating(Capsule(), seed: "selection-bar")
     }
 
-    // A tinted dot ringed in its ink, the way the fill will look; the shape's current fill wears a thicker ring.
+    // A pencil circle scribbled in its ink as faintly as the fill will lie; the shape's current fill is circled in blue.
     private func fillDot(_ ink: InkNamedColor, current: Bool, action: @escaping () -> Void) -> some View {
-        let color = Color(uiColor: ink.uiColor)
         let title = current ? "Clear fill" : "Fill \(ink.name)"
         return Button(action: action) {
-            Circle()
-                .fill(color.opacity(ShapeFill.opacity))
-                .overlay { Circle().stroke(color, lineWidth: current ? 3 : 1.5) }
-                .frame(width: 24, height: 24)
+            PencilSwatch(color: ink.uiColor, seed: "fill-\(ink.key)", diameter: 20, fillOpacity: ShapeFill.opacity + 0.25)
+                .frame(width: 26, height: 26)
+                // Tighter than graphiteCircled's overhang: the fill inks sit only 34 pt apart.
+                .overlay {
+                    GraphiteCircleMark(isDrawn: current, seed: "fill-current-\(ink.key)", lineWidth: 1.6)
+                        .padding(-4)
+                }
                 .frame(width: 34, height: 42)
                 .contentShape(Rectangle())
         }
@@ -332,24 +341,28 @@ struct SelectionActionPalette: View {
         .namedOnHold(title, action: action)
     }
 
-    private func paletteButton(
+    private func paletteButton<Glyph: View>(
         _ title: String,
-        symbol: String,
         role: ButtonRole? = nil,
-        action: @escaping () -> Void
+        action: @escaping () -> Void,
+        @ViewBuilder glyph: () -> Glyph
     ) -> some View {
+        let tapped = {
+            Self.logger.debug("Selection bar: \(title, privacy: .public)")
+            action()
+        }
         // Icons only; holding one shows its name. The Pencil can tap them too: the bar only shows once ink is selected.
-        Button(role: role, action: action) {
-            Image(systemName: symbol)
-                .font(.system(size: 17, weight: .medium))
+        return Button(role: role, action: tapped) {
+            glyph()
                 .frame(width: 44, height: 42)
                 .contentShape(Capsule())
         }
         .buttonStyle(.plain)
-        .foregroundStyle(role == .destructive ? EtchTheme.destructive : EtchTheme.ink)
         .accessibilityLabel(title)
-        .namedOnHold(title, action: action)
+        .namedOnHold(title, action: tapped)
     }
+
+    private static let logger = Logger(subsystem: "com.cadenwarren.etch", category: "selection")
 }
 
 struct EditorControlsSheet: View {
@@ -498,24 +511,22 @@ struct EditorControlsSheet: View {
     }
 }
 
-// The short confirmation after an action. Color names show their ink as a swatch.
+// The short confirmation after an action, lettered on a paper scrap. Color names show their ink as a pencil swatch.
 struct StatusPill: View {
     let message: String
 
     var body: some View {
         HStack(spacing: 8) {
             if let color = InkColorCatalog.color(named: message) {
-                Circle()
-                    .fill(Color(uiColor: color.uiColor))
-                    .frame(width: 10, height: 10)
-                    .overlay { Circle().strokeBorder(Color.black.opacity(0.12), lineWidth: 0.5) }
+                PencilSwatch(color: color.uiColor, seed: "status-\(color.key)", diameter: 13)
+                    .frame(width: 16, height: 16)
             }
             Text(message)
-                .font(.system(size: 15, weight: .semibold))
-                .foregroundStyle(EtchTheme.ink)
+                .font(.graphiteLabel(size: 17, relativeTo: .subheadline))
+                .foregroundStyle(GraphitePalette.graphite)
         }
         .padding(.horizontal, 18)
         .frame(height: 44)
-        .etchFloating(Capsule())
+        .etchFloating(Capsule(), seed: "status-pill")
     }
 }

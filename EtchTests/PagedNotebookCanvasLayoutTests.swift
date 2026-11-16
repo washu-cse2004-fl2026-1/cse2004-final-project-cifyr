@@ -245,8 +245,9 @@ struct PagedNotebookCanvasLayoutTests {
             pageSize: CGSize(width: 1_536, height: 2_048)
         )
 
-        #expect(abs(portrait - 0.5065104167) < 0.0001)
-        #expect(abs(landscape - 0.3798828125) < 0.0001)
+        // The limiting side, less the fit margin on both ends: (834 - 28) / 1536 and (834 - 28) / 2048.
+        #expect(abs(portrait - 0.5247395833) < 0.0001)
+        #expect(abs(landscape - 0.3935546875) < 0.0001)
     }
 
     @Test func minimumZoomFitsTheLargestMixedPage() {
@@ -258,7 +259,7 @@ struct PagedNotebookCanvasLayoutTests {
             ]
         )
 
-        #expect(abs(scale - 0.3798828125) < 0.0001)
+        #expect(abs(scale - 0.3935546875) < 0.0001)
     }
 
     @Test func pageCreationRequiresDeliberateOverscroll() {

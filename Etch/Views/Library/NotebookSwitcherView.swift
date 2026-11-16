@@ -1,385 +1,476 @@
+import GameController
 import OSLog
 import SwiftUI
+import UniformTypeIdentifiers
 
-// Arc-style sidebar that slides over the page: every notebook one tap away, most recent first, without leaving the page.
+// The binder's index, over the page like Arc's command bar: search, Quick Notes, a few recent notebooks and the
+// sections, one place at a time. It is also where notebooks are made, imported, renamed, filed and removed, since
+// there is no library screen.
 struct NotebookSwitcherView: View {
     @EnvironmentObject private var store: AppStore
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @AppStorage(SwitcherFolderMemory.storageKey) private var folderMemoryRaw = ""
     let currentNotebookID: UUID
     let onSwitch: (UUID) -> Void
-    let onLibrary: () -> Void
     let onClose: () -> Void
     // Saves the open notebook's pending ink before an export reads it from disk.
     let prepareExport: () async -> Void
+    var maxListHeight: CGFloat = 560
+
+    @State private var query = ""
+    @State private var place: BinderIndex.Place = .front
+    @State private var highlighted: String?
     @State private var sheet: SwitcherSheet?
+    @State private var importingPDF = false
+    @State private var notebookToDelete: Notebook?
+    @State private var folderToDelete: NotebookFolder?
+    @State private var listHeight: CGFloat = 0
+    @FocusState private var searchFocused: Bool
+    private let logger = Logger(subsystem: "com.cadenwarren.etch", category: "notebook-switcher")
+
+    private var groups: [BinderIndex.Group] {
+        BinderIndex.groups(for: store.library, current: currentNotebookID, place: place, query: query)
+    }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: EtchTheme.Space.sm) {
-            HStack(spacing: 2) {
-                Text("Notebooks")
-                    .font(.title3.weight(.semibold))
-                    .foregroundStyle(EtchTheme.ink)
-                    .lineLimit(1)
-                    .layoutPriority(1)
-                Spacer(minLength: 0)
-                // Flat inside the panel: only top-level surfaces float. Icons keep the header one line at any width.
-                headerButton("plus", label: "New notebook") { sheet = .newNotebook }
-                    .accessibilityIdentifier("switcher-new-notebook")
-                if let current = store.library.notebooks.first(where: { $0.id == currentNotebookID }) {
-                    headerButton("square.and.arrow.up", label: "Export \(current.name)") { sheet = .export(current) }
-                        .accessibilityIdentifier("switcher-export-current")
-                }
-                // Words, not a grid glyph: it's the one way out of the notebook.
-                Button(action: onLibrary) {
-                    Text("Library")
-                        .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(EtchTheme.ink)
-                        .padding(.horizontal, 12)
-                        .frame(height: 36)
-                        .background(EtchTheme.panel, in: Capsule())
-                        .frame(minHeight: 44)
-                        .contentShape(Capsule())
-                }
-                .buttonStyle(.plain)
-                .hoverEffect(.highlight)
-                .accessibilityLabel("Open the library")
-                .accessibilityIdentifier("switcher-library")
-            }
-
+        VStack(alignment: .leading, spacing: 10) {
+            searchField
+            if query.isEmpty, place != .front { crumb }
             ScrollView {
-                LazyVStack(alignment: .leading, spacing: 6) {
-                    // One flat ForEach with per-section ids: a notebook shown in Recent and in its folder
-                    // must not share an identity, or the lazy stack leaves one copy blank.
-                    ForEach(items) { item in
-                        switch item {
-                        case .header(let section, let expanded):
-                            if section.kind == .recent {
-                                Text(section.title)
-                                    .font(.footnote.weight(.semibold))
-                                    .foregroundStyle(EtchTheme.muted)
-                                    .padding(.horizontal, 12)
-                                    .padding(.top, 4)
-                                    .accessibilityAddTraits(.isHeader)
-                            } else {
-                                folderHeader(for: section, expanded: expanded)
-                            }
-                        case .notebook(_, let notebook):
-                            notebookButton(for: notebook)
-                        }
+                VStack(alignment: .leading, spacing: 4) {
+                    ForEach(groups) { group in
+                        if let title = group.title { groupHeading(title) }
+                        ForEach(group.rows) { row in rowView(row) }
                     }
                 }
+                .padding(.bottom, 4)
+                // Room for the pencil loop, which runs a little past its row.
+                .padding(.horizontal, 8)
+                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { listHeight = $0 }
             }
+            // As tall as its rows, up to what the screen allows; only a long section scrolls.
+            .frame(height: min(max(listHeight, 44), maxListHeight))
             .scrollIndicators(.hidden)
+            .scrollBounceBehavior(.basedOnSize)
+            .scrollClipDisabled()
+            .padding(.horizontal, -8)
+            footer
         }
-        .padding(EtchTheme.Space.md)
-        .frame(width: 320)
-        .frame(maxHeight: .infinity, alignment: .top)
-        .etchFloatingCard()
+        .frame(width: 500)
+        .padding(.top, 6)
+        .modifier(SwitcherSheetStyle())
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("notebook-switcher")
-        .sheet(item: $sheet) { sheet in
-            switch sheet {
-            case .newNotebook:
-                NewNotebookSheet(library: store.library, folderInView: currentFolderID) { id in onSwitch(id) }
-                    .environmentObject(store)
-            case .export(let notebook):
-                NotebookExportSheet(
-                    notebook: notebook,
-                    currentPageID: store.lastPageID(for: notebook.id),
-                    prepare: notebook.id == currentNotebookID ? prepareExport : {}
-                )
-                .environmentObject(store)
+        .onAppear(perform: appear)
+        .onChange(of: query) { _, _ in highlighted = BinderIndex.choosable(groups).first?.id }
+        .onChange(of: place) { _, _ in highlighted = BinderIndex.choosable(groups).first?.id }
+        .onKeyPress(.downArrow) { moveHighlight(by: 1); return .handled }
+        .onKeyPress(.upArrow) { moveHighlight(by: -1); return .handled }
+        .onKeyPress(.return) { chooseHighlighted(); return .handled }
+        .onKeyPress(.escape) { escape(); return .handled }
+        .sheet(item: $sheet, content: sheetContent)
+        .fileImporter(isPresented: $importingPDF, allowedContentTypes: [.pdf]) { result in
+            switch result {
+            case .success(let url):
+                logger.info("Importing \(url.lastPathComponent, privacy: .public) from the switcher")
+                onClose()
+                store.preparePDFImport(url, ownsFile: false)
+            case .failure(let error):
+                logger.error("PDF picker failed: \(String(reflecting: error), privacy: .public)")
+                store.presentedError = AppError(title: "PDF import failed", message: error.localizedDescription)
             }
         }
-    }
-
-    // The sidebar has no folder of its own in view; the open notebook's folder is where the writer is.
-    private var currentFolderID: UUID? {
-        store.library.notebooks.first { $0.id == currentNotebookID }?.folderID
-    }
-
-    private func headerButton(_ systemImage: String, label: String, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            Image(systemName: systemImage)
-                .font(.system(size: 15, weight: .semibold))
-                .foregroundStyle(EtchTheme.ink)
-                .frame(width: 36, height: 36)
-                .background(EtchTheme.panel, in: Circle())
-                .frame(width: 44, height: 44)
-                .contentShape(Circle())
-        }
-        .buttonStyle(.plain)
-        .accessibilityLabel(label)
-        .hoverEffect(.highlight)
-    }
-
-    private var items: [SwitcherItem] {
-        let memory = SwitcherFolderMemory(encoded: folderMemoryRaw)
-        let sections = NotebookSwitcherGrouping.sections(for: store.library, current: currentNotebookID)
-        let shown = NotebookSwitcherGrouping.withoutRepeats(sections) { memory.isExpanded($0, currentNotebookID: currentNotebookID) }
-        return shown.flatMap { section -> [SwitcherItem] in
-            let expanded = memory.isExpanded(section, currentNotebookID: currentNotebookID)
-            let header: [SwitcherItem] = section.kind == .all ? [] : [.header(section, expanded: expanded)]
-            return header + (expanded ? section.notebooks.map { .notebook(sectionID: section.id, $0) } : [])
-        }
-    }
-
-    private func notebookButton(for notebook: Notebook) -> some View {
-        Button {
-            if notebook.id == currentNotebookID { onClose() } else { onSwitch(notebook.id) }
-        } label: {
-            row(for: notebook)
-        }
-        .buttonStyle(.plain)
-        .contextMenu {
-            Button { sheet = .export(notebook) } label: { Label("Export", systemImage: "square.and.arrow.up") }
-        }
-        .accessibilityIdentifier("switcher-notebook")
-        .accessibilityAction(named: "Export") { sheet = .export(notebook) }
-        .accessibilityLabel(notebook.name)
-        .accessibilityAddTraits(notebook.id == currentNotebookID ? .isSelected : [])
-    }
-
-    private func folderHeader(for section: SwitcherSection, expanded: Bool) -> some View {
-        Button {
-            var memory = SwitcherFolderMemory(encoded: folderMemoryRaw)
-            memory.set(!expanded, for: section.id)
-            withAnimation(reduceMotion || InkMotion.isStill ? nil : .snappy(duration: 0.22)) {
-                folderMemoryRaw = memory.encoded
+        .confirmationDialog(
+            "Delete \(notebookToDelete?.name ?? "notebook")?",
+            isPresented: Binding(get: { notebookToDelete != nil }, set: { if !$0 { notebookToDelete = nil } }),
+            titleVisibility: .visible
+        ) {
+            Button("Delete Notebook", role: .destructive) {
+                guard let doomed = notebookToDelete else { return }
+                logger.info("Deleting notebook \(doomed.id.uuidString, privacy: .public) from the switcher")
+                Task { await store.deleteNotebook(id: doomed.id) }
+                notebookToDelete = nil
             }
+            Button("Cancel", role: .cancel) { notebookToDelete = nil }
+        } message: {
+            Text("Its pages and ink are removed from Etch. This can't be undone in the app.")
+        }
+        .confirmationDialog(
+            "Delete the section \(folderToDelete?.name ?? "")?",
+            isPresented: Binding(get: { folderToDelete != nil }, set: { if !$0 { folderToDelete = nil } }),
+            titleVisibility: .visible
+        ) {
+            Button("Delete Section", role: .destructive) {
+                guard let doomed = folderToDelete else { return }
+                logger.info("Deleting section \(doomed.id.uuidString, privacy: .public) from the switcher")
+                Task { await store.deleteFolder(id: doomed.id) }
+                if place == .folder(doomed.id) { place = .front }
+                folderToDelete = nil
+            }
+            Button("Cancel", role: .cancel) { folderToDelete = nil }
+        } message: {
+            Text("Its notebooks stay, as loose sheets. Nothing inside is deleted.")
+        }
+    }
+
+    // MARK: Pieces
+
+    private var searchField: some View {
+        HStack(spacing: 8) {
+            GraphiteIcon(.search, size: 24, ink: .graphiteSoft, seed: "index-search")
+                .frame(width: 28, height: 28)
+                .accessibilityHidden(true)
+            TextField("", text: $query, prompt: Text("find a notebook").foregroundStyle(GraphitePalette.faint))
+                .font(Font.graphiteLabel(size: 19))
+                .foregroundStyle(GraphitePalette.graphite)
+                .tint(GraphitePalette.pencilBlue)
+                .textInputAutocapitalization(.never)
+                .autocorrectionDisabled()
+                .focused($searchFocused)
+                .submitLabel(.go)
+                .onSubmit(chooseHighlighted)
+                .accessibilityIdentifier("switcher-search")
+            if !query.isEmpty {
+                Button { query = "" } label: { Text("clear").font(.graphiteSmall).foregroundStyle(GraphitePalette.faint) }
+                    .buttonStyle(.plain)
+                    .frame(width: 44, height: 44)
+                    .accessibilityLabel("Clear search")
+            }
+        }
+        .padding(.horizontal, 6)
+        .frame(minHeight: 48)
+        .overlay(alignment: .bottom) {
+            SketchLine(from: UnitPoint(x: 0, y: 0.5), to: UnitPoint(x: 1, y: 0.35), seed: "index-search-rule", lineWidth: 1.2, ink: .graphiteSoft)
+                .frame(height: 6)
+        }
+    }
+
+    private func groupHeading(_ title: String) -> some View {
+        HStack(spacing: 10) {
+            Text(title.lowercased())
+                .font(.graphiteSmall)
+                .foregroundStyle(GraphitePalette.graphiteSoft)
+                .fixedSize()
+            SketchLine(seed: "heading-\(title)", lineWidth: 0.8, ink: .faint, roughness: 0.3)
+                .frame(height: 6)
+        }
+        .padding(.horizontal, 6)
+        .padding(.top, 10)
+        .accessibilityElement()
+        .accessibilityLabel(title)
+        .accessibilityAddTraits(.isHeader)
+    }
+
+    private var crumb: some View {
+        Button {
+            withAnimation(reduceMotion ? nil : .snappy(duration: 0.18)) { place = .front }
         } label: {
             HStack(spacing: 8) {
-                Image(systemName: "chevron.right")
-                    .font(.caption.weight(.bold))
-                    .foregroundStyle(EtchTheme.muted)
-                    .rotationEffect(.degrees(expanded ? 90 : 0))
-                Text(section.title)
-                    .font(.footnote.weight(.semibold))
-                    .foregroundStyle(EtchTheme.ink)
+                GraphiteIcon(.back, size: 20, ink: .faint, seed: "index-back")
+                    .frame(width: 24, height: 24)
+                Text("all").font(.graphiteSmall).foregroundStyle(GraphitePalette.faint)
+                Text(BinderIndex.title(of: place, in: store.library) ?? "")
+                    .font(Font.graphiteLabel(size: 20))
+                    .foregroundStyle(GraphitePalette.graphite)
                     .lineLimit(1)
-                    // Nested paths keep both ends readable: "School / … / Biology".
                     .truncationMode(.middle)
-                Spacer(minLength: 8)
-                Text("\(section.notebooks.count)")
-                    .font(.caption)
-                    .monospacedDigit()
-                    .foregroundStyle(EtchTheme.muted)
+                    .graphiteUnderline(seed: "crumb-\(String(describing: place))", ink: .graphiteSoft)
             }
-            .padding(.horizontal, 12)
-            .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+            .frame(minHeight: 44, alignment: .leading)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .accessibilityLabel(section.accessibilityLabel)
-        .accessibilityValue(expanded ? "expanded" : "collapsed")
-        .accessibilityAddTraits(.isHeader)
-        .accessibilityIdentifier("switcher-folder")
+        .accessibilityLabel("Back to all sections")
+        .accessibilityIdentifier("switcher-back")
     }
 
-    private func row(for notebook: Notebook) -> some View {
-        let isCurrent = notebook.id == currentNotebookID
-        return HStack(spacing: 12) {
-            ZStack(alignment: .leading) {
-                if let preview = store.notebookPreviews[notebook.id] {
-                    Image(uiImage: preview)
-                        .resizable()
-                        .scaledToFill()
-                } else {
-                    EtchTheme.canvas
-                }
-                EtchTheme.coverColor(notebook.cover)
-                    .frame(width: 4)
-            }
-            .frame(width: 40, height: 52)
-            .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
-            .overlay { RoundedRectangle(cornerRadius: 6, style: .continuous).stroke(EtchTheme.line) }
-
-            VStack(alignment: .leading, spacing: 2) {
-                Text(notebook.name)
-                    .font(.subheadline.weight(isCurrent ? .semibold : .regular))
-                    .foregroundStyle(EtchTheme.ink)
-                    .lineLimit(1)
-                Text(notebook.pages.count == 1 ? "1 page" : "\(notebook.pages.count) pages")
-                    .font(.caption)
-                    .foregroundStyle(EtchTheme.muted)
-            }
+    private var footer: some View {
+        HStack(spacing: 4) {
+            footerButton("import pdf", icon: .pdf, id: "switcher-import-pdf") { importingPDF = true }
+            footerButton("new section", icon: .folder, id: "switcher-new-folder") { sheet = .newFolder }
             Spacer(minLength: 0)
+            if GCKeyboard.coalesced != nil {
+                Text("⌘K closes · ⌘0 quick notes")
+                    .font(.graphiteSmall)
+                    .foregroundStyle(GraphitePalette.faint)
+            }
         }
-        .padding(8)
-        .background(
-            isCurrent ? EtchTheme.accentSoft : Color.clear,
-            in: RoundedRectangle(cornerRadius: EtchTheme.Radius.control, style: .continuous)
-        )
-        .contentShape(Rectangle())
-    }
-}
-
-// One group in the switcher. Notebooks inside are most recent first.
-struct SwitcherSection: Identifiable, Equatable {
-    enum Kind: Equatable {
-        // A library without folders: the plain list, no headers.
-        case all
-        case recent
-        case folder(UUID)
-        case unfiled
-    }
-
-    let kind: Kind
-    let title: String
-    let notebooks: [Notebook]
-
-    var id: String {
-        switch kind {
-        case .all: "all"
-        case .recent: "recent"
-        case .folder(let id): id.uuidString
-        case .unfiled: "unfiled"
+        .overlay(alignment: .top) {
+            SketchLine(seed: "index-footer-rule", lineWidth: 0.8, ink: .faint, roughness: 0.3).frame(height: 6).offset(y: -8)
         }
     }
 
-    var isCollapsible: Bool {
-        switch kind {
-        case .all, .recent: false
-        case .folder, .unfiled: true
+    private func footerButton(_ title: String, icon: GraphiteIconName, id: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack(spacing: 6) {
+                GraphiteIcon(icon, size: 22, ink: .graphiteSoft, seed: "footer-\(id)").frame(width: 26, height: 26)
+                Text(title).font(Font.graphiteLabel(size: 16)).foregroundStyle(GraphitePalette.graphiteSoft)
+            }
+                .padding(.horizontal, 6)
+                .frame(minHeight: 44)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityIdentifier(id)
+    }
+
+    @ViewBuilder
+    private func rowView(_ row: BinderIndex.Row) -> some View {
+        let isHighlighted = highlighted == row.id
+        switch row {
+        case .quickNotes(let notebook):
+            rowButton(row, title: notebook.name, detail: notebook.id == currentNotebookID ? "open" : "always here",
+                      icon: .page, isCurrent: notebook.id == currentNotebookID, isHighlighted: isHighlighted) {
+                open(notebook)
+            }
+            .accessibilityIdentifier("switcher-quick-notes")
+        case .notebook(let notebook):
+            rowButton(row, title: notebook.name, detail: detail(for: notebook),
+                      icon: icon(for: notebook), isCurrent: notebook.id == currentNotebookID, isHighlighted: isHighlighted) {
+                open(notebook)
+            }
+            .contextMenu { notebookMenu(notebook) }
+            .accessibilityIdentifier("switcher-notebook")
+            .accessibilityLabel(notebook.name)
+        case .folder(let id, let title, let count):
+            rowButton(row, title: title, detail: count == 1 ? "1 notebook" : "\(count) notebooks",
+                      icon: .folder, isCurrent: false, isHighlighted: isHighlighted, chevron: true) {
+                step(into: id)
+            }
+            .contextMenu {
+                if let folder = store.library.folders.first(where: { $0.id == id }) { folderMenu(folder) }
+            }
+            .accessibilityIdentifier("switcher-folder")
+            .accessibilityLabel("Section \(title), \(count == 1 ? "1 notebook" : "\(count) notebooks")")
+        case .newNotebook(let folderID):
+            rowButton(row, title: folderID.map { "New notebook in \(store.library.folderPath($0))" } ?? "New notebook",
+                      detail: nil, icon: .plus, isCurrent: false, isHighlighted: isHighlighted) {
+                sheet = .newNotebook(folderID, name: "")
+            }
+            .accessibilityIdentifier("switcher-new-notebook")
+        case .newNamed(let name):
+            rowButton(row, title: "New notebook “\(name)”", detail: nil, icon: .plus, isCurrent: false, isHighlighted: isHighlighted) {
+                sheet = .newNotebook(folderInView, name: name)
+            }
+            .accessibilityIdentifier("switcher-new-notebook")
         }
     }
 
-    var accessibilityLabel: String {
-        let count = notebooks.count == 1 ? "1 notebook" : "\(notebooks.count) notebooks"
-        switch kind {
-        case .folder: return "Folder \(title), \(count)"
-        case .all, .recent, .unfiled: return "\(title), \(count)"
+    private func rowButton(
+        _ row: BinderIndex.Row,
+        title: String,
+        detail: String?,
+        icon: GraphiteIconName,
+        isCurrent: Bool,
+        isHighlighted: Bool,
+        chevron: Bool = false,
+        action: @escaping () -> Void
+    ) -> some View {
+        Button(action: action) {
+            HStack(spacing: 12) {
+                GraphiteIcon(icon, size: 24, ink: .graphiteSoft, seed: row.id)
+                    .frame(width: 28, height: 28)
+                    .accessibilityHidden(true)
+                Text(title)
+                    .font(Font.graphiteLabel(size: 17))
+                    .foregroundStyle(GraphitePalette.graphite)
+                    .lineLimit(1)
+                    // Exam PDFs share their start and end ("Midterm_2_…_Exam"); the middle is what's dropped.
+                    .truncationMode(.middle)
+                Spacer(minLength: 8)
+                if let detail {
+                    Text(detail)
+                        .font(.graphiteSmall)
+                        .foregroundStyle(GraphitePalette.graphiteSoft)
+                        .lineLimit(1)
+                        .padding(.trailing, chevron ? 0 : 6)
+                }
+                if chevron {
+                    GraphiteIcon(.back, size: 18, ink: .faint, seed: "chevron-\(row.id)")
+                        .scaleEffect(x: -1)
+                        .frame(width: 20, height: 20)
+                        .accessibilityHidden(true)
+                }
+            }
+            .padding(.horizontal, 10)
+            .frame(minHeight: 46)
+            .background {
+                // The keyboard's choice is a faint wash; the open notebook gets the pencil loop.
+                if isHighlighted && !isCurrent && GCKeyboard.coalesced != nil {
+                    RoundedRectangle(cornerRadius: 12, style: .continuous).fill(GraphitePalette.wash)
+                }
+            }
+            .graphiteCircled(isCurrent, seed: "current-\(row.id)")
+            .contentShape(Rectangle())
         }
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(isCurrent ? .isSelected : [])
+    }
+
+    @ViewBuilder
+    private func notebookMenu(_ notebook: Notebook) -> some View {
+        Button { sheet = .rename(notebook) } label: { Label("Rename", systemImage: "pencil") }
+        Menu {
+            Button { move(notebook, to: nil) } label: {
+                Label(BinderIndex.looseTitle, systemImage: notebook.folderID == nil ? "checkmark" : "doc")
+            }
+            ForEach(sortedFolders) { folder in
+                Button { move(notebook, to: folder.id) } label: {
+                    Label(store.library.folderPath(folder.id), systemImage: notebook.folderID == folder.id ? "checkmark" : "folder")
+                }
+            }
+        } label: { Label("Move to Section", systemImage: "folder") }
+        Button { sheet = .export(notebook) } label: { Label("Export", systemImage: "square.and.arrow.up") }
+        Button(role: .destructive) { notebookToDelete = notebook } label: { Label("Delete", systemImage: "trash") }
+    }
+
+    private var sortedFolders: [NotebookFolder] {
+        store.library.folders.sorted {
+            store.library.folderPath($0.id).localizedStandardCompare(store.library.folderPath($1.id)) == .orderedAscending
+        }
+    }
+
+    @ViewBuilder
+    private func folderMenu(_ folder: NotebookFolder) -> some View {
+        Button { sheet = .renameFolder(folder) } label: { Label("Rename", systemImage: "pencil") }
+        Button(role: .destructive) { folderToDelete = folder } label: { Label("Delete Section", systemImage: "trash") }
+    }
+
+    @ViewBuilder
+    private func sheetContent(_ sheet: SwitcherSheet) -> some View {
+        switch sheet {
+        case .newNotebook(let folderID, let name):
+            NewNotebookSheet(library: store.library, folderInView: folderID, name: name) { id in onSwitch(id) }
+                .environmentObject(store)
+        case .newFolder:
+            NameEntrySheet(title: "New Section", prompt: "Section name, like MTX") { name in
+                if let id = await store.createFolder(name: name) { place = .folder(id) }
+            }
+        case .rename(let notebook):
+            NameEntrySheet(title: "Rename Notebook", prompt: "Notebook name", initialValue: notebook.name) { name in
+                await store.renameNotebook(id: notebook.id, name: name)
+            }
+        case .renameFolder(let folder):
+            NameEntrySheet(title: "Rename Section", prompt: "Section name", initialValue: folder.name) { name in
+                await store.renameFolder(id: folder.id, name: name)
+            }
+        case .export(let notebook):
+            NotebookExportSheet(
+                notebook: notebook,
+                currentPageID: store.lastPageID(for: notebook.id),
+                prepare: notebook.id == currentNotebookID ? prepareExport : {}
+            )
+            .environmentObject(store)
+        }
+    }
+
+    // MARK: Behaviour
+
+    private func appear() {
+        place = BinderIndex.place(of: currentNotebookID, in: store.library)
+        highlighted = BinderIndex.choosable(groups).first?.id
+        // Only with a hardware keyboard: the on-screen one would cover half the index.
+        if GCKeyboard.coalesced != nil { searchFocused = true }
+        logger.debug("Switcher opened at \(String(describing: place), privacy: .public)")
+    }
+
+    private func open(_ notebook: Notebook) {
+        if notebook.id == currentNotebookID {
+            onClose()
+        } else {
+            logger.info("Switching to \(notebook.id.uuidString, privacy: .public) from the switcher")
+            onSwitch(notebook.id)
+        }
+    }
+
+    private func step(into folderID: UUID?) {
+        logger.debug("Stepping into section \(folderID?.uuidString ?? "loose", privacy: .public)")
+        query = ""
+        withAnimation(reduceMotion ? nil : .snappy(duration: 0.18)) { place = .folder(folderID) }
+    }
+
+    private func move(_ notebook: Notebook, to folderID: UUID?) {
+        Task { await store.moveNotebook(id: notebook.id, to: folderID) }
+    }
+
+    private func moveHighlight(by step: Int) {
+        let rows = BinderIndex.choosable(groups)
+        guard !rows.isEmpty else { return }
+        let index = rows.firstIndex { $0.id == highlighted } ?? (step > 0 ? -1 : rows.count)
+        highlighted = rows[(index + step + rows.count) % rows.count].id
+    }
+
+    private func chooseHighlighted() {
+        guard let row = BinderIndex.choosable(groups).first(where: { $0.id == highlighted }) else { return }
+        switch row {
+        case .quickNotes(let notebook), .notebook(let notebook): open(notebook)
+        case .folder(let id, _, _): step(into: id)
+        case .newNotebook(let folderID): sheet = .newNotebook(folderID, name: "")
+        case .newNamed(let name): sheet = .newNotebook(folderInView, name: name)
+        }
+    }
+
+    // Like Arc: the first Escape clears what was typed, then backs out of a section, then closes.
+    private func escape() {
+        if !query.isEmpty {
+            query = ""
+        } else if place != .front {
+            place = .front
+        } else {
+            onClose()
+        }
+    }
+
+    // The section a searched-for or recent notebook lives in, while inside a section, would only repeat the crumb.
+    private var folderInView: UUID? {
+        if case .folder(let id) = place { return id }
+        return nil
+    }
+
+    private func detail(for notebook: Notebook) -> String {
+        var parts: [String] = []
+        if place == .front || !query.isEmpty, let folderID = notebook.folderID,
+           store.library.folders.contains(where: { $0.id == folderID }) {
+            parts.append(store.library.folderPath(folderID))
+        }
+        if notebook.layoutMode == .canvas {
+            parts.append("canvas")
+        } else {
+            if notebook.sourcePDFFile != nil { parts.append("pdf") }
+            parts.append(notebook.pages.count == 1 ? "1 p" : "\(notebook.pages.count) pp")
+        }
+        return parts.joined(separator: " · ")
+    }
+
+    private func icon(for notebook: Notebook) -> GraphiteIconName {
+        if notebook.layoutMode == .canvas { return .canvas }
+        return notebook.sourcePDFFile == nil ? .page : .pdf
     }
 }
 
 private enum SwitcherSheet: Identifiable {
-    case newNotebook
+    case newNotebook(UUID?, name: String)
+    case newFolder
+    case rename(Notebook)
+    case renameFolder(NotebookFolder)
     case export(Notebook)
 
     var id: String {
         switch self {
-        case .newNotebook: "new-notebook"
+        case .newNotebook(let folderID, let name): "new-\(folderID?.uuidString ?? "loose")-\(name)"
+        case .newFolder: "new-folder"
+        case .rename(let notebook): "rename-\(notebook.id.uuidString)"
+        case .renameFolder(let folder): "rename-folder-\(folder.id.uuidString)"
         case .export(let notebook): "export-\(notebook.id.uuidString)"
         }
     }
 }
 
-private enum SwitcherItem: Identifiable {
-    case header(SwitcherSection, expanded: Bool)
-    case notebook(sectionID: String, Notebook)
-
-    var id: String {
-        switch self {
-        case .header(let section, _): "header-\(section.id)"
-        case .notebook(let sectionID, let notebook): "\(sectionID)-\(notebook.id.uuidString)"
+// The index is a pad sheet taped over the page, torn along its top edge.
+private struct SwitcherSheetStyle: ViewModifier {
+    func body(content: Content) -> some View {
+        GraphiteSheet(seed: "binder-index", tilt: .degrees(-0.3),
+                      padding: EdgeInsets(top: 30, leading: 22, bottom: 16, trailing: 22)) {
+            content
         }
-    }
-}
-
-enum NotebookSwitcherGrouping {
-    static let recentLimit = 3
-
-    // Recent, then each folder that holds notebooks (by full path, so nested folders sit under their parent),
-    // then notebooks without a folder. A notebook in Recent also stays in its folder. The open notebook is left
-    // out of Recent: it's already in front of the writer, so Recent holds the ones to go back to.
-    static func sections(for library: LibrarySnapshot, recentLimit: Int = recentLimit, current: UUID? = nil) -> [SwitcherSection] {
-        let byRecency = library.notebooks.sorted(by: isMoreRecent)
-        let folderIDs = Set(library.folders.map(\.id))
-        var filed: [UUID: [Notebook]] = [:]
-        var unfiled: [Notebook] = []
-        for notebook in byRecency {
-            // A notebook whose folder is gone shows as unfiled rather than vanishing.
-            if let folderID = notebook.folderID, folderIDs.contains(folderID) {
-                filed[folderID, default: []].append(notebook)
-            } else {
-                unfiled.append(notebook)
-            }
-        }
-        guard !filed.isEmpty else {
-            return byRecency.isEmpty ? [] : [SwitcherSection(kind: .all, title: "", notebooks: byRecency)]
-        }
-
-        var sections: [SwitcherSection] = []
-        let recent = byRecency.filter { $0.lastOpenedAt != nil && $0.id != current }.prefix(recentLimit)
-        if !recent.isEmpty {
-            sections.append(SwitcherSection(kind: .recent, title: "Recent", notebooks: Array(recent)))
-        }
-        let folders = filed.keys
-            .map { (id: $0, path: library.folderPath($0)) }
-            .sorted { lhs, rhs in
-                let order = lhs.path.localizedStandardCompare(rhs.path)
-                return order == .orderedSame ? lhs.id.uuidString < rhs.id.uuidString : order == .orderedAscending
-            }
-        for folder in folders {
-            sections.append(SwitcherSection(kind: .folder(folder.id), title: folder.path, notebooks: filed[folder.id] ?? []))
-        }
-        if !unfiled.isEmpty {
-            sections.append(SwitcherSection(kind: .unfiled, title: "Not in a folder", notebooks: unfiled))
-        }
-        return sections
-    }
-
-    // Recent is for notebooks that are out of sight. One already listed in an open folder below it would only
-    // show twice, so it's left out, and Recent goes away when nothing is left in it.
-    static func withoutRepeats(_ sections: [SwitcherSection], isExpanded: (SwitcherSection) -> Bool) -> [SwitcherSection] {
-        let visible = Set(sections.filter { $0.kind != .recent && isExpanded($0) }.flatMap { $0.notebooks.map(\.id) })
-        return sections.compactMap { section in
-            guard section.kind == .recent else { return section }
-            let remaining = section.notebooks.filter { !visible.contains($0.id) }
-            return remaining.isEmpty ? nil : SwitcherSection(kind: .recent, title: section.title, notebooks: remaining)
-        }
-    }
-
-    static func isMoreRecent(_ lhs: Notebook, _ rhs: Notebook) -> Bool {
-        let left = lhs.lastOpenedAt ?? lhs.updatedAt
-        let right = rhs.lastOpenedAt ?? rhs.updatedAt
-        return left == right ? lhs.id.uuidString < rhs.id.uuidString : left > right
-    }
-}
-
-// Which switcher folders the writer opened or closed on this device. A folder never touched follows the default:
-// open only when it holds the current notebook.
-struct SwitcherFolderMemory: Equatable {
-    static let storageKey = "Etch.SwitcherFolderExpansion"
-    private static let logger = Logger(subsystem: "com.cadenwarren.etch", category: "notebook-switcher")
-
-    private(set) var choices: [String: Bool]
-
-    init(choices: [String: Bool] = [:]) {
-        self.choices = choices
-    }
-
-    init(encoded: String) {
-        guard !encoded.isEmpty else {
-            choices = [:]
-            return
-        }
-        do {
-            choices = try JSONDecoder().decode([String: Bool].self, from: Data(encoded.utf8))
-        } catch {
-            // A damaged value only costs the remembered folders; fall back to the defaults.
-            Self.logger.error("Could not read switcher folder state \(encoded, privacy: .public): \(String(reflecting: error), privacy: .public)")
-            choices = [:]
-        }
-    }
-
-    var encoded: String {
-        do {
-            return String(decoding: try JSONEncoder().encode(choices), as: UTF8.self)
-        } catch {
-            Self.logger.error("Could not save switcher folder state for \(choices.count) folders: \(String(reflecting: error), privacy: .public)")
-            return ""
-        }
-    }
-
-    func isExpanded(_ section: SwitcherSection, currentNotebookID: UUID) -> Bool {
-        guard section.isCollapsible else { return true }
-        return choices[section.id] ?? section.notebooks.contains { $0.id == currentNotebookID }
-    }
-
-    mutating func set(_ expanded: Bool, for sectionID: String) {
-        choices[sectionID] = expanded
     }
 }

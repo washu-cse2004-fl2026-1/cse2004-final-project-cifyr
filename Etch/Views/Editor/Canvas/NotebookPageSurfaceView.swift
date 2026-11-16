@@ -239,10 +239,11 @@ final class NotebookPageSurfaceView: UIView, UIPencilInteractionDelegate {
         paperView.assetURL = assetURL
         if appliedChrome != showsPageChrome {
             appliedChrome = showsPageChrome
-            paperView.layer.shadowColor = showsPageChrome ? UIColor.black.cgColor : UIColor.clear.cgColor
-            paperView.layer.shadowOpacity = showsPageChrome ? 0.13 : 0
-            paperView.layer.shadowRadius = showsPageChrome ? 18 : 0
-            paperView.layer.shadowOffset = showsPageChrome ? CGSize(width: 0, height: 7) : .zero
+            // A sheet on the pad, not a card: a hard pencil-grey edge offset below it, never a blur.
+            paperView.layer.shadowColor = showsPageChrome ? UIColor(GraphitePalette.graphite).cgColor : UIColor.clear.cgColor
+            paperView.layer.shadowOpacity = showsPageChrome ? 0.16 : 0
+            paperView.layer.shadowRadius = 0
+            paperView.layer.shadowOffset = showsPageChrome ? CGSize(width: 1.5, height: 2.5) : .zero
         }
 
         if canvasView.isUserInteractionEnabled != isLoaded {

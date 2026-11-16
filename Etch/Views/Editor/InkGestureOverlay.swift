@@ -1,3 +1,4 @@
+import OSLog
 import SwiftUI
 import UIKit
 
@@ -50,14 +51,7 @@ struct InkGestureOverlay: View {
                     Button {
                         Task { await session.confirmProposal() }
                     } label: {
-                        Text(proposal.label)
-                            .font(.system(size: 13, weight: .semibold))
-                            .foregroundStyle(tint)
-                            .padding(.horizontal, 14)
-                            .frame(height: 32)
-                            .background(EtchTheme.elevatedPanel, in: Capsule())
-                            .overlay { Capsule().strokeBorder(tint.opacity(0.6), lineWidth: 1) }
-                            .shadow(color: EtchTheme.Elevation.floatingColor, radius: 10, y: 3)
+                        ProposalScrap(label: proposal.label, tint: tint)
                             // Looks 32 pt tall, takes a 44 pt tap.
                             .padding(.vertical, 6)
                             .contentShape(Rectangle())
@@ -79,7 +73,7 @@ struct InkGestureOverlay: View {
                 if session.selection != nil {
                     MarchingInk(
                         paths: selectionPaths(selection),
-                        tint: EtchTheme.selection,
+                        tint: GraphitePalette.pencilBlue,
                         lineWidth: 2
                     )
                     .allowsHitTesting(false)
@@ -252,10 +246,35 @@ struct InkGestureOverlay: View {
 
     private func glowColor(_ glow: InkGestureGlow) -> Color {
         switch glow {
-        case .action: EtchTheme.accent
-        case .selection: EtchTheme.selection
-        case .destructive: EtchTheme.destructive
+        case .action, .selection: GraphitePalette.pencilBlue
+        case .destructive: GraphitePalette.pencilRed
         }
+    }
+}
+
+// What a tap on the dashed loop will do, lettered on a torn-off scrap of the same paper.
+private struct ProposalScrap: View {
+    let label: String
+    let tint: Color
+
+    var body: some View {
+        let seed = "proposal-\(label)"
+        Text(label)
+            .font(.graphiteLabel(size: 16, relativeTo: .subheadline))
+            .foregroundStyle(tint)
+            .lineLimit(1)
+            .padding(.horizontal, 13)
+            .frame(height: 32)
+            .background(GraphitePalette.sheet, in: RoundedRectangle(cornerRadius: 3))
+            .overlay { GraphiteStroke(.roundedRect(cornerRadius: 3), seed: seed, lineWidth: 1.1, ink: .graphiteSoft) }
+            // A pencil weight line under the scrap, as under the island, instead of a blurred shadow.
+            .background(alignment: .bottom) {
+                SketchLine(seed: "\(seed)-weight", lineWidth: 1, ink: .faint, roughness: 0.4)
+                    .frame(height: 4)
+                    .padding(.horizontal, 10)
+                    .offset(y: 3.5)
+            }
+            .rotationEffect(.degrees(-0.8))
     }
 }
 
@@ -300,21 +319,48 @@ private struct MarchingInk: UIViewRepresentable {
     static func dash(forLineWidth lineWidth: CGFloat) -> CGFloat { max(7, lineWidth * 3) }
 }
 
+// Drawn as blue pencil: the dashes, a lighter second pass a hair off them, and paper specks showing through, all
+// marching together on the render server.
 final class MarchingInkView: UIView {
     override class var layerClass: AnyClass { CAShapeLayer.self }
     private var shape: CAShapeLayer { layer as! CAShapeLayer }
+    // The lighter pass a hand leaves going over a line twice.
+    private let secondPass = CAShapeLayer()
+    // Paper-coloured specks, masked to the dashes, so the line has graphite's tooth instead of a flat vector edge.
+    private let grain = CALayer()
+    private let grainMask = CAShapeLayer()
     private var animatedDash: CGFloat?
+    private static let secondPassOffset = CGAffineTransform(translationX: 0.7, y: 0.55)
+    private static let logger = Logger(subsystem: "com.cadenwarren.etch", category: "proposal")
 
     override init(frame: CGRect) {
         super.init(frame: frame)
         backgroundColor = .clear
-        shape.fillColor = nil
-        shape.lineCap = .round
-        shape.lineJoin = .round
+        for layer in [shape, secondPass, grainMask] {
+            layer.fillColor = nil
+            layer.lineCap = .round
+            layer.lineJoin = .round
+        }
+        secondPass.opacity = 0.42
+        grainMask.strokeColor = UIColor.black.cgColor
+        grain.backgroundColor = Self.speckle?.cgColor
+        grain.mask = grainMask
+        shape.addSublayer(secondPass)
+        shape.addSublayer(grain)
     }
 
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        secondPass.frame = bounds
+        grain.frame = bounds
+        grainMask.frame = grain.bounds
+        CATransaction.commit()
+    }
 
     func update(path: CGPath, color: UIColor, lineWidth: CGFloat, moves: Bool) {
         let dash = MarchingInk.dash(forLineWidth: lineWidth)
@@ -324,25 +370,62 @@ final class MarchingInkView: UIView {
         shape.path = path
         shape.strokeColor = color.resolvedColor(with: traitCollection).cgColor
         shape.lineWidth = lineWidth
+        var offset = Self.secondPassOffset
+        secondPass.path = path.copy(using: &offset)
+        secondPass.strokeColor = shape.strokeColor
+        secondPass.lineWidth = lineWidth * 0.6
+        grainMask.path = path
+        grainMask.lineWidth = lineWidth
         let pattern = [NSNumber(value: Double(dash)), NSNumber(value: Double(dash * 0.8))]
-        if shape.lineDashPattern != pattern { shape.lineDashPattern = pattern }
+        if shape.lineDashPattern != pattern {
+            shape.lineDashPattern = pattern
+            // The second pass starts each dash a little late and stops a little short, like a quick retrace.
+            secondPass.lineDashPattern = [NSNumber(value: Double(dash * 0.7)), NSNumber(value: Double(dash * 1.1))]
+            secondPass.lineDashPhase = -dash * 0.15
+            grainMask.lineDashPattern = pattern
+        }
         CATransaction.commit()
         guard moves else {
-            shape.removeAnimation(forKey: "march")
+            for layer in [shape, secondPass, grainMask] { layer.removeAnimation(forKey: "march") }
             animatedDash = nil
             return
         }
         // The same travel as before: two dash periods every 0.8 s.
         guard animatedDash != dash || shape.animation(forKey: "march") == nil else { return }
-        let march = CABasicAnimation(keyPath: "lineDashPhase")
-        march.fromValue = 0
-        march.toValue = -dash * 1.8 * 2
-        march.duration = 0.8
-        march.repeatCount = .infinity
-        march.isRemovedOnCompletion = false
-        shape.add(march, forKey: "march")
+        for layer in [shape, secondPass, grainMask] {
+            let march = CABasicAnimation(keyPath: "lineDashPhase")
+            march.fromValue = layer.lineDashPhase
+            march.toValue = layer.lineDashPhase - dash * 1.8 * 2
+            march.duration = 0.8
+            march.repeatCount = .infinity
+            march.isRemovedOnCompletion = false
+            layer.add(march, forKey: "march")
+        }
         animatedDash = dash
     }
+
+    // Paper showing through where the graphite tile is thin: its alpha inverted and pushed toward the specks.
+    private static let speckle: UIColor? = {
+        guard let tile = GraphiteTexture.tile(for: .pencilBlue) else {
+            logger.error("No graphite tile for the proposal dashes; they draw as flat colour")
+            return nil
+        }
+        let size = CGSize(width: CGFloat(tile.width) / GraphiteTexture.scale, height: CGFloat(tile.height) / GraphiteTexture.scale)
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = GraphiteTexture.scale
+        let image = UIGraphicsImageRenderer(size: size, format: format).image { context in
+            let cg = context.cgContext
+            UIColor(GraphitePalette.paper).setFill()
+            cg.fill(CGRect(origin: .zero, size: size))
+            // Keeps the paper only where the tile is thin: destination-out by the tile, then fade the rest.
+            cg.translateBy(x: 0, y: size.height)
+            cg.scaleBy(x: 1, y: -1)
+            cg.setBlendMode(.destinationOut)
+            cg.draw(tile, in: CGRect(origin: .zero, size: size))
+        }
+        logger.debug("Built the proposal dash speckle tile at \(size.width) pt")
+        return UIColor(patternImage: image)
+    }()
 }
 
 enum InkMotion {

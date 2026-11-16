@@ -107,7 +107,7 @@ final class PagedNotebookCanvasContainerView: UIView {
 
     override init(frame: CGRect) {
         super.init(frame: frame)
-        backgroundColor = UIColor(EtchTheme.shell)
+        backgroundColor = GraphitePaper.toothedColor(UIColor(EtchTheme.shell))
         clipsToBounds = true
 
         scrollView.delegate = self

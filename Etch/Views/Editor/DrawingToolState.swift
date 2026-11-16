@@ -19,6 +19,14 @@ enum DrawingToolKind: String, CaseIterable, Identifiable {
     }
 
     var title: String { rawValue.capitalized }
+
+    var graphiteIcon: GraphiteIconName {
+        switch self {
+        case .pen, .lasso: .pencil
+        case .highlighter: .highlighter
+        case .eraser: .eraser
+        }
+    }
 }
 
 // Controls used while writing go on the other side, under the free hand.

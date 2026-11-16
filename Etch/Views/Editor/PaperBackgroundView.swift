@@ -6,9 +6,9 @@ import UIKit
 // Paper drawn by the GPU: rules, grids and dots are replicated layers with no bitmap behind them, so they cost
 // nothing to scroll and stay sharp at any zoom. Picture and PDF backgrounds are decoded once, off the main thread.
 final class PaperBackgroundView: UIView {
-    nonisolated static let paperColor = UIColor(red: 0.992, green: 0.978, blue: 0.941, alpha: 1)
+    nonisolated static let paperColor = UIColor(red: 0.973, green: 0.976, blue: 0.976, alpha: 1)
     // The old 16% gray line blended onto the paper, made opaque so crossing grid lines don't darken.
-    static let lineColor = UIColor(red: 0.8945, green: 0.8903, blue: 0.8608, alpha: 1)
+    static let lineColor = UIColor(red: 0.855, green: 0.871, blue: 0.882, alpha: 1)
     static let spacing: CGFloat = 54
 
     var paper: PaperStyle = .blank { didSet { if paper != oldValue { setNeedsLayout() } } }
@@ -37,6 +37,8 @@ final class PaperBackgroundView: UIView {
         }
     }
 
+    // The drawing paper's tooth, a tiled texture under the rules so it costs one layer at any zoom.
+    private let grainLayer = CALayer()
     private let patternLayer = CALayer()
     private let pictureLayer = CALayer()
     private var patternKey: (size: CGSize, paper: PaperStyle, hasPicture: Bool)?
@@ -49,6 +51,11 @@ final class PaperBackgroundView: UIView {
         isOpaque = true
         pictureLayer.contentsGravity = .resize
         pictureLayer.minificationFilter = .trilinear
+        if let tile = GraphitePaper.grainTile {
+            grainLayer.backgroundColor = UIColor(patternImage: UIImage(cgImage: tile, scale: 2, orientation: .up)).cgColor
+            grainLayer.opacity = Float(GraphitePaper.defaultGrain)
+        }
+        layer.addSublayer(grainLayer)
         layer.addSublayer(patternLayer)
         layer.addSublayer(pictureLayer)
     }
@@ -60,6 +67,7 @@ final class PaperBackgroundView: UIView {
         super.layoutSubviews()
         CATransaction.begin()
         CATransaction.setDisableActions(true)
+        grainLayer.frame = bounds
         patternLayer.frame = bounds
         pictureLayer.frame = bounds
         // A page shadow with a known shape is drawn once instead of traced from the layer every frame.

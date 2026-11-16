@@ -49,9 +49,11 @@ struct NewNotebookSheet: View {
     @State private var isCreating = false
     @FocusState private var newFolderFocused: Bool
 
-    init(library: LibrarySnapshot, folderInView: UUID?, onCreated: @escaping (UUID) -> Void) {
+    init(library: LibrarySnapshot, folderInView: UUID?, name: String = "", onCreated: @escaping (UUID) -> Void) {
         self.onCreated = onCreated
-        _form = State(initialValue: NewNotebookForm(library: library, folderInView: folderInView))
+        var form = NewNotebookForm(library: library, folderInView: folderInView)
+        form.name = name
+        _form = State(initialValue: form)
     }
 
     private var folders: [(id: UUID, path: String)] {
@@ -62,9 +64,9 @@ struct NewNotebookSheet: View {
 
     private var folderTitle: String {
         switch form.folder {
-        case .none: "Not in a folder"
+        case .none: BinderIndex.looseTitle
         case .existing(let id): store.folderPath(id)
-        case .new: "New folder"
+        case .new: "New section"
         }
     }
 
@@ -103,20 +105,20 @@ struct NewNotebookSheet: View {
                         }
                     }
 
-                    field("Folder") { folderPicker }
+                    field("Section") { folderPicker }
 
                     field("Paper") { paperPicker }
 
                     // Label and swatches share one line, so the whole sheet fits without scrolling.
                     HStack {
-                        Text("Spine").font(.headline)
+                        Text("spine").font(.graphiteLabel(size: 17)).foregroundStyle(GraphitePalette.graphiteSoft)
                         Spacer(minLength: EtchTheme.Space.md)
                         spinePicker
                     }
                 }
                 .padding(EtchTheme.Space.xl)
             }
-            .background(EtchTheme.canvas)
+            .graphitePaper(color: GraphitePalette.sheet)
             .navigationTitle("New Notebook")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -135,7 +137,7 @@ struct NewNotebookSheet: View {
 
     private func field<Content: View>(_ title: String, @ViewBuilder content: () -> Content) -> some View {
         VStack(alignment: .leading, spacing: EtchTheme.Space.sm) {
-            Text(title).font(.headline)
+            Text(title.lowercased()).font(.graphiteLabel(size: 17)).foregroundStyle(GraphitePalette.graphiteSoft)
             content()
         }
     }
@@ -146,7 +148,7 @@ struct NewNotebookSheet: View {
                 Button {
                     choose(.none)
                 } label: {
-                    Label("Not in a folder", systemImage: form.folder == .none ? "checkmark" : "tray")
+                    Label(BinderIndex.looseTitle, systemImage: form.folder == .none ? "checkmark" : "tray")
                 }
                 ForEach(folders, id: \.id) { folder in
                     Button {
@@ -160,7 +162,7 @@ struct NewNotebookSheet: View {
                     form.folder = .new
                     newFolderFocused = true
                 } label: {
-                    Label("New Folder", systemImage: "folder.badge.plus")
+                    Label("New Section", systemImage: "folder.badge.plus")
                 }
             } label: {
                 HStack(spacing: EtchTheme.Space.sm) {
@@ -178,12 +180,10 @@ struct NewNotebookSheet: View {
                 .padding(.horizontal, EtchTheme.Space.md)
                 .frame(minHeight: 48)
                 .background(EtchTheme.panel, in: RoundedRectangle(cornerRadius: EtchTheme.Radius.control, style: .continuous))
-                .overlay {
-                    RoundedRectangle(cornerRadius: EtchTheme.Radius.control, style: .continuous).stroke(EtchTheme.line)
-                }
+                .overlay { SketchRoundedRect(cornerRadius: EtchTheme.Radius.control, seed: "new-notebook-section", lineWidth: 1.2, ink: .graphiteSoft) }
                 .contentShape(Rectangle())
             }
-            .accessibilityLabel("Folder")
+            .accessibilityLabel("Section")
             .accessibilityValue(folderTitle)
             .accessibilityIdentifier("new-notebook-folder")
 
@@ -191,7 +191,7 @@ struct NewNotebookSheet: View {
                 HStack(spacing: EtchTheme.Space.sm) {
                     Image(systemName: "folder.badge.plus")
                         .foregroundStyle(EtchTheme.accent)
-                    TextField("Folder name", text: $form.newFolderName)
+                    TextField("Section name", text: $form.newFolderName)
                         .etchField(minHeight: 44)
                         .textInputAutocapitalization(.words)
                         .focused($newFolderFocused)
