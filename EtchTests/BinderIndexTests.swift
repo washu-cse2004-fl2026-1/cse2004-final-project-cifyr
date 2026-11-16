@@ -33,15 +33,19 @@ struct BinderIndexTests {
         let lecture = notebook("Least Squares", folder: mtx.id, opened: 80)
         let exam = notebook("Exam", folder: mtx.id, opened: 70)
         let old = notebook("Old quiz", opened: 60)
+        let older = notebook("Older quiz", opened: 58)
+        let oldest = notebook("Oldest quiz", opened: 55)
+        let beyond = notebook("Past recent", opened: 54)
         let never = notebook("Never opened", updated: 50)
-        let library = LibrarySnapshot(folders: [mtx, mec], notebooks: [quick, bank, lecture, exam, old, never])
+        let library = LibrarySnapshot(folders: [mtx, mec], notebooks: [quick, bank, lecture, exam, old, older, oldest, beyond, never])
 
         let groups = BinderIndex.groups(for: library, current: bank.id, place: .front, query: "")
 
         #expect(groups.map(\.title) == [nil, "Recent", "Sections"])
         #expect(names(groups[0].rows) == ["Quick Notes"])
-        #expect(names(groups[1].rows) == ["Least Squares", "Exam", "Old quiz"], "the open notebook and Quick Notes stay out of Recent")
-        #expect(names(groups[2].rows) == ["MEC (1)", "MTX (2)", "Loose sheets (2)", "+"])
+        #expect(names(groups[1].rows) == ["Least Squares", "Exam", "Old quiz", "Older quiz", "Oldest quiz"],
+                "five most recent, without the open notebook or Quick Notes")
+        #expect(names(groups[2].rows) == ["MEC (1)", "MTX (2)", "Loose sheets (5)", "+"])
     }
 
     @Test func sectionListsOnlyItsOwnNotebooksNewestFirst() {
@@ -56,10 +60,9 @@ struct BinderIndexTests {
         let groups = BinderIndex.groups(for: LibrarySnapshot(folders: library.folders, notebooks: library.notebooks + [quick]),
                                         current: nil, place: .folder(mtx.id), query: "")
 
-        #expect(groups.count == 2)
-        #expect(groups[0].rows == [.quickNotes(quick)], "Quick Notes stays pinned above the section")
-        #expect(names(groups[1].rows) == ["Proofs (0)", "Exam", "Least Squares", "+"])
-        #expect(groups[1].rows.last == .newNotebook(folderID: mtx.id), "a notebook made here lands in this section")
+        #expect(groups.count == 1, "only the section's own notebooks; Quick Notes is on the dog-ear")
+        #expect(names(groups[0].rows) == ["Proofs (0)", "Exam", "Least Squares", "+"])
+        #expect(groups[0].rows.last == .newNotebook(folderID: mtx.id), "a notebook made here lands in this section")
     }
 
     @Test func looseSheetsHoldNotebooksWithoutAFolderOrWhoseFolderIsGone() {
@@ -70,8 +73,7 @@ struct BinderIndexTests {
 
         let groups = BinderIndex.groups(for: library, current: nil, place: .folder(nil), query: "")
 
-        #expect(names(groups[0].rows) == ["Quick Notes"])
-        #expect(names(groups[1].rows) == ["Loose", "Orphan", "+"])
+        #expect(names(groups[0].rows) == ["Loose", "Orphan", "+"])
         #expect(BinderIndex.place(of: orphan.id, in: library) == .folder(nil))
         #expect(BinderIndex.place(of: quick.id, in: library) == .front)
     }
@@ -113,5 +115,36 @@ struct PagePositionMarkTests {
         #expect(PagePositionMark.position(of: pages[2], in: pages) == 3)
         #expect(PagePositionMark.position(of: nil, in: pages) == 1)
         #expect(PagePositionMark.position(of: UUID(), in: pages) == 1, "a page that's gone reads as the first")
+    }
+}
+
+struct BinderSearchTests {
+    private func notebook(_ name: String, folder: UUID? = nil) -> Notebook {
+        Notebook.make(name: name, folderID: folder, now: Date(timeIntervalSince1970: 1_800_000_000))
+    }
+
+    @Test func forgivingMatchesFindTheNotebookYouMeant() {
+        #expect(BinderIndex.matchScore("qb", name: "Midterm 2 Question Bank", section: "MEC") != nil, "initials, anywhere in order")
+        #expect(BinderIndex.matchScore("leastsq", name: "[Lecture] Ortho/Least Squares", section: "MTX") != nil, "letters in order across words")
+        #expect(BinderIndex.matchScore("mtx ortho", name: "[Lecture] Ortho/Least Squares", section: "MTX") != nil, "section, then name")
+        #expect(BinderIndex.matchScore("zq", name: "Midterm 2 Question Bank", section: "MEC") == nil)
+    }
+
+    @Test func closerMatchesRankFirst() {
+        let prefix = BinderIndex.matchScore("exam", name: "exam2_2025_student", section: "ACCT")!
+        let inside = BinderIndex.matchScore("exam", name: "Midterm_2_Practice_Exam (1)", section: "MTX")!
+        let scattered = BinderIndex.matchScore("exm", name: "Midterm_2_Practice_Exam (1)", section: "MTX")!
+        #expect(prefix > inside)
+        #expect(inside > scattered)
+    }
+
+    @Test func aSectionNameFindsTheNotebooksInIt() {
+        let mtx = NotebookFolder(id: UUID(), name: "MTX", parentID: nil, createdAt: .now)
+        let lecture = notebook("[Lecture] Ortho/Least Squares", folder: mtx.id)
+        let elsewhere = notebook("Problem set 4")
+        let rows = BinderIndex.groups(for: LibrarySnapshot(folders: [mtx], notebooks: [lecture, elsewhere]),
+                                      current: nil, place: .front, query: "mtx")[0].rows
+        #expect(rows.contains(.notebook(lecture)))
+        #expect(!rows.contains(.notebook(elsewhere)))
     }
 }

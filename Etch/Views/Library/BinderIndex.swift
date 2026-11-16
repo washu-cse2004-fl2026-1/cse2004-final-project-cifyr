@@ -3,7 +3,7 @@ import Foundation
 // What the switcher lists. Like a binder's index, it shows one place at a time (the front, one section, or a search)
 // and never every notebook at once.
 enum BinderIndex {
-    static let recentLimit = 3
+    static let recentLimit = 5
     static let searchLimit = 6
 
     // Where in the binder the switcher is looking. A nil folder is the loose sheets: notebooks in no folder.
@@ -84,33 +84,75 @@ enum BinderIndex {
         return groups
     }
 
-    // Quick Notes stays pinned above the section, so getting back is never more than one row away.
+    // Only the section's own notebooks: Quick Notes is always a tap away on the dog-ear.
     private static func section(_ folderID: UUID?, of library: LibrarySnapshot) -> [Group] {
-        let pinned = library.notebooks.first(where: \.isQuickNote).map { [Group(title: nil, rows: [.quickNotes($0)])] } ?? []
         guard let folderID else {
-            return pinned + [Group(title: "In this section", rows: looseNotebooks(library).map { .notebook($0) } + [.newNotebook(folderID: nil)])]
+            return [Group(title: "In this section", rows: looseNotebooks(library).map { .notebook($0) } + [.newNotebook(folderID: nil)])]
         }
         let subfolders: [Row] = library.folders
             .filter { $0.parentID == folderID }
             .sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
             .map { .folder(id: $0.id, title: $0.name, count: count(in: $0.id, of: library)) }
         let notebooks: [Row] = shelf(library).filter { $0.folderID == folderID }.map { .notebook($0) }
-        return pinned + [Group(title: "In this section", rows: subfolders + notebooks + [.newNotebook(folderID: folderID)])]
+        return [Group(title: "In this section", rows: subfolders + notebooks + [.newNotebook(folderID: folderID)])]
     }
 
-    // Names first, then folders, at most `searchLimit` rows so one letter never lists most of the library.
+    // Forgiving, like a command bar: letters in order anywhere in "section name" match ("qb" finds Question Bank,
+    // "mtx ortho" finds the MTX lecture). Best matches first, recent ones ahead of old on a tie, at most
+    // `searchLimit` rows so one letter never lists most of the library.
     private static func search(_ query: String, in library: LibrarySnapshot) -> [Group] {
-        let notebooks: [Row] = library.notebooks
-            .filter { $0.name.localizedStandardContains(query) }
-            .sorted(by: NotebookSwitcherGrouping.isMoreRecent)
-            .map { $0.isQuickNote ? .quickNotes($0) : .notebook($0) }
-        let folders: [Row] = library.folders
-            .filter { $0.name.localizedStandardContains(query) }
-            .sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
-            .map { .folder(id: $0.id, title: library.folderPath($0.id), count: count(in: $0.id, of: library)) }
-        let rows = Array((notebooks + folders).prefix(searchLimit))
+        let notebooks: [(score: Int, row: Row, recency: Notebook)] = library.notebooks.compactMap { notebook in
+            let section = notebook.folderID.flatMap { id in library.folders.contains { $0.id == id } ? library.folderPath(id) : nil }
+            guard let score = matchScore(query, name: notebook.name, section: section) else { return nil }
+            return (score, notebook.isQuickNote ? .quickNotes(notebook) : .notebook(notebook), notebook)
+        }
+        let rankedNotebooks = notebooks.sorted { lhs, rhs in
+            lhs.score != rhs.score ? lhs.score > rhs.score : NotebookSwitcherGrouping.isMoreRecent(lhs.recency, rhs.recency)
+        }.map(\.row)
+        var matchedFolders: [(folder: NotebookFolder, score: Int)] = []
+        for folder in library.folders {
+            if let score = matchScore(query, name: folder.name, section: nil) { matchedFolders.append((folder, score)) }
+        }
+        matchedFolders.sort { lhs, rhs in
+            lhs.score != rhs.score ? lhs.score > rhs.score : lhs.folder.name.localizedStandardCompare(rhs.folder.name) == .orderedAscending
+        }
+        let folders: [Row] = matchedFolders.map { match in
+            Row.folder(id: match.folder.id, title: library.folderPath(match.folder.id), count: count(in: match.folder.id, of: library))
+        }
+        let rows = Array((rankedNotebooks + folders).prefix(searchLimit))
         guard !rows.isEmpty else { return [Group(title: "Nothing called “\(query)” yet", rows: [.newNamed(query)])] }
         return [Group(title: "Found", rows: rows)]
+    }
+
+    // Higher is better; nil when the letters don't all appear in order.
+    static func matchScore(_ query: String, name: String, section: String?) -> Int? {
+        let needle = simplified(query)
+        guard !needle.isEmpty else { return nil }
+        let title = simplified(name)
+        if title.hasPrefix(needle) { return 400 }
+        if title.contains(needle) { return 300 }
+        let initials = String(name.split(whereSeparator: { !$0.isLetter && !$0.isNumber }).compactMap(\.first)).lowercased()
+        if initials.hasPrefix(needle) { return 250 }
+        let haystack = (section.map { simplified($0) + " " } ?? "") + title
+        if haystack.contains(needle) { return 200 }
+        // Letters in order; words typed with spaces ("mtx ortho") match their parts in order too.
+        let parts = query.lowercased().split(separator: " ").map { simplified(String($0)) }.filter { !$0.isEmpty }
+        guard parts.allSatisfy({ isSubsequence($0, of: haystack) }), isSubsequence(parts.joined(), of: haystack) else { return nil }
+        return 100
+    }
+
+    private static func simplified(_ text: String) -> String {
+        text.folding(options: [.caseInsensitive, .diacriticInsensitive], locale: nil)
+            .filter { $0.isLetter || $0.isNumber || $0 == " " }
+    }
+
+    private static func isSubsequence(_ needle: String, of haystack: String) -> Bool {
+        var remaining = needle.filter { $0 != " " }[...]
+        for character in haystack where character == remaining.first {
+            remaining = remaining.dropFirst()
+            if remaining.isEmpty { return true }
+        }
+        return remaining.isEmpty
     }
 
     // Every notebook but Quick Notes, most recent first.

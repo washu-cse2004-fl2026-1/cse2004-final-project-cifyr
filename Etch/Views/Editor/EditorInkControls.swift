@@ -289,21 +289,22 @@ struct SelectionActionPalette: View {
     // Set when one closed shape is selected: its fill inks follow the buttons, the current one marked.
     var fill: (current: InkNamedColor?, pick: (InkNamedColor) -> Void)?
 
-    // Five 44 pt icons and the padding, plus the fill inks: the overlay keeps the whole bar on screen and off the island.
-    static func width(fillable: Bool) -> CGFloat { 236 + (fillable ? 13 + CGFloat(ShapeFill.inks.count) * 36 : 0) }
-    static let height: CGFloat = 50
+    // Five 60 pt captioned buttons and the padding, plus the fill inks: the overlay keeps the whole bar on screen and
+    // off the island.
+    static func width(fillable: Bool) -> CGFloat { 316 + (fillable ? 13 + CGFloat(ShapeFill.inks.count) * 36 : 0) }
+    static let height: CGFloat = 64
 
     var body: some View {
         HStack(spacing: 2) {
-            paletteButton("Copy", action: onCopy) { ChromeGlyph(.copy, size: 26, seed: "selection-copy") }
+            paletteButton("Copy", caption: "copy", action: onCopy) { ChromeGlyph(.copy, size: 24, seed: "selection-copy") }
             if !isArea {
-                paletteButton("Duplicate", action: onDuplicate) { ChromeGlyph(.duplicate, size: 26, seed: "selection-duplicate") }
+                paletteButton("Duplicate", caption: "duplicate", action: onDuplicate) { ChromeGlyph(.duplicate, size: 24, seed: "selection-duplicate") }
             }
-            paletteButton("Capture", action: onCapture) { ChromeGlyph(.capture, size: 26, seed: "selection-capture") }
-            paletteButton("Share", action: onShare) { GraphiteIcon(.share, size: 26, seed: "selection-share") }
+            paletteButton("Capture", caption: "picture", action: onCapture) { ChromeGlyph(.capture, size: 24, seed: "selection-capture") }
+            paletteButton("Share", caption: "share", action: onShare) { GraphiteIcon(.share, size: 24, seed: "selection-share") }
             if !isArea {
-                paletteButton("Delete", role: .destructive, action: onDelete) {
-                    GraphiteIcon(.trash, size: 26, ink: .pencilRed, seed: "selection-delete")
+                paletteButton("Delete", caption: "delete", role: .destructive, action: onDelete) {
+                    GraphiteIcon(.trash, size: 24, ink: .pencilRed, seed: "selection-delete")
                 }
             }
             if let fill {
@@ -316,8 +317,9 @@ struct SelectionActionPalette: View {
                 }
             }
         }
-        .padding(4)
-        .etchFloating(Capsule(), seed: "selection-bar")
+        .padding(.horizontal, 8)
+        .padding(.vertical, 3)
+        .etchFloating(RoundedRectangle(cornerRadius: EtchTheme.Radius.card, style: .continuous), seed: "selection-bar")
     }
 
     // A pencil circle scribbled in its ink as faintly as the fill will lie; the shape's current fill is circled in blue.
@@ -343,6 +345,7 @@ struct SelectionActionPalette: View {
 
     private func paletteButton<Glyph: View>(
         _ title: String,
+        caption: String,
         role: ButtonRole? = nil,
         action: @escaping () -> Void,
         @ViewBuilder glyph: () -> Glyph
@@ -351,11 +354,20 @@ struct SelectionActionPalette: View {
             Self.logger.debug("Selection bar: \(title, privacy: .public)")
             action()
         }
-        // Icons only; holding one shows its name. The Pencil can tap them too: the bar only shows once ink is selected.
+        // Each icon says what it does underneath: drawn glyphs alone left copy and duplicate looking alike.
+        // The Pencil can tap them too: the bar only shows once ink is selected.
         return Button(role: role, action: tapped) {
-            glyph()
-                .frame(width: 44, height: 42)
-                .contentShape(Capsule())
+            VStack(spacing: 1) {
+                glyph()
+                    .frame(width: 30, height: 30)
+                Text(caption)
+                    .font(.graphiteLabel(size: 14))
+                    .foregroundStyle(role == .destructive ? GraphitePalette.pencilRed : GraphitePalette.graphiteSoft)
+                    .lineLimit(1)
+                    .fixedSize()
+            }
+            .frame(width: 60, height: 56)
+            .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .accessibilityLabel(title)

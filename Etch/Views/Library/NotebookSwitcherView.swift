@@ -15,6 +15,8 @@ struct NotebookSwitcherView: View {
     // Saves the open notebook's pending ink before an export reads it from disk.
     let prepareExport: () async -> Void
     var maxListHeight: CGFloat = 560
+    // Only an index opened from the keyboard (Cmd-K) starts typing; a tapped one would raise the on-screen keyboard.
+    var focusesSearch = false
 
     @State private var query = ""
     @State private var place: BinderIndex.Place = .front
@@ -68,6 +70,8 @@ struct NotebookSwitcherView: View {
         .onKeyPress(.return) { chooseHighlighted(); return .handled }
         .onKeyPress(.escape) { escape(); return .handled }
         .sheet(item: $sheet, content: sheetContent)
+        // A sheet takes over typing; the keyboard shouldn't come back up over the index when it closes.
+        .onChange(of: sheet?.id) { _, presented in if presented != nil { searchFocused = false } }
         .fileImporter(isPresented: $importingPDF, allowedContentTypes: [.pdf]) { result in
             switch result {
             case .success(let url):
@@ -165,9 +169,9 @@ struct NotebookSwitcherView: View {
             withAnimation(reduceMotion ? nil : .snappy(duration: 0.18)) { place = .front }
         } label: {
             HStack(spacing: 8) {
-                GraphiteIcon(.back, size: 20, ink: .faint, seed: "index-back")
-                    .frame(width: 24, height: 24)
-                Text("all").font(.graphiteSmall).foregroundStyle(GraphitePalette.faint)
+                GraphiteIcon(.back, size: 22, ink: .graphiteSoft, seed: "index-back")
+                    .frame(width: 26, height: 26)
+                Text("all").font(.graphiteLabel(size: 17)).foregroundStyle(GraphitePalette.graphiteSoft)
                 Text(BinderIndex.title(of: place, in: store.library) ?? "")
                     .font(Font.graphiteLabel(size: 20))
                     .foregroundStyle(GraphitePalette.graphite)
@@ -231,6 +235,7 @@ struct NotebookSwitcherView: View {
             .contextMenu { notebookMenu(notebook) }
             .accessibilityIdentifier("switcher-notebook")
             .accessibilityLabel(notebook.name)
+            .overlay(alignment: .trailing) { rowMenuButton(id: "notebook-\(notebook.id.uuidString)") { notebookMenu(notebook) } }
         case .folder(let id, let title, let count):
             rowButton(row, title: title, detail: count == 1 ? "1 notebook" : "\(count) notebooks",
                       icon: .folder, isCurrent: false, isHighlighted: isHighlighted, chevron: true) {
@@ -241,6 +246,12 @@ struct NotebookSwitcherView: View {
             }
             .accessibilityIdentifier("switcher-folder")
             .accessibilityLabel("Section \(title), \(count == 1 ? "1 notebook" : "\(count) notebooks")")
+            // After the row's own label, so the row stays one button and the menu its own.
+            .overlay(alignment: .trailing) {
+                if let folder = store.library.folders.first(where: { $0.id == id }) {
+                    rowMenuButton(id: "folder-\(folder.id.uuidString)") { folderMenu(folder) }
+                }
+            }
         case .newNotebook(let folderID):
             rowButton(row, title: folderID.map { "New notebook in \(store.library.folderPath($0))" } ?? "New notebook",
                       detail: nil, icon: .plus, isCurrent: false, isHighlighted: isHighlighted) {
@@ -282,16 +293,17 @@ struct NotebookSwitcherView: View {
                         .font(.graphiteSmall)
                         .foregroundStyle(GraphitePalette.graphiteSoft)
                         .lineLimit(1)
-                        .padding(.trailing, chevron ? 0 : 6)
                 }
                 if chevron {
-                    GraphiteIcon(.back, size: 18, ink: .faint, seed: "chevron-\(row.id)")
+                    GraphiteIcon(.back, size: 18, ink: .graphiteSoft, seed: "chevron-\(row.id)")
                         .scaleEffect(x: -1)
                         .frame(width: 20, height: 20)
                         .accessibilityHidden(true)
                 }
             }
-            .padding(.horizontal, 10)
+            .padding(.leading, 10)
+            // Notebook and section rows carry a "…" menu at the trailing edge.
+            .padding(.trailing, hasRowMenu(row) ? 50 : 18)
             .frame(minHeight: 46)
             .background {
                 // The keyboard's choice is a faint wash; the open notebook gets the pencil loop.
@@ -321,6 +333,19 @@ struct NotebookSwitcherView: View {
         } label: { Label("Move to Section", systemImage: "folder") }
         Button { sheet = .export(notebook) } label: { Label("Export", systemImage: "square.and.arrow.up") }
         Button(role: .destructive) { notebookToDelete = notebook } label: { Label("Delete", systemImage: "trash") }
+    }
+
+    // The same choices as the long-press menu, in plain sight: a hidden gesture can't be the only way to rename.
+    private func rowMenuButton<Items: View>(id: String, @ViewBuilder items: () -> Items) -> some View {
+        Menu(content: items) {
+            GraphiteIcon(.more, size: 22, ink: .graphiteSoft, seed: "row-more-\(id)")
+                .frame(width: 44, height: 44)
+                .contentShape(Rectangle())
+        }
+        .menuStyle(.button)
+        .buttonStyle(.plain)
+        .accessibilityLabel("More")
+        .accessibilityIdentifier("switcher-row-more")
     }
 
     private var sortedFolders: [NotebookFolder] {
@@ -365,11 +390,11 @@ struct NotebookSwitcherView: View {
 
     // MARK: Behaviour
 
+    // Opens on the front, where recent notebooks and every section are one tap away.
     private func appear() {
-        place = BinderIndex.place(of: currentNotebookID, in: store.library)
+        place = .front
         highlighted = BinderIndex.choosable(groups).first?.id
-        // Only with a hardware keyboard: the on-screen one would cover half the index.
-        if GCKeyboard.coalesced != nil { searchFocused = true }
+        if focusesSearch { searchFocused = true }
         logger.debug("Switcher opened at \(String(describing: place), privacy: .public)")
     }
 
@@ -439,6 +464,14 @@ struct NotebookSwitcherView: View {
             parts.append(notebook.pages.count == 1 ? "1 p" : "\(notebook.pages.count) pp")
         }
         return parts.joined(separator: " · ")
+    }
+
+    private func hasRowMenu(_ row: BinderIndex.Row) -> Bool {
+        switch row {
+        case .notebook: true
+        case .folder(let id, _, _): id != nil
+        case .quickNotes, .newNotebook, .newNamed: false
+        }
     }
 
     private func icon(for notebook: Notebook) -> GraphiteIconName {

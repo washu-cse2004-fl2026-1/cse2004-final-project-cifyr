@@ -34,6 +34,7 @@ struct NotebookEditorView: View {
     @State private var isAddingPage = false
     @State private var statusMessage: String?
     @State private var showingSwitcher = false
+    @State private var switcherFromKeyboard = false
     @State private var tourHint: String?
     @State private var railToolFrame: CGRect = .zero
     @State private var inkFan: IslandInkFan?
@@ -113,9 +114,11 @@ struct NotebookEditorView: View {
             gestureOverlay
             .environment(\.colorScheme, .light)
             .ignoresSafeArea()
-            // Paper is always light, so chrome that floats on it stays light too.
+            // Paper is always light, so chrome that floats on it stays light too. Above the index's wash, since the
+            // island's notebooks button is also how the index closes.
             minimalChrome
                 .environment(\.colorScheme, .light)
+                .zIndex(2)
 
 
             if let statusMessage {
@@ -142,7 +145,8 @@ struct NotebookEditorView: View {
                         onClose: { setSwitcher(visible: false) },
                         prepareExport: flushAllDrawings,
                         // Room left for the search line, crumb and footer, with the page still showing below.
-                        maxListHeight: max(200, proxy.size.height - 260)
+                        maxListHeight: max(200, proxy.size.height - 260),
+                        focusesSearch: switcherFromKeyboard
                     )
                     .environment(\.colorScheme, .light)
                     .padding(.top, 20)
@@ -153,12 +157,13 @@ struct NotebookEditorView: View {
             }
 
             // Above the index, so the way back to Quick Notes is there even with the index open.
-            BinderDogEar(isQuickNotes: notebook?.isQuickNote == true, action: openQuickNotes)
+            BinderDogEar(isQuickNotes: notebook?.isQuickNote == true, returnTitle: returnNotebook?.name, action: dogEarTapped)
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
                 .environment(\.colorScheme, .light)
 
             // Above the notebook list, so the last tour step can be finished with the list open.
             onboardingLayer
+                .zIndex(3)
 
             if isExporting {
                 ProgressView("Preparing export")
@@ -472,7 +477,8 @@ struct NotebookEditorView: View {
             // Only the notebooks button carries the island, so a slip off undo or a hold on the pen never moves it.
             // Measured on screen, since the button moves with the finger.
             .simultaneousGesture(
-                DragGesture(minimumDistance: 12, coordinateSpace: .global)
+                // A long drag, so a hurried tap that slides a little still opens the index instead of throwing the island.
+                DragGesture(minimumDistance: 28, coordinateSpace: .global)
                     .onChanged { value in islandDrag = value.translation }
                     .onEnded { value in throwIsland(from: center, by: value, in: area) }
             )
@@ -483,10 +489,12 @@ struct NotebookEditorView: View {
                         .id(tools.tool)
                         .transition(.opacity)
                     // The ink in use, scribbled on like a swatch.
+                    // The ink in use, as a solid swatch: a thin ring is too small to tell blue from black.
                     Circle()
-                        .strokeBorder(Color(uiColor: tools.color), lineWidth: 1.8)
-                        .frame(width: 9, height: 9)
-                        .offset(x: 2, y: 2)
+                        .fill(Color(uiColor: tools.color))
+                        .frame(width: 12, height: 12)
+                        .overlay { Circle().stroke(GraphitePalette.sheet, lineWidth: 1.5) }
+                        .offset(x: 3, y: 3)
                 }
                 .animation(reduceMotion ? nil : .snappy(duration: 0.25), value: tools.tool)
                 .animation(reduceMotion ? nil : .easeInOut(duration: 0.25), value: tools.colorName)
@@ -511,11 +519,20 @@ struct NotebookEditorView: View {
                 .padding(islandEdge.isVertical ? .vertical : .horizontal, 3)
                 .accessibilityHidden(true)
 
-            IslandUndoButton(pendingInk: session.pendingInk, canUndo: history.canUndo) { session.undo() }
+            IslandUndoButton(pendingInk: session.pendingInk, canUndo: history.canUndo) {
+                // Said out loud, since an undo of something off screen otherwise looks like nothing happened.
+                let name = history.newestName
+                session.undo()
+                showStatus(name.map { "Undid \($0.lowercased())" } ?? "Undone")
+            }
 
             // Redo appears only after an undo; most of the time there's nothing to redo, and it would sit greyed out.
             if history.canRedo {
-                FingerOnlyButton(action: { session.redo() }, name: "Redo") {
+                FingerOnlyButton(action: {
+                    let name = history.newestRedoName
+                    session.redo()
+                    showStatus(name.map { "Redid \($0.lowercased())" } ?? "Redone")
+                }, name: "Redo") {
                     GraphiteIcon(.redo, size: 30, seed: "island-redo")
                 }
                 .accessibilityLabel("Redo")
@@ -532,6 +549,11 @@ struct NotebookEditorView: View {
 
     private func pencilActivity(_ down: Bool) {
         writing.pencil(down: down)
+        // Writing straight away after a switch shouldn't wait for the ink to finish crossing the page.
+        if down, inkblot.isActive {
+            logger.debug("Pencil down during the inkblot; finishing it now")
+            inkblot.cancel()
+        }
     }
 
     private func local(_ point: CGPoint) -> CGPoint {
@@ -665,8 +687,9 @@ struct NotebookEditorView: View {
         )
     }
 
-    private func setSwitcher(visible: Bool) {
+    private func setSwitcher(visible: Bool, fromKeyboard: Bool = false) {
         if visible {
+            switcherFromKeyboard = fromKeyboard
             settleGestures()
             // The list shows this notebook's preview; saves while writing leave it for later.
             Task { await store.recordSavedPages() }
@@ -735,7 +758,7 @@ struct NotebookEditorView: View {
         }
         .background {
             // A keyboard's Cmd-K opens and closes the index from anywhere in the notebook; Cmd-0 goes home.
-            Button("Notebooks") { setSwitcher(visible: !showingSwitcher) }
+            Button("Notebooks") { setSwitcher(visible: !showingSwitcher, fromKeyboard: true) }
                 .keyboardShortcut("k", modifiers: .command)
                 .opacity(0)
                 .accessibilityHidden(true)
@@ -743,6 +766,22 @@ struct NotebookEditorView: View {
                 .keyboardShortcut("0", modifiers: .command)
                 .opacity(0)
                 .accessibilityHidden(true)
+        }
+    }
+
+    // The notebook Quick Notes' dog-ear returns to: the one left most recently, if it still exists.
+    private var returnNotebook: Notebook? {
+        guard let id = store.previousNotebookID, id != notebookID else { return nil }
+        return store.library.notebooks.first { $0.id == id && !$0.isQuickNote }
+    }
+
+    private func dogEarTapped() {
+        if notebook?.isQuickNote == true, let back = returnNotebook {
+            logger.info("Dog-ear on Quick Notes goes back to \(back.id.uuidString, privacy: .public)")
+            if showingSwitcher { setSwitcher(visible: false) }
+            switchNotebook(to: back.id)
+        } else {
+            openQuickNotes()
         }
     }
 

@@ -1,6 +1,6 @@
 import SwiftUI
 
-// Every imported PDF goes into a folder, so the import always asks which one, remembering the last choice.
+// Every imported PDF goes into a section, so the import always asks which one, remembering the last choice.
 struct ImportPDFSheet: View {
     @EnvironmentObject private var store: AppStore
     let pending: PendingPDFImport
@@ -78,7 +78,7 @@ struct ImportPDFSheet: View {
                     HStack {
                         Image(systemName: "folder.badge.plus")
                             .foregroundStyle(EtchTheme.accent)
-                        TextField("New folder", text: $newFolderName)
+                        TextField("New section", text: $newFolderName)
                             .focused($newFolderFocused)
                             .submitLabel(.done)
                             .accessibilityIdentifier("import-new-folder")
@@ -93,9 +93,9 @@ struct ImportPDFSheet: View {
                     }
                     .listRowBackground(EtchTheme.elevatedPanel)
                 } header: {
-                    Text("Folder")
+                    Text("Section")
                 } footer: {
-                    Text(folders.isEmpty ? "Name a folder for this PDF to import it." : "Pick a folder for this PDF, or name a new one.")
+                    Text(folders.isEmpty ? "Name a section for this PDF to import it." : "Pick a section for this PDF, or name a new one.")
                 }
             }
             .scrollContentBackground(.hidden)

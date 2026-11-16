@@ -32,7 +32,7 @@ struct InkGestureOverlay: View {
                 MarchingInk(
                     paths: canvasController.viewPaths(for: proposal.outline, on: proposal.pageID),
                     tint: tint,
-                    lineWidth: max(1.5, proposal.outlineWidth * canvasController.zoomScale)
+                    lineWidth: max(2.5, proposal.outlineWidth * canvasController.zoomScale)
                 )
                 .id(proposal.proposal.id)
                 .allowsHitTesting(false)
@@ -346,6 +346,8 @@ final class MarchingInkView: UIView {
         grain.backgroundColor = Self.speckle?.cgColor
         grain.mask = grainMask
         shape.addSublayer(secondPass)
+        // Left off: on a dash only a couple of points wide, paper specks cost more contrast than they add tooth.
+        grain.isHidden = true
         shape.addSublayer(grain)
     }
 

@@ -48,6 +48,7 @@ struct NewNotebookSheet: View {
     @State private var form: NewNotebookForm
     @State private var isCreating = false
     @FocusState private var newFolderFocused: Bool
+    @FocusState private var nameFocused: Bool
 
     init(library: LibrarySnapshot, folderInView: UUID?, name: String = "", onCreated: @escaping (UUID) -> Void) {
         self.onCreated = onCreated
@@ -88,6 +89,7 @@ struct NewNotebookSheet: View {
 
                         field("Name") {
                             TextField(form.suggestedName, text: $form.name)
+                                .focused($nameFocused)
                                 .textInputAutocapitalization(.words)
                                 .etchField()
                                 .submitLabel(.done)
@@ -130,6 +132,8 @@ struct NewNotebookSheet: View {
                 }
             }
         }
+        // Typing the name is the first thing to do, so a new notebook doesn't end up as "Notebook 19".
+        .onAppear { nameFocused = true }
         .presentationDetents([.large])
         .interactiveDismissDisabled(isCreating)
         .accessibilityIdentifier("new-notebook-sheet")

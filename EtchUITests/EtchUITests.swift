@@ -77,9 +77,10 @@ final class EtchUITests: XCTestCase {
         XCTAssertTrue(waitForLabel(binderTitle("Canvas Notes"), of: app.buttons["binder-title"], timeout: 5))
         keepScreenshot(of: app, named: "Etch Canvas Notebook")
 
-        // The index opens where the writer is: the loose sheets, which now hold the new canvas.
+        // The new canvas is in the loose sheets.
         openIndex(in: app)
-        XCTAssertTrue(notebookRow("Canvas Notes", in: app).exists)
+        sectionRow("Loose sheets", in: app).tap()
+        XCTAssertTrue(notebookRow("Canvas Notes", in: app).waitForExistence(timeout: 3))
         XCTAssertTrue(app.buttons["switcher-back"].exists)
     }
 
@@ -245,9 +246,7 @@ final class EtchUITests: XCTestCase {
         XCTAssertTrue(app.otherElements["notebook-pages-workspace"].waitForExistence(timeout: 5))
         XCTAssertTrue(waitForLabel(binderTitle("Quick Notes"), of: app.buttons["binder-title"], timeout: 5))
         XCTAssertFalse(app.staticTexts["Library"].exists, "there is no library screen")
-        let dogEar = app.buttons["binder-quick-notes"]
-        XCTAssertTrue(dogEar.exists)
-        XCTAssertFalse(dogEar.isEnabled, "the dog-ear has nowhere to go from Quick Notes")
+        XCTAssertFalse(app.buttons["binder-quick-notes"].exists, "a fresh Quick Notes has nowhere for the dog-ear to go")
         keepScreenshot(of: app, named: "Etch Quick Notes Launch")
 
         // A fresh binder holds only Quick Notes: no starter notebook, no sections.
@@ -283,7 +282,12 @@ final class EtchUITests: XCTestCase {
 
         dogEar.tap()
         XCTAssertTrue(waitForLabel(binderTitle("Quick Notes"), of: title, timeout: 5))
-        XCTAssertFalse(dogEar.isEnabled)
+        // On Quick Notes the same corner goes back to the notebook just left.
+        XCTAssertTrue(waitForLabel("Back to Errands", of: dogEar, timeout: 3))
+        dogEar.tap()
+        XCTAssertTrue(waitForLabel(binderTitle("Errands"), of: title, timeout: 5))
+        dogEar.tap()
+        XCTAssertTrue(waitForLabel(binderTitle("Quick Notes"), of: title, timeout: 5))
 
         // Back in Quick Notes, the notebook just left is the first recent one.
         let index = openIndex(in: app)
@@ -296,7 +300,7 @@ final class EtchUITests: XCTestCase {
 
         dogEar.tap()
         XCTAssertTrue(waitForLabel(binderTitle("Quick Notes"), of: title, timeout: 5))
-        XCTAssertFalse(dogEar.isEnabled)
+        XCTAssertTrue(waitForLabel("Back to Errands", of: dogEar, timeout: 3))
     }
 
     @MainActor
@@ -317,10 +321,11 @@ final class EtchUITests: XCTestCase {
         XCTAssertTrue(workspace.waitForExistence(timeout: 5))
         XCTAssertTrue(waitForLabel(binderTitle("Notebook 1"), of: app.buttons["binder-title"], timeout: 5))
 
-        // The index opens in the new notebook's place, the loose sheets, with a way back to the front.
+        // The index opens on its front; the new notebook is in the loose sheets, which hold only their own notebooks.
         openIndex(in: app)
-        XCTAssertTrue(notebookRow("Notebook 1", in: app).exists)
-        XCTAssertTrue(app.buttons["switcher-quick-notes"].exists, "Quick Notes stays pinned above the section")
+        sectionRow("Loose sheets", in: app).tap()
+        XCTAssertTrue(notebookRow("Notebook 1", in: app).waitForExistence(timeout: 3))
+        XCTAssertFalse(app.buttons["switcher-quick-notes"].exists, "a section shows only its own notebooks")
         keepScreenshot(of: app, named: "Etch Notebook Index Loose Sheets")
         app.buttons["switcher-back"].tap()
         let quickNotes = app.buttons["switcher-quick-notes"]
@@ -348,12 +353,14 @@ final class EtchUITests: XCTestCase {
         XCTAssertTrue(workspace.waitForExistence(timeout: 8))
         XCTAssertTrue(waitForLabel(binderTitle("Cell Biology Slides"), of: app.buttons["binder-title"], timeout: 8))
 
-        // The index opens on the current notebook's section, holding only what's filed there.
+        // A section holds only what's filed there.
         let switcher = openIndex(in: app)
         let rows = app.buttons.matching(identifier: "switcher-notebook")
+        sectionRow("Biology", in: app).tap()
+        XCTAssertTrue(app.buttons["switcher-back"].waitForExistence(timeout: 3))
         XCTAssertEqual(rows.allElementsBoundByIndex.map(\.label), ["Cell Biology Slides"])
         XCTAssertEqual(app.buttons["switcher-new-notebook"].label, "New notebook in Biology")
-        XCTAssertTrue(app.buttons["switcher-quick-notes"].exists, "Quick Notes stays pinned above the section")
+        XCTAssertFalse(app.buttons["switcher-quick-notes"].exists, "a section shows only its own notebooks")
         sleep(1)
         keepScreenshot(of: app, named: "Etch Notebook Index Section")
 
@@ -380,7 +387,7 @@ final class EtchUITests: XCTestCase {
         sectionRow("Biology", in: app).tap()
         XCTAssertTrue(app.buttons["switcher-back"].waitForExistence(timeout: 3))
         XCTAssertFalse(app.staticTexts["Recent"].exists)
-        XCTAssertTrue(app.buttons["switcher-quick-notes"].exists)
+        XCTAssertFalse(app.buttons["switcher-quick-notes"].exists)
         XCTAssertEqual(rows.allElementsBoundByIndex.map(\.label), ["Cell Biology Slides"])
         XCTAssertEqual(app.buttons["switcher-new-notebook"].label, "New notebook in Biology")
 
@@ -936,13 +943,13 @@ final class EtchUITests: XCTestCase {
         sleep(1)
         keepScreenshot(of: app, named: "Etch Imported PDF")
 
-        // The index opens inside the new section, where the import was filed.
+        // The import was filed in the new section.
         openIndex(in: app)
-        XCTAssertTrue(notebookRow("Cell Biology Slides", in: app).waitForExistence(timeout: 5))
-        app.buttons["switcher-back"].tap()
         let biology = sectionRow("Biology", in: app)
         XCTAssertTrue(biology.waitForExistence(timeout: 3), "the folder was created")
         XCTAssertEqual(biology.label, "Section Biology, 1 notebook")
+        biology.tap()
+        XCTAssertTrue(notebookRow("Cell Biology Slides", in: app).waitForExistence(timeout: 5))
     }
 
     @MainActor
@@ -960,6 +967,7 @@ final class EtchUITests: XCTestCase {
 
         XCTAssertTrue(waitForLabel(binderTitle("Practice"), of: app.buttons["binder-title"], timeout: 5))
         openIndex(in: app)
+        sectionRow("Loose sheets", in: app).tap()
         XCTAssertTrue(notebookRow("Practice", in: app).waitForExistence(timeout: 5), "the practice notebook is in the index")
     }
 
@@ -1162,7 +1170,6 @@ final class EtchUITests: XCTestCase {
         XCTAssertTrue(waitForLabel(binderTitle("Draft"), of: title, timeout: 5))
 
         let index = openIndex(in: app)
-        app.buttons["switcher-back"].tap()
         app.buttons["switcher-new-folder"].tap()
         XCTAssertTrue(app.navigationBars["New Section"].waitForExistence(timeout: 3))
         let folderName = app.textFields["Section name, like MTX"]

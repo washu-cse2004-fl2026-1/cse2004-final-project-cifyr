@@ -153,11 +153,6 @@ struct GraphiteIcon: View {
             context.translateBy(x: Self.bleed, y: Self.bleed)
             context.scaleBy(x: scale, y: scale)
             context.drawSketch(GraphiteIcons.passes(for: name, wobble: wobble, accent: accent, seed: seed), ink: ink)
-            if name == .pdf {
-                let label = Text("PDF").font(.custom(GraphiteFont.postScriptName, size: 6)).tracking(0.5)
-                    .foregroundStyle(GraphitePalette.printedLabel)
-                context.draw(label, at: CGPoint(x: 8, y: 23), anchor: .bottomLeading)
-            }
         }
         .frame(width: size + 2 * Self.bleed, height: size + 2 * Self.bleed)
         .padding(-Self.bleed)

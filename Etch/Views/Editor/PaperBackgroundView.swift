@@ -9,6 +9,8 @@ final class PaperBackgroundView: UIView {
     nonisolated static let paperColor = UIColor(red: 0.973, green: 0.976, blue: 0.976, alpha: 1)
     // The old 16% gray line blended onto the paper, made opaque so crossing grid lines don't darken.
     static let lineColor = UIColor(red: 0.855, green: 0.871, blue: 0.882, alpha: 1)
+    // Dots are small, so they need a darker grey than rules to show through the paper's grain.
+    static let dotColor = UIColor(red: 0.788, green: 0.804, blue: 0.820, alpha: 1)
     static let spacing: CGFloat = 54
 
     var paper: PaperStyle = .blank { didSet { if paper != oldValue { setNeedsLayout() } } }
@@ -108,7 +110,7 @@ final class PaperBackgroundView: UIView {
             let dot = CALayer()
             dot.frame = CGRect(x: spacing - 1.8, y: spacing - 1.8, width: 3.6, height: 3.6)
             dot.cornerRadius = 1.8
-            dot.backgroundColor = Self.lineColor.cgColor
+            dot.backgroundColor = Self.dotColor.cgColor
             let row = CAReplicatorLayer()
             row.frame = bounds
             row.instanceCount = Int(bounds.width / spacing)

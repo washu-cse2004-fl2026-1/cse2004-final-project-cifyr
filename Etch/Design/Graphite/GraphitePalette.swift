@@ -14,10 +14,11 @@ enum GraphitePalette {
     static let sheet = Color(graphiteHex: 0xFBFCFC)
     static let graphite = Color(graphiteHex: 0x3A3A3A)
     static let graphiteSoft = Color(graphiteHex: 0x505357)
-    static let faint = Color(graphiteHex: 0x808489)
+    // Dark enough for 4.5:1 on grained paper (it renders near #F1F2F2), so it can carry text, not only rules.
+    static let faint = Color(graphiteHex: 0x666B70)
     /// Blue Col-Erase pencil: circling the active row, the chosen option.
-    static let pencilBlue = Color(graphiteHex: 0x4F6F9C)
-    static let pencilRed = Color(graphiteHex: 0xB5533F)
+    static let pencilBlue = Color(graphiteHex: 0x3E5F8C)
+    static let pencilRed = Color(graphiteHex: 0x9A4431)
     /// Half-erased words; draw at `eraserGhostOpacity`.
     static let eraserGhost = Color(graphiteHex: 0x5F6266)
     static let eraserGhostOpacity: Double = 0.09
@@ -49,9 +50,9 @@ enum GraphiteInk: Hashable, Sendable, CaseIterable {
         switch self {
         case .graphite: (0x3A, 0x3A, 0x3A)
         case .graphiteSoft: (0x50, 0x53, 0x57)
-        case .faint: (0x80, 0x84, 0x89)
-        case .pencilBlue: (0x4F, 0x6F, 0x9C)
-        case .pencilRed: (0xB5, 0x53, 0x3F)
+        case .faint: (0x66, 0x6B, 0x70)
+        case .pencilBlue: (0x3E, 0x5F, 0x8C)
+        case .pencilRed: (0x9A, 0x44, 0x31)
         }
     }
 
@@ -99,11 +100,11 @@ enum GraphiteTexture {
     /// Texture colour and peak alpha per ink (prototype `updateTextures`, dark = 0.7).
     static func recipe(for ink: GraphiteInk) -> (r: UInt8, g: UInt8, b: UInt8, alpha: CGFloat) {
         switch ink {
-        case .graphite: (54, 54, 56, 0.88)
-        case .graphiteSoft: (80, 83, 87, 0.88)
-        case .faint: (128, 132, 137, 0.88)
-        case .pencilBlue: (79, 111, 156, 0.85)
-        case .pencilRed: (181, 83, 63, 0.85)
+        case .graphite: (54, 54, 56, 0.95)
+        case .graphiteSoft: (80, 83, 87, 0.95)
+        case .faint: (102, 107, 112, 0.95)
+        case .pencilBlue: (62, 95, 140, 0.95)
+        case .pencilRed: (154, 68, 49, 0.95)
         }
     }
 
@@ -115,8 +116,8 @@ enum GraphiteTexture {
             for i in 0..<size {
                 let n = rng.unit()
                 let streak = 0.5 + 0.5 * sin(CGFloat(i) * 0.9 + CGFloat(j) * 0.45 + rng.unit() * 1.2)
-                var a = alpha * (0.74 + 0.16 * n + 0.1 * streak)
-                if rng.unit() < 0.06 { a *= 0.45 }
+                // A light tooth only: chrome strokes are thin, and specks of paper showing through cost them their contrast.
+                let a = alpha * (0.9 + 0.06 * n + 0.04 * streak)
                 let p = (j * size + i) * 4
                 // Premultiplied RGBA.
                 bytes[p] = UInt8((CGFloat(r) * a).rounded())
@@ -158,5 +159,5 @@ extension Font {
     }
 
     /// Row metadata and hints (the prototype's 14 px).
-    static var graphiteSmall: Font { graphiteLabel(size: 14, relativeTo: .footnote) }
+    static var graphiteSmall: Font { graphiteLabel(size: 16, relativeTo: .footnote) }
 }

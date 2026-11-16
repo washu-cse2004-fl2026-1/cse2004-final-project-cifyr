@@ -35,7 +35,7 @@ enum EtchTheme {
     )
     // The paper shade around a page, a step greyer than the sheet.
     static let shell = adaptive(
-        light: RGB(0.910, 0.922, 0.925),
+        light: RGB(0.827, 0.843, 0.855),
         dark: RGB(0.110, 0.102, 0.094)
     )
     static let panel = adaptive(
@@ -60,12 +60,12 @@ enum EtchTheme {
     )
     // The blue pencil the sketchbook circles things with (GraphitePalette.pencilBlue).
     static let accent = adaptive(
-        light: RGB(0.310, 0.435, 0.612),
+        light: RGB(0.243, 0.373, 0.549),
         dark: RGB(0.561, 0.678, 0.839)
     )
     static let accentFill = adaptive(
-        light: RGB(0.310, 0.435, 0.612),
-        dark: RGB(0.310, 0.435, 0.612)
+        light: RGB(0.243, 0.373, 0.549),
+        dark: RGB(0.243, 0.373, 0.549)
     )
     static let onAccent = Color.white
     static let accentSoft = adaptive(
@@ -161,8 +161,8 @@ struct RailButtonStyle: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
             .font(.system(size: 18, weight: .semibold))
-            .foregroundStyle(GraphitePalette.graphite.opacity(isEnabled ? 1 : 0.3))
-            .opacity(isEnabled ? 1 : 0.35)
+            // Graphite icons draw their own ink, so dimming the whole control is what shows "unavailable".
+            .opacity(isEnabled ? 1 : 0.55)
             .frame(width: 48, height: 48)
             .background(configuration.isPressed ? GraphitePalette.paperShade.opacity(0.4) : Color.clear, in: Circle())
             // Chosen, it gets circled in pencil the way the index circles the open notebook.

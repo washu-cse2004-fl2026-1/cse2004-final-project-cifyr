@@ -16,7 +16,8 @@ enum InkblotRegion: Equatable {
 
 /// The pure timing and threshold maths behind the shader; the shader receives these values as uniforms.
 enum InkblotMath {
-    static let defaultDuration: TimeInterval = 0.6
+    // Short: it plays on every switch, and anything near half a second starts to feel like waiting.
+    static let defaultDuration: TimeInterval = 0.42
     static let reducedMotionDuration: TimeInterval = 0.15
     /// Largest displacement of the field by noise, in diagonal units. The shader tapers it to zero at both corners,
     /// so the warped field stays within 0...1.

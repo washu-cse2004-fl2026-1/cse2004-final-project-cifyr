@@ -244,6 +244,9 @@ final class NotebookPageSurfaceView: UIView, UIPencilInteractionDelegate {
             paperView.layer.shadowOpacity = showsPageChrome ? 0.16 : 0
             paperView.layer.shadowRadius = 0
             paperView.layer.shadowOffset = showsPageChrome ? CGSize(width: 1.5, height: 2.5) : .zero
+            // A drawn edge too: on a bright screen the paper and the desk alone are too close to tell apart.
+            paperView.layer.borderColor = UIColor(red: 0.722, green: 0.741, blue: 0.761, alpha: 1).cgColor
+            paperView.layer.borderWidth = showsPageChrome ? 1 : 0
         }
 
         if canvasView.isUserInteractionEnabled != isLoaded {

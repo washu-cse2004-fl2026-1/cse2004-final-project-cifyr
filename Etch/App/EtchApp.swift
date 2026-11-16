@@ -64,6 +64,8 @@ struct RootView: View {
         // The page runs to the top edge like a sheet of paper; the clock and battery would sit on the index tab.
         .statusBarHidden(true)
         .persistentSystemOverlays(.hidden)
+        // A palm sliding off the bottom edge mid-stroke shouldn't send the app home.
+        .defersSystemGestures(on: .bottom)
         #if DEBUG
         .overlay { if InkblotDemo.isEnabled { InkblotDemoView() } }
         // Screenshot runs pass -EtchOrientation landscape, since the simulator can't be turned from a script.
