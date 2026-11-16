@@ -367,7 +367,7 @@ final class NotebookPageSurfaceView: UIView, UIPencilInteractionDelegate {
         requestedRenderZoom = zoom
         let clamped = isEndless
             ? min(max(zoom, NotebookCanvasLayout.canvasMinimumZoom), NotebookCanvasLayout.canvasMaximumZoom)
-            : min(max(zoom, 0.25), 3)
+            : min(max(zoom, 0.25), NotebookCanvasLayout.pageMaximumZoom)
         guard abs(clamped - renderZoom) > (isEndless ? renderZoom * 0.01 : 0.01) else { return }
         renderZoom = clamped
         setNeedsLayout()

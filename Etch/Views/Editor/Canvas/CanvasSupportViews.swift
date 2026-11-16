@@ -100,13 +100,7 @@ final class PageCreationPullIndicatorView: UIView {
         if let shown, shown.progress == progress, shown.armed == armed { return }
         shown = (progress, armed)
         progressView.setProgress(Float(progress), animated: true)
-        if armed {
-            label.text = "Release to add a page"
-        } else if progress >= 1 {
-            label.text = "Hold to add a page"
-        } else {
-            label.text = "Pull to add a page"
-        }
+        label.text = armed ? "Release to add a page" : "Pull to add a page"
         accessibilityValue = armed ? "Ready" : "\(Int(progress * 100)) percent"
         UIView.animate(withDuration: 0.14) {
             self.alpha = progress > 0.04 ? 1 : 0
@@ -121,16 +115,50 @@ final class NotebookScrollView: UIScrollView {
     // Given where each of the pinch's fingers is, in the superview's points.
     var pinchBelongsElsewhere: ([CGPoint]) -> Bool = { _ in false }
     var panBelongsToPalm: () -> Bool = { false }
+    // Why the Pencil keeps the page still right now (down or hovering), or nil when it doesn't.
+    var pencilHoldsScroll: () -> String? = { nil }
+    private let logger = Logger(subsystem: "com.cadenwarren.etch", category: "canvas")
+
+    private func isScrollGesture(_ recognizer: UIGestureRecognizer) -> Bool {
+        recognizer === panGestureRecognizer || recognizer === pinchGestureRecognizer
+    }
 
     override func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
         if gestureRecognizer === pinchGestureRecognizer {
             let touches = (0..<gestureRecognizer.numberOfTouches).map { gestureRecognizer.location(ofTouch: $0, in: superview) }
             if pinchBelongsElsewhere(touches) { return false }
         }
-        if gestureRecognizer === panGestureRecognizer || gestureRecognizer === pinchGestureRecognizer, panBelongsToPalm() {
-            Logger(subsystem: "com.cadenwarren.etch", category: "canvas").debug("Not scrolling: a resting palm is on the glass while writing")
-            return false
+        if isScrollGesture(gestureRecognizer) {
+            if let reason = pencilHoldsScroll() {
+                logger.debug("Not scrolling: \(reason, privacy: .public)")
+                return false
+            }
+            if panBelongsToPalm() {
+                logger.debug("Not scrolling: a resting palm is on the glass while writing, and no fingertip is down")
+                return false
+            }
         }
         return super.gestureRecognizerShouldBegin(gestureRecognizer)
+    }
+
+    // A palm never joins the page's pan or pinch, so the other hand can scroll while it rests; a palm in the pan would
+    // also drag the page along with it. UIKit doesn't declare this on UIScrollView, so its own answer is asked by selector.
+    @objc(gestureRecognizer:shouldReceiveTouch:)
+    func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
+        if isScrollGesture(gestureRecognizer), touch.type == .direct, touch.majorRadius > PagedNotebookCanvasContainerView.palmRadius {
+            logger.debug("A \(touch.majorRadius) pt touch is a palm; the page's \(gestureRecognizer === self.panGestureRecognizer ? "pan" : "pinch", privacy: .public) leaves it out")
+            return false
+        }
+        return Self.inheritedShouldReceive(self, gestureRecognizer, touch)
+    }
+
+    private static let shouldReceiveSelector = NSSelectorFromString("gestureRecognizer:shouldReceiveTouch:")
+
+    private static func inheritedShouldReceive(_ view: UIScrollView, _ recognizer: UIGestureRecognizer, _ touch: UITouch) -> Bool {
+        guard UIScrollView.instancesRespond(to: shouldReceiveSelector),
+              let method = class_getInstanceMethod(UIScrollView.self, shouldReceiveSelector) else { return true }
+        typealias ShouldReceive = @convention(c) (AnyObject, Selector, UIGestureRecognizer, UITouch) -> Bool
+        let inherited = unsafeBitCast(method_getImplementation(method), to: ShouldReceive.self)
+        return inherited(view, shouldReceiveSelector, recognizer, touch)
     }
 }

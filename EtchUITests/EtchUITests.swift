@@ -1096,9 +1096,10 @@ final class EtchUITests: XCTestCase {
         Thread.sleep(forTimeInterval: 1)
         XCTAssertTrue(waitForValue(containing: "of 1", of: workspace), "a short pull must not add a page: \(workspace.value ?? "nil")")
 
+        // Arming needs no hold at the end of the pull; a brief stop just keeps the release from reading as a flick.
         for expected in 2...3 {
             let bottom = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.85))
-            bottom.press(forDuration: 0.05, thenDragTo: bottom.withOffset(CGVector(dx: 0, dy: -620)), withVelocity: 600, thenHoldForDuration: 1.0)
+            bottom.press(forDuration: 0.05, thenDragTo: bottom.withOffset(CGVector(dx: 0, dy: -620)), withVelocity: 600, thenHoldForDuration: 0.15)
             XCTAssertTrue(
                 waitForValue(containing: "Page \(expected) of \(expected)", of: workspace),
                 "after pull \(expected - 1): \(workspace.value ?? "nil")"

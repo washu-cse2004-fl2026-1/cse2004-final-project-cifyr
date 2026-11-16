@@ -49,6 +49,20 @@ struct PDFImportTests {
         #expect(store.suggestedImportFolderID == folder, "the next import suggests the same folder")
     }
 
+    // The crop box is the page as shown, so the page takes its shape rather than the media box's.
+    @Test func importedPagesTakeTheCropBoxShape() async throws {
+        let store = await makeStore()
+        let folder = try #require(await store.createFolder(name: "Scans"))
+        let url = try handedOverPDF(pages: 1, size: CGSize(width: 600, height: 800))
+        let document = try #require(PDFDocument(url: url))
+        document.page(at: 0)?.setBounds(CGRect(x: 0, y: 0, width: 600, height: 300), for: .cropBox)
+        #expect(document.write(to: url))
+
+        let id = try #require(await store.importPDF(from: url, folderID: folder))
+        let page = try #require(store.library.notebooks.first { $0.id == id }?.pages.first)
+        #expect(abs(page.size.height / page.size.width - 0.5) < 0.01, "\(page.size.width)x\(page.size.height)")
+    }
+
     @Test func importCanCreateItsFolder() async throws {
         let store = await makeStore()
         store.preparePDFImport(try handedOverPDF(pages: 1), ownsFile: true)

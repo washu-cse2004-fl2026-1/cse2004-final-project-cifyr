@@ -144,7 +144,13 @@ final class PalmTouchObserver: UIGestureRecognizer {
     private var palms: Set<ObjectIdentifier> = []
     // When each touch on the glass landed.
     private var touchesDown: [ObjectIdentifier: TimeInterval] = [:]
+    // The largest each touch on the glass has read so far.
+    private var largestRadius: [ObjectIdentifier: CGFloat] = [:]
     var isPalmDown: Bool { !palms.isEmpty }
+    // A fingertip-sized touch is down besides any palm: the other hand, which may scroll while the palm rests.
+    var isFingertipDown: Bool {
+        largestRadius.contains { !palms.contains($0.key) && $0.value <= PagedNotebookCanvasContainerView.fingertipRadius }
+    }
 
     // A fingertip other than `touch` landed at or after `time` and is still down; a resting palm doesn't count.
     func hasOtherFinger(than touch: UITouch, landedSince time: TimeInterval) -> Bool {
@@ -175,11 +181,14 @@ final class PalmTouchObserver: UIGestureRecognizer {
         super.reset()
         palms.removeAll()
         touchesDown.removeAll()
+        largestRadius.removeAll()
     }
 
     private func note(_ touches: Set<UITouch>) {
-        for touch in touches where touch.majorRadius > PagedNotebookCanvasContainerView.palmRadius {
-            palms.insert(ObjectIdentifier(touch))
+        for touch in touches {
+            let key = ObjectIdentifier(touch)
+            largestRadius[key] = max(largestRadius[key] ?? 0, touch.majorRadius)
+            if touch.majorRadius > PagedNotebookCanvasContainerView.palmRadius { palms.insert(key) }
         }
     }
 
@@ -187,6 +196,7 @@ final class PalmTouchObserver: UIGestureRecognizer {
         touches.forEach {
             palms.remove(ObjectIdentifier($0))
             touchesDown[ObjectIdentifier($0)] = nil
+            largestRadius[ObjectIdentifier($0)] = nil
         }
         let stillDown = event.allTouches?.contains { $0.type == .direct && $0.phase != .ended && $0.phase != .cancelled } ?? false
         if !stillDown { state = .failed }

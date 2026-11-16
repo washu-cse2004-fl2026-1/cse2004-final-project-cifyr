@@ -875,7 +875,8 @@ final class AppStore: ObservableObject {
             var pages: [NotePage] = []
             for pageIndex in 0..<document.pageCount {
                 guard let pdfPage = document.page(at: pageIndex) else { continue }
-                let bounds = pdfPage.bounds(for: .mediaBox)
+                // The crop box is what's shown and what the page picture draws (PaperPictureCache.drawPDFPage).
+                let bounds = pdfPage.bounds(for: .cropBox)
                 let width = 1536.0
                 let height = width * bounds.height / max(bounds.width, 1)
                 pages.append(.make(

@@ -24,9 +24,39 @@ extension PagedNotebookCanvasContainerView {
         return pencilDown || lastPencilLiftAt >= began - (touches >= 3 && !fingertips ? 0.6 : 0.15)
     }
 
+    // How long after a lift a palm-sized touch is still taken for the writing hand.
+    static let palmWindow: TimeInterval = 1
+
+    // A palm resting while writing holds the page still, unless a fingertip is down too: that's the other hand scrolling.
+    static func panBelongsToPalm(palmDown: Bool, fingertipDown: Bool, pencilDown: Bool, now: TimeInterval, lastPencilLiftAt: TimeInterval) -> Bool {
+        palmDown && !fingertipDown && (pencilDown || now - lastPencilLiftAt < palmWindow)
+    }
+
     // A pinch begun with a finger off the selection zooms the page, unless the first finger already holds the selection.
     static func pinchBelongsToSelection(touches: [CGPoint], holdingSelection: Bool, contains: (CGPoint) -> Bool) -> Bool {
         holdingSelection || (!touches.isEmpty && touches.allSatisfy(contains))
+    }
+
+    // A zoomed-in page scrolled right has more of itself to the left, and a drag from the edge there scrolls it.
+    static func edgeSwipeOpensList(mode: NotebookCanvasMode, contentOffsetX: CGFloat, leftInset: CGFloat) -> Bool {
+        mode == .canvas || contentOffsetX <= -leftInset + 0.5
+    }
+
+    @objc func handlePencilHover(_ recognizer: UIHoverGestureRecognizer) {
+        let hovering = recognizer.state == .began || recognizer.state == .changed
+        guard hovering != isPencilHovering else { return }
+        isPencilHovering = hovering
+        logger.debug("Pencil \(hovering ? "hovering; scrolling waits until it leaves" : "stopped hovering; scrolling free", privacy: .public) at \(recognizer.location(in: self).debugDescription, privacy: .public)")
+    }
+
+    // Ends a pan or pinch already moving the page; one not running is left alone so a finger landing next still scrolls.
+    func cancelRunningScrollGestures(reason: String) {
+        for recognizer in [scrollView.panGestureRecognizer, scrollView.pinchGestureRecognizer].compactMap({ $0 })
+        where recognizer.state == .began || recognizer.state == .changed {
+            logger.debug("Cancelling the page's running \(recognizer === self.scrollView.panGestureRecognizer ? "pan" : "pinch", privacy: .public): \(reason, privacy: .public)")
+            recognizer.isEnabled = false
+            recognizer.isEnabled = true
+        }
     }
 
     @objc func handleEdgeSwipe(_ recognizer: UIScreenEdgePanGestureRecognizer) {
@@ -60,7 +90,7 @@ extension PagedNotebookCanvasContainerView {
             // The page must not scroll under a finger that's holding the selection.
             for pan in [scrollView.panGestureRecognizer, scrollView.pinchGestureRecognizer].compactMap({ $0 }) {
                 pan.isEnabled = false
-                pan.isEnabled = !isPencilDown
+                pan.isEnabled = true
             }
         case .changed:
             // A finger that barely moves is a tap; the tap recognizer handles it. A second finger turns it into a pinch.
@@ -94,7 +124,7 @@ extension PagedNotebookCanvasContainerView {
             activePinch = (start, start, false)
             for pan in [scrollView.panGestureRecognizer, scrollView.pinchGestureRecognizer].compactMap({ $0 }) {
                 pan.isEnabled = false
-                pan.isEnabled = !isPencilDown
+                pan.isEnabled = true
             }
         }
         guard var pinch = activePinch else { return }
@@ -140,7 +170,7 @@ extension PagedNotebookCanvasContainerView: UIGestureRecognizerDelegate {
     func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
         if gestureRecognizer is UIScreenEdgePanGestureRecognizer {
             // A palm drifting off the edge mid-word shouldn't pull out the notebook list.
-            let recentlyWriting = isPencilDown || touch.timestamp - lastPencilLiftAt < 3
+            let recentlyWriting = isPencilDown || touch.timestamp - lastPencilLiftAt < Self.palmWindow
             return touch.type != .pencil && !(recentlyWriting && touch.majorRadius > Self.palmRadius)
         }
         if gestureRecognizer === selectionPress {
@@ -150,7 +180,7 @@ extension PagedNotebookCanvasContainerView: UIGestureRecognizerDelegate {
             // of that gesture, not a grab. A thumb resting on the glass for longer doesn't count.
             let scrolling = [.began, .changed].contains(scrollView.panGestureRecognizer.state)
             guard selectionPress.state == .possible, touch.type == .direct, !isPencilDown,
-                  !(touch.majorRadius > Self.palmRadius && touch.timestamp - lastPencilLiftAt < 3),
+                  !(touch.majorRadius > Self.palmRadius && touch.timestamp - lastPencilLiftAt < Self.palmWindow),
                   !scrolling, !palmTouches.hasOtherFinger(than: touch, landedSince: touch.timestamp - 0.3),
                   selectionContains(touch.location(in: self)) else { return false }
             activeGrip = (touch.location(in: self), false)
@@ -166,7 +196,7 @@ extension PagedNotebookCanvasContainerView: UIGestureRecognizerDelegate {
         }
         guard fingerTapRecognizers.contains(where: { $0 === gestureRecognizer }) else { return true }
         // Only while writing, since that's when a hand rests on the glass.
-        if touch.majorRadius > Self.palmRadius, isPencilDown || touch.timestamp - lastPencilLiftAt < 3 {
+        if touch.majorRadius > Self.palmRadius, isPencilDown || touch.timestamp - lastPencilLiftAt < Self.palmWindow {
             logger.debug("Ignoring a \(touch.majorRadius) pt touch as a resting hand")
             return false
         }
@@ -180,10 +210,23 @@ extension PagedNotebookCanvasContainerView: UIGestureRecognizerDelegate {
         return true
     }
 
+    // This view is the delegate of its own recognizers, so this answers for them as both view and delegate.
+    override func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
+        if gestureRecognizer === edgeSwipe {
+            let opens = Self.edgeSwipeOpensList(mode: mode, contentOffsetX: scrollView.contentOffset.x, leftInset: scrollView.contentInset.left)
+            if !opens { logger.debug("Edge swipe left to the page: it can scroll left from x \(self.scrollView.contentOffset.x)") }
+            return opens
+        }
+        return super.gestureRecognizerShouldBegin(gestureRecognizer)
+    }
+
     func gestureRecognizer(
         _ gestureRecognizer: UIGestureRecognizer,
         shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer
     ) -> Bool {
+        // One drag from the edge either opens the list or scrolls the page, never both.
+        let pair = [gestureRecognizer, otherGestureRecognizer]
+        if pair.contains(where: { $0 === edgeSwipe }), pair.contains(where: { $0 === scrollView.panGestureRecognizer }) { return false }
         // Holding a selection excludes scrolling and zooming, but taps on it still go through.
         let selectionRecognizers: [UIGestureRecognizer] = [selectionPress, selectionPinch, selectionRotation]
         let mine = selectionRecognizers.contains { $0 === gestureRecognizer }
