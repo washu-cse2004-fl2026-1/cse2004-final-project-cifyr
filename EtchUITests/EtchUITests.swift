@@ -246,11 +246,11 @@ final class EtchUITests: XCTestCase {
         XCTAssertTrue(app.otherElements["notebook-pages-workspace"].waitForExistence(timeout: 5))
         XCTAssertTrue(waitForLabel(binderTitle("Quick Notes"), of: app.buttons["binder-title"], timeout: 5))
         XCTAssertFalse(app.staticTexts["Library"].exists, "there is no library screen")
-        XCTAssertFalse(app.buttons["binder-quick-notes"].exists, "a fresh Quick Notes has nowhere for the dog-ear to go")
+        XCTAssertTrue(app.buttons["binder-dog-ear"].exists, "the dog-ear is on every page, Quick Notes too")
         keepScreenshot(of: app, named: "Etch Quick Notes Launch")
 
         // A fresh binder holds only Quick Notes: no starter notebook, no sections.
-        let index = openIndex(in: app, using: "binder-tab")
+        let index = openIndex(in: app, using: "binder-dog-ear")
         XCTAssertTrue(app.buttons["switcher-quick-notes"].exists)
         XCTAssertEqual(app.buttons.matching(identifier: "switcher-notebook").count, 0)
         XCTAssertEqual(app.buttons.matching(identifier: "switcher-folder").count, 0)
@@ -270,37 +270,31 @@ final class EtchUITests: XCTestCase {
     }
 
     @MainActor
-    func testDogEarGoesBackToQuickNotes() throws {
+    func testDogEarOpensAndClosesTheIndex() throws {
         XCUIDevice.shared.orientation = .portrait
         let app = launchApp(hasCompletedInkGuide: true)
         let title = app.buttons["binder-title"]
-        let dogEar = app.buttons["binder-quick-notes"]
+        let dogEar = app.buttons["binder-dog-ear"]
         createNotebook(named: "Errands", in: app)
         XCTAssertTrue(waitForLabel(binderTitle("Errands"), of: title, timeout: 5))
-        XCTAssertTrue(dogEar.waitForEnabled(timeout: 3))
-        XCTAssertEqual(dogEar.label, "Back to Quick Notes")
 
+        // The corner opens the index, and stays above it so the same corner closes it.
+        let index = openIndex(in: app, using: "binder-dog-ear")
+        XCTAssertEqual(dogEar.label, "Close the notebook index")
+        keepScreenshot(of: app, named: "Etch Dog-Ear Index")
         dogEar.tap()
-        XCTAssertTrue(waitForLabel(binderTitle("Quick Notes"), of: title, timeout: 5))
-        // On Quick Notes the same corner goes back to the notebook just left.
-        XCTAssertTrue(waitForLabel("Back to Errands", of: dogEar, timeout: 3))
-        dogEar.tap()
-        XCTAssertTrue(waitForLabel(binderTitle("Errands"), of: title, timeout: 5))
-        dogEar.tap()
-        XCTAssertTrue(waitForLabel(binderTitle("Quick Notes"), of: title, timeout: 5))
+        XCTAssertTrue(index.waitForNonExistence(timeout: 3))
 
-        // Back in Quick Notes, the notebook just left is the first recent one.
-        let index = openIndex(in: app)
+        // Quick Notes is the index's first row, and from there the notebook just left is the first recent one.
+        openIndex(in: app, using: "binder-dog-ear")
+        app.buttons["switcher-quick-notes"].tap()
+        XCTAssertTrue(index.waitForNonExistence(timeout: 3))
+        XCTAssertTrue(waitForLabel(binderTitle("Quick Notes"), of: title, timeout: 5))
+        openIndex(in: app, using: "binder-dog-ear")
         XCTAssertTrue(app.staticTexts["Recent"].exists)
         notebookRow("Errands", in: app).tap()
         XCTAssertTrue(index.waitForNonExistence(timeout: 3))
         XCTAssertTrue(waitForLabel(binderTitle("Errands"), of: title, timeout: 5))
-        XCTAssertTrue(dogEar.waitForEnabled(timeout: 3))
-        keepScreenshot(of: app, named: "Etch Dog-Ear Notebook")
-
-        dogEar.tap()
-        XCTAssertTrue(waitForLabel(binderTitle("Quick Notes"), of: title, timeout: 5))
-        XCTAssertTrue(waitForLabel("Back to Errands", of: dogEar, timeout: 3))
     }
 
     @MainActor

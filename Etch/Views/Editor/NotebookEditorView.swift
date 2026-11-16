@@ -156,8 +156,8 @@ struct NotebookEditorView: View {
                 .transition(.move(edge: .top).combined(with: .opacity))
             }
 
-            // Above the index, so the way back to Quick Notes is there even with the index open.
-            BinderDogEar(isQuickNotes: notebook?.isQuickNote == true, returnTitle: returnNotebook?.name, action: dogEarTapped)
+            // Above the index, so the corner that opened it also closes it.
+            BinderDogEar(indexOpen: showingSwitcher) { setSwitcher(visible: !showingSwitcher) }
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
                 .environment(\.colorScheme, .light)
 
@@ -766,22 +766,6 @@ struct NotebookEditorView: View {
                 .keyboardShortcut("0", modifiers: .command)
                 .opacity(0)
                 .accessibilityHidden(true)
-        }
-    }
-
-    // The notebook Quick Notes' dog-ear returns to: the one left most recently, if it still exists.
-    private var returnNotebook: Notebook? {
-        guard let id = store.previousNotebookID, id != notebookID else { return nil }
-        return store.library.notebooks.first { $0.id == id && !$0.isQuickNote }
-    }
-
-    private func dogEarTapped() {
-        if notebook?.isQuickNote == true, let back = returnNotebook {
-            logger.info("Dog-ear on Quick Notes goes back to \(back.id.uuidString, privacy: .public)")
-            if showingSwitcher { setSwitcher(visible: false) }
-            switchNotebook(to: back.id)
-        } else {
-            openQuickNotes()
         }
     }
 

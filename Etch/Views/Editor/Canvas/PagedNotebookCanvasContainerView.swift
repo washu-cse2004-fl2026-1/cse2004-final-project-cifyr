@@ -229,10 +229,11 @@ final class PagedNotebookCanvasContainerView: UIView {
         addGestureRecognizer(hover)
     }
 
-    // -EtchDecelerationRate 0.998 (UIKit's normal) or another value overrides it, to compare on a device.
+    // UIKit's normal glide: the owner tried a shorter throw on the iPad and preferred this. -EtchDecelerationRate
+    // overrides it for comparisons.
     static let decelerationRate: CGFloat = {
         let override = UserDefaults.standard.double(forKey: "EtchDecelerationRate")
-        return override > 0.9 && override < 1 ? override : 0.994
+        return override > 0.9 && override < 1 ? override : UIScrollView.DecelerationRate.normal.rawValue
     }()
 
     @available(*, unavailable)

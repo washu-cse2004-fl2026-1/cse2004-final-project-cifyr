@@ -361,7 +361,7 @@ struct PagedNotebookCanvasLayoutTests {
         surface.setRenderZoom(container.scrollView.maximumZoomScale + 1)
         #expect(surface.renderZoom == container.scrollView.maximumZoomScale, "ink renders as sharp as the closest zoom")
         #expect(container.scrollView.isDirectionalLockEnabled)
-        #expect(PagedNotebookCanvasContainerView.decelerationRate == 0.994)
+        #expect(PagedNotebookCanvasContainerView.decelerationRate == UIScrollView.DecelerationRate.normal.rawValue, "the normal glide, as before")
     }
 
     // The sideways scroll-indicator inset would float the bar beside a zoomed-out column of pages.

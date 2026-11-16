@@ -26,8 +26,6 @@ final class AppStore: ObservableObject {
     @Published private(set) var notebookPreviews: [UUID: UIImage] = [:]
     @Published var selectedFolderID: UUID?
     @Published var selectedNotebookID: UUID?
-    // The notebook open before this one, so Quick Notes' dog-ear can go straight back to it.
-    @Published private(set) var previousNotebookID: UUID?
     @Published var presentedError: AppError?
     @Published var isLoaded = false
     // Lives here, not in the editor, so the tour carries on when the writer switches notebooks.
@@ -269,10 +267,6 @@ final class AppStore: ObservableObject {
             return
         }
         library.notebooks[index].lastOpenedAt = .now
-        if let current = selectedNotebookID, current != id {
-            previousNotebookID = current
-            logger.debug("Leaving \(current.uuidString, privacy: .public) for \(id.uuidString, privacy: .public)")
-        }
         selectedNotebookID = id
         UserDefaults.standard.set(id.uuidString, forKey: Self.lastNotebookKey)
         await persistLibrary(operation: "record recent notebook \(id.uuidString)")
