@@ -1,3 +1,4 @@
+import Combine
 import Foundation
 import Testing
 import UIKit
@@ -119,6 +120,26 @@ struct InkblotTransitionTests {
         #expect(sawWaiting)
         #expect(!controller.isWaitingForSwap)
         #expect(await waitUntil { !controller.isActive })
+    }
+
+    // The root view and the editor watch the controller; only the overlay should hear about every frame.
+    @Test func framesPublishOnlyToTheOverlay() async {
+        let controller = InkblotTransitionController()
+        controller.reduceMotionOverride = false
+        var controllerChanges = 0, frameChanges = 0
+        let watchers = [
+            controller.objectWillChange.sink { controllerChanges += 1 },
+            controller.frame.objectWillChange.sink { frameChanges += 1 }
+        ]
+        var completed = false
+        controller.run(snapshot: image(), duration: 0.2) { completed = true }
+        #expect(await waitUntil { completed })
+        withExtendedLifetime(watchers) {}
+
+        #expect(frameChanges >= 5, "the sweep moved over several frames (\(frameChanges) frame changes)")
+        // Cover sets the style, seed and snapshot, reveal the style again, and finish clears the snapshot.
+        #expect(controllerChanges <= 5, "cover, reveal and finish only, not every frame (\(controllerChanges) controller changes)")
+        #expect(controller.progress == 1)
     }
 
     @Test func runFinishesAndCallsCompletion() async {

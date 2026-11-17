@@ -169,10 +169,19 @@ final class InkblotTransitionController: ObservableObject {
     }
 
     @Published private(set) var snapshot: UIImage?
-    @Published private(set) var progress: Double = 0
+    // Published by `frame`, not here: the root view and the editor hold this controller, and a change here
+    // re-renders both, which at every display-link tick is the whole app at 120 Hz while the new notebook loads.
+    let frame = InkblotFrame()
+    private(set) var progress: Double {
+        get { frame.progress }
+        set { frame.progress = newValue }
+    }
     @Published private(set) var style: Style = .inkblot
     @Published private(set) var seed: Float = 0
-    @Published private(set) var solidity: Double = 0
+    private(set) var solidity: Double {
+        get { frame.solidity }
+        set { frame.solidity = newValue }
+    }
     var corner: InkblotCorner = .topRight
     var duration: TimeInterval = InkblotMath.defaultDuration
     /// Tests and the demo set this; nil follows the system's Reduce Motion setting.
@@ -399,14 +408,34 @@ private final class DisplayLinkTarget: NSObject {
     }
 }
 
+// The sweep's values that change every frame, watched only by the overlay that draws them.
+@MainActor
+final class InkblotFrame: ObservableObject {
+    @Published fileprivate(set) var progress: Double = 0
+    @Published fileprivate(set) var solidity: Double = 0
+}
+
+private struct InkblotFrameOverlay: View {
+    @ObservedObject var frame: InkblotFrame
+    let snapshot: UIImage
+    let style: InkblotTransitionController.Style
+    let seed: Float
+    let corner: InkblotCorner
+
+    var body: some View {
+        InkblotOverlay(snapshot: snapshot, progress: frame.progress, style: style,
+                       seed: seed, corner: corner, solidity: frame.solidity)
+    }
+}
+
 private struct InkblotTransitionModifier: ViewModifier {
     @ObservedObject var controller: InkblotTransitionController
 
     func body(content: Content) -> some View {
         content.overlay {
             if let snapshot = controller.snapshot {
-                InkblotOverlay(snapshot: snapshot, progress: controller.progress, style: controller.style,
-                               seed: controller.seed, corner: controller.corner, solidity: controller.solidity)
+                InkblotFrameOverlay(frame: controller.frame, snapshot: snapshot, style: controller.style,
+                                    seed: controller.seed, corner: controller.corner)
                     .ignoresSafeArea()
                     // The new notebook is live under the ink; writing can start before the sweep lands.
                     .allowsHitTesting(false)
