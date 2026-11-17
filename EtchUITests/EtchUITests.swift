@@ -451,10 +451,15 @@ final class EtchUITests: XCTestCase {
         let app = launchApp(hasCompletedInkGuide: true, syntheticGesture: "@write:12+7=")
         let workspace = app.otherElements["notebook-pages-workspace"]
         let label = app.buttons["ink-proposal"]
-        XCTAssertTrue(label.waitForExistence(timeout: 10), "an = after a sum should offer the answer")
-        XCTAssertTrue(waitForValue("Tap for 19", of: label), "offered \(label.value ?? "nil")")
+        XCTAssertTrue(label.waitForExistence(timeout: 10), "an = after a sum should be offered for solving")
+        XCTAssertTrue(waitForValue("Tap to solve", of: label), "offered \(label.value ?? "nil")")
         XCTAssertTrue(waitForValue(containing: "7 strokes", of: workspace), "the sum and the = stay on the page")
-        keepScreenshot(of: app, named: "Etch Math Answer Offered")
+        keepScreenshot(of: app, named: "Etch Math Offered")
+
+        label.tap()
+        XCTAssertTrue(waitForValue("Tap to write", of: label), "asked, the answer previews: \(label.value ?? "nil")")
+        XCTAssertTrue(waitForValue(containing: "7 strokes", of: workspace), "the preview isn't ink yet")
+        keepScreenshot(of: app, named: "Etch Math Answer Previewed")
 
         label.tap()
         XCTAssertTrue(waitForValue(containing: "9 strokes", of: workspace), "1 and 9 are written after the =")

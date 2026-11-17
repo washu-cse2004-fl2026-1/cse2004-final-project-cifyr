@@ -632,7 +632,9 @@ struct NotebookEditorView: View {
             isInkInFlight: { PencilActivity.isDown || canvasController.hasInkInFlight },
             isLoaded: { [drawings] pageID in drawings.isLoaded(pageID) },
             hasBackground: { pageID in orderedPages.first(where: { $0.id == pageID })?.backgroundAsset != nil },
-            mathReader: { mathReader() }
+            mathReader: { mathReader() },
+            prefetchesMath: { MathEngine.current() == .ollama },
+            mathSecondLook: { MathEngine.current() == .ollama }
         )
         canvasController.viewport.isWatched = { [weak session] in
             guard let session else { return false }

@@ -20,9 +20,7 @@ struct InkMathParserTests {
 @MainActor
 struct InkMathSessionTests {
     private func waitForProposal(_ harness: GestureHarness) async {
-        for _ in 0..<80 where harness.session.proposal == nil {
-            try? await Task.sleep(for: .milliseconds(25))
-        }
+        await harness.askForAnswer()
     }
 
     @Test func writingAnEquationOffersTheAnswerAndTappingWritesIt() async throws {
@@ -82,9 +80,7 @@ struct InkMathRecognitionTests {
     func realHandwritingReaderSolvesWrittenSums(text: String, answer: String) async throws {
         let harness = GestureHarness()
         harness.pencil(InkGestureSynthesizer.handwriting(text, origin: CGPoint(x: 100, y: 300), style: InkGestureSynthesizer.Style(xHeight: 30)))
-        for _ in 0..<160 where harness.session.proposal == nil {
-            try await Task.sleep(for: .milliseconds(25))
-        }
+        await harness.askForAnswer()
         guard case .writeAnswer(let offered, _, _) = harness.session.proposal?.proposal.kind else {
             Issue.record("\(text) offered nothing")
             return
@@ -207,9 +203,7 @@ struct InkMathLayoutTests {
 @MainActor
 struct InkMathSafetyTests {
     private func waitForProposal(_ harness: GestureHarness) async {
-        for _ in 0..<120 where harness.session.proposal == nil {
-            try? await Task.sleep(for: .milliseconds(25))
-        }
+        await harness.askForAnswer()
     }
 
     private func offered(_ harness: GestureHarness) -> String? {
@@ -296,9 +290,7 @@ struct InkMathSafetyTests {
         let fraction = MathPage.fraction("23+50", over: "16", style: .init(xHeight: 30))
         let harness = GestureHarness()
         harness.pencil(fraction.all)
-        for _ in 0..<160 where harness.session.proposal == nil {
-            try? await Task.sleep(for: .milliseconds(25))
-        }
+        await harness.askForAnswer()
         #expect(offered(harness) == "4.5625")
     }
 }

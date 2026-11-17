@@ -29,13 +29,27 @@ struct InkGestureOverlay: View {
             if let proposal = session.proposal,
                let rect = canvasController.viewRect(for: proposal.proposal.bounds, on: proposal.pageID) {
                 let tint = glowColor(proposal.proposal.glow)
+                // An "=" only marches once it has been asked; offered or answered, its dashes hold still.
                 MarchingInk(
                     paths: canvasController.viewPaths(for: proposal.outline, on: proposal.pageID),
                     tint: tint,
-                    lineWidth: max(2.5, proposal.outlineWidth * canvasController.zoomScale)
+                    lineWidth: max(2.5, proposal.outlineWidth * canvasController.zoomScale),
+                    marches: proposal.mathStage == nil || proposal.mathStage == .working
                 )
                 .id(proposal.proposal.id)
                 .allowsHitTesting(false)
+                if !proposal.ghost.isEmpty {
+                    GhostAnswer(
+                        paths: canvasController.viewPaths(for: proposal.ghost, on: proposal.pageID),
+                        lineWidth: max(1.6, proposal.outlineWidth * canvasController.zoomScale * 0.9)
+                    )
+                    .allowsHitTesting(false)
+                }
+                if proposal.mathStage == .working, case .writeAnswer(_, let origin, let xHeight) = proposal.proposal.kind,
+                   let start = canvasController.viewPaths(for: [[origin]], on: proposal.pageID).first?.first {
+                    WorkingDots(start: start, spacing: max(7, xHeight * canvasController.zoomScale * 0.55))
+                        .allowsHitTesting(false)
+                }
                 // Invisible, but gives tests and VoiceOver the proposal's place on screen.
                 Color.clear
                     .frame(width: max(44, rect.width), height: max(44, rect.height))
@@ -47,7 +61,7 @@ struct InkGestureOverlay: View {
 
                 // Every dashed line says what a tap will do; looped plain ink shows its selection and buttons instead.
                 // Finger only: the label sits over the line above, and the Pencil writing there must reach the page.
-                if !proposal.isReading, session.pendingSelection == nil {
+                if !proposal.isReading || proposal.mathStage == .working, session.pendingSelection == nil {
                     Button {
                         Task { await session.confirmProposal() }
                     } label: {
@@ -288,10 +302,46 @@ private extension InkGestureProposalKind {
 // Dashes that travel along the marks at the width they were drawn: the ink is waiting for a finger tap, not yet acted on.
 // A shape layer whose dash phase Core Animation moves on the render server, so the dashes cost the main thread nothing
 // per frame, even while the next word is written.
+// The answer to an "=", shown in light graphite where it will be written until a tap makes it ink.
+private struct GhostAnswer: View {
+    let paths: [[CGPoint]]
+    let lineWidth: CGFloat
+
+    var body: some View {
+        Path(MarchingInk.path(paths))
+            .stroke(GraphitePalette.graphite.opacity(0.34), style: StrokeStyle(lineWidth: lineWidth, lineCap: .round, lineJoin: .round))
+            .accessibilityHidden(true)
+    }
+}
+
+// Three graphite dots after an "=" that has been asked, filling in one after another while the answer is worked out.
+private struct WorkingDots: View {
+    let start: CGPoint
+    let spacing: CGFloat
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        TimelineView(.animation(minimumInterval: 1 / 20, paused: reduceMotion)) { context in
+            let phase = reduceMotion ? 0 : context.date.timeIntervalSinceReferenceDate * 1.6
+            ZStack {
+                ForEach(0..<3, id: \.self) { index in
+                    let wave = (sin((phase - Double(index) * 0.7) * .pi) + 1) / 2
+                    Circle()
+                        .fill(GraphitePalette.graphite.opacity(reduceMotion ? 0.5 : 0.2 + 0.6 * wave))
+                        .frame(width: spacing * 0.42, height: spacing * 0.42)
+                        .position(x: start.x + spacing * (0.4 + CGFloat(index)), y: start.y)
+                }
+            }
+        }
+        .accessibilityHidden(true)
+    }
+}
+
 private struct MarchingInk: UIViewRepresentable {
     let paths: [[CGPoint]]
     let tint: Color
     let lineWidth: CGFloat
+    var marches = true
 
     func makeUIView(context: Context) -> MarchingInkView {
         let view = MarchingInkView()
@@ -302,7 +352,7 @@ private struct MarchingInk: UIViewRepresentable {
     }
 
     func updateUIView(_ view: MarchingInkView, context: Context) {
-        let moves = !context.environment.accessibilityReduceMotion && !InkMotion.isStill
+        let moves = marches && !context.environment.accessibilityReduceMotion && !InkMotion.isStill
         view.update(path: Self.path(paths), color: UIColor(tint), lineWidth: lineWidth, moves: moves)
     }
 

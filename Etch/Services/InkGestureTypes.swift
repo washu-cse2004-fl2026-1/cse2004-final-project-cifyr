@@ -1,6 +1,15 @@
 import PencilKit
 import SwiftUI
 
+// Where a written "=" stands. Offered: written, nothing asked yet. Working: tapped, the answer is on its way. Ready: the
+// answer shows faintly in place until a second tap writes it. Failed: a short reason, then it steps back.
+enum MathStage: Equatable {
+    case offered
+    case working
+    case ready
+    case failed(String)
+}
+
 struct InkGestureActiveProposal: Equatable {
     var proposal: InkGestureProposal
     let pageID: UUID
@@ -13,6 +22,9 @@ struct InkGestureActiveProposal: Equatable {
     // Page-coordinate paths of the trigger strokes, drawn by the overlay while the strokes are hidden from the page.
     var outline: [[CGPoint]] = []
     var outlineWidth: CGFloat = 3
+    // Set only for an "=": which of its stages it's in, and the answer's page-coordinate paths while it's previewed.
+    var mathStage: MathStage?
+    var ghost: [[CGPoint]] = []
 }
 
 struct InkMenuState: Equatable {

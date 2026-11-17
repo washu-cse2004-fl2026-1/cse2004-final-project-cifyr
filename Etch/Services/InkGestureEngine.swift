@@ -66,6 +66,7 @@ enum InkGestureMilestone: Equatable, Sendable {
     case resized
     case menuDrawn
     case colorCycled
+    case answerShown
     case answerWritten
     case undone
     case redone

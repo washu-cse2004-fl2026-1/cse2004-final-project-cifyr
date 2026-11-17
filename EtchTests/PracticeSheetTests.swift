@@ -32,9 +32,7 @@ struct PracticeSheetTests {
         let harness = GestureHarness()
         let index = try #require(PracticeSheet.moreRows.firstIndex { $0.title == "Solve math" })
         harness.pencil(PracticeSheet.moreRows[index].example(PracticeSheet.exampleRect(row: index)))
-        for _ in 0..<160 where harness.session.proposal == nil {
-            try await Task.sleep(for: .milliseconds(25))
-        }
+        await harness.askForAnswer()
         guard case .writeAnswer(let answer, _, _) = harness.session.proposal?.proposal.kind else {
             Issue.record("the 12+7= example offered no answer")
             return

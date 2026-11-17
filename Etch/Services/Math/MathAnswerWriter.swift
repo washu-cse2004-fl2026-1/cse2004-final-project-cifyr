@@ -24,6 +24,12 @@ enum MathAnswerWriter {
     }
 
     // The ink's extent in page points when the first baseline starts at `origin`, padded for pen width.
+    // The same pen paths strokes(lines:...) writes, for previewing the answer before it becomes ink.
+    static func paths(lines: [String], origin: CGPoint, xHeight: CGFloat) -> [[CGPoint]] {
+        let (marks, style, seed) = plan(lines: lines, xHeight: xHeight)
+        return InkGestureSynthesizer.paths(for: marks, origin: origin, style: style, seed: seed)
+    }
+
     static func frame(lines: [String], origin: CGPoint, xHeight: CGFloat) -> CGRect {
         let (marks, style, seed) = plan(lines: lines, xHeight: xHeight)
         let points = InkGestureSynthesizer.paths(for: marks, origin: origin, style: style, seed: seed).flatMap { $0 }
