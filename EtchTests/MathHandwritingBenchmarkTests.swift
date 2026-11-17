@@ -222,6 +222,10 @@ struct MathHandwritingBenchmarkTests {
             for item in items where expression(fromLatex: item) == nil && number(item) == nil {
                 return .ungradable("offered '\(item)' does not parse")
             }
+            // The app shows decimals to 6 significant figures, so one number is compared with that much slack.
+            if wanted.count == 1, items.count == 1, let target = number(wanted[0]), let got = number(items[0]) {
+                return abs(got - target) <= 1e-5 * max(1, abs(target)) ? .right : .wrong("expected \(wanted[0])")
+            }
             return MathLiveSuiteTests.grade(items.map { explicit(MathLatex.calculatorSyntax($0)) }, against: wanted) ? .right : .wrong("expected \(wanted.joined(separator: "; "))")
         case .antiderivative(let integrand):
             guard let line = lines.first, lines.count == 1, let answer = expression(fromLatex: line) else {
@@ -274,6 +278,8 @@ struct MathHandwritingBenchmarkTests {
         }
         #expect(Self.grade(["27/4"], against: Self.expected(for: sample("arithmetic", #"\frac{3}{4}\cdot9"#))) == .right)
         #expect(Self.grade(["28/4"], against: Self.expected(for: sample("arithmetic", #"\frac{3}{4}\cdot9"#))) != .right)
+        #expect(Self.grade(["2828.43"], against: Self.expected(for: sample("root", #"2000\sqrt{2}"#))) == .right)
+        #expect(Self.grade(["2828.5"], against: Self.expected(for: sample("root", #"2000\sqrt{2}"#))) != .right)
         #expect(Self.grade(["2 sqrt(2)"], against: Self.expected(for: sample("root", #"\sqrt{8}"#))) == .right)
         #expect(Self.grade(["625/3"], against: Self.expected(for: sample("definite-integral", #"\int_{2}^{5}x^{2}dx"#))) == .wrong("expected 39"))
         #expect(Self.grade(["39"], against: Self.expected(for: sample("definite-integral", #"\int_{2}^{5}x^{2}dx"#))) == .right)
