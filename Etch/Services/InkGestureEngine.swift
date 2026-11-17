@@ -184,10 +184,14 @@ enum InkGestureSemanticParser {
     static let widthRange: ClosedRange<CGFloat> = 0.5...200
 
     // Handwriting recognition often reads digits as look-alike letters next to "pt".
+    // Compiled once: every circled word is checked against it.
+    private static let widthPattern = try! NSRegularExpression(
+        pattern: #"^((?:[0-9lio|zsbgq]{1,3})?(?:\.[0-9lioszbgq]{1,2})?)\s*-?\s*(pt|pts|point|points|pf|px)$"#
+    )
+
     private static func parseWidth(_ token: String) -> CGFloat? {
-        let pattern = #"^((?:[0-9lio|zsbgq]{1,3})?(?:\.[0-9lioszbgq]{1,2})?)\s*-?\s*(pt|pts|point|points|pf|px)$"#
-        guard let expression = try? NSRegularExpression(pattern: pattern),
-              let match = expression.firstMatch(in: token, range: NSRange(token.startIndex..., in: token)),
+        let expression = widthPattern
+        guard let match = expression.firstMatch(in: token, range: NSRange(token.startIndex..., in: token)),
               let valueRange = Range(match.range(at: 1), in: token) else { return nil }
         let digits = token[valueRange].map { character -> Character in
             switch character {
