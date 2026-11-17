@@ -273,3 +273,75 @@ enum MathOnDeviceText {
         (try? MathExpression(text)).flatMap(MathReading.simplifiedPolynomial)
     }
 }
+
+// The live catalog's remaining misreads, repaired from the reader's own LaTeX.
+struct OllamaLatexRepairTests {
+    private func reading(_ kind: MathReading.Kind, latex: String, expression: String? = nil, variable: String? = nil,
+                         lower: String? = nil, upper: String? = nil, equation: MathReading.Equation? = nil,
+                         equations: [MathReading.Equation]? = nil, variables: [String]? = nil,
+                         operation: MathReading.MatrixOperation? = nil, matrices: [[[String]]]? = nil,
+                         display: [String] = [], values: [String] = [], answerExpression: String? = nil,
+                         matrix: [[String]]? = nil) -> MathReading {
+        MathReading(readable: true, kind: kind, latex: latex, variable: variable, variables: variables, expression: expression,
+                    equation: equation, equations: equations, lower: lower, upper: upper, matrixOperation: operation,
+                    matrices: matrices, answer: .init(displayLines: display, values: values, expression: answerExpression, matrix: matrix))
+    }
+
+    @Test func pHOfAConcentration() throws {
+        #expect(abs(try MathExpression("pH(0.001)").evaluate() - 3) < 1e-12)
+        #expect(abs(try MathQuantity.evaluate("pH(0.001 M)").value - 3) < 1e-12)
+        #expect(abs(try MathQuantity.evaluate("14 - pOH(0.01 M)").value - 12) < 1e-12)
+        #expect(throws: QuantityError.self) { _ = try MathQuantity.evaluate("pH(2 m)") }
+        let read = reading(.quantity, latex: "pH of 0.001 M HCl", expression: "pH(0.001 M)", display: ["3"], values: ["3"])
+        #expect(MathVerifier.verify(read) == .verified(display: ["3"]))
+        #expect(MathVerifier.verify(reading(.quantity, latex: "", expression: "pH(2.5e-3 M)", display: ["2"], values: ["2"]).recomputingOnDevice())
+            == .verified(display: ["2.60"]))
+    }
+
+    @Test func powersAndMultiplesWrittenOutsideTheBrackets() {
+        let power = reading(.matrix, latex: #"\begin{bmatrix}1&1\\0&1\end{bmatrix}^3"#, operation: .power,
+                            matrices: [[["1", "1"], ["0", "1"]]], display: ["[1 3]", "[0 1]"], matrix: [["1", "3"], ["0", "1"]])
+        let fixedPower = OllamaMathReader.reclassified(power, hint: .equals)
+        #expect(fixedPower.matrices?.count == 2)
+        #expect(MathVerifier.verify(fixedPower) == .verified(display: ["[1 3]", "[0 1]"]))
+        let scale = reading(.matrix, latex: #"3\begin{bmatrix}1&2\\3&4\end{bmatrix}"#, operation: .multiply,
+                            matrices: [[["1", "2"], ["3", "4"]]], display: ["[3 6]", "[9 12]"], matrix: [["3", "6"], ["9", "12"]])
+        let fixedScale = OllamaMathReader.reclassified(scale, hint: .equals)
+        #expect(fixedScale.matrixOperation == .scale)
+        #expect(MathVerifier.verify(fixedScale) == .verified(display: ["[3 6]", "[9 12]"]))
+        let alone = reading(.matrix, latex: #"\begin{bmatrix}1&1\\0&1\end{bmatrix}"#, operation: .power,
+                            matrices: [[["1", "1"], ["0", "1"]]], display: ["[1 3]", "[0 1]"], matrix: [["1", "3"], ["0", "1"]])
+        guard case .rejected = MathVerifier.verify(OllamaMathReader.reclassified(alone, hint: .equals)) else {
+            Issue.record("a power with no exponent anywhere stays refused")
+            return
+        }
+    }
+
+    @Test func doubleAndTripleIntegralsFromLatex() {
+        #expect(OllamaMathReader.nestedIntegral(#"\int_0^1\int_0^2 xy\,dy\,dx"#) == "int(int(x*y, y, 0, 2), x, 0, 1)")
+        #expect(OllamaMathReader.nestedIntegral(#"\int_{0}^{2}\int_{0}^{1} x^2 y \, dx \, dy ="#) == "int(int(x^2 y, x, 0, 1), y, 0, 2)")
+        #expect(OllamaMathReader.nestedIntegral(#"\int_0^1\int_0^1\int_0^1 xyz\,dz\,dy\,dx"#)
+            == "int(int(int(x*y*z, z, 0, 1), y, 0, 1), x, 0, 1)")
+        #expect(OllamaMathReader.nestedIntegral(#"\int_0^1 x\,dx"#) == nil, "one integral is not nested")
+        #expect(OllamaMathReader.nestedIntegral(#"\int_0^1\int_0^2 xy\,dx"#) == nil, "a differential is missing")
+        let collapsed = reading(.definiteIntegral, latex: #"\int_0^1\int_0^2 xy\,dy\,dx"#, expression: "x*y", variable: "y",
+                                lower: "0", upper: "2", display: ["x"], values: ["x"])
+        let fixed = OllamaMathReader.reclassified(collapsed, hint: .equals)
+        #expect(fixed.kind == .evaluate)
+        #expect(MathVerifier.verify(fixed.recomputingOnDevice()) == .verified(display: ["1"]))
+    }
+
+    @Test func initialConditionsBesideTheEquation() {
+        #expect(OllamaMathReader.initialConditions("y' = 2y, y(0) = 3") == [.init(left: "y(0)", right: "3")])
+        #expect(OllamaMathReader.initialConditions(#"y'' + y = 0, \; y(0) = 0, \; y'(0) = 2"#)
+            == [.init(left: "y(0)", right: "0"), .init(left: "y'(0)", right: "2")])
+        let dropped = reading(.differentialEquation, latex: "y' = 2y, y(0) = 3", variable: "x", equation: .init(left: "y'", right: "2y"),
+                              display: ["y = 3e^(2x)"], answerExpression: "3e^(2x)")
+        #expect(MathVerifier.verify(OllamaMathReader.reclassified(dropped, hint: .solveFor(variable: nil))) == .verified(display: ["y = 3e^(2x)"]))
+        let asSystem = reading(.system, latex: "", equations: [.init(left: "y'", right: "2y"), .init(left: "y(0)", right: "3")],
+                               variables: ["y"], display: ["y = 3e^(2x)"], answerExpression: "3e^(2x)")
+        let refiled = OllamaMathReader.reclassified(asSystem, hint: .solveFor(variable: nil))
+        #expect(refiled.kind == .differentialEquation)
+        #expect(MathVerifier.verify(refiled) == .verified(display: ["y = 3e^(2x)"]))
+    }
+}

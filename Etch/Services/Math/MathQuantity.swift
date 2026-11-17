@@ -210,6 +210,14 @@ enum MathQuantity {
             case .abs: return Quantity(value: abs(q.value), dimension: q.dimension)
             case .sqrt: return Quantity(value: q.value.squareRoot(), dimension: q.dimension.raised(to: 0.5))
             case .cbrt: return Quantity(value: Foundation.cbrt(q.value), dimension: q.dimension.raised(to: 1.0 / 3))
+            case .pH, .pOH:
+                // A concentration in mol/L (SI keeps mol/m^3, a thousand times larger), or a bare number of mol/L.
+                let molar = Quantity.Dimension(m: -3, mol: 1)
+                guard q.dimension.isNone || q.dimension.matches(molar) else {
+                    throw .mismatch("\(function.rawValue) of \(q.dimension); it takes a concentration")
+                }
+                let perLiter = q.dimension.isNone ? q.value : q.value / 1000
+                return Quantity(value: -Foundation.log10(perLiter), dimension: .none)
             default:
                 guard q.dimension.isNone else { throw .mismatch("\(function.rawValue) of \(q.dimension)") }
                 return Quantity(value: MathExpression.apply(function, q.value), dimension: .none)

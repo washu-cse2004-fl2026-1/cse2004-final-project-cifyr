@@ -36,7 +36,8 @@ enum ClaudeMathPrompt {
     with * between units: (8.99e9 N*m^2/C^2)*(2e-6 C)*(3e-6 C)/(0.05 m)^2. Units: kg g mg m cm mm km nm s ms min h A \
     mA K mol mmol N kN J kJ eV cal kcal W kW Pa kPa atm bar mmHg torr C uC nC pC V kV mV ohm kohm F uF nF pF T mT Wb H \
     mH Hz kHz L mL M (mol/L); write μ as u and Ω as ohm. Constants: k_e q_e N_A R c g_n eps_0 mu_0 k_B h_P m_e m_p. A \
-    molar mass is molar_mass(H2SO4). values holds the answer with its unit, "21.6 N", and the display line is the \
+    molar mass is molar_mass(H2SO4); the pH of a concentration is pH(0.001 M) (pOH likewise). Whenever units or \
+    physical constants are written, the kind is quantity and every unit stays in expression, values and display. values holds the answer with its unit, "21.6 N", and the display line is the \
     same, to the significant figures the problem's data support.
       - differential_equation: an equation with y', y'' or dy/dx. equation holds it as written with y' and y''; \
     equations holds initial conditions such as {"left": "y(0)", "right": "1"} (null if none); variable is x. \
@@ -61,7 +62,8 @@ enum ClaudeMathPrompt {
     entries. Rows stacked inside one pair of tall brackets are ONE matrix with several rows. A vector (1, 2, 3) is a \
     matrix with one row. Operations: multiply, add, subtract, determinant, inverse, transpose, trace, rank, \
     eigenvalues (one matrix); dot and cross (two vectors); scale (the number as a 1x1 matrix first, then the \
-    matrix); power (the matrix, then the whole-number exponent as a 1x1 matrix; A^-1 is inverse, A^T transpose). \
+    matrix); power (the matrix, then the whole-number exponent as a 1x1 matrix; A^-1 is inverse, A^T transpose). A \
+    number written outside the brackets, before them or as an exponent, is its own operand. \
     Otherwise null.
     - answer: null when readable is false.
       - values: every real solution for solve, in increasing order; for system, one value per entry of variables, in \
@@ -82,7 +84,8 @@ enum ClaudeMathPrompt {
     - functions, always with parentheses around the argument, even a single letter or number (sin(x), never sin x): \
     sin cos tan sec csc cot asin acos atan sinh cosh tanh exp ln log log2 sqrt cbrt abs. log is base 10 and ln is \
     natural; write a log in another base as ln(x)/ln(b).
-    - powers of functions as (sin(x))^2, never sin^2(x). Group exponents and denominators: e^(2x), x^(1/2), 1/(2x).
+    - powers of functions as (sin(x))^2, never sin^2(x). Group exponents and denominators: e^(2x), x^(1/2), 1/(2x). \
+    A fraction bar groups everything above it and everything below it: (3x^2 + 1)/(x^2).
     - int(f, x, a, b), sum(f, n, a, b), prod(f, n, a, b) and diff(f, x) for an integral, sum, product or derivative \
     that is part of a larger expression or nested in another: (∫ from 0 to 3 of x^3 dx)/x is int(x^3, x, 0, 3)/x \
     (kind simplify); ∫ from 0 to 1 ∫ from 0 to 2 of xy dy dx is int(int(x*y, y, 0, 2), x, 0, 1) (kind evaluate); Σ \

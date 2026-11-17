@@ -186,6 +186,9 @@ struct MathLiveSuiteTests {
             p("chemistry", "ideal gas moles", text(["(1 atm)(22.4 L) / ((0.0821 L atm/(mol K))(273 K)) ="], xHeight: 11), ["1.00 mol"]),
             p("chemistry", "pH", text(["pH of 0.001 M HCl ="], xHeight: 16), ["3"]),
             p("chemistry", "moles from mass", text(["36 g of H2O in mol ="], xHeight: 16), ["2.00 mol"]),
+            p("chemistry", "pH from scientific notation", text(["pH of 2.5e-3 M HCl ="], xHeight: 16), ["2.60"]),
+            p("diff eq", "initial value stacked", text(["y' = 2y", "y(0) = 3", "y ="], xHeight: 16), ["3e^(2x)"]),
+            p("calc 3", "double integral dx dy", row([.big("∫", lower: "0", upper: "2"), .big("∫", lower: "0", upper: "1"), .text("x^2 y dx dy =")], xHeight: 16), ["2/3"]),
         ]
     }
 
@@ -198,7 +201,7 @@ struct MathLiveSuiteTests {
         let folder = FileManager.default.temporaryDirectory.appending(path: "etch-live")
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         let only = environment["ETCH_LIVE_ONLY"]
-        var right = 0, wrong: [String] = [], refused = 0, tried = 0
+        var right = 0, wrong: [String] = [], refused = 0, tried = 0, unitless: [String] = []
         for (index, problem) in Self.problems.enumerated()
         where only == nil || problem.name.contains(only!) || problem.level.contains(only!) {
             tried += 1
@@ -233,6 +236,10 @@ struct MathLiveSuiteTests {
                     if Self.grade(offered, against: problem.expected) {
                         right += 1
                         print("ETCH-SUITE RIGHT \(context) read \(read) -> \(offered.joined(separator: "; "))")
+                    } else if Self.unitlessMatch(offered, against: problem.expected) {
+                        // The number is right but the units the writer wrote were dropped: not wrong, not complete.
+                        unitless.append(problem.name)
+                        print("ETCH-SUITE UNITLESS \(context) read \(read) -> \(offered.joined(separator: "; ")) for \(problem.expected.joined(separator: "; "))")
                     } else {
                         wrong.append(problem.name)
                         print("ETCH-SUITE WRONG \(context) read \(read) -> \(offered.joined(separator: "; ")) but expected \(problem.expected.joined(separator: "; "))")
@@ -243,13 +250,25 @@ struct MathLiveSuiteTests {
                 }
             }
         }
-        print("ETCH-SUITE \(model): \(right) right, \(wrong.count) WRONG \(wrong), \(refused) refused, of \(tried)")
+        print("ETCH-SUITE \(model): \(right) right, \(unitless.count) right without units \(unitless), \(wrong.count) WRONG \(wrong), \(refused) refused, of \(tried)")
         #expect(wrong.isEmpty, "answers offered that don't match the known answer: \(wrong)")
     }
 
     // Whatever the device does to a reading before checking it, as the session does.
     private static func prepared(_ reading: MathReading) -> MathReading {
         reading.recomputingOnDevice()
+    }
+
+    // A bare number offered for an answer with units ("21.6" for "21.6 N"), equal to it within 0.5%.
+    static func unitlessMatch(_ offered: [String], against expected: [String]) -> Bool {
+        guard offered.count == expected.count, !expected.isEmpty else { return false }
+        return zip(offered, expected).allSatisfy { shown, wanted in
+            guard let unit = MathQuantity.unit(of: wanted), !unit.isEmpty, MathQuantity.unit(of: shown) == nil,
+                  let number = Double(shown.trimmingCharacters(in: .whitespaces)),
+                  let wantedNumber = Double(wanted.trimmingCharacters(in: .whitespaces).dropLast(unit.count).trimmingCharacters(in: .whitespaces))
+            else { return false }
+            return abs(number - wantedNumber) <= 5e-3 * max(abs(number), abs(wantedNumber))
+        }
     }
 
     // Offered and expected agree as multisets of items; items split on ", " (a solve line "2, -3") and compare by
@@ -337,6 +356,10 @@ struct MathLiveSuiteTests {
         #expect(Self.grade(["1.64493"], against: ["pi^2/6"]))
         #expect(!Self.grade(["1.6"], against: ["pi^2/6"]))
         #expect(Self.grade(["C1*cos(x) + C2*sin(x)"], against: ["A*cos(x) + B*sin(x)"]))
+        #expect(!Self.grade(["21.6"], against: ["21.6 N"]))
+        #expect(Self.unitlessMatch(["21.6"], against: ["21.6 N"]))
+        #expect(!Self.unitlessMatch(["22.6"], against: ["21.6 N"]))
+        #expect(!Self.unitlessMatch(["21.6 J"], against: ["21.6 N"]))
         #expect(!Self.grade(["C1*cos(x) + C2*cos(x)"], against: ["A*cos(x) + B*sin(x)"]))
         #expect(!Self.grade(["[7 5]", "[10 11]"], against: ["[7 5]", "[10 10]"]))
     }

@@ -206,14 +206,51 @@ struct OllamaMathReader: Sendable {
             matrices = [written.rows]
             expression = nil
         }
+        // ∫∫ read as one integral (the outer variable left over in the integrand): rebuilt from the LaTeX.
+        if [.definiteIntegral, .evaluate].contains(kind), !(expression ?? "").contains("int("),
+           let nested = nestedIntegral(reading.latex) {
+            kind = .evaluate
+            expression = nested
+            variable = nil
+            lower = nil
+        }
+        // A power or a multiple written outside the brackets, read as a matrix alone.
+        if kind == .matrix, let only = matrices, only.count == 1 {
+            if [.power, .multiply, nil].contains(matrixOperation), let exponent = matrixExponent(reading.latex) {
+                matrixOperation = .power
+                matrices = only + [[[exponent]]]
+            } else if [.scale, .multiply, nil].contains(matrixOperation), let factor = matrixScalar(reading.latex) {
+                matrixOperation = .scale
+                matrices = [[[factor]]] + only
+            }
+        }
         if [.arithmetic, .evaluate].contains(kind), let expression, let parsed = try? MathExpression(expression), !parsed.variables.isEmpty {
             kind = .simplify
         }
+        // "y' = 2y, y(0) = 3": a condition beside the equation, read as a second equation or left out.
+        var equation = reading.equation
+        var equations = reading.equations
+        if kind == .system, let all = equations,
+           let ode = all.first(where: { MathVerifier.derivativeNames($0.left + $0.right) != $0.left + $0.right }) {
+            let conditions = all.filter { $0 != ode }.flatMap { initialConditions("\($0.left) = \($0.right)") }
+            if conditions.count == all.count - 1 {
+                kind = .differentialEquation
+                equation = ode
+                equations = conditions.isEmpty ? nil : conditions
+            }
+        }
+        if kind == .differentialEquation, equations?.isEmpty ?? true {
+            let found = initialConditions(reading.latex)
+            if !found.isEmpty { equations = found }
+        }
         let changed = kind != reading.kind || expression != reading.expression || lower != reading.lower
-            || variable != reading.variable || matrixOperation != reading.matrixOperation
+            || variable != reading.variable || matrixOperation != reading.matrixOperation || matrices != reading.matrices
+            || equation != reading.equation || equations != reading.equations
         let adjusted = changed ? MathReading(
-            readable: reading.readable, kind: kind, latex: reading.latex, variable: variable, variables: reading.variables,
-            expression: expression, equation: kind == .simplify ? nil : reading.equation, equations: reading.equations,
+            readable: reading.readable, kind: kind, latex: reading.latex, variable: variable,
+            // A system's unknowns aren't an ODE's dependent variable.
+            variables: kind == .differentialEquation && reading.kind == .system ? nil : reading.variables,
+            expression: expression, equation: kind == .simplify ? nil : equation, equations: equations,
             lower: lower, upper: reading.upper, matrixOperation: matrixOperation, matrices: matrices,
             answer: reading.answer
         ) : reading
@@ -221,6 +258,62 @@ struct OllamaMathReader: Sendable {
             logger.info("Reclassified a \(reading.kind.rawValue, privacy: .public) reading as \(kind.rawValue, privacy: .public) with expression \(expression ?? "nil")")
         }
         return splittingLetterProducts(adjusted)
+    }
+
+    // "\begin{bmatrix}1&1\\0&1\end{bmatrix}^3": the power written outside the brackets.
+    static func matrixExponent(_ latex: String) -> String? {
+        latex.firstMatch(of: /\\end\{[a-z]*matrix\}\s*\^\s*\{?\s*(-?\d+)\s*\}?/).map { String($0.output.1) }
+    }
+
+    // "3\begin{bmatrix}...": the number written before the brackets.
+    static func matrixScalar(_ latex: String) -> String? {
+        latex.firstMatch(of: /^\s*(-?\d+(?:\.\d+)?)\s*(?:\\cdot|\\times)?\s*\\(?:left)?\(?\s*\\?begin\{/).map { String($0.output.1) }
+    }
+
+    // "\int_0^1\int_0^2 xy\,dy\,dx" as "int(int(x*y, y, 0, 2), x, 0, 1)": the ∫ nearest the integrand goes with the
+    // first differential. Nil unless there are two or more ∫ and one differential for each.
+    static func nestedIntegral(_ latex: String) -> String? {
+        var rest = latex.trimmingCharacters(in: .whitespaces)
+        while rest.hasSuffix("=") { rest = String(rest.dropLast()).trimmingCharacters(in: .whitespaces) }
+        var bounds: [(String, String)] = []
+        let piece = #"(\{[^{}]*\}|[^\s\^_\\{}])"#
+        let integral = try! NSRegularExpression(pattern: #"^\s*\\int_"# + piece + #"\^"# + piece + #"\s*"#)
+        while let match = integral.firstMatch(in: rest, range: NSRange(rest.startIndex..., in: rest)),
+              let low = Range(match.range(at: 1), in: rest), let high = Range(match.range(at: 2), in: rest),
+              let whole = Range(match.range, in: rest) {
+            let unbrace = { (text: Substring) in MathLatex.calculatorSyntax(String(text).trimmingCharacters(in: CharacterSet(charactersIn: "{}"))) }
+            bounds.append((unbrace(rest[low]), unbrace(rest[high])))
+            rest = String(rest[whole.upperBound...])
+        }
+        guard bounds.count >= 2 else { return nil }
+        var differentials: [String] = []
+        let trailing = try! NSRegularExpression(pattern: #"(?:\\,|\;|\\!|\s)*d([a-z])\s*$"#)
+        while differentials.count < bounds.count,
+              let match = trailing.firstMatch(in: rest, range: NSRange(rest.startIndex..., in: rest)),
+              let name = Range(match.range(at: 1), in: rest), let whole = Range(match.range, in: rest) {
+            differentials.insert(String(rest[name]), at: 0)
+            rest = String(rest[..<whole.lowerBound])
+        }
+        guard differentials.count == bounds.count, Set(differentials).count == differentials.count else { return nil }
+        var body = MathLatex.calculatorSyntax(rest).trimmingCharacters(in: .whitespaces)
+        // "xyz" in the integrand is a product of the variables of integration.
+        let letters = Set(differentials.compactMap(\.first))
+        body = body.replacing(/[a-z]{2,}(?![a-z(])/) { match in
+            let word = String(match.output)
+            return word.allSatisfy({ letters.contains($0) }) ? word.map(String.init).joined(separator: "*") : word
+        }
+        guard (try? MathExpression(body)) != nil else { return nil }
+        // Written outermost first; the first differential is innermost.
+        for (index, (low, high)) in bounds.enumerated().reversed() {
+            body = "int(\(body), \(differentials[bounds.count - 1 - index]), \(low), \(high))"
+        }
+        return (try? MathExpression(body)) != nil ? body : nil
+    }
+
+    // "y(0) = 3", "y'(0) = 1" written beside an equation.
+    static func initialConditions(_ text: String) -> [MathReading.Equation] {
+        text.replacingOccurrences(of: "′", with: "'").matches(of: /y('{0,2})\(\s*([^()]+?)\s*\)\s*=\s*([^,;=\\]+?)\s*(?=$|,|;|\\\\|\\,|\s+y)/)
+            .map { MathReading.Equation(left: "y\($0.output.1)(\($0.output.2))", right: MathLatex.calculatorSyntax(String($0.output.3))) }
     }
 
     // "lim_{x \to \infty} \frac{3x^2 + 1}{x^2}" as (x, inf, (3x^2 + 1)/(x^2)).
@@ -349,28 +442,30 @@ enum OllamaMathPrompt {
     kind: arithmetic; evaluate (a number from functions, int, sum, prod); solve (one equation); system (stacked \
     equations: keep every one); derivative (d/dx, and ∂/∂y with other letters constant); gradient (∇f); \
     indefinite_integral; definite_integral (∫ with marks above and below it, however small); simplify; limit; matrix; \
-    differential_equation (has y', y'' or dy/dx); quantity (physics or chemistry with units: each unit right after its \
-    number, "(2e-6 C)*(3e-6 C)/(0.05 m)^2"; μ is u, Ω is ohm; constants k_e q_e N_A R c g_n; molar_mass(H2SO4); the \
-    answer and display carry the unit, "21.6 N"); other.
+    differential_equation (has y', y'' or dy/dx; conditions like y(0) = 3 written beside it go in equations); \
+    quantity (any problem with units or physical constants: keep every unit right after its number in expression, \
+    values and display, "(2e-6 C)*(3e-6 C)/(0.05 m)^2", answer "21.6 N"; μ is u, Ω is ohm; constants k_e q_e N_A R c \
+    g_n; molar_mass(H2SO4); pH(0.001 M) for the pH of a concentration); other.
 
     Fields: include every key, null when unused. expression is the problem as written, never the answer: the integrand, \
     the function differentiated, the limit's function (lower is its point, inf for ∞). equation {left, right} for solve \
-    and differential_equation; equations for system, or a differential equation's conditions y(0) = 1. variables for \
-    system and gradient. matrices: each operand as rows; rows stacked in one pair of brackets are ONE matrix; a vector \
-    (1, 2, 3) is one row. matrix_operation: multiply, add, subtract, determinant, inverse, transpose, trace, rank, \
-    eigenvalues, dot, cross, scale (number first as [["3"]]), power (exponent second as [["3"]]).
+    and differential_equation; equations for system. variables for system and gradient. matrices: each operand as rows; \
+    rows stacked in one pair of brackets are ONE matrix; a vector (1, 2, 3) is one row. matrix_operation: multiply, \
+    add, subtract, determinant, inverse, transpose, trace, rank, eigenvalues, dot, cross, scale, power. A number \
+    outside the brackets is its own operand: 3A is scale with [["3"]] first; A^3 is power with [["3"]] second.
 
     Calculator syntax in every field but latex: 2x, 3(x+1), 2sin(x), but x*y and x*sin(x); functions always with \
-    parentheses; (sin(x))^2; e^(2x); pi, e, inf; ln|x|. A dot at mid-height between numbers is multiplication (write \
-    *); a decimal point sits on the baseline; if unsure, readable is false. A small raised character is an exponent. \
-    No dx means x. A tall \
-    S is an integral; a capital sigma Σ is a sum. Inside a larger expression, or nested, write int(f, x, a, b), \
-    sum(f, n, a, b), prod(f, n, a, b), diff(f, x); ∫∫ is int(int(f, y, c, d), x, a, b); Σ alone is kind evaluate.
+    parentheses; (sin(x))^2; e^(2x); pi, e, inf; ln|x|. A fraction bar groups everything above it and everything below \
+    it: (3x^2 + 1)/(x^2). A mid-height dot between numbers is multiplication (write *); a decimal point sits on the \
+    baseline; if unsure, readable is false. A small raised character is an exponent. No dx means x. A tall S is an \
+    integral; a capital sigma Σ is a sum. Inside a larger expression, or nested, write int(f, x, a, b), \
+    sum(f, n, a, b), prod(f, n, a, b), diff(f, x). ∫∫ f dy dx is int(int(f, y, c, d), x, a, b): the ∫ nearest f \
+    goes with the first differential. Σ alone is kind evaluate.
 
-    answer: values (every real solution; one per variable for system; else the single value), expression (derivative, \
-    indefinite_integral without + C, simplify, the y of a differential_equation), matrix (matrix results; 1x1 for \
-    determinant, trace, rank, dot), display_lines (what is written: "x = 2" per solution, "[19 22]" per row, \
-    "(0, 0, 1)" for a vector, "x^3/3 + C", "y = C*e^(2x)", "undefined", "no real solution").
+    answer: values (every real solution; one per variable for system and gradient; else the single value), expression \
+    (derivative, indefinite_integral without + C, simplify, the y of a differential_equation), matrix (matrix results; \
+    1x1 for determinant, trace, rank, dot), display_lines (what is written: "x = 2" per solution, "[19 22]" per row, \
+    "(2x, 2y)" for a vector, "x^3/3 + C", "y = C*e^(2x)", "undefined", "no real solution").
     """
 
     static let examples = """
@@ -381,10 +476,11 @@ enum OllamaMathPrompt {
     {"readable":true,"kind":"definite_integral","latex":"\\\\int_0^9 2x^2\\\\,dx","variable":"x","variables":null,\
     "expression":"2x^2","equation":null,"equations":null,"lower":"0","upper":"9","matrix_operation":null,"matrices":null,\
     "answer":{"display_lines":["486"],"values":["486"],"expression":null,"matrix":null}}
-    ∫ 2x dx = gives
-    {"readable":true,"kind":"indefinite_integral","latex":"\\\\int 2x\\\\,dx","variable":"x","variables":null,\
-    "expression":"2x","equation":null,"equations":null,"lower":null,"upper":null,"matrix_operation":null,"matrices":null,\
-    "answer":{"display_lines":["x^2 + C"],"values":[],"expression":"x^2","matrix":null}}
+    (8.99e9 N m^2/C^2)(2e-6 C)(3e-6 C)/(0.05 m)^2 = gives
+    {"readable":true,"kind":"quantity","latex":"(8.99e9\\\\,N m^2/C^2)(2e-6\\\\,C)(3e-6\\\\,C)/(0.05\\\\,m)^2",\
+    "variable":null,"variables":null,"expression":"(8.99e9 N*m^2/C^2)*(2e-6 C)*(3e-6 C)/(0.05 m)^2","equation":null,\
+    "equations":null,"lower":null,"upper":null,"matrix_operation":null,"matrices":null,\
+    "answer":{"display_lines":["21.6 N"],"values":["21.6 N"],"expression":null,"matrix":null}}
     (∫ from 0 to 3 of x^3 dx) / x = gives
     {"readable":true,"kind":"simplify","latex":"\\\\frac{\\\\int_0^3 x^3\\\\,dx}{x}","variable":"x","variables":null,\
     "expression":"int(x^3, x, 0, 3)/x","equation":null,"equations":null,"lower":null,"upper":null,\

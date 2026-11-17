@@ -41,6 +41,8 @@ struct MathExpression: Equatable, Sendable, CustomStringConvertible {
         case asin, acos, atan
         case sinh, cosh, tanh
         case exp, ln, log, log2, log10, sqrt, cbrt, abs
+        // -log10 of a concentration in mol/L: pH(0.001) is 3.
+        case pH, pOH
 
         static func named(_ name: String) -> Function? {
             switch name {
@@ -622,6 +624,7 @@ extension MathExpression {
         case .sqrt: 1 / (2 * abs(fx))
         case .cbrt: 1 / (3 * fx * fx)
         case .abs: 1
+        case .pH, .pOH: 1 / (abs(x) * M_LN10)
         }
     }
 
@@ -664,6 +667,7 @@ extension MathExpression {
         case .sqrt: Foundation.sqrt(x)
         case .cbrt: Foundation.cbrt(x)
         case .abs: Swift.abs(x)
+        case .pH, .pOH: -Foundation.log10(x)
         }
     }
 
