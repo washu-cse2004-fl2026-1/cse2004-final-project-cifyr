@@ -135,6 +135,11 @@ final class InkGestureSession: ObservableObject {
     // How long "||" (or a tip tap) waits for one more bar or tap before it's acted on. Bars used to wait the full
     // control-pair window, so "||" took 1.3 s to show; a third bar written in a hurry comes within about 300 ms.
     var barWindow: Duration = .milliseconds(420)
+    // A lone bar waits longer for its partner than "||" waits for a third: measured second bars came up to 0.6 s after
+    // the first lifted, and the 420 ms bar window dropped them. Nothing shows meanwhile, so the wait costs nothing.
+    var barPairWindow: Duration = .milliseconds(700)
+    // A long level line in open space offers the menu this soon; a circle drawn over it afterwards still makes a dial.
+    var menuLineWindow: Duration = .milliseconds(280)
     var recognitionWait: Duration = .milliseconds(1_500)
     // Room to draw the second half of a circle-and-line control; measured pairs on the iPad were up to 1 s apart.
     var controlPairWindow: Duration = .milliseconds(1_300)
@@ -591,6 +596,13 @@ final class InkGestureSession: ObservableObject {
            let control = InkShapeRecognizer.circleControl(loop: handScaled(Self.finePoints(of: loop)), line: handScaled(record.points)) {
             logger.info("Line drawn through a waiting loop makes it a tool dial: \(String(describing: control), privacy: .public)")
             proposeControl(control, records: [Self.record(for: loop), record], pageID: current.pageID, before: current.beforeGesture, after: combined)
+            return true
+        }
+        // The menu line offers itself quickly, so a dial drawn line first gets its circle while the menu waits.
+        if current.proposal.kind == .semantic(.menu), triggers.count == 1, let line = triggers.first,
+           let control = InkShapeRecognizer.circleControl(loop: handScaled(record.points), line: handScaled(Self.record(for: line).points)) {
+            logger.info("Circle drawn over the waiting menu line makes it a tool dial: \(String(describing: control), privacy: .public)")
+            proposeControl(control, records: [Self.record(for: line), record], pageID: current.pageID, before: current.beforeGesture, after: combined)
             return true
         }
         if current.proposal.kind == .cycleColor,
@@ -2386,9 +2398,12 @@ final class InkGestureSession: ObservableObject {
         deferred = interaction
         deferredFlushTask?.cancel()
         let window: Duration = switch kind {
+        case .tapOrBar where !isTapMark(record): barPairWindow
         case .tapOrBar, .tapPair, .colorBars: barWindow
+        case .flatLine where isMenuLine(record, existing: interaction.before): menuLineWindow
         default: Self.couldBeControlPart(handScaled(record)) ? max(deferWindow, controlPairWindow) : deferWindow
         }
+        logger.debug("Holding \(String(describing: kind), privacy: .public) at \(Self.describe(record.bounds), privacy: .public) for \(window, privacy: .public)")
         deferredFlushTask = Task { [weak self] in
             try? await Task.sleep(for: window)
             // A proposal takes its marks off the page; doing that under a stroke still being drawn, or one lifted but
@@ -2404,7 +2419,7 @@ final class InkGestureSession: ObservableObject {
 
     private func deferredKind(for record: InkGestureStrokeRecord, enclosureRejection: String?, hasContent: Bool) -> DeferredInteraction.Kind? {
         let hand = handScaled(record)
-        if isTapMark(record) || (
+        if isTapMark(record) || InkGestureClassifier.isBarShaped(hand) || (
             hand.bounds.height >= 28 &&
             hand.bounds.width <= max(10, hand.bounds.height * 0.28) &&
             hand.pathLength <= hand.bounds.height * 1.35
