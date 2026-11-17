@@ -125,9 +125,13 @@ enum MathSolver {
         }
         if issue.hasPrefix("decimal") { return .veto(issue) }
         let fractions = reading.latex.filter { $0 == "/" }.count + reading.latex.components(separatedBy: "\\frac").count - 1
-        let operators = ["\\sum", "\\prod", "\\int"].reduce(0) { $0 + reading.latex.components(separatedBy: $1).count - 1 }
+        // Big signs the recognizer reads as a digit of their own: a sigma as a 9, an integral as a 1, a ∂ as a 2.
+        var signs: [Set<Character>] = []
+        for (sign, lookalikes) in [("\\sum", "9235"), ("\\prod", "9235"), ("\\int", "157"), ("\\partial", "26")] {
+            signs += Array(repeating: Set(lookalikes), count: reading.latex.components(separatedBy: sign).count - 1)
+        }
         return confusable(page: digits(page), reading: digits(reading.latex), slashes: fractions,
-                          standIns: standIns(in: page) + exponentDigits(in: reading.latex), operators: operators)
+                          standIns: standIns(in: page) + exponentDigits(in: reading.latex), signs: signs)
             ? .doubt(issue) : .veto(issue)
     }
 
@@ -142,7 +146,7 @@ enum MathSolver {
     // Whether the page's extra digits are all the recognizer's usual swaps for the reading's (4 and 9, 1 and 7) or a
     // fraction slash read as a 1, with whatever the reading has beyond that covered by stand-ins. A 6 where the page has
     // a 0 is not among them: that was a real misreading (1000000 as 1600000).
-    static func confusable(page: [Character: Int], reading: [Character: Int], slashes: Int, standIns: Int, operators: Int = 0) -> Bool {
+    static func confusable(page: [Character: Int], reading: [Character: Int], slashes: Int, standIns: Int, signs: [Set<Character>] = []) -> Bool {
         var pageExtra: [Character] = [], readingExtra: [Character] = []
         for digit in Set(page.keys).union(reading.keys).sorted() {
             let difference = page[digit, default: 0] - reading[digit, default: 0]
@@ -155,8 +159,9 @@ enum MathSolver {
             slashOnes -= 1
             return true
         }
-        // A big sign (a sum's sigma, an integral) is often read as one digit of its own: a 9, a 2, a 1.
-        pageExtra = Array(pageExtra.dropFirst(min(operators, pageExtra.count)))
+        for lookalikes in signs {
+            if let index = pageExtra.firstIndex(where: lookalikes.contains) { pageExtra.remove(at: index) }
+        }
         let swaps: [Character: Character] = ["4": "9", "9": "4", "1": "7", "7": "1"]
         for digit in pageExtra {
             guard let partner = swaps[digit], let index = readingExtra.firstIndex(of: partner) else { return false }

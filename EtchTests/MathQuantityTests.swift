@@ -117,4 +117,16 @@ struct MathQuantityTests {
         let noUnit = quantity("(12 V)/(4 ohm)", "4")
         #expect(MathVerifier.verify(noUnit.recomputingOnDevice()) == .verified(display: ["3.00 A"]), "a standard unit when the reader's doesn't fit")
     }
+
+    @Test func chemistryAskedInWordsBecomesTheDevicesCalls() {
+        #expect(MathQuantity.phrase("pH of 0.001 M HCl =") == "pH(0.001)")
+        #expect(MathQuantity.phrase("pOH\\ of\\ 0.00001\\ M\\ NaOH") == "pOH(0.00001)")
+        #expect(MathQuantity.phrase("pH of 0.01 M NaOH") == "14 - pOH(0.01)")
+        #expect(MathQuantity.phrase("pH of 0.1 M H2SO4") == nil, "two protons: the concentration isn't [H+]")
+        #expect(MathQuantity.phrase("molar mass of C_6H_{12}O_6 =") == "molar_mass(C6H12O6)")
+        #expect(MathQuantity.phrase("2 mol of NaCl in g") == "(2 mol)*molar_mass(NaCl)")
+        #expect(MathQuantity.phrase("molar mass of Xq") == nil)
+        #expect(MathQuantity.phrase("3 + 4") == nil)
+    }
+
 }

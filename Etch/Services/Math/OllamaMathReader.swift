@@ -128,12 +128,19 @@ struct OllamaMathReader: Sendable {
     // A result the model wrote only as a display line is taken from that line. Safe: MathVerifier checks the result
     // against the problem, and the display against the result.
     static func filledIn(_ reading: MathReading) -> MathReading {
-        if reading.kind == .gradient, let answer = reading.answer, answer.values.isEmpty,
-           let components = MathVerifier.tupleComponents(answer.displayLines.joined(separator: " ")) {
-            logger.info("Filled the gradient's components from its display: \(components)")
-            return reading.replacingAnswer(
-                MathReading.Answer(displayLines: answer.displayLines, values: components, expression: answer.expression, matrix: answer.matrix)
-            )
+        if reading.kind == .gradient, let answer = reading.answer {
+            // "2x, 2y" is the tuple (2x, 2y) without its brackets.
+            var lines = answer.displayLines
+            if lines.count == 1, !lines[0].trimmingCharacters(in: .whitespaces).hasPrefix("("), lines[0].contains(",") {
+                lines = ["(" + lines[0].trimmingCharacters(in: .whitespaces) + ")"]
+            }
+            let components = answer.values.isEmpty ? MathVerifier.tupleComponents(lines.joined(separator: " ")) : nil
+            if lines != answer.displayLines || components != nil {
+                logger.info("Filled the gradient's display \(lines) and components \(components ?? answer.values)")
+                return reading.replacingAnswer(
+                    MathReading.Answer(displayLines: lines, values: components ?? answer.values, expression: answer.expression, matrix: answer.matrix)
+                )
+            }
         }
         if reading.kind == .matrix, let answer = reading.answer, answer.displayLines.isEmpty, let matrix = answer.matrix, !matrix.isEmpty {
             let rows = matrix.map { "[" + $0.joined(separator: " ") + "]" }
@@ -184,6 +191,12 @@ struct OllamaMathReader: Sendable {
             expression = String(match.output.2).trimmingCharacters(in: .whitespaces)
             variable = String(match.output.1)
         }
+        // "pH of 0.001 M HCl", "molar mass of NaCl": chemistry asked in words, written as the device's own calls.
+        if [.quantity, .arithmetic, .evaluate, .simplify, .other].contains(kind),
+           let phrased = MathQuantity.phrase(reading.latex) ?? expression.flatMap(MathQuantity.phrase) {
+            kind = .quantity
+            expression = phrased
+        }
         // "pH = -log(0.001)", "F = (2 N)(3)": the name is a label, the value is the right side.
         if [.arithmetic, .evaluate, .simplify, .quantity].contains(kind), let text = expression,
            let match = text.wholeMatch(of: /\s*[A-Za-z][A-Za-z_0-9]*\s*=\s*([^=]+)/) {
@@ -219,7 +232,8 @@ struct OllamaMathReader: Sendable {
             expression = nil
         }
         // ∫∫ read as one integral (the outer variable left over in the integrand): rebuilt from the LaTeX.
-        if [.definiteIntegral, .evaluate].contains(kind), !(expression ?? "").contains("int("),
+        // Also when the reader wrote nested int( calls but left the bounds a single integral needs empty.
+        if [.definiteIntegral, .evaluate].contains(kind), !(expression ?? "").contains("int(") || (kind == .definiteIntegral && lower == nil),
            let nested = nestedIntegral(reading.latex) {
             kind = .evaluate
             expression = nested
@@ -251,6 +265,11 @@ struct OllamaMathReader: Sendable {
                 equations = conditions.isEmpty ? nil : conditions
             }
         }
+        // "dy/dx = 2y" with the equation left out: the LaTeX has it.
+        if kind == .differentialEquation, equation == nil {
+            let sides = MathLatex.calculatorSyntax(reading.latex).components(separatedBy: "=").map { $0.trimmingCharacters(in: .whitespaces) }
+            if sides.count == 2, !sides[0].isEmpty, !sides[1].isEmpty { equation = MathReading.Equation(left: sides[0], right: sides[1]) }
+        }
         if kind == .differentialEquation, equations?.isEmpty ?? true {
             let found = initialConditions(reading.latex)
             if !found.isEmpty { equations = found }
@@ -274,7 +293,7 @@ struct OllamaMathReader: Sendable {
 
     // "\begin{bmatrix}1&1\\0&1\end{bmatrix}^3": the power written outside the brackets.
     static func matrixExponent(_ latex: String) -> String? {
-        latex.firstMatch(of: /\\end\{[a-z]*matrix\}\s*\^\s*\{?\s*(-?\d+)\s*\}?/).map { String($0.output.1) }
+        latex.firstMatch(of: /(?:\\end\{[a-z]*matrix\}|\]\s*\])\s*\^\s*\{?\s*(-?\d+)\s*\}?/).map { String($0.output.1) }
     }
 
     // "3\begin{bmatrix}...": the number written before the brackets.

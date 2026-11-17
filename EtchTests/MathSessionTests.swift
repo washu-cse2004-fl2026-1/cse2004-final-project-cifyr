@@ -455,4 +455,15 @@ struct MathSessionTests {
         let long = ["x = (-1 + sqrt(17))/4", "x = (-1 - sqrt(17))/4"]
         #expect(MathRegion.answerLines(long, request: .solveFor) == ["(-1 + sqrt(17))/4", "(-1 - sqrt(17))/4"])
     }
+
+    @Test func sigmasAndPartialsReadAsDigitsAskForASecondLook() {
+        func reading(_ latex: String, kind: MathReading.Kind) -> MathReading {
+            MathReading(readable: true, kind: kind, latex: latex, variable: nil, expression: latex, equation: nil,
+                        lower: nil, upper: nil, matrixOperation: nil, matrices: nil, answer: nil)
+        }
+        #expect(MathSolver.judgeDigits(page: "9_n=1^10 n", reading: reading("\\sum_{n=1}^{10} n", kind: .evaluate), linear: false) == .doubt("digits missing"))
+        #expect(MathSolver.judgeDigits(page: "2/2y(x²y³)", reading: reading("\\frac{\\partial}{\\partial y}(x^2 y^3)", kind: .derivative), linear: false) == .doubt("digits missing"))
+        #expect(MathSolver.judgeDigits(page: "9_n=1^10 5n", reading: reading("\\sum_{n=1}^{10} n", kind: .evaluate), linear: false) == .veto("digits missing"), "a 5 the reading lost")
+    }
+
 }

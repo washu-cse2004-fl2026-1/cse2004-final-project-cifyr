@@ -712,4 +712,18 @@ struct MathVerifierDisplayTests {
         #expect(isVerified(det(["[-2]"])))
         #expect(isRejected(det(["2"])), "sign error only in the display")
     }
+
+    @Test func aWholeNumberAnswerIsRoundedToItsLastPlace() {
+        func quantity(_ expression: String, _ answer: String) -> MathReading {
+            MathReading(readable: true, kind: .quantity, latex: expression, variable: nil, expression: expression, equation: nil,
+                        lower: nil, upper: nil, matrixOperation: nil, matrices: nil,
+                        answer: .init(displayLines: [answer], values: [answer], expression: nil, matrix: nil))
+        }
+        #expect(MathVerifier.verify(quantity("(8.99e9 N m^2/C^2)(4e-9 C)/(0.1 m)", "360 V")) == .verified(display: ["360 V"]))
+        guard case .rejected = MathVerifier.verify(quantity("(8.99e9 N m^2/C^2)(4e-9 C)/(0.1 m)", "362 V")) else {
+            Issue.record("362 V is not 359.6 V rounded"); return
+        }
+        guard case .rejected = MathVerifier.verify(quantity("(3.4 V)", "3 V")) else { Issue.record("a one-digit whole number stays exact"); return }
+    }
+
 }

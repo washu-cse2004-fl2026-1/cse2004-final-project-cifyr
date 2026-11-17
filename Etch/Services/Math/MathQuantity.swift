@@ -275,6 +275,50 @@ enum MathQuantity {
         "Pa": 231.04, "U": 238.03,
     ]
 
+    // MARK: Chemistry asked in words
+
+    private static let strongAcids: Set<String> = ["HCl", "HBr", "HI", "HNO3", "HClO4", "HClO3"]
+    private static let strongBases: Set<String> = ["LiOH", "NaOH", "KOH", "RbOH", "CsOH"]
+
+    // "pH of 0.001 M HCl", "molar mass of NaCl", "36 g of H2O in mol" as the device's own calls; nil for anything else.
+    // pH from a concentration only for a strong acid or base with one H or OH, where the concentration is [H+] or [OH-].
+    static func phrase(_ written: String) -> String? {
+        var text = written.replacingOccurrences(of: #"\\(?:text|mathrm|textrm)\{([^{}]*)\}"#, with: "$1", options: .regularExpression)
+        text = text.replacingOccurrences(of: #"\\[,;: !]|~"#, with: " ", options: .regularExpression)
+        text = text.replacingOccurrences(of: #"_\{?(\d+)\}?"#, with: "$1", options: .regularExpression)
+        text = text.replacingOccurrences(of: #"\s+"#, with: " ", options: .regularExpression).trimmingCharacters(in: .whitespaces)
+        while text.hasSuffix("=") { text = String(text.dropLast()).trimmingCharacters(in: .whitespaces) }
+        let number = #"(\d*\.?\d+(?:[eE][+\-−]?\d+)?)"#, formula = #"([A-Z][A-Za-z0-9()]*)"#
+        func match(_ pattern: String) -> [String]? {
+            guard let regex = try? NSRegularExpression(pattern: "^" + pattern + "$", options: .caseInsensitive),
+                  let found = regex.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)) else { return nil }
+            return (0..<found.numberOfRanges).map { index in
+                Range(found.range(at: index), in: text).map { String(text[$0]) } ?? ""
+            }
+        }
+        if let parts = match(#"p(H|OH)\s*(?:of|for|=|:)?\s*(?:an?\s+)?"# + number + #"\s*(?:M|mol/L)?\s*"# + formula + "?") {
+            let wantsOH = parts[1].uppercased() == "OH", value = parts[2].replacingOccurrences(of: "−", with: "-")
+            switch parts[3] {
+            case "": return wantsOH ? "pOH(\(value))" : "pH(\(value))"
+            case let acid where strongAcids.contains(acid): return wantsOH ? "14 - pH(\(value))" : "pH(\(value))"
+            case let base where strongBases.contains(base): return wantsOH ? "pOH(\(value))" : "14 - pOH(\(value))"
+            default: return nil
+            }
+        }
+        if let parts = match(#"molar mass (?:of )?"# + formula), molarMass(parts[1]) != nil {
+            return "molar_mass(\(parts[1]))"
+        }
+        if let parts = match(number + #"\s*(g|kg|mg)\s*(?:of\s+)?"# + formula + #"\s*(?:in|to|=)\s*mol(?:es)?"#),
+           molarMass(parts[3]) != nil {
+            return "(\(parts[1]) \(parts[2].lowercased()))/molar_mass(\(parts[3]))"
+        }
+        if let parts = match(number + #"\s*mol(?:es)?\s*(?:of\s+)?"# + formula + #"\s*(?:in|to|=)\s*(?:g|grams)"#),
+           molarMass(parts[2]) != nil {
+            return "(\(parts[1]) mol)*molar_mass(\(parts[2]))"
+        }
+        return nil
+    }
+
     // g/mol for a formula such as "H2SO4", "Ca(OH)2" or "CuSO4·5H2O"; nil for an unknown element or a malformed formula.
     static func molarMass(_ formula: String) -> Double? {
         let parts = formula.components(separatedBy: CharacterSet(charactersIn: "·.*"))

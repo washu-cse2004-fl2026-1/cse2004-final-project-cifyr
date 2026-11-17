@@ -1073,6 +1073,11 @@ enum MathVerifier {
            // A whole number ("3 km/h") claims to be exact; only a decimal or an exponent states its rounding.
            String(match.output[0].substring ?? "").contains(where: { $0 == "." || $0 == "e" || $0 == "E" }) {
             slack = written.halfUnit * abs(claimed.value / number)
+        } else if let prepared = try? MathQuantity.prepare(text),
+                  let match = prepared.trimmingCharacters(in: .whitespaces).firstMatch(of: /^[+-]?(\d+)(?![\d.eE])/),
+                  let number = Double(match.output.1), number >= 100 {
+            // "360 V" for 359.6 V: a whole number of three or more digits is rounded to its last place, under 0.5%.
+            slack = 0.5 * abs(claimed.value / number)
         }
         let tolerance = slack + 5e-4 * abs(truth.value)
         guard abs(claimed.value - truth.value) <= tolerance else {
