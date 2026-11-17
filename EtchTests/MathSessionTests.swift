@@ -1,6 +1,7 @@
 import CoreGraphics
 import Foundation
 import PencilKit
+import Synchronization
 import Testing
 @testable import Etch
 
@@ -353,6 +354,26 @@ struct MathSessionTests {
         await waitUntil { harness.session.proposal == nil }
         #expect(await calls.hints.count == 1)
         #expect(harness.session.proposal == nil)
+    }
+
+    // Reported on the iPad: with Ollama out of reach, "Tap to solve" flashed and vanished before it could be tapped.
+    @Test func aFailedReadAheadKeepsTheOfferAndTheTapTriesAgain() async {
+        let calls = Calls()
+        let attempts = Mutex(0)
+        let harness = harness(recognized: "ab", calls: calls, prefetch: true) { _ in
+            let attempt = attempts.withLock { $0 += 1; return $0 }
+            if attempt == 1 { throw OllamaMathError.offline("connection refused") }
+            return Self.reading(kind: .derivative, expression: "x^2", display: ["2x"], answerExpression: "2*x")
+        }
+        harness.pencil(InkGestureSynthesizer.handwriting("x2=", origin: CGPoint(x: 100, y: 300)))
+        await waitUntil { stage(harness) == .offered }
+        await waitUntil { attempts.withLock { $0 } >= 1 }
+        try? await Task.sleep(for: .milliseconds(300))
+        #expect(stage(harness) == .offered, "still offered after the read ahead failed")
+        await harness.tapProposal()
+        await waitUntil { readyLines(harness) != nil || failure(harness) != nil }
+        #expect(readyLines(harness) == ["2x"], "the tap read it again and got through")
+        #expect(attempts.withLock { $0 } == 2)
     }
 
     @Test func aRejectedKeySaysSo() async {

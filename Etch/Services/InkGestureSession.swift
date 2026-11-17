@@ -80,6 +80,8 @@ final class InkGestureSession: ObservableObject {
         var proposalID: UUID?
         var requested = false
         var localTried = false
+        // A failure found ahead of the tap is tried once more when the writer asks, rather than shown stale.
+        var retriedOnTap = false
         var task: Task<Void, Never>?
         var outcome: MathOutcome?
     }
@@ -402,8 +404,17 @@ final class InkGestureSession: ObservableObject {
         mathJob = job
         trace.log("math-request", pageID: current.pageID, fields: ["ready": job.outcome == nil ? "no" : "yes"])
         if let outcome = job.outcome {
-            present(outcome)
-            return
+            if case .noAnswer(let status) = outcome, status != nil, !job.retriedOnTap {
+                // The tunnel may have been down a moment, or the first look shaky: the tap gets a fresh try.
+                logger.info("The read ahead of the tap failed (\(status ?? "", privacy: .public)); trying again now it's asked")
+                job.outcome = nil
+                job.task = nil
+                job.retriedOnTap = true
+                mathJob = job
+            } else {
+                present(outcome)
+                return
+            }
         }
         var working = current
         working.mathStage = .working
@@ -438,10 +449,16 @@ final class InkGestureSession: ObservableObject {
             self.logger.info("Math worked out in \(elapsed) ms\(finished.requested ? "" : " ahead of a tap")")
             if finished.requested {
                 self.present(outcome)
-            } else if case .noAnswer = outcome, self.proposal?.proposal.id == job.proposalID {
-                // Nothing to offer: the "=" steps back before anyone asks.
-                self.logger.info("Nothing to offer for the =; withdrawing it quietly")
-                self.clearProposal()
+            } else if case .noAnswer(let status) = outcome, self.proposal?.proposal.id == job.proposalID {
+                if status == nil {
+                    // Not math at all (prose before an "="): the "=" steps back before anyone asks.
+                    self.logger.info("Nothing to offer for the =; withdrawing it quietly")
+                    self.clearProposal()
+                } else {
+                    // Withdrawing here made "Tap to solve" flash and vanish before it could be tapped (reported on
+                    // the iPad when Ollama was out of reach). It stays; the tap tries again or says why.
+                    self.logger.info("The read ahead of the tap found no answer (\(status ?? "", privacy: .public)); keeping the offer")
+                }
             }
         }
         mathJob = job
@@ -498,7 +515,8 @@ final class InkGestureSession: ObservableObject {
             logger.info("Read \(reading.raw, privacy: .public) before the =; no arithmetic answer: \(reading.outcome, privacy: .public)")
             trace.log("math", pageID: job.pageID, fields: ["raw": reading.raw, "outcome": reading.outcome])
         }
-        guard let region = job.region, let reader = job.reader else { return .noAnswer(status: "Couldn't read that") }
+        // Nothing could ever read it: no status, so the "=" steps back quietly instead of waiting to be tapped.
+        guard let region = job.region, let reader = job.reader else { return .noAnswer(status: nil) }
         guard allowRemote else { return nil }
         let drawing = environment.drawing(job.pageID)
         let ids = Set(region.strokes.map(\.id))
