@@ -110,6 +110,7 @@
 		B44C66DFC2DB6C40CD249172 /* MathEquivalence.swift in Sources */ = {isa = PBXBuildFile; fileRef = A3B42558E7304074AAADEB7B /* MathEquivalence.swift */; };
 		B973E35475C4BC7EE4732F20 /* InkGestureEngineTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9DE20293FCAD2C5EC8B61930 /* InkGestureEngineTests.swift */; };
 		BBFAB8524AED6FD897D1945F /* ipad-air-scribble.drawing in Resources */ = {isa = PBXBuildFile; fileRef = 0668E3CAB4BE5CD41731D267 /* ipad-air-scribble.drawing */; };
+		BF1E7954959BB66FD4A0FD9D /* InkShapeEditTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3FAD660B356996C3F49907BA /* InkShapeEditTests.swift */; };
 		BF21F0F458D4CE198190472D /* EtchTheme.swift in Sources */ = {isa = PBXBuildFile; fileRef = 154781A67F44B4964DC6C256 /* EtchTheme.swift */; };
 		BF29607F105AD06A0124574F /* InkGestureSession+Strokes.swift in Sources */ = {isa = PBXBuildFile; fileRef = 35AEF0CAAB7F44C12E84AC4A /* InkGestureSession+Strokes.swift */; };
 		C1C4FF68BADFFA094CB915EE /* HandwritingSegmenter.swift in Sources */ = {isa = PBXBuildFile; fileRef = EFA6A2B61339661DCC4B1C22 /* HandwritingSegmenter.swift */; };
@@ -194,6 +195,7 @@
 		37E5A0A2B34C4F374C28FDE7 /* PracticeSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PracticeSheet.swift; sourceTree = "<group>"; };
 		399C3D7487AE090B959589E4 /* GestureTourTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GestureTourTests.swift; sourceTree = "<group>"; };
 		3B0770290C23EC36448EF47B /* PagedNotebookCanvasContainerView+Gestures.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "PagedNotebookCanvasContainerView+Gestures.swift"; sourceTree = "<group>"; };
+		3FAD660B356996C3F49907BA /* InkShapeEditTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = InkShapeEditTests.swift; sourceTree = "<group>"; };
 		4423F7472A77670C2A1F893A /* ShareSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ShareSheet.swift; sourceTree = "<group>"; };
 		443F99BC54D884BA06535C92 /* ArchitectsDaughter-Regular.ttf */ = {isa = PBXFileReference; lastKnownFileType = file; path = "ArchitectsDaughter-Regular.ttf"; sourceTree = "<group>"; };
 		485058CA80DA4343366EF632 /* OllamaMathReader.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OllamaMathReader.swift; sourceTree = "<group>"; };
@@ -593,6 +595,7 @@
 				9DE20293FCAD2C5EC8B61930 /* InkGestureEngineTests.swift */,
 				70A7A1E3802D3772ABA13B60 /* InkGestureSessionTests.swift */,
 				7797CCD63F7CDCC25A04298B /* InkMathTests.swift */,
+				3FAD660B356996C3F49907BA /* InkShapeEditTests.swift */,
 				58792B1D8A2F11F9A2198335 /* InkShapeTests.swift */,
 				F754AF0233423D915BBA38D6 /* MathAnalysisTests.swift */,
 				72008F2BD5349E867D7D4081 /* MathAnswerWriterTests.swift */,
@@ -866,6 +869,7 @@
 				B973E35475C4BC7EE4732F20 /* InkGestureEngineTests.swift in Sources */,
 				D15BA2316CBD11ADAAB1BE48 /* InkGestureSessionTests.swift in Sources */,
 				90ECC496D443EA65FE8E9760 /* InkMathTests.swift in Sources */,
+				BF1E7954959BB66FD4A0FD9D /* InkShapeEditTests.swift in Sources */,
 				8DEC50101E50E8339A1410C1 /* InkShapeTests.swift in Sources */,
 				B042A31BCCDE741876D33ECB /* InkblotTransitionTests.swift in Sources */,
 				F61558F94A7CF141BD05A0BB /* MathAnalysisTests.swift in Sources */,

@@ -81,6 +81,9 @@ struct PagedNotebookCanvasView: UIViewRepresentable {
     var onDrawingChanged: (UUID, PKDrawing) -> Void
     var onStrokeCommitted: (UUID, PKDrawing, PKDrawing, TimeInterval) -> Void = { _, _, _, _ in }
     var onShapePlaced: (UUID, String) -> Void = { _, _ in }
+    var onShapeHandleBegan: (UUID, CGPoint, CGFloat) -> Bool = { _, _, _ in false }
+    var onShapeHandleMoved: (CGPoint) -> Void = { _ in }
+    var onShapeHandleEnded: (Bool) -> Void = { _ in }
     var onRequestNextPage: (UUID) -> Void
     var onActivePageChanged: (UUID) -> Void = { _ in }
     var onPencilAction: (UIPencilPreferredAction) -> Void = { _ in }
@@ -98,6 +101,9 @@ struct PagedNotebookCanvasView: UIViewRepresentable {
         view.onDrawingChanged = onDrawingChanged
         view.onStrokeCommitted = onStrokeCommitted
         view.onShapePlaced = onShapePlaced
+        view.onShapeHandleBegan = onShapeHandleBegan
+        view.onShapeHandleMoved = onShapeHandleMoved
+        view.onShapeHandleEnded = onShapeHandleEnded
         view.onRequestNextPage = onRequestNextPage
         view.onActivePageChanged = onActivePageChanged
         view.onPencilAction = onPencilAction
@@ -119,6 +125,9 @@ struct PagedNotebookCanvasView: UIViewRepresentable {
         view.onDrawingChanged = onDrawingChanged
         view.onStrokeCommitted = onStrokeCommitted
         view.onShapePlaced = onShapePlaced
+        view.onShapeHandleBegan = onShapeHandleBegan
+        view.onShapeHandleMoved = onShapeHandleMoved
+        view.onShapeHandleEnded = onShapeHandleEnded
         view.onRequestNextPage = onRequestNextPage
         view.onActivePageChanged = onActivePageChanged
         view.onPencilAction = onPencilAction

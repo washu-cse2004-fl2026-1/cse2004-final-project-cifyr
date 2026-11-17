@@ -20,6 +20,12 @@ final class PencilTouchObserver: UIGestureRecognizer {
     var onHoldMoved: (CGPoint) -> Bool = { _ in false }
     // Reported a few times a second while the tip moves, so a scratch-out can show what it erases before the lift.
     var onDrawing: ([CGPoint]) -> Void = { _ in }
+    // Asked where the tip lands: true takes the whole touch for a drag (a shape's handle), so it never writes or holds.
+    var claimsTouch: (CGPoint) -> Bool = { _ in false }
+    var onClaimedMove: (CGPoint) -> Void = { _ in }
+    // True when the system cancelled the touch.
+    var onClaimedEnd: (Bool) -> Void = { _ in }
+    private var claimed = false
     private var lastDrawingReport: TimeInterval = 0
     private var points: [CGPoint] = []
     private var holdFired = false
@@ -50,11 +56,17 @@ final class PencilTouchObserver: UIGestureRecognizer {
         holdTask?.cancel()
         holdTask = nil
         onTouchBegan()
+        claimed = claimsTouch(lastLocation)
     }
 
     override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent) {
         guard let touch = touches.first else { return }
         let location = touch.location(in: view)
+        if claimed {
+            lastLocation = location
+            onClaimedMove(location)
+            return
+        }
         points += (event.coalescedTouches(for: touch) ?? [touch]).map { $0.location(in: view) }
         travel += hypot(location.x - lastLocation.x, location.y - lastLocation.y)
         lastLocation = location
@@ -91,6 +103,10 @@ final class PencilTouchObserver: UIGestureRecognizer {
     override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent) {
         holdTask?.cancel()
         holdTask = nil
+        if claimed {
+            claimed = false
+            onClaimedEnd(false)
+        }
         if let touch = touches.first {
             onTouchEnded(Touch(
                 location: lastLocation,
@@ -106,6 +122,10 @@ final class PencilTouchObserver: UIGestureRecognizer {
     override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent) {
         holdTask?.cancel()
         holdTask = nil
+        if claimed {
+            claimed = false
+            onClaimedEnd(true)
+        }
         if let touch = touches.first {
             onTouchEnded(Touch(location: lastLocation, duration: touch.timestamp - startedAt, travel: travel, endedAt: touch.timestamp, restingTime: 0))
         }

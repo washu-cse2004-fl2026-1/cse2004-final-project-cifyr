@@ -6,6 +6,7 @@ struct InkGestureOverlay: View {
     @ObservedObject var session: InkGestureSession
     @ObservedObject var viewport: NotebookCanvasViewport
     @ObservedObject var dragState: SelectionDragState
+    @ObservedObject var shapeEdit: ShapeEditState
     let canvasController: NotebookCanvasController
     let showsDiagnostics: Bool
     @AppStorage(WritingHand.storageKey) private var writingHand = ""
@@ -119,7 +120,7 @@ struct InkGestureOverlay: View {
                     .accessibilityLabel("Selected ink, drag to move, pinch to resize or turn")
 
                 // While the loop is still being read it may turn out to be a command, so the buttons wait for that.
-                if !dragging, session.proposal?.isReading != true {
+                if !dragging, shapeEdit.preview == nil, session.proposal?.isReading != true {
                     let fillable = session.fillableSelection
                     SelectionActionPalette(
                         isArea: session.selection?.isArea == true,
@@ -149,6 +150,9 @@ struct InkGestureOverlay: View {
                     .position(palettePosition(for: frame, fillable: fillable != nil))
                 }
             }
+
+            ShapeHandles(session: session, shapeEdit: shapeEdit, dragging: dragState.transform != nil, canvasController: canvasController,
+                         revision: viewport.revision)
 
             if let menu = session.menu, let pageID = menu.pageID ?? activePageID() {
                 let currentPaper = activePageID().flatMap(paper)
@@ -281,6 +285,47 @@ struct InkGestureOverlay: View {
         case .action, .selection: GraphitePalette.pencilBlue
         case .destructive: GraphitePalette.pencilRed
         }
+    }
+}
+
+// Small rings on a clean shape's ends and corners while the Pencil can drag them, and the shape as a drag would leave
+// it, drawn in its own ink while the stroke itself is off the page.
+private struct ShapeHandles: View {
+    @ObservedObject var session: InkGestureSession
+    @ObservedObject var shapeEdit: ShapeEditState
+    let dragging: Bool
+    let canvasController: NotebookCanvasController
+    // Changes as the page scrolls or zooms, so the handles are placed again.
+    let revision: UInt64
+
+    var body: some View {
+        if let preview = shapeEdit.preview {
+            let zoom = canvasController.zoomScale
+            Path(MarchingInk.path(canvasController.viewPaths(for: [preview.shape.outline()], on: preview.pageID)))
+                .stroke(Color(uiColor: preview.color), style: StrokeStyle(lineWidth: max(1, preview.width * zoom), lineCap: .round, lineJoin: .round))
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
+            rings(preview.shape.handles, on: preview.pageID, active: preview.handle)
+        } else if !dragging, let target = session.editableShape {
+            rings(target.shape.handles, on: target.pageID, active: nil)
+        }
+    }
+
+    private func rings(_ handles: [CGPoint], on pageID: UUID, active: Int?) -> some View {
+        let points = canvasController.viewPaths(for: [handles], on: pageID).first ?? []
+        return ZStack {
+            ForEach(points.indices, id: \.self) { index in
+                Circle()
+                    .fill(index == active ? GraphitePalette.pencilBlue : GraphitePalette.sheet)
+                    .overlay { Circle().stroke(GraphitePalette.pencilBlue, lineWidth: 1.6) }
+                    .frame(width: 11, height: 11)
+                    .position(points[index])
+                    .accessibilityElement(children: .ignore)
+                    .accessibilityLabel("Shape handle \(index + 1), drag with the Pencil")
+                    .accessibilityIdentifier("shape-handle-\(index)")
+            }
+        }
+        .allowsHitTesting(false)
     }
 }
 

@@ -74,3 +74,28 @@ final class PendingInkState: ObservableObject {
 final class SelectionDragState: ObservableObject {
     @Published var transform: CGAffineTransform?
 }
+
+// A clean shape whose handles the Pencil can drag: for a moment after it snaps, or while it alone is selected.
+struct InkShapeEditTarget: Equatable {
+    let pageID: UUID
+    let strokeID: UUID
+    let shape: InkShape
+    // False for the moment after a snap; true while the shape is selected.
+    let isSelected: Bool
+}
+
+// A handle being dragged: the shape as it would land, drawn in the stroke's ink while the stroke itself is off the page.
+struct InkShapeEditPreview: Equatable {
+    let pageID: UUID
+    let shape: InkShape
+    let color: UIColor
+    let width: CGFloat
+    let handle: Int
+}
+
+// Watched only by the overlay, so dragging a handle redraws the handles and preview, not the editor.
+@MainActor
+final class ShapeEditState: ObservableObject {
+    @Published var target: InkShapeEditTarget?
+    @Published var preview: InkShapeEditPreview?
+}

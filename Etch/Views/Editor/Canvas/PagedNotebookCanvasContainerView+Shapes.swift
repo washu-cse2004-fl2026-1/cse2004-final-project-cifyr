@@ -99,6 +99,38 @@ extension PagedNotebookCanvasContainerView {
         CATransaction.commit()
     }
 
+    // How near a handle the tip must land to take it, in screen points: a fingertip's reach, tighter than a tap target
+    // so a stroke begun beside a shape's end still writes.
+    static let handleReach: CGFloat = 16
+
+    // The Pencil landed on a shape's handle: the touch drags the handle instead of writing.
+    func pencilGrabsShapeHandle(at location: CGPoint) -> Bool {
+        guard configuration.kind == .pen || configuration.kind == .highlighter, liveShape == nil,
+              let surface = pageViews.values.first(where: { $0.bounds.contains($0.convert(location, from: self)) }) else { return false }
+        let point = surface.convert(location, from: self)
+        guard onShapeHandleBegan(surface.pageID, point, Self.handleReach / max(scrollView.zoomScale, 0.1)) else { return false }
+        // Switching the page's drawing recognizer off and on cancels the stroke it began for this touch.
+        shapeTakesTouch = true
+        surface.canvasView.drawingGestureRecognizer.isEnabled = false
+        surface.canvasView.drawingGestureRecognizer.isEnabled = true
+        handlePageID = surface.pageID
+        UIImpactFeedbackGenerator(style: .light).impactOccurred(intensity: 0.6)
+        logger.info("Pencil took a shape handle at \(point.debugDescription, privacy: .public) on page \(surface.pageID.uuidString, privacy: .public)")
+        return true
+    }
+
+    func dragShapeHandle(to location: CGPoint) {
+        guard let pageID = handlePageID, let surface = pageViews[pageID] else { return }
+        onShapeHandleMoved(surface.convert(location, from: self))
+    }
+
+    func releaseShapeHandle(cancelled: Bool) {
+        guard let pageID = handlePageID else { return }
+        handlePageID = nil
+        logger.info("Pencil let go of a shape handle on page \(pageID.uuidString, privacy: .public)\(cancelled ? " (cancelled)" : "", privacy: .public)")
+        onShapeHandleEnded(cancelled)
+    }
+
     // The rough stroke never lands, so its width comes from the last one written with this ink, matching what
     // PencilKit makes of the tool's width; the tool's width is the fallback.
     static func strokeWidth(for tool: PKInkingTool, beside drawing: PKDrawing) -> CGFloat {

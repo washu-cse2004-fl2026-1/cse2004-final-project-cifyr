@@ -52,10 +52,17 @@ final class PagedNotebookCanvasContainerView: UIView {
     var liveShape: LiveShape?
     // The snap took this touch's ink from PencilKit, so no stroke will land for it.
     var shapeTakesTouch = false
+    // The page whose shape handle the Pencil is dragging.
+    var handlePageID: UUID?
 
     var onDrawingChanged: (UUID, PKDrawing) -> Void = { _, _ in }
     var onStrokeCommitted: (UUID, PKDrawing, PKDrawing, TimeInterval) -> Void = { _, _, _, _ in }
     var onShapePlaced: (UUID, String) -> Void = { _, _ in }
+    // The Pencil landed at a page point: true when it's on a shape's handle (within the reach, in page points) and the
+    // touch now drags it. Moves and the lift follow in page points; the lift says whether the system cancelled it.
+    var onShapeHandleBegan: (UUID, CGPoint, CGFloat) -> Bool = { _, _, _ in false }
+    var onShapeHandleMoved: (CGPoint) -> Void = { _ in }
+    var onShapeHandleEnded: (Bool) -> Void = { _ in }
     var onRequestNextPage: (UUID) -> Void = { _ in }
     var onActivePageChanged: (UUID) -> Void = { _ in }
     var onPencilAction: (UIPencilPreferredAction) -> Void = { _ in }
@@ -200,6 +207,9 @@ final class PagedNotebookCanvasContainerView: UIView {
         pencilTouches.onDrawing = { [weak self] points in self?.pencilDrawing(points) }
         pencilTouches.onHoldReleased = { [weak self] in self?.clearHoldPreview() }
         pencilTouches.onHoldMoved = { [weak self] location in self?.moveLiveShape(to: location) ?? false }
+        pencilTouches.claimsTouch = { [weak self] location in self?.pencilGrabsShapeHandle(at: location) ?? false }
+        pencilTouches.onClaimedMove = { [weak self] location in self?.dragShapeHandle(to: location) }
+        pencilTouches.onClaimedEnd = { [weak self] cancelled in self?.releaseShapeHandle(cancelled: cancelled) }
         pencilTouches.holdThreshold = InkGestureSession.holdThreshold
         addGestureRecognizer(pencilTouches)
 
