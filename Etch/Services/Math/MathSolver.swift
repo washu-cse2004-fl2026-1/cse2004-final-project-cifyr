@@ -29,7 +29,7 @@ enum MathSolver {
         transcribe: Transcriber? = nil,
         note: Note = { _, _ in }
     ) async -> Result {
-        let result = await read(strokes: strokes, region: region, reader: reader, secondLook: secondLook, note: note)
+        let result = await read(strokes: strokes, region: region, reader: reader, note: note)
         guard case .answer(let display, let reading) = result else { return result }
         let problemIDs = Set(region.problem.map(\.id))
         let problemStrokes = strokes.filter { problemIDs.contains($0.id) }
@@ -37,16 +37,22 @@ enum MathSolver {
             note("math-digits", ["latex": reading.latex, "issue": veto])
             return .noAnswer(status: "Not sure I read that right", reading: reading)
         }
+        // Whether the device's own recognizer vouches for every digit, in which case a second look adds nothing: on
+        // real handwriting the misreadings the looks shared were exactly the ones the digit check catches.
+        var vouched = false
         if let transcribe, reading.kind != .matrix, let page = await transcribe(problemStrokes) {
             // Sums, integrals and the like are laid out in two dimensions, where the recognizer misses digits but
             // rarely invents them: there, every digit it saw must be in the reading.
-            let veto = digitChecked.contains(reading.kind) && !hasCalculus(reading)
-                ? digitVeto(page: page, reading: reading)
-                : missingDigits(page: page, reading: reading)
+            let linear = digitChecked.contains(reading.kind) && !hasCalculus(reading)
+            let veto = linear ? digitVeto(page: page, reading: reading) : missingDigits(page: page, reading: reading)
             if let veto {
                 note("math-digits", ["page": page, "latex": reading.latex, "issue": veto])
                 return .noAnswer(status: "Not sure I read that right", reading: reading)
             }
+            vouched = linear && !digits(page).isEmpty
+        }
+        if secondLook, !vouched, !(await confirmed(display, strokes: strokes, region: region, reader: reader, note: note)) {
+            return .noAnswer(status: "Not sure I read that right", reading: reading)
         }
         // After "x =" the answer continues the writer's line, so it must be the letter they wrote. The device's
         // recognizer reads that letter itself; a digit there ("4 =" under an equation) asks for nothing.
@@ -177,39 +183,35 @@ enum MathSolver {
             && page.contains(where: { $0.isNumber })
     }
 
-    private static func read(
-        strokes: [PKStroke],
-        region: MathRegion.Region,
-        reader: Reader,
-        secondLook: Bool,
-        note: Note
-    ) async -> Result {
+    private static func read(strokes: [PKStroke], region: MathRegion.Region, reader: Reader, note: Note) async -> Result {
         guard let picture = await MathRegion.picture(of: strokes) else {
             solverLog.error("Couldn't draw \(strokes.count) strokes of math as a PNG")
             return .noAnswer(status: "Couldn't read that", reading: nil)
         }
         let hint: MathHint = region.request == .solveFor ? .solveFor(variable: nil) : .equals
-        let first = await readAndCheck(picture, hint: hint, region: region, reader: reader, note: note)
-        guard case .answer(let lines, _) = first, secondLook else { return first }
-        // A small model can misread a symbol and the device then answers that other problem faithfully. A second look
-        // at a slightly different rendering has to reach the same answer; a third, at another, settles a second look
-        // that failed.
+        return await readAndCheck(picture, hint: hint, region: region, reader: reader, note: note)
+    }
+
+    // A small model can misread a symbol and the device then answers that other problem faithfully. A second look at a
+    // slightly different rendering has to reach the same answer; a third, at another, settles a second look that failed.
+    private static func confirmed(_ lines: [String], strokes: [PKStroke], region: MathRegion.Region, reader: Reader, note: Note) async -> Bool {
+        let hint: MathHint = region.request == .solveFor ? .solveFor(variable: nil) : .equals
         for (attempt, margin, side) in [(2, CGFloat(44), CGFloat(1000)), (3, CGFloat(64), CGFloat(1300))] {
             guard let other = await MathRegion.picture(of: strokes, margin: margin, longestSide: side) else { continue }
             switch await readAndCheck(other, hint: hint, region: region, reader: reader, note: note) {
             case .answer(let other, _):
                 if MathEquivalence.same(lines, other) {
                     solverLog.info("Look \(attempt) agrees: \(other.joined(separator: " | "), privacy: .public)")
-                    return first
+                    return true
                 }
                 solverLog.notice("Two readings disagree: \(lines.joined(separator: " | "), privacy: .public) vs \(other.joined(separator: " | "), privacy: .public)")
                 note("math-disagree", ["first": lines.joined(separator: " | "), "second": other.joined(separator: " | ")])
-                return .noAnswer(status: "Not sure I read that right", reading: nil)
+                return false
             case .noAnswer:
                 solverLog.info("Look \(attempt) gave no answer\(attempt == 2 ? "; one more look" : "")")
             }
         }
-        return .noAnswer(status: "Not sure I read that right", reading: nil)
+        return false
     }
 
     static func readAndCheck(_ picture: Data, hint: MathHint, region: MathRegion.Region, reader: Reader, note: Note) async -> Result {
