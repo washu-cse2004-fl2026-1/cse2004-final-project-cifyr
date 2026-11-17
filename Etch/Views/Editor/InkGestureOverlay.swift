@@ -122,8 +122,12 @@ struct InkGestureOverlay: View {
                 // While the loop is still being read it may turn out to be a command, so the buttons wait for that.
                 if !dragging, shapeEdit.preview == nil, session.proposal?.isReading != true {
                     let fillable = session.fillableSelection
-                    SelectionActionPalette(
-                        isArea: session.selection?.isArea == true,
+                    let style = session.selectionStyle
+                    let isArea = session.selection?.isArea == true
+                    let width = SelectionActionBar.width(isArea: isArea, restyles: style != nil, fillable: fillable != nil)
+                    let position = palettePosition(for: frame, width: width)
+                    SelectionActionBar(
+                        isArea: isArea,
                         onCopy: {
                             act {
                                 if let adopted = session.selection, adopted.strokeIDs.isEmpty {
@@ -133,21 +137,23 @@ struct InkGestureOverlay: View {
                                 }
                             }
                         },
-                        onDuplicate: { act(session.duplicateSelection) },
                         onDelete: { act(session.deleteSelection) },
-                        onCapture: {
+                        onFan: { action in
                             act {
-                                if let adopted = session.selection { onCapture(adopted) }
+                                switch action {
+                                case .duplicate: session.duplicateSelection()
+                                case .picture: if let adopted = session.selection { onCapture(adopted) }
+                                case .share: if let adopted = session.selection { onShare(adopted) }
+                                }
                             }
                         },
-                        onShare: {
-                            act {
-                                if let adopted = session.selection { onShare(adopted) }
-                            }
-                        },
-                        fill: fillable.map { target in (target.ink, { ink in act { session.fillSelection(with: ink) } }) }
+                        ink: style.map { style in (style.ink, { ink in act { session.recolorSelection(to: ink) } }) },
+                        weight: style.map { _ in { step in act { session.reweightSelection(by: step) } } },
+                        fill: fillable.map { target in (target.ink, { ink in act { session.fillSelection(with: ink) } }) },
+                        // Room above for the fan's captions, or it opens below.
+                        fansDown: position.y - SelectionActionBar.height / 2 < 150
                     )
-                    .position(palettePosition(for: frame, fillable: fillable != nil))
+                    .position(position)
                 }
             }
 
@@ -230,15 +236,15 @@ struct InkGestureOverlay: View {
 
     // Above the selection; below when there's no room. Always fully on screen and
     // off the tool rail.
-    private func palettePosition(for frame: CGRect, fillable: Bool) -> CGPoint {
+    private func palettePosition(for frame: CGRect, width: CGFloat) -> CGPoint {
         let viewport = canvasController.viewportSize
-        let half = SelectionActionPalette.width(fillable: fillable) / 2
+        let half = width / 2
         let railInset: CGFloat = 82
         let minX = (writingHand == WritingHand.left.rawValue ? 16 : railInset) + half
         let maxX = viewport.width - (writingHand == WritingHand.left.rawValue ? railInset : 16) - half
         let x = min(max(frame.midX, minX), max(minX, maxX))
         let above = frame.minY - 58
-        let y = above - SelectionActionPalette.height / 2 >= 72 ? above : min(frame.maxY + 58, viewport.height - 40)
+        let y = above - SelectionActionBar.height / 2 >= 72 ? above : min(frame.maxY + 58, viewport.height - 40)
         return CGPoint(x: x, y: y)
     }
 

@@ -517,7 +517,7 @@ final class EtchUITests: XCTestCase {
         keepScreenshot(of: app, named: "Etch Resized Square")
 
         let resized = selection.frame
-        app.buttons["Capture"].tap()
+        pickFromSelectionFan(1, in: app)
         XCTAssertTrue(app.staticTexts["Captured"].waitForExistence(timeout: 5))
         // The capture lands beside the square, already selected, so a drag places it.
         let placed = predicateWait { selection.exists && abs(selection.frame.minX - resized.minX) > 40 }
@@ -561,6 +561,71 @@ final class EtchUITests: XCTestCase {
         XCTAssertTrue(app.buttons["Clear fill"].waitForExistence(timeout: 3), "the blue dot now clears the fill")
         app.buttons["Clear fill"].tap()
         XCTAssertTrue(waitForValue(containing: "1 strokes", of: workspace))
+    }
+
+    @MainActor
+    func testSelectionBarRecolorsAndReweightsASnappedShape() throws {
+        XCUIDevice.shared.orientation = .portrait
+        let app = launchApp(hasCompletedInkGuide: true, syntheticGesture: "@heldsquare")
+        let workspace = app.otherElements["notebook-pages-workspace"]
+        XCTAssertTrue(waitForValue(containing: "1 strokes", of: workspace, timeout: 8))
+        // Held, the square snapped clean, and its corners can be dragged with the Pencil for a moment.
+        XCTAssertTrue(app.descendants(matching: .any)["shape-handle-0"].waitForExistence(timeout: 3), "the snapped square shows its handles")
+        XCTAssertEqual(app.descendants(matching: .any).matching(NSPredicate(format: "identifier BEGINSWITH 'shape-handle-'")).count, 4)
+        keepScreenshot(of: app, named: "Etch Snapped Square Handles")
+
+        workspace.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+        let selection = app.descendants(matching: .any)["ink-selection"]
+        XCTAssertTrue(selection.waitForExistence(timeout: 3))
+        XCTAssertTrue(app.descendants(matching: .any)["shape-handle-0"].waitForExistence(timeout: 3), "a selected shape keeps its handles")
+        let red = app.buttons["recolor-red"]
+        XCTAssertTrue(red.waitForExistence(timeout: 3), "selected ink offers the inks to recolor it")
+        XCTAssertTrue(app.buttons["weight-thicker"].exists && app.buttons["weight-thinner"].exists)
+        XCTAssertTrue(app.buttons["selection-fan-button"].exists)
+        XCTAssertFalse(app.buttons["Capture"].exists, "picture and share sit under the one fan button")
+        keepScreenshot(of: app, named: "Etch Selection Bar")
+
+        red.tap()
+        XCTAssertTrue(app.staticTexts["Red"].waitForExistence(timeout: 3))
+        XCTAssertTrue(waitForValue(containing: "1 strokes", of: workspace))
+        let frame = selection.frame
+        // The square's left side runs 14 pt inside the selection's frame.
+        XCTAssertTrue(predicateWait { self.hasRedInk(along: frame.minX + 6...frame.minX + 34, y: frame.midY, in: app.screenshot().image) },
+                      "the square is red now: \(frame)")
+        keepScreenshot(of: app, named: "Etch Recolored Square")
+
+        app.buttons["weight-thicker"].tap()
+        XCTAssertTrue(app.staticTexts["3.5 point"].waitForExistence(timeout: 3), "one step thicker than the 3 pt it was drawn at")
+        XCTAssertTrue(waitForValue(containing: "1 strokes", of: workspace))
+    }
+
+    @MainActor
+    func testSelectionFanTapDuplicatesAndHoldSlidesToAPicture() throws {
+        XCUIDevice.shared.orientation = .portrait
+        let app = launchApp(hasCompletedInkGuide: true, syntheticGesture: "@square")
+        let workspace = app.otherElements["notebook-pages-workspace"]
+        XCTAssertTrue(waitForValue(containing: "1 strokes", of: workspace, timeout: 8))
+        workspace.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+        let fan = app.buttons["selection-fan-button"]
+        XCTAssertTrue(fan.waitForExistence(timeout: 3))
+        XCTAssertEqual(fan.label, "Duplicate")
+        XCTAssertGreaterThan(fan.frame.minY, 150, "room above the bar for the fan")
+
+        fan.tap()
+        XCTAssertTrue(app.staticTexts["Duplicated"].waitForExistence(timeout: 3), "a tap duplicates")
+        XCTAssertTrue(waitForValue(containing: "2 strokes", of: workspace))
+
+        // A press held still and let go near the button picks nothing.
+        fan.press(forDuration: 0.8)
+        Thread.sleep(forTimeInterval: 0.5)
+        XCTAssertTrue((workspace.value as? String ?? "").contains("2 strokes"), "letting go on the button picks nothing")
+        XCTAssertFalse(app.descendants(matching: .any)["selection-fan-picture"].exists, "the fan closes")
+
+        // Held, the three options fan upward; sliding to the middle one and letting go captures a picture.
+        pickFromSelectionFan(1, in: app)
+        XCTAssertTrue(app.staticTexts["Captured"].waitForExistence(timeout: 5), "sliding to picture captures the selection")
+        XCTAssertFalse(app.descendants(matching: .any)["selection-fan-picture"].exists, "the fan closes")
+        keepScreenshot(of: app, named: "Etch Fan Captured")
     }
 
     @MainActor
@@ -654,9 +719,7 @@ final class EtchUITests: XCTestCase {
         let workspace = app.otherElements["notebook-pages-workspace"]
         XCTAssertTrue(waitForValue(containing: "1 strokes", of: workspace, timeout: 8))
         workspace.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
-        let share = app.buttons["Share"]
-        XCTAssertTrue(share.waitForExistence(timeout: 3))
-        share.tap()
+        pickFromSelectionFan(2, in: app)
         let sheet = app.otherElements["ActivityListView"]
         XCTAssertTrue(sheet.waitForExistence(timeout: 6) || app.collectionViews.cells.count > 0, "the share sheet opens")
         keepScreenshot(of: app, named: "Etch Share Capture")
@@ -1015,14 +1078,17 @@ final class EtchUITests: XCTestCase {
         offer.tap()
         let selection = app.descendants(matching: .any)["ink-selection"]
         XCTAssertTrue(selection.waitForExistence(timeout: 3))
-        XCTAssertTrue(app.buttons["Capture"].exists)
+        // An area can't be duplicated: its one button captures it, and holding it offers share too.
+        let fan = app.buttons["selection-fan-button"]
+        XCTAssertTrue(fan.exists)
+        XCTAssertEqual(fan.label, "Capture as picture")
         XCTAssertTrue(app.buttons["Copy"].exists)
-        XCTAssertTrue(app.buttons["Share"].exists)
         XCTAssertFalse(app.buttons["Delete"].exists, "an area has nothing to delete")
+        XCTAssertFalse(app.buttons["recolor-red"].exists, "an area has no ink to recolor")
         keepScreenshot(of: app, named: "Etch PDF Area Selected")
 
         let area = selection.frame
-        app.buttons["Capture"].tap()
+        fan.tap()
         XCTAssertTrue(app.staticTexts["Captured"].waitForExistence(timeout: 5))
         let placed = predicateWait { selection.exists && abs(selection.frame.minX - area.minX) + abs(selection.frame.minY - area.minY) > 40 }
         XCTAssertTrue(placed, "the captured picture is placed and selected beside the area: \(selection.frame) vs \(area)")
@@ -1311,6 +1377,27 @@ final class EtchUITests: XCTestCase {
         }
         app.launch()
         return app
+    }
+
+    // Presses the selection bar's fan button, slides to option `index` of the `count` fanned upward, and lets go.
+    @MainActor
+    private func pickFromSelectionFan(_ index: Int, of count: Int = 3, in app: XCUIApplication) {
+        let button = app.buttons["selection-fan-button"]
+        XCTAssertTrue(button.waitForExistence(timeout: 3), "the selection bar's fan button")
+        // As IslandInkFan lays them out: spaced pi / 5.5 apart, centred on straight up.
+        let spacing = Double.pi / 5.5
+        let angle = -Double.pi / 2 - spacing * Double(count - 1) / 2 + spacing * Double(index)
+        let start = button.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+        start.press(forDuration: 0.6, thenDragTo: start.withOffset(CGVector(dx: 100 * cos(angle), dy: 100 * sin(angle))),
+                    withVelocity: .slow, thenHoldForDuration: 0.3)
+    }
+
+    // A red ink pixel somewhere along a short horizontal run (in screen points) of a screenshot.
+    private func hasRedInk(along xs: ClosedRange<CGFloat>, y: CGFloat, in image: UIImage) -> Bool {
+        stride(from: xs.lowerBound, through: xs.upperBound, by: 1).contains { x in
+            let pixel = color(at: CGPoint(x: x, y: y), in: image)
+            return pixel.red > 140 && pixel.green < 110 && pixel.blue < 110
+        }
     }
 
     // Looks for a dark pixel within a few points of `point` (in screen points) in a screenshot.

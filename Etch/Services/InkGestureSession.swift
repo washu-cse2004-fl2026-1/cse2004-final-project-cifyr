@@ -1159,6 +1159,109 @@ final class InkGestureSession: ObservableObject {
         environment.feedback()
     }
 
+    // Pen widths the selection steps through, as the ink menu offers them.
+    static let restyleWidths: [CGFloat] = InkMenuView.widths
+
+    // The palette ink and the width the selected ink shares, for the bar to mark; nil for a mix, or with no ink selected.
+    // A loop still waiting counts: its bar shows at once.
+    var selectionStyle: (ink: InkNamedColor?, width: CGFloat?)? {
+        guard let selection = selection ?? pendingSelection, !selection.strokeIDs.isEmpty else { return nil }
+        let strokes = environment.drawing(selection.pageID).strokes.filter { selection.strokeIDs.contains($0.id) && !ShapeFill.isFill($0) }
+        guard !strokes.isEmpty else { return nil }
+        let inks = Set(strokes.map { Self.paletteInk(of: $0)?.key ?? "" })
+        let ink = inks.count == 1 ? Self.paletteInk(of: strokes[0]) : nil
+        let widths = strokes.map(Self.typicalWidth(of:))
+        let width = widths.allSatisfy({ abs($0 - widths[0]) < 0.25 }) ? widths[0] : nil
+        return (ink, width)
+    }
+
+    // Recolors the selected ink, keeping each stroke's pen and its see-through highlighter; one undo step. Fills keep
+    // their tint (the fill dots change those).
+    func recolorSelection(to ink: InkNamedColor) {
+        finishDrag()
+        guard let selection, !selection.strokeIDs.isEmpty else { return }
+        let drawing = environment.drawing(selection.pageID)
+        var renamed: [UUID: UUID] = [:]
+        let strokes = drawing.strokes.map { stroke -> PKStroke in
+            guard selection.strokeIDs.contains(stroke.id), !ShapeFill.isFill(stroke), Self.paletteInk(of: stroke) != ink else { return stroke }
+            var alpha: CGFloat = 1
+            stroke.ink.color.getRed(nil, green: nil, blue: nil, alpha: &alpha)
+            // A fresh ID: PencilKit doesn't redraw a stroke changed under the same one.
+            let recolored = PKStroke(ink: PKInk(stroke.ink.inkType, color: ink.uiColor.withAlphaComponent(alpha)), path: stroke.path,
+                                     transform: stroke.transform, mask: stroke.mask, randomSeed: stroke.randomSeed, id: UUID())
+            renamed[stroke.id] = recolored.id
+            return recolored
+        }
+        guard !renamed.isEmpty else {
+            logger.debug("Selected ink is already \(ink.name, privacy: .public); nothing to recolor")
+            environment.showStatus(ink.title)
+            return
+        }
+        applyRestyle(PKDrawing(strokes: strokes), renamed: renamed, selection: selection, before: drawing, name: "Recolor")
+        logger.info("Recolored \(renamed.count) selected strokes \(ink.name, privacy: .public)")
+        trace.log("recolor", pageID: selection.pageID, fields: ["ink": ink.key, "strokes": "\(renamed.count)"])
+        environment.showStatus(ink.title)
+    }
+
+    // Steps the selected ink one pen width thinner (-1) or thicker (+1) along the ink menu's widths. Every point's width
+    // scales alike, so pressure still shows; one undo step.
+    func reweightSelection(by step: Int) {
+        finishDrag()
+        guard let selection, !selection.strokeIDs.isEmpty, step != 0 else { return }
+        let drawing = environment.drawing(selection.pageID)
+        let targets = drawing.strokes.filter { selection.strokeIDs.contains($0.id) && !ShapeFill.isFill($0) }
+        guard !targets.isEmpty else { return }
+        let widths = targets.map(Self.typicalWidth(of:)).sorted()
+        let current = widths[widths.count / 2]
+        let steps = Self.restyleWidths
+        // Past the current width by more than rounding, so a step always shows.
+        let next = step > 0 ? steps.first { $0 > current * 1.05 } : steps.last { $0 < current / 1.05 }
+        guard let next, current > 0 else {
+            logger.debug("Selected ink at \(current) pt has no width step \(step > 0 ? "above" : "below", privacy: .public) it")
+            environment.showStatus(step > 0 ? "Already the thickest" : "Already the thinnest")
+            return
+        }
+        let factor = next / current
+        var renamed: [UUID: UUID] = [:]
+        let strokes = drawing.strokes.map { stroke -> PKStroke in
+            guard selection.strokeIDs.contains(stroke.id), !ShapeFill.isFill(stroke) else { return stroke }
+            let points = stroke.path.map { point in
+                PKStrokePoint(location: point.location, timeOffset: point.timeOffset,
+                              size: CGSize(width: point.size.width * factor, height: point.size.height * factor),
+                              opacity: point.opacity, force: point.force, azimuth: point.azimuth, altitude: point.altitude)
+            }
+            let reweighted = PKStroke(ink: stroke.ink, path: PKStrokePath(controlPoints: points, creationDate: stroke.path.creationDate),
+                                      transform: stroke.transform, mask: stroke.mask, randomSeed: stroke.randomSeed, id: UUID())
+            renamed[stroke.id] = reweighted.id
+            return reweighted
+        }
+        applyRestyle(PKDrawing(strokes: strokes), renamed: renamed, selection: selection, before: drawing, name: step > 0 ? "Thicker" : "Thinner")
+        logger.info("Reweighted \(renamed.count) selected strokes from \(current) to \(next) pt")
+        trace.log("reweight", pageID: selection.pageID, fields: ["from": String(format: "%.2f", current), "to": String(format: "%.2f", next)])
+        environment.showStatus("\(inkWidthLabel(next)) point")
+    }
+
+    // The restyled page goes in as one undo step and the selection follows the strokes to their new IDs.
+    private func applyRestyle(_ updated: PKDrawing, renamed: [UUID: UUID], selection: InkGestureSelection, before drawing: PKDrawing, name: String) {
+        environment.applyDrawing(updated, selection.pageID)
+        recordDrawingChange(pageID: selection.pageID, before: drawing, after: updated, name: name)
+        var moved = selection
+        moved.strokeIDs = Set(selection.strokeIDs.map { renamed[$0] ?? $0 })
+        moved.bounds = Self.selection(of: moved.strokeIDs, images: selection.imageIDs, in: updated,
+                                      placed: environment.images(selection.pageID), pageID: selection.pageID)?.bounds ?? selection.bounds
+        self.selection = moved
+        environment.feedback()
+    }
+
+    // The palette ink a stroke is written in, whatever its transparency.
+    static func paletteInk(of stroke: PKStroke) -> InkNamedColor? {
+        var red: CGFloat = 0, green: CGFloat = 0, blue: CGFloat = 0, alpha: CGFloat = 0
+        guard stroke.ink.color.getRed(&red, green: &green, blue: &blue, alpha: &alpha) else { return nil }
+        return (IslandInkFan.inks + InkNamedColor.palette).first {
+            abs($0.red - red) < 0.02 && abs($0.green - green) < 0.02 && abs($0.blue - blue) < 0.02
+        }
+    }
+
     // Puts a captured picture on the page, selected, so one drag takes it wherever it should go.
     func placeImage(_ image: PageImage, pageID: UUID) {
         flushDeferred()
