@@ -1,3 +1,4 @@
+import Combine
 import Foundation
 import PDFKit
 import PencilKit
@@ -328,6 +329,24 @@ struct AppStoreTests {
         await store.load()
         #expect(!opened.isEmpty)
         #expect(store.library.notebooks.map(\.id) == opened)
+    }
+
+    // The editor watches the store; previews no view shows mustn't re-render it once per notebook at launch.
+    @Test func loadingPreviewsDoesNotRepublishOncePerNotebook() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        let first = AppStore(repository: NoteRepository(rootURL: root))
+        await first.load()
+        var ids: [UUID] = []
+        for number in 1...8 { ids.append(try #require(await first.createNotebook(name: "Notebook \(number)"))) }
+
+        let relaunched = AppStore(repository: NoteRepository(rootURL: root))
+        var changes = 0
+        let watcher = relaunched.objectWillChange.sink { changes += 1 }
+        await relaunched.load()
+        withExtendedLifetime(watcher) {}
+
+        #expect(ids.allSatisfy { relaunched.notebookPreviews[$0] != nil }, "every notebook's preview is still read")
+        #expect(changes <= 4, "library, selection and loaded, not one per preview (\(changes) changes)")
     }
 
     // Found in review: with a write failing, reopening the notebook read the older file, and the next stroke replaced

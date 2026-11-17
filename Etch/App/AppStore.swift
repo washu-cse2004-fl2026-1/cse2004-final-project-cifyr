@@ -23,7 +23,9 @@ final class AppStore: ObservableObject {
     static let lastImportFolderKey = "Etch.LastImportFolderID"
     static let quickNotesName = "Quick Notes"
     @Published private(set) var library = LibrarySnapshot()
-    @Published private(set) var notebookPreviews: [UUID: UIImage] = [:]
+    // Not published: no view shows these, and each one published re-rendered the open editor, once per notebook at
+    // launch and again as each preview is redrawn.
+    private(set) var notebookPreviews: [UUID: UIImage] = [:]
     @Published var selectedFolderID: UUID?
     @Published var selectedNotebookID: UUID?
     @Published var presentedError: AppError?
