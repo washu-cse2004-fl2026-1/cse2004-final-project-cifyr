@@ -428,3 +428,107 @@ struct HeldArchTests {
         #expect(a.distance(to: a0) < 0.5 && b.distance(to: b0) < 1 && c.distance(to: c0) < 0.5)
     }
 }
+
+// "Make it so I can make checkboxes work: if I ✓ it, it'll cross out".
+@MainActor
+struct CheckboxTests {
+    static let box = InkGestureSynthesizer.polyline([
+        CGPoint(x: 100, y: 398), CGPoint(x: 126, y: 399), CGPoint(x: 125, y: 424), CGPoint(x: 101, y: 423), CGPoint(x: 100, y: 401)
+    ])
+
+    static func tick(in box: CGRect, start: Date = Date()) -> PKStroke {
+        InkGestureSynthesizer.polyline([
+            CGPoint(x: box.minX + 4, y: box.midY), CGPoint(x: box.minX + 10, y: box.maxY - 3), CGPoint(x: box.maxX + 4, y: box.minY - 8)
+        ], start: start, pointsPerSecond: 300)
+    }
+
+    private func checklist(_ harness: GestureHarness, item: String = "buy milk", color: UIColor = .systemBlue) -> (box: PKStroke, words: [PKStroke]) {
+        let words = InkGestureSynthesizer.handwriting(item, origin: CGPoint(x: 142, y: 420)).map {
+            PKStroke(ink: PKInk(.pen, color: color), path: $0.path, transform: $0.transform)
+        }
+        harness.pencil([Self.box] + words)
+        harness.session.flushDeferred()
+        return (Self.box, words)
+    }
+
+    @Test func tickInTheBoxStrikesTheLineThrough() async throws {
+        let harness = GestureHarness()
+        let (box, words) = checklist(harness)
+        let before = harness.drawing.strokes.map(\.id)
+        let tick = Self.tick(in: box.renderBounds)
+        harness.pencil([tick])
+        #expect(harness.drawing.strokes.count == before.count + 2, "the tick and a strike")
+        let strike = try #require(harness.drawing.strokes.last)
+        #expect(strike.id != tick.id)
+        guard case .line(let from, let to) = try #require(InkGestureSession.cleanShape(of: strike)) else { Issue.record("not a line"); return }
+        let text = InkGestureSynthesizer.bounds(of: words)
+        #expect(abs(from.y - to.y) < 0.5, "straight and level")
+        #expect(from.x <= text.minX + 6 && to.x >= text.maxX - 6, "through the whole line of writing: \(from.x)-\(to.x) vs \(text)")
+        #expect(from.y > text.minY && from.y < text.maxY)
+        #expect(strike.ink.color == words[0].ink.color, "in the writing's own ink")
+        #expect(harness.session.proposal == nil)
+
+        harness.history.undo()
+        #expect(harness.drawing.strokes.map(\.id) == before, "one undo takes back the tick and the strike")
+    }
+
+    @Test func secondItemIsStruckAlone() async throws {
+        let harness = GestureHarness()
+        let (box, words) = checklist(harness)
+        let lower = InkGestureSynthesizer.polyline(Self.box.path.map { CGPoint(x: $0.location.x, y: $0.location.y + 60) })
+        let second = InkGestureSynthesizer.handwriting("call mom", origin: CGPoint(x: 142, y: 480))
+        harness.pencil([lower] + second)
+        harness.session.flushDeferred()
+        harness.pencil([Self.tick(in: lower.renderBounds)])
+        let strike = try #require(harness.drawing.strokes.last)
+        let struck = strike.renderBounds
+        #expect(struck.intersects(InkGestureSynthesizer.bounds(of: second)))
+        #expect(!struck.intersects(InkGestureSynthesizer.bounds(of: words)), "the item above stays")
+        _ = box
+    }
+
+    @Test func tickWithoutABoxIsWriting() async throws {
+        let harness = GestureHarness()
+        let words = InkGestureSynthesizer.handwriting("buy milk", origin: CGPoint(x: 142, y: 420))
+        harness.pencil(words)
+        harness.session.flushDeferred()
+        let tick = Self.tick(in: CGRect(x: 100, y: 398, width: 26, height: 26))
+        harness.pencil([tick])
+        harness.session.flushDeferred()
+        #expect(harness.drawing.strokes.count == words.count + 1)
+    }
+
+    @Test func tickInAnEmptyBoxStaysATick() async throws {
+        let harness = GestureHarness()
+        harness.pencil([Self.box])
+        harness.session.flushDeferred()
+        harness.pencil([Self.tick(in: Self.box.renderBounds)])
+        harness.session.flushDeferred()
+        #expect(harness.drawing.strokes.count == 2)
+    }
+
+    @Test func aStruckLineIsntStruckAgain() async throws {
+        let harness = GestureHarness()
+        let (box, _) = checklist(harness)
+        harness.pencil([Self.tick(in: box.renderBounds)])
+        let count = harness.drawing.strokes.count
+        harness.pencil([Self.tick(in: box.renderBounds, start: Date().addingTimeInterval(2))])
+        harness.session.flushDeferred()
+        #expect(harness.drawing.strokes.count == count + 1, "only the second tick lands")
+    }
+
+    // Letters shaped like ticks ("v", "√") in ordinary writing never strike anything.
+    @Test func writingWithTickShapesStrikesNothing() async throws {
+        let harness = GestureHarness()
+        let words = InkGestureSynthesizer.handwriting("move over 12 lives", origin: CGPoint(x: 100, y: 420))
+        harness.pencil(words)
+        harness.session.flushDeferred()
+        #expect(harness.drawing.strokes.count == words.count)
+    }
+
+    @Test func checkMarkShape() {
+        #expect(InkShapeRecognizer.isCheckMark([CGPoint(x: 0, y: 10), CGPoint(x: 6, y: 20), CGPoint(x: 24, y: -6)]))
+        #expect(!InkShapeRecognizer.isCheckMark([CGPoint(x: 0, y: 0), CGPoint(x: 10, y: 20), CGPoint(x: 20, y: 0)]), "a v's legs are alike")
+        #expect(!InkShapeRecognizer.isCheckMark([CGPoint(x: 24, y: -6), CGPoint(x: 6, y: 20), CGPoint(x: 0, y: 10)]), "drawn backwards")
+    }
+}

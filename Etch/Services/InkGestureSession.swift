@@ -321,6 +321,10 @@ final class InkGestureSession: ObservableObject {
            scratchOut(stroke, held: false, commit: commit, reason: "Scratch") {
             return
         }
+        if records.count == 1, let stroke = commit.addedStrokes.first, tools.tool == .pen,
+           checkOff(stroke, record: records[0], commit: commit) {
+            return
+        }
         if records.count == 1, let stroke = commit.addedStrokes.first, tools.tool != .eraser,
            max(penHold, Self.restingTime(of: stroke, within: 4 / gestureScale)) >= Self.holdThreshold,
            handleHeldStroke(stroke, commit: commit) {
@@ -703,6 +707,69 @@ final class InkGestureSession: ObservableObject {
             recordDrawingChange(pageID: waiting.pageID, before: waiting.before, after: waiting.after, name: "Write")
         }
         offerShapeEdit(stroke, shape: shape, pageID: pageID)
+    }
+
+    // Asked for on the iPad: a tick in a small drawn box crosses out the line written beside it. A straight line goes
+    // through that writing in its own ink and width; the tick stays, and both are one undo step. Writing already struck
+    // through isn't struck again.
+    private func checkOff(_ tick: PKStroke, record: InkGestureStrokeRecord, commit: NotebookStrokeCommit) -> Bool {
+        guard InkShapeRecognizer.isCheckMark(handScaled(record.points)) else { return false }
+        let near = strokeRecords(in: commit.before, near: record.bounds)
+        guard let box = near.first(where: { InkShapeRecognizer.isCheckBox(handScaled($0), holding: handScaled(record.points)) }) else {
+            logger.debug("Tick at \(Self.describe(record.bounds), privacy: .public) isn't in a drawn box; keeping it as writing")
+            return false
+        }
+        let line = checklistLine(beside: box, in: commit.before)
+        guard !line.isEmpty else {
+            logger.debug("Ticked box at \(Self.describe(box.bounds), privacy: .public) has no writing beside it; the tick stays")
+            return false
+        }
+        let text = line.reduce(CGRect.null) { $0.union(cachedRecord($1).bounds) }
+        let middles = line.map { cachedRecord($0).bounds.midY }.sorted()
+        let y = middles[middles.count / 2]
+        if line.contains(where: { stroke in
+            guard let strike = InkShapeRecognizer.straightLine(cachedRecord(stroke).points, minimumLength: text.width * 0.7) else { return false }
+            return InkShapeRecognizer.angle(from: strike.start, to: strike.end) <= 12 || InkShapeRecognizer.angle(from: strike.start, to: strike.end) >= 168
+        }) {
+            logger.info("Ticked box at \(Self.describe(box.bounds), privacy: .public): its line is already struck through")
+            return false
+        }
+        let written = line.first { $0.ink.inkType != .marker } ?? line[0]
+        let widths = line.map(Self.typicalWidth(of:)).sorted()
+        let strike = Self.stroke(
+            for: .line(CGPoint(x: text.minX - 4, y: y), CGPoint(x: text.maxX + 4, y: y)),
+            ink: PKInk(written.ink.inkType == .marker ? .pen : written.ink.inkType, color: written.ink.color),
+            width: widths[widths.count / 2]
+        )
+        let after = PKDrawing(strokes: commit.after.strokes + [strike])
+        environment.applyDrawing(after, commit.pageID)
+        recordDrawingChange(pageID: commit.pageID, before: commit.before, after: after, name: "Check off")
+        logger.info("Tick in the box at \(Self.describe(box.bounds), privacy: .public) struck through \(line.count) strokes across \(Self.describe(text), privacy: .public)")
+        trace.log("check-off", pageID: commit.pageID, fields: ["box": Self.describe(box.bounds), "struck": "\(line.count)"])
+        environment.feedback()
+        return true
+    }
+
+    // The writing on a checkbox's line: ink right of the box whose middle sits level with it, word after word until a
+    // gap wider than a few letters or the next box.
+    private func checklistLine(beside box: InkGestureStrokeRecord, in drawing: PKDrawing) -> [PKStroke] {
+        let band = box.bounds
+        let height = max(band.height, 12)
+        let candidates = drawing.strokes.compactMap { stroke -> (stroke: PKStroke, bounds: CGRect)? in
+            guard stroke.id != box.id, !ShapeFill.isFill(stroke) else { return nil }
+            let bounds = cachedRecord(stroke).bounds
+            guard bounds.minX >= band.maxX - 2, abs(bounds.midY - band.midY) <= height * 0.9, bounds.height <= height * 3.5 else { return nil }
+            return (stroke, bounds)
+        }.sorted { $0.bounds.minX < $1.bounds.minX }
+        var line: [PKStroke] = []
+        var reach = band.maxX + max(band.width * 3, 60)
+        for candidate in candidates {
+            guard candidate.bounds.minX <= reach else { break }
+            if line.count > 0, InkShapeRecognizer.isCheckBox(cachedRecord(candidate.stroke), holding: [CGPoint(x: candidate.bounds.midX, y: candidate.bounds.midY)]) { break }
+            line.append(candidate.stroke)
+            reach = max(reach, candidate.bounds.maxX + max(height * 2.5, 50))
+        }
+        return line
     }
 
     // Erases the ink a scribble or a pile of loops crosses out (see InkShapeRecognizer.scratchOut).
