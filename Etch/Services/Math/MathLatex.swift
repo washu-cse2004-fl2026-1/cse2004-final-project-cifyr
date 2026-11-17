@@ -4,13 +4,15 @@ import Foundation
 // convert exactly; anything left over still fails to parse in MathVerifier, which rejects it.
 enum MathLatex {
     static func calculatorSyntax(_ text: String) -> String {
-        var out = functionArguments(text)
+        var out = functionArguments(fractionCalls(text))
         guard out.contains("\\") || out.contains("{") else { return out }
         for (latex, plain) in [("\\left", ""), ("\\right", ""), ("\\cdot", "*"), ("\\times", "*"), ("\\div", "/"),
                                ("\\,", ""), ("\\;", ""), ("\\!", ""), ("\\ ", " "), ("\\infty", "inf"), ("\\pi", "pi"),
                                ("\\lvert", "|"), ("\\rvert", "|"), ("\\vert", "|")] {
             out = out.replacingOccurrences(of: latex, with: plain)
         }
+        out = replacingCommand("text", arguments: 1, in: out) { " \($0[0]) " }
+        out = replacingCommand("mathrm", arguments: 1, in: out) { " \($0[0]) " }
         out = replacingCommand("frac", arguments: 2, in: out) { "(\($0[0]))/(\($0[1]))" }
         out = replacingCommand("dfrac", arguments: 2, in: out) { "(\($0[0]))/(\($0[1]))" }
         out = replacingCommand("sqrt", arguments: 1, in: out) { "sqrt(\($0[0]))" }
@@ -19,6 +21,25 @@ enum MathLatex {
         out = out.replacingOccurrences(of: "{", with: "(").replacingOccurrences(of: "}", with: ")")
         // "\sin \theta" only becomes "sin theta" once the backslashes are gone.
         return functionArguments(out)
+    }
+
+    // "frac(x^2 - 1, x - 1)", LaTeX's \frac with its braces already turned into a call, as "(x^2 - 1)/(x - 1)".
+    private static func fractionCalls(_ text: String) -> String {
+        var out = text
+        while let start = out.range(of: #"(?<![A-Za-z\\])frac\("#, options: .regularExpression) {
+            let open = out.index(before: start.upperBound)
+            var depth = 0
+            var close: String.Index?
+            var index = open
+            while index < out.endIndex {
+                if out[index] == "(" { depth += 1 }
+                if out[index] == ")" { depth -= 1; if depth == 0 { close = index; break } }
+                index = out.index(after: index)
+            }
+            guard let close, let parts = MathVerifier.tupleComponents(String(out[open...close])), parts.count == 2 else { return out }
+            out.replaceSubrange(start.lowerBound...close, with: "(\(parts[0]))/(\(parts[1]))")
+        }
+        return out
     }
 
     // "sin theta", "cos x": a function name followed by a bare name or number takes it as its argument.

@@ -87,10 +87,62 @@ extension MathReading {
     // Only integrals, derivatives, sums and products that have a number value are worked out; the rest of the
     // expression is kept as written ("int(x^3, x, 0, 3)/x" becomes "81/4/x" written "81/(4x)" by the reader's style).
     private func deviceSimplify() -> Answer? {
-        guard let text = expression, let parsed = try? MathExpression(text), parsed.containsCalculus,
-              let folded = parsed.foldingCalculus() else { return nil }
-        let shown = folded.calculatorText
+        guard let text = expression, let parsed = try? MathExpression(text) else { return nil }
+        let shown: String
+        if parsed.containsCalculus {
+            guard let folded = parsed.foldingCalculus() else { return nil }
+            shown = folded.calculatorText
+        } else {
+            guard let polynomial = Self.simplifiedPolynomial(parsed) else { return nil }
+            shown = polynomial
+        }
         return Answer(displayLines: [shown], values: [], expression: shown, matrix: nil)
+    }
+
+    // A polynomial in one variable expanded ("(x + 2)^2" is "x^2 + 4x + 4"), or a quotient of two that divides exactly
+    // ("(x^2 - 1)/(x - 1)" is "x + 1"); nil otherwise, or when a coefficient isn't a small fraction.
+    static func simplifiedPolynomial(_ expression: MathExpression) -> String? {
+        guard expression.variables.count == 1, let name = expression.variables.first else { return nil }
+        if let coefficients = expression.polynomialCoefficients(in: name) {
+            return polynomialText(coefficients, name)
+        }
+        guard case .binary(.divide, let top, let bottom) = expression.root,
+              let numerator = MathExpression(source: "", root: top).polynomialCoefficients(in: name),
+              let denominator = MathExpression(source: "", root: bottom).polynomialCoefficients(in: name) else { return nil }
+        let d = Polynomial(coefficients: denominator)
+        guard d.degree >= 1 else { return nil }
+        var remainder = Polynomial(coefficients: numerator).coefficients
+        guard remainder.count > d.degree else { return nil }
+        var quotient = Array(repeating: 0.0, count: remainder.count - d.degree)
+        for k in stride(from: remainder.count - 1, through: d.degree, by: -1) {
+            let factor = remainder[k] / d.coefficients[d.degree]
+            quotient[k - d.degree] = factor
+            for (i, c) in d.coefficients.enumerated() { remainder[k - d.degree + i] -= factor * c }
+        }
+        let scale = numerator.map(abs).max() ?? 1
+        guard remainder.prefix(d.degree).allSatisfy({ abs($0) <= 1e-12 * scale }) else { return nil }
+        return polynomialText(quotient, name)
+    }
+
+    private static func polynomialText(_ coefficients: [Double], _ name: String) -> String? {
+        var terms: [String] = []
+        for power in stride(from: coefficients.count - 1, through: 0, by: -1) {
+            let c = coefficients[power]
+            guard let exact = Rational.approximating(c, maximumDenominator: 1000, tolerance: 1e-12 * max(1, abs(c))) else { return nil }
+            if exact.isZero { continue }
+            let magnitude = Rational(abs(exact.numerator), exact.denominator)!
+            let variable = power == 0 ? "" : power == 1 ? name : "\(name)^\(power)"
+            var number = magnitude.description
+            if power > 0, magnitude == .one { number = "" }
+            if magnitude.denominator != 1, power > 0 { number = "(\(number))" }
+            let term = number + variable
+            if terms.isEmpty {
+                terms.append(exact.numerator < 0 ? "-" + term : term)
+            } else {
+                terms.append((exact.numerator < 0 ? "- " : "+ ") + term)
+            }
+        }
+        return terms.isEmpty ? "0" : terms.joined(separator: " ")
     }
 
     private func deviceIntegral() -> Answer? {

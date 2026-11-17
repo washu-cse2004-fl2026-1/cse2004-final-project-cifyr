@@ -128,6 +128,13 @@ struct OllamaMathReader: Sendable {
     // A result the model wrote only as a display line is taken from that line. Safe: MathVerifier checks the result
     // against the problem, and the display against the result.
     static func filledIn(_ reading: MathReading) -> MathReading {
+        if reading.kind == .gradient, let answer = reading.answer, answer.values.isEmpty,
+           let components = MathVerifier.tupleComponents(answer.displayLines.joined(separator: " ")) {
+            logger.info("Filled the gradient's components from its display: \(components)")
+            return reading.replacingAnswer(
+                MathReading.Answer(displayLines: answer.displayLines, values: components, expression: answer.expression, matrix: answer.matrix)
+            )
+        }
         if reading.kind == .matrix, let answer = reading.answer, answer.displayLines.isEmpty, let matrix = answer.matrix, !matrix.isEmpty {
             let rows = matrix.map { "[" + $0.joined(separator: " ") + "]" }
             logger.info("Filled the matrix display lines from answer.matrix: \(rows.joined(separator: " "))")
@@ -155,27 +162,119 @@ struct OllamaMathReader: Sendable {
     static func reclassified(_ reading: MathReading, hint: MathHint) -> MathReading {
         var kind = reading.kind
         var expression = reading.expression.flatMap { $0.trimmingCharacters(in: .whitespaces).isEmpty ? nil : $0 }
+        var variable = reading.variable
+        var lower = reading.lower
+        var matrixOperation = reading.matrixOperation
+        var matrices = reading.matrices
+        // "(x + 2)^2 =" read as the equation (x + 2)^2 = 0: the writer asked for the left side, not its roots.
         if hint == .equals, kind == .solve, reading.equations == nil,
-           reading.equation.map({ $0.right.trimmingCharacters(in: .whitespaces).isEmpty }) ?? true {
+           reading.equation.map({ ["", "0"].contains($0.right.trimmingCharacters(in: .whitespaces)) }) ?? true {
             expression = reading.equation?.left ?? expression
             kind = .simplify
         }
-        if expression == nil, [.arithmetic, .evaluate, .simplify].contains(kind) {
+        // "pH = -log(0.001)", "F = (2 N)(3)": the name is a label, the value is the right side.
+        if [.arithmetic, .evaluate, .simplify, .quantity].contains(kind), let text = expression,
+           let match = text.wholeMatch(of: /\s*[A-Za-z][A-Za-z_0-9]*\s*=\s*([^=]+)/) {
+            expression = String(match.output.1)
+        }
+        if kind == .limit, expression == nil || lower == nil, let parts = limitParts(reading.latex) {
+            variable = variable ?? parts.variable
+            lower = lower ?? parts.point
+            expression = expression ?? parts.function
+        }
+        if expression == nil, [.arithmetic, .evaluate, .simplify, .quantity].contains(kind) {
             var fromLatex = MathLatex.calculatorSyntax(reading.latex).trimmingCharacters(in: .whitespaces)
             while fromLatex.hasSuffix("=") { fromLatex = String(fromLatex.dropLast()).trimmingCharacters(in: .whitespaces) }
-            if !fromLatex.isEmpty, !fromLatex.contains("="), (try? MathExpression(fromLatex)) != nil { expression = fromLatex }
+            let parses = kind == .quantity ? (try? MathQuantity.prepare(fromLatex)).flatMap { try? MathExpression($0) } != nil
+                : (try? MathExpression(fromLatex)) != nil
+            if !fromLatex.isEmpty, !fromLatex.contains("="), parses { expression = fromLatex }
+        }
+        // "(8.99e9 N m^2/C^2)(2e-6 C)..." read as bare arithmetic: the LaTeX kept the units, so it's a quantity.
+        if [.arithmetic, .evaluate].contains(kind) {
+            var withUnits = MathLatex.calculatorSyntax(reading.latex).trimmingCharacters(in: .whitespaces)
+            while withUnits.hasSuffix("=") { withUnits = String(withUnits.dropLast()).trimmingCharacters(in: .whitespaces) }
+            if !withUnits.contains("="), let measured = try? MathQuantity.evaluate(withUnits), !measured.dimension.isNone {
+                kind = .quantity
+                expression = withUnits
+            }
+        }
+        // "eigenvalues [[2 1],[1 2]]" in the expression: a matrix operation written as text.
+        if [.arithmetic, .evaluate, .simplify, .other].contains(kind), let text = expression,
+           let written = writtenMatrixOperation(text) {
+            kind = .matrix
+            matrixOperation = written.operation
+            matrices = [written.rows]
+            expression = nil
         }
         if [.arithmetic, .evaluate].contains(kind), let expression, let parsed = try? MathExpression(expression), !parsed.variables.isEmpty {
             kind = .simplify
         }
-        guard kind != reading.kind || expression != reading.expression else { return reading }
-        logger.info("Reclassified a \(reading.kind.rawValue, privacy: .public) reading as \(kind.rawValue, privacy: .public) with expression \(expression ?? "nil")")
-        return MathReading(
-            readable: reading.readable, kind: kind, latex: reading.latex, variable: reading.variable, variables: reading.variables,
+        let changed = kind != reading.kind || expression != reading.expression || lower != reading.lower
+            || variable != reading.variable || matrixOperation != reading.matrixOperation
+        let adjusted = changed ? MathReading(
+            readable: reading.readable, kind: kind, latex: reading.latex, variable: variable, variables: reading.variables,
             expression: expression, equation: kind == .simplify ? nil : reading.equation, equations: reading.equations,
-            lower: reading.lower, upper: reading.upper, matrixOperation: reading.matrixOperation, matrices: reading.matrices,
+            lower: lower, upper: reading.upper, matrixOperation: matrixOperation, matrices: matrices,
             answer: reading.answer
-        )
+        ) : reading
+        if changed {
+            logger.info("Reclassified a \(reading.kind.rawValue, privacy: .public) reading as \(kind.rawValue, privacy: .public) with expression \(expression ?? "nil")")
+        }
+        return splittingLetterProducts(adjusted)
+    }
+
+    // "lim_{x \to \infty} \frac{3x^2 + 1}{x^2}" as (x, inf, (3x^2 + 1)/(x^2)).
+    static func limitParts(_ latex: String) -> (variable: String, point: String, function: String)? {
+        guard let match = latex.firstMatch(of: /\\?lim_\{?\s*([A-Za-z])\s*(?:\\to|\\rightarrow|→|->)\s*([^}]+?)\s*\}?\s+(.+)$/)
+        else { return nil }
+        var function = MathLatex.calculatorSyntax(String(match.output.3)).trimmingCharacters(in: .whitespaces)
+        while function.hasSuffix("=") { function = String(function.dropLast()).trimmingCharacters(in: .whitespaces) }
+        let point = MathLatex.calculatorSyntax(String(match.output.2)).replacingOccurrences(of: "∞", with: "inf")
+        guard (try? MathExpression(function)) != nil, (try? MathExpression(point)) != nil else { return nil }
+        return (String(match.output.1), point, function)
+    }
+
+    // "det [[1 2],[3 4]]", "eigenvalues([[2, 1], [1, 2]])": the operation and the rows.
+    static func writtenMatrixOperation(_ text: String) -> (operation: MathReading.MatrixOperation, rows: [[String]])? {
+        guard let match = text.wholeMatch(of: /\s*(eigenvalues|det|determinant|trace|tr|rank|transpose|inverse)\s*\(?\s*\[\s*\[(.+)\]\s*\]\s*\)?\s*/)
+        else { return nil }
+        let operation: MathReading.MatrixOperation = switch String(match.output.1) {
+        case "eigenvalues": .eigenvalues
+        case "det", "determinant": .determinant
+        case "trace", "tr": .trace
+        case "rank": .rank
+        case "transpose": .transpose
+        default: .inverse
+        }
+        let rows = String(match.output.2).split(separator: /\]\s*,?\s*\[/).map { row in
+            row.split(whereSeparator: { $0 == "," || $0.isWhitespace }).map(String.init)
+        }
+        guard let width = rows.first?.count, width > 0, rows.allSatisfy({ $0.count == width }) else { return nil }
+        return (operation, rows)
+    }
+
+    // "2xy" for 2*x*y when x and y are the problem's own single-letter variables and "xy" isn't one: small models write
+    // products the way they're handwritten, which calculator syntax reads as one name.
+    static func splittingLetterProducts(_ reading: MathReading) -> MathReading {
+        let problem = [reading.expression, reading.equation?.left, reading.equation?.right].compactMap { $0 }
+            + (reading.equations ?? []).flatMap { [$0.left, $0.right] }
+        let names = problem.compactMap { try? MathExpression($0) }.reduce(Set<String>()) { $0.union($1.variables) }
+        let letters = Set(names.filter { $0.count == 1 }.compactMap(\.first))
+        guard letters.count >= 2, let answer = reading.answer else { return reading }
+        func split(_ text: String) -> String {
+            text.replacing(/[A-Za-z]{2,}(?![A-Za-z_(])/) { match in
+                let word = String(match.output)
+                guard !names.contains(word), word.allSatisfy({ letters.contains($0) }),
+                      MathExpression.Function.named(word) == nil, MathExpression.constantNames[word] == nil,
+                      MathExpression.Calculus(rawValue: word) == nil else { return word }
+                return word.map(String.init).joined(separator: "*")
+            }
+        }
+        let fixed = MathReading.Answer(displayLines: answer.displayLines.map(split), values: answer.values.map(split),
+                                       expression: answer.expression.map(split), matrix: answer.matrix)
+        guard fixed != answer else { return reading }
+        logger.info("Split letter products in the answer: \(answer.expression ?? answer.values.joined(separator: ", ")) -> \(fixed.expression ?? fixed.values.joined(separator: ", "))")
+        return reading.replacingAnswer(fixed)
     }
 
     // The outermost {...} of a reply, for models that wrap the JSON in a code fence or a sentence.
@@ -290,10 +389,10 @@ enum OllamaMathPrompt {
     {"readable":true,"kind":"simplify","latex":"\\\\frac{\\\\int_0^3 x^3\\\\,dx}{x}","variable":"x","variables":null,\
     "expression":"int(x^3, x, 0, 3)/x","equation":null,"equations":null,"lower":null,"upper":null,\
     "matrix_operation":null,"matrices":null,"answer":{"display_lines":["81/(4x)"],"values":[],"expression":"81/(4x)","matrix":null}}
-    [1 2] stacked over [3 4] inside one pair of brackets, then [5 6] over [7 8], then = gives
-    {"readable":true,"kind":"matrix","latex":"AB","variable":null,"variables":null,"expression":null,"equation":null,\
-    "equations":null,"lower":null,"upper":null,"matrix_operation":"multiply","matrices":[[["1","2"],["3","4"]],[["5","6"],["7","8"]]],\
-    "answer":{"display_lines":["[19 22]","[43 50]"],"values":[],"expression":null,"matrix":[["19","22"],["43","50"]]}}
+    Two ∫ signs, 0 to 1 then 0 to 2, before xy dy dx = gives
+    {"readable":true,"kind":"evaluate","latex":"\\\\int_0^1\\\\int_0^2 xy\\\\,dy\\\\,dx","variable":null,"variables":null,\
+    "expression":"int(int(x*y, y, 0, 2), x, 0, 1)","equation":null,"equations":null,"lower":null,"upper":null,\
+    "matrix_operation":null,"matrices":null,"answer":{"display_lines":["1"],"values":["1"],"expression":null,"matrix":null}}
     Σ with n=6 below and 9 above, then 35 + 2n, then = gives
     {"readable":true,"kind":"evaluate","latex":"\\\\sum_{n=6}^{9} (35+2n)","variable":null,"variables":null,\
     "expression":"sum(35 + 2n, n, 6, 9)","equation":null,"equations":null,"lower":null,"upper":null,\

@@ -150,7 +150,7 @@ struct MathLiveSuiteTests {
             p("calc 2", "geometric series", row([.big("Σ", lower: "n=0", upper: "∞"), .fraction("1", "2^n"), .text("=")], xHeight: 18), ["2"]),
             p("calc 2", "improper integral", row([.big("∫", lower: "0", upper: "∞"), .text("e^(-x) dx =")], xHeight: 18), ["1"]),
             // Calculus 3
-            p("calc 3", "partial in x", row([.fraction("∂", "∂x"), .text("(x^2 y) =")], xHeight: 18), ["2xy"]),
+            p("calc 3", "partial in x", row([.fraction("∂", "∂x"), .text("(x^2 y) =")], xHeight: 18), ["2x*y"]),
             p("calc 3", "partial in y", row([.fraction("∂", "∂y"), .text("(x^2 y + y^3) =")], xHeight: 16), ["x^2 + 3y^2"]),
             p("calc 3", "double integral", row([.big("∫", lower: "0", upper: "1"), .big("∫", lower: "0", upper: "2"), .text("xy dy dx =")], xHeight: 16), ["1"]),
             p("calc 3", "gradient", text(["grad(x^2 + y^2) ="], xHeight: 16), ["(2x, 2y)"]),
@@ -166,8 +166,8 @@ struct MathLiveSuiteTests {
             p("linear algebra", "transpose", row([.matrix(["[1 2 3]", "[4 5 6]"]), .text("^T =")], xHeight: 16), ["[1 4]", "[2 5]", "[3 6]"]),
             p("linear algebra", "eigenvalues", row([.text("eigenvalues"), .matrix(["[2 1]", "[1 2]"]), .text("=")], xHeight: 14), ["1", "3"]),
             // Differential equations
-            p("diff eq", "exponential growth", text(["dy/dx = 2y", "y ="], xHeight: 16), ["Ce^(2x)"]),
-            p("diff eq", "harmonic oscillator", text(["y'' + y = 0", "y ="], xHeight: 16), ["A cos(x) + B sin(x)"]),
+            p("diff eq", "exponential growth", text(["dy/dx = 2y", "y ="], xHeight: 16), ["C*e^(2x)"]),
+            p("diff eq", "harmonic oscillator", text(["y'' + y = 0", "y ="], xHeight: 16), ["A*cos(x) + B*sin(x)"]),
             p("diff eq", "initial value problem", text(["y' = 2y, y(0) = 3", "y ="], xHeight: 16), ["3e^(2x)"]),
             // Compound expressions, series and more linear algebra
             p("calc 1", "integral over x", row([.text("("), .big("∫", lower: "0", upper: "3"), .text("x^3 dx) / x =")], xHeight: 16), ["81/(4x)"]),
@@ -293,7 +293,16 @@ struct MathLiveSuiteTests {
             let ub = String(qb.output[2].substring ?? "").replacingOccurrences(of: " ", with: "")
             return ua == ub && abs(na - nb) <= 5e-3 * max(abs(na), abs(nb))
         }
-        guard let left = try? MathExpression(MathLatex.calculatorSyntax(a)), let right = try? MathExpression(MathLatex.calculatorSyntax(b)) else { return false }
+        // Arbitrary constants match whatever they're called: "C1*cos(x) + C2*sin(x)" against "A*cos(x) + B*sin(x)".
+        func renamed(_ text: String) -> String {
+            var names: [String] = []
+            let numbered = MathVerifier.numberedConstants(text)
+            for match in numbered.matches(of: /\b[A-Z](?:_\d+)?\b/) where !names.contains(String(match.output)) { names.append(String(match.output)) }
+            return names.enumerated().reduce(numbered) { text, item in
+                text.replacingOccurrences(of: "\\b\(item.element)\\b", with: "K_\(item.offset + 1)", options: .regularExpression)
+            }
+        }
+        guard let left = try? MathExpression(MathLatex.calculatorSyntax(renamed(a))), let right = try? MathExpression(MathLatex.calculatorSyntax(renamed(b))) else { return false }
         // A decimal to 4 or more figures ("1.64493" for pi^2/6) matches to its own last digit.
         for (text, other) in [(a, right), (b, left)] {
             if let literal = DecimalLiteral(text), literal.isApproximation, other.variables.isEmpty,
@@ -326,6 +335,8 @@ struct MathLiveSuiteTests {
         #expect(!Self.grade(["2.16 N"], against: ["21.6 N"]))
         #expect(Self.grade(["1.64493"], against: ["pi^2/6"]))
         #expect(!Self.grade(["1.6"], against: ["pi^2/6"]))
+        #expect(Self.grade(["C1*cos(x) + C2*sin(x)"], against: ["A*cos(x) + B*sin(x)"]))
+        #expect(!Self.grade(["C1*cos(x) + C2*cos(x)"], against: ["A*cos(x) + B*sin(x)"]))
         #expect(!Self.grade(["[7 5]", "[10 11]"], against: ["[7 5]", "[10 10]"]))
     }
 }

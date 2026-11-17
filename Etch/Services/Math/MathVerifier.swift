@@ -1212,8 +1212,10 @@ enum MathVerifier {
             throw Stop.rejected("the equation has no derivative of \(y), so it isn't a differential equation")
         }
         guard order <= 2 else { throw Stop.unverifiable("third-order and higher equations aren't checked on the device") }
-        let x = reading.variable.flatMap { $0.isEmpty ? nil : $0 } ?? "x"
-        let solution = try parse(answer.expression, "answer.expression")
+        let solution = try parse(answer.expression.map(numberedConstants), "answer.expression")
+        // The independent variable: the one named unless that's y itself (readers often name y), else x, else t.
+        let x = reading.variable.flatMap { $0.isEmpty || $0 == y ? nil : $0 }
+            ?? (solution.variables.contains("x") || !solution.variables.contains("t") ? "x" : "t")
         guard !solution.variables.contains(y) else { throw Stop.rejected("the solution still contains \(y)") }
         let known = Set([x, y] + names)
         let parameters = ode.variables.subtracting(known)
@@ -1318,9 +1320,14 @@ enum MathVerifier {
         }
     }
 
+    // "C1" and "C2" as the calculator names C_1 and C_2.
+    static func numberedConstants(_ text: String) -> String {
+        text.replacingOccurrences(of: #"\b([A-Z])(\d+)\b"#, with: "$1_$2", options: .regularExpression)
+    }
+
     // "y = C*e^(2x)" (or the expression alone), equal to the answer at sample points with its constants.
     private static func checkSolutionDisplay(_ display: [String], dependent y: String, solution: MathExpression) throws {
-        var text = display.joined(separator: " ").trimmingCharacters(in: .whitespaces)
+        var text = numberedConstants(display.joined(separator: " ")).trimmingCharacters(in: .whitespaces)
         if let equals = text.firstIndex(of: "="), text[..<equals].trimmingCharacters(in: .whitespaces) == y {
             text = String(text[text.index(after: equals)...]).trimmingCharacters(in: .whitespaces)
         }
