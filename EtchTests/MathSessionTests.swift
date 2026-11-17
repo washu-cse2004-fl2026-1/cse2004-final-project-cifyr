@@ -268,6 +268,9 @@ struct MathSessionTests {
         #expect(MathSolver.judgeDigits(page: "23.3.5", reading: reading("2^3 \\cdot 3 \\cdot 5"), linear: true) == .veto("decimal point lost"), "a dot on the baseline is a decimal point")
         #expect(MathSolver.judgeDigits(page: "2^5", reading: reading("2^3"), linear: true) == .veto("digits"), "exponents excuse missing digits, not different ones")
         #expect(MathSolver.exponentDigits(in: "1^3+2^{10}") == 3)
+        #expect(MathSolver.exponentDigits(in: "\\sum_{n=1}^{3} n^2") == 1, "the 3 is a bound, not an exponent")
+        // Read on the benchmark as 1 to 3 of n^2+10n+2, for 1 to 5 of n^2+10n+24: the lost 4 and the bound both count.
+        #expect(MathSolver.judgeDigits(page: "En=1^j n²+lon+24", reading: reading("\\sum_{n=1}^{3} n^2+10n+2", kind: .evaluate), linear: false) == .veto("digits missing"))
     }
 
     @Test func answersThatOnlyLookAlikeDisagree() {

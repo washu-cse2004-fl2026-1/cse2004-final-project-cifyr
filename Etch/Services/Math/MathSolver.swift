@@ -125,9 +125,9 @@ enum MathSolver {
         }
         if issue.hasPrefix("decimal") { return .veto(issue) }
         let fractions = reading.latex.filter { $0 == "/" }.count + reading.latex.components(separatedBy: "\\frac").count - 1
-        // Big signs the recognizer reads as a digit of their own: a sigma as a 9, an integral as a 1, a ∂ as a 2.
+        // Signs the recognizer reads as a digit of their own, as seen on real pages: a sigma as a 9, a ∂ as a 2.
         var signs: [Set<Character>] = []
-        for (sign, lookalikes) in [("\\sum", "9235"), ("\\prod", "9235"), ("\\int", "157"), ("\\partial", "26")] {
+        for (sign, lookalikes) in [("\\sum", "9"), ("\\partial", "2")] {
             signs += Array(repeating: Set(lookalikes), count: reading.latex.components(separatedBy: sign).count - 1)
         }
         return confusable(page: digits(page), reading: digits(reading.latex), slashes: fractions,
@@ -137,9 +137,11 @@ enum MathSolver {
 
     // The recognizer drops or garbles raised digits ("1^3+2^3" as "P°+23"): the reading's exponent digits may be
     // missing from its text.
+    // A sum's or integral's bounds are not exponents: a misread bound must still be caught.
     static func exponentDigits(in latex: String) -> Int {
+        let unbounded = latex.replacing(/\\(?:sum|prod|int)\s*_\s*(?:\{[^}]*\}|\S)\s*\^\s*(?:\{[^}]*\}|\S)/, with: "")
         var count = 0
-        for match in latex.matches(of: /\^(\{[^}]*\}|\d)/) { count += match.output.1.filter(\.isNumber).count }
+        for match in unbounded.matches(of: /\^(\{[^}]*\}|\d)/) { count += match.output.1.filter(\.isNumber).count }
         return count
     }
 
