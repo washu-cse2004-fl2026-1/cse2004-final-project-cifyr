@@ -78,6 +78,7 @@ enum MathVerifier {
                 throw Stop.rejected("the display says undefined but the expression is \(format(truth.value))")
             }
             if truth.overflowed { throw Stop.unverifiable("the expression is outside Double's range") }
+            if truth.inconclusive { throw Stop.unverifiable("an integral, series or derivative in it didn't settle") }
             logger.debug("Expression \(expression.description) is undefined (\(truth.value)), as displayed")
             return
         }
@@ -100,6 +101,7 @@ enum MathVerifier {
         }
         if !truth.value.isFinite {
             if truth.overflowed { throw Stop.unverifiable("the expression is outside Double's range") }
+            if truth.inconclusive { throw Stop.unverifiable("an integral, series or derivative in it didn't settle") }
             throw Stop.rejected("the expression is undefined (a division by zero or a value outside a domain)")
         }
         guard claimed.value.isFinite else { throw Stop.rejected("the claimed value \(claimText) isn't a finite number") }
@@ -337,7 +339,8 @@ enum MathVerifier {
         func f(_ t: Double) -> Double? {
             var full = binding
             full[variable] = t
-            guard let value = try? expression.evaluateDetailed(full), value.value.isFinite, !value.overflowed else {
+            guard let value = try? expression.evaluateDetailed(full), value.value.isFinite, !value.overflowed,
+                  !value.inconclusive else {
                 return nil
             }
             scale = max(scale, abs(value.value))
@@ -377,17 +380,28 @@ enum MathVerifier {
         let lower = try constant(try parse(reading.lower, "lower"), "lower").value
         let upper = try constant(try parse(reading.upper, "upper"), "upper").value
         guard !lower.isNaN, !upper.isNaN else { throw Stop.rejected("a bound isn't a number") }
-        let f: (Double) -> Double = { x in (try? integrand.evaluate([variable: x])) ?? .nan }
+        // An integrand with its own integral or series inside can fail to settle; then a NaN proves nothing.
+        var unsettled = false
+        let f: (Double) -> Double = { x in
+            guard let evaluation = try? integrand.evaluateDetailed([variable: x]) else { return .nan }
+            if evaluation.inconclusive { unsettled = true }
+            return evaluation.value
+        }
         let pieces = Quadrature.integrateSplitting(from: lower, to: upper, f)
         let result = Quadrature.combine(pieces)
         logger.debug("Integral of \(integrand.description) over [\(lower), \(upper)] in \(pieces.count) piece(s): \(String(describing: result))")
+        if unsettled {
+            guard case .converged = result else {
+                throw Stop.unverifiable("an integral or series inside the integrand didn't settle")
+            }
+        }
 
         if answer.values.isEmpty {
             try requireUndefinedDisplay(display)
             if case .converged(let value, _) = result {
                 throw Stop.rejected("the display says undefined but the integral converges to \(format(value))")
             }
-            guard undefinedIntegral(from: lower, to: upper, f) else {
+            guard undefinedIntegral(from: lower, to: upper, f), !unsettled else {
                 throw Stop.rejected("the display says undefined, but divergence couldn't be confirmed")
             }
             return

@@ -25,7 +25,8 @@ enum ClaudeMathPrompt {
     - latex: the problem exactly as written, in LaTeX. This is the only field that may contain LaTeX.
     - kind:
       - arithmetic: numbers and + - * / ^ only.
-      - evaluate: a number-valued expression with functions, roots or constants, such as sin(pi/6) or log(1000).
+      - evaluate: a number-valued expression with functions, roots or constants, such as sin(pi/6) or log(1000), \
+    including double and triple integrals, sums and series (Σ), and products written with int, sum and prod.
       - solve: one equation to solve for one variable.
       - system: two or more equations written together (stacked or joined by a brace) to solve at once.
       - derivative, indefinite_integral, definite_integral, limit, simplify (simplify, expand or factor), matrix.
@@ -62,6 +63,10 @@ enum ClaudeMathPrompt {
     sin cos tan sec csc cot asin acos atan sinh cosh tanh exp ln log log2 sqrt cbrt abs. log is base 10 and ln is \
     natural; write a log in another base as ln(x)/ln(b).
     - powers of functions as (sin(x))^2, never sin^2(x). Group exponents and denominators: e^(2x), x^(1/2), 1/(2x).
+    - int(f, x, a, b), sum(f, n, a, b), prod(f, n, a, b) and diff(f, x) for an integral, sum, product or derivative \
+    that is part of a larger expression or nested in another: (∫ from 0 to 3 of x^3 dx)/x is int(x^3, x, 0, 3)/x \
+    (kind simplify); ∫ from 0 to 1 ∫ from 0 to 2 of xy dy dx is int(int(x*y, y, 0, 2), x, 0, 1) (kind evaluate); Σ \
+    from n=1 to ∞ of 1/n^2 is sum(1/n^2, n, 1, inf). Inner bounds may use outer variables: int(int(1, y, 0, x), x, 0, 1).
     - no LaTeX, no "=", no unicode symbols, no units. Write infinity as inf or -inf, only in a limit's lower or in a \
     value that is infinite.
 

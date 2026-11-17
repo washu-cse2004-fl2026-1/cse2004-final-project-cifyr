@@ -35,7 +35,8 @@ extension MathReading {
         case .solve: return deviceSolve()
         case .matrix: return deviceMatrix()
         case .system: return deviceSystem()
-        case .derivative, .indefiniteIntegral, .simplify, .limit, .other: return nil
+        case .simplify: return deviceSimplify()
+        case .derivative, .indefiniteIntegral, .limit, .other: return nil
         }
     }
 
@@ -47,11 +48,21 @@ extension MathReading {
         }
         guard let evaluation = try? parsed.evaluateDetailed() else { return nil }
         if !evaluation.value.isFinite {
-            // Overflow is a limit of Double, not an undefined problem.
-            return evaluation.overflowed ? nil : Answer(displayLines: ["undefined"], values: [], expression: nil, matrix: nil)
+            // Overflow is a limit of Double, and an integral or series that didn't settle proves nothing.
+            guard !evaluation.overflowed, !evaluation.inconclusive else { return nil }
+            return Answer(displayLines: ["undefined"], values: [], expression: nil, matrix: nil)
         }
         guard let shown = MathFormat.number(evaluation.value) else { return nil }
         return Answer(displayLines: [shown], values: [shown], expression: nil, matrix: nil)
+    }
+
+    // Only integrals, derivatives, sums and products that have a number value are worked out; the rest of the
+    // expression is kept as written ("int(x^3, x, 0, 3)/x" becomes "81/4/x" written "81/(4x)" by the reader's style).
+    private func deviceSimplify() -> Answer? {
+        guard let text = expression, let parsed = try? MathExpression(text), parsed.containsCalculus,
+              let folded = parsed.foldingCalculus() else { return nil }
+        let shown = folded.calculatorText
+        return Answer(displayLines: [shown], values: [], expression: shown, matrix: nil)
     }
 
     private func deviceIntegral() -> Answer? {
@@ -61,13 +72,18 @@ extension MathReading {
               !low.isNaN, !high.isNaN else { return nil }
         let name = Self.variableName(variable, among: integrand.variables)
         guard integrand.variables.isSubset(of: [name]) else { return nil }
-        let f: (Double) -> Double = { x in (try? integrand.evaluate([name: x])) ?? .nan }
+        var unsettled = false
+        let f: (Double) -> Double = { x in
+            guard let evaluation = try? integrand.evaluateDetailed([name: x]) else { return .nan }
+            if evaluation.inconclusive { unsettled = true }
+            return evaluation.value
+        }
         switch Quadrature.combine(Quadrature.integrateSplitting(from: low, to: high, f)) {
         case .converged(let value, _):
             guard let shown = MathFormat.number(value) else { return nil }
             return Answer(displayLines: [shown], values: [shown], expression: nil, matrix: nil)
         case .notConverged, .nonFinite:
-            guard MathVerifier.undefinedIntegral(from: low, to: high, f) else { return nil }
+            guard !unsettled, MathVerifier.undefinedIntegral(from: low, to: high, f), !unsettled else { return nil }
             return Answer(displayLines: ["does not exist"], values: [], expression: nil, matrix: nil)
         }
     }
@@ -350,7 +366,7 @@ extension MathExpression {
         switch node {
         case .number(let value):
             return Rational.decimal(value).map(LinearForm.constant)
-        case .constant:
+        case .constant, .calculus:
             return nil
         case .variable(let name):
             guard variables.contains(name) else { return nil }

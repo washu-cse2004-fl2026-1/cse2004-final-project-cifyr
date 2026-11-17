@@ -11,6 +11,13 @@ struct MathExpression: Equatable, Sendable, CustomStringConvertible {
         case factorial(Node)
         case binary(BinaryOperator, Node, Node)
         case function(Function, Node)
+        // int(f, x, a, b), diff(f, x), sum(f, n, a, b), prod(f, n, a, b): the body, the variable they bind, and the
+        // bounds (nil for diff, which is taken at the variable's current value).
+        case calculus(Calculus, Node, String, Node?, Node?)
+    }
+
+    enum Calculus: String, Sendable, CaseIterable {
+        case integral = "int", derivative = "diff", sum, product = "prod"
     }
 
     enum Constant: String, Sendable {
@@ -54,6 +61,8 @@ struct MathExpression: Equatable, Sendable, CustomStringConvertible {
         let roundingError: Double
         // Some operation on finite inputs exceeded Double's range, as opposed to a division by zero or a domain error.
         let overflowed: Bool
+        // An integral, series or derivative couldn't be computed to its tolerance, so a NaN here proves nothing.
+        let inconclusive: Bool
     }
 
     // Parsing, evaluation and even freeing a tree recurse once per level, and tests and tasks run on 512 KB stacks, so
@@ -103,7 +112,7 @@ struct MathExpression: Equatable, Sendable, CustomStringConvertible {
         var state = EvaluationState()
         let result = try Self.evaluate(root, bindings, &state)
         return Evaluation(value: result.value, magnitude: state.magnitude, roundingError: result.error,
-                          overflowed: state.overflowed)
+                          overflowed: state.overflowed, inconclusive: state.inconclusive)
     }
 
     // Ascending coefficients when the expression is a polynomial in `variable` of degree at most `maximumDegree`, with
@@ -129,6 +138,8 @@ enum MathExpressionError: Error, Equatable, Sendable, CustomStringConvertible {
     case functionNeedsParentheses(String, at: Int)
     case ambiguous(String, at: Int)
     case unboundVariable(String)
+    case calculusArguments(String, at: Int)
+    case tooExpensive
 
     var description: String {
         switch self {
@@ -144,6 +155,8 @@ enum MathExpressionError: Error, Equatable, Sendable, CustomStringConvertible {
         case .functionNeedsParentheses(let name, let at): "\(name) at \(at) needs its argument in parentheses"
         case .ambiguous(let detail, let at): "ambiguous at \(at): \(detail)"
         case .unboundVariable(let name): "no value for the variable \"\(name)\""
+        case .calculusArguments(let usage, let at): "at \(at), write \(usage)"
+        case .tooExpensive: "the expression takes too long to evaluate on the device"
         }
     }
 }
@@ -157,6 +170,7 @@ private enum TokenKind: Equatable {
     case open(Character)
     case close(Character)
     case bar
+    case comma
     case end
 }
 
@@ -216,6 +230,9 @@ private enum Lexer {
             } else if character == "|" {
                 index += 1
                 tokens.append(Token(kind: .bar, text: "|", position: start))
+            } else if character == "," {
+                index += 1
+                tokens.append(Token(kind: .comma, text: ",", position: start))
             } else {
                 throw .unexpectedCharacter(character, at: start)
             }
@@ -385,6 +402,9 @@ private struct Parser {
             if let function = MathExpression.Function.named(name) {
                 return try parseFunction(function, token)
             }
+            if let calculus = MathExpression.Calculus(rawValue: name), case .open = current.kind {
+                return try parseCalculus(calculus, token)
+            }
             if let constant = MathExpression.constantNames[name] { return .constant(constant) }
             if name.count > 1, !MathExpression.greekNames.contains(name), case .open = current.kind {
                 throw .unknownFunction(name, at: token.position)
@@ -407,9 +427,41 @@ private struct Parser {
             throw .mismatchedParenthesis("\"\(token.text)\" has no opening partner", at: token.position)
         case .end:
             throw .unexpectedEnd
-        case .symbol:
+        case .symbol, .comma:
             throw .unexpectedToken(token.text, at: token.position)
         }
+    }
+
+    // int(f, x, a, b), sum(f, n, a, b), prod(f, n, a, b) and diff(f, x); the second argument is a bare variable.
+    private mutating func parseCalculus(_ calculus: MathExpression.Calculus, _ token: Token)
+        throws(MathExpressionError) -> MathExpression.Node {
+        let usage = calculus == .derivative ? "diff(f, x)" : "\(calculus.rawValue)(f, x, a, b)"
+        guard case .open(let opening) = current.kind else { throw .calculusArguments(usage, at: token.position) }
+        let openedAt = current.position
+        advance()
+        let body = try parseSum()
+        try comma(usage, token)
+        guard case .identifier(let name) = current.kind, MathExpression.Function.named(name) == nil,
+              MathExpression.Calculus(rawValue: name) == nil, MathExpression.constantNames[name] == nil else {
+            throw .calculusArguments(usage, at: current.position)
+        }
+        advance()
+        var lower: MathExpression.Node?
+        var upper: MathExpression.Node?
+        if calculus != .derivative {
+            try comma(usage, token)
+            lower = try parseSum()
+            try comma(usage, token)
+            upper = try parseSum()
+        }
+        if case .comma = current.kind { throw .calculusArguments(usage, at: current.position) }
+        try close(opening, openedAt: openedAt)
+        return .calculus(calculus, body, name, lower, upper)
+    }
+
+    private mutating func comma(_ usage: String, _ token: Token) throws(MathExpressionError) {
+        guard case .comma = current.kind else { throw .calculusArguments(usage, at: current.position) }
+        advance()
     }
 
     // "sin(x)", "sin[x]", and "sin^2(x)" for sin(x)^2; "sin^-1(x)" is refused since it may mean arcsin.
@@ -458,6 +510,10 @@ private struct Parser {
 private struct EvaluationState {
     var magnitude = 0.0
     var overflowed = false
+    var inconclusive = false
+    // Nested integrals and series multiply their work, so one evaluation is capped rather than left to hang.
+    var steps = 0
+    static let maximumSteps = 4_000_000
 
     mutating func record(_ value: Double, from operands: Double...) -> Double {
         if value.isFinite {
@@ -480,7 +536,11 @@ extension MathExpression {
 
     fileprivate static func evaluate(_ node: Node, _ bindings: [String: Double], _ state: inout EvaluationState)
         throws(MathExpressionError) -> Bounded {
+        state.steps += 1
+        if state.steps > EvaluationState.maximumSteps { throw .tooExpensive }
         switch node {
+        case .calculus(let calculus, let body, let variable, let lower, let upper):
+            return try evaluateCalculus(calculus, body, variable, lower, upper, bindings, &state)
         case .number(let value):
             state.magnitude = max(state.magnitude, abs(value))
             let exact = value == value.rounded() && abs(value) < 0x1p53
@@ -616,6 +676,8 @@ extension MathExpression {
             case .binary(_, let lhs, let rhs):
                 stack.append((lhs, level + 1))
                 stack.append((rhs, level + 1))
+            case .calculus(_, let body, _, let lower, let upper):
+                for child in [body, lower, upper].compactMap({ $0 }) { stack.append((child, level + 1)) }
             }
         }
         return deepest
@@ -630,6 +692,13 @@ extension MathExpression {
         case .binary(_, let lhs, let rhs):
             collectVariables(lhs, into: &names)
             collectVariables(rhs, into: &names)
+        case .calculus(let calculus, let body, let variable, let lower, let upper):
+            // The bound variable is free only in diff, which is taken at its value.
+            var inner = Set<String>()
+            collectVariables(body, into: &inner)
+            if calculus != .derivative { inner.remove(variable) } else { inner.insert(variable) }
+            names.formUnion(inner)
+            for bound in [lower, upper].compactMap({ $0 }) { collectVariables(bound, into: &names) }
         }
     }
 
@@ -639,6 +708,10 @@ extension MathExpression {
         case .variable(let name): name == variable
         case .negate(let operand), .factorial(let operand), .function(_, let operand): mentions(operand, variable)
         case .binary(_, let lhs, let rhs): mentions(lhs, variable) || mentions(rhs, variable)
+        case .calculus(let calculus, let body, let bound, let lower, let upper):
+            [lower, upper].compactMap({ $0 }).contains { mentions($0, variable) }
+                || (calculus == .derivative ? (bound == variable || mentions(body, variable))
+                    : (bound != variable && mentions(body, variable)))
         }
     }
 
@@ -650,7 +723,7 @@ extension MathExpression {
             return [value]
         }
         switch node {
-        case .number, .constant, .factorial, .function:
+        case .number, .constant, .factorial, .function, .calculus:
             return nil
         case .variable:
             return [0, 1]
@@ -710,6 +783,266 @@ extension MathExpression {
         case .factorial(let operand): "(\(describe(operand))!)"
         case .binary(let op, let lhs, let rhs): "(\(describe(lhs)) \(op.rawValue) \(describe(rhs)))"
         case .function(let function, let operand): "\(function.rawValue)(\(describe(operand)))"
+        case .calculus(let calculus, let body, let variable, let lower, let upper):
+            "\(calculus.rawValue)(" + ([describe(body), variable] + [lower, upper].compactMap { $0.map(describe) })
+                .joined(separator: ", ") + ")"
+        }
+    }
+}
+
+// MARK: - Integrals, derivatives, sums and products
+
+extension MathExpression {
+    fileprivate static func evaluateCalculus(_ calculus: Calculus, _ body: Node, _ variable: String, _ lower: Node?,
+                                             _ upper: Node?, _ bindings: [String: Double],
+                                             _ state: inout EvaluationState) throws(MathExpressionError) -> Bounded {
+        var local = bindings
+        var failure: MathExpressionError?
+        var worstError = 0.0
+        var largest = 0.0
+        // The body at one value of the bound variable; the first error is kept and rethrown after the numerics.
+        func at(_ t: Double) -> Double {
+            guard failure == nil else { return .nan }
+            local[variable] = t
+            do throws(MathExpressionError) {
+                let result = try evaluate(body, local, &state)
+                if result.value.isFinite {
+                    worstError = max(worstError, result.error)
+                    largest = max(largest, abs(result.value))
+                }
+                return result.value
+            } catch {
+                failure = error
+                return .nan
+            }
+        }
+        func inconclusive() -> Bounded {
+            state.inconclusive = true
+            return Bounded(value: .nan, error: .infinity)
+        }
+
+        if calculus == .derivative {
+            guard let x0 = bindings[variable] else { throw .unboundVariable(variable) }
+            let h = 1e-3 * max(1, abs(x0))
+            func fivePoint(_ h: Double) -> Double { (at(x0 - 2 * h) - 8 * at(x0 - h) + 8 * at(x0 + h) - at(x0 + 2 * h)) / (12 * h) }
+            let coarse = fivePoint(h), fine = fivePoint(h / 2)
+            if let failure { throw failure }
+            guard coarse.isFinite, fine.isFinite else { return inconclusive() }
+            let noise = 4 * (worstError + unit * largest) / (h / 2)
+            // Disagreement between the two steps means a kink or singularity nearby, not a derivative.
+            guard abs(coarse - fine) <= 1e-6 * max(abs(fine), 1e-3 * largest) + 100 * noise else { return inconclusive() }
+            // A symmetric stencil reads a kink as smooth (|x| at 0 gives 0); one-sided slopes that stay apart as the
+            // step halves show it.
+            let center = at(x0)
+            let gap = (at(x0 + h) - center) / h - (center - at(x0 - h)) / h
+            let halfGap = (at(x0 + h / 2) - center) / (h / 2) - (center - at(x0 - h / 2)) / (h / 2)
+            if let failure { throw failure }
+            if abs(gap) > 100 * noise, abs(halfGap) > 0.75 * abs(gap) { return inconclusive() }
+            let extrapolated = (16 * fine - coarse) / 15
+            return Bounded(value: extrapolated, error: abs(extrapolated - fine) + noise)
+        }
+
+        guard let lower, let upper else { throw .calculusArguments("\(calculus.rawValue)(f, x, a, b)", at: 0) }
+        let a = try evaluate(lower, bindings, &state)
+        let b = try evaluate(upper, bindings, &state)
+        guard !a.value.isNaN, !b.value.isNaN else { return Bounded(value: .nan, error: .infinity) }
+
+        if calculus == .integral {
+            let pieces = Quadrature.integrateSplitting(from: a.value, to: b.value, at)
+            if let failure { throw failure }
+            guard case .converged(let value, let error) = Quadrature.combine(pieces) else { return inconclusive() }
+            let width = a.value.isFinite && b.value.isFinite ? abs(b.value - a.value) : 1
+            return Bounded(value: value, error: 2 * error + width * worstError + unit * abs(value))
+        }
+
+        // Sums and products run over whole numbers from a to b.
+        guard a.value.isFinite, a.value == a.value.rounded(), abs(a.value) < 1e15,
+              b.value == .infinity || (b.value.isFinite && b.value == b.value.rounded()) else { return inconclusive() }
+        if b.value < a.value { return Bounded(value: calculus == .sum ? 0 : 1, error: 0) }
+        if b.value == .infinity {
+            guard calculus == .sum else { return inconclusive() }
+            return try infiniteSum(from: a.value, at, failure: { failure }) ?? inconclusive()
+        }
+        guard b.value - a.value < 1_000_000 else { return inconclusive() }
+        var total = calculus == .sum ? 0.0 : 1.0
+        var compensation = 0.0
+        var absolute = 0.0
+        var relative = 0.0
+        var n = a.value
+        while n <= b.value {
+            let term = at(n)
+            if let failure { throw failure }
+            guard term.isFinite else { return Bounded(value: .nan, error: .infinity) }
+            if calculus == .sum {
+                // Kahan summation keeps a thousand-term series accurate to the last digits.
+                let y = term - compensation
+                let t = total + y
+                compensation = (t - total) - y
+                total = t
+                absolute += abs(term)
+            } else {
+                total *= term
+                relative += term == 0 ? 0 : worstError / abs(term) + unit
+            }
+            n += 1
+        }
+        let count = b.value - a.value + 1
+        let error = calculus == .sum ? count * worstError + 4 * unit * absolute : abs(total) * relative
+        return Bounded(value: total, error: error)
+    }
+
+    // Partial sums to N plus the Euler-Maclaurin tail (the integral from N to infinity, less half the last term and a
+    // twelfth of its slope), at N = 500 and 1000 past the start; the two must agree to 1e-9 or nothing is claimed.
+    // Terms that only exist at whole numbers ((-1)^n) have no integral and stay inconclusive.
+    private static func infiniteSum(from start: Double, _ at: (Double) -> Double, failure: () -> MathExpressionError?)
+        throws(MathExpressionError) -> Bounded? {
+        var partial = 0.0
+        var compensation = 0.0
+        var absolute = 0.0
+        var estimates: [Double] = []
+        var n = start
+        for cutoff in [start + 500, start + 1000] {
+            while n <= cutoff {
+                let term = at(n)
+                if let failure = failure() { throw failure }
+                guard term.isFinite else { return nil }
+                let y = term - compensation
+                let t = partial + y
+                compensation = (t - partial) - y
+                partial = t
+                absolute += abs(term)
+                n += 1
+            }
+            let last = at(cutoff)
+            var tail = 0.0
+            if last != 0 || at(cutoff + 1) != 0 || at(cutoff + 2) != 0 {
+                guard case .converged(let integral, _) = Quadrature.integrate(from: cutoff, to: .infinity, at) else {
+                    if let failure = failure() { throw failure }
+                    return nil
+                }
+                let h = max(1e-3, 1e-3 * cutoff)
+                let slope = (at(cutoff - 2 * h) - 8 * at(cutoff - h) + 8 * at(cutoff + h) - at(cutoff + 2 * h)) / (12 * h)
+                tail = integral - last / 2 - slope / 12
+            }
+            if let failure = failure() { throw failure }
+            guard tail.isFinite else { return nil }
+            estimates.append(partial + tail)
+        }
+        let spread = abs(estimates[1] - estimates[0])
+        guard spread <= 1e-9 * max(1, abs(estimates[1])) else { return nil }
+        return Bounded(value: estimates[1], error: 10 * spread + 4 * unit * absolute)
+    }
+
+    // Each integral, derivative, sum or product with no free variables replaced by its value, when that value is a
+    // whole number or a fraction with a denominator up to 1000; nil when one can't be folded that way. The device
+    // answers "(int(x^3, x, 0, 3))/x" with "81/(4x)".
+    func foldingCalculus() -> MathExpression? {
+        guard let folded = Self.fold(root) else { return nil }
+        return MathExpression(source: Self.text(folded), root: folded)
+    }
+
+    var containsCalculus: Bool { Self.containsCalculus(root) }
+
+    private static func containsCalculus(_ node: Node) -> Bool {
+        switch node {
+        case .calculus: true
+        case .number, .constant, .variable: false
+        case .negate(let operand), .factorial(let operand), .function(_, let operand): containsCalculus(operand)
+        case .binary(_, let lhs, let rhs): containsCalculus(lhs) || containsCalculus(rhs)
+        }
+    }
+
+    private static func fold(_ node: Node) -> Node? {
+        switch node {
+        case .number, .constant, .variable: return node
+        case .negate(let operand): return fold(operand).map { .negate($0) }
+        case .factorial(let operand): return fold(operand).map { .factorial($0) }
+        case .function(let function, let operand): return fold(operand).map { .function(function, $0) }
+        case .binary(let op, let lhs, let rhs):
+            guard let l = fold(lhs), let r = fold(rhs) else { return nil }
+            return .binary(op, l, r)
+        case .calculus:
+            var free = Set<String>()
+            collectVariables(node, into: &free)
+            var state = EvaluationState()
+            guard free.isEmpty, let result = try? evaluate(node, [:], &state), result.value.isFinite, !state.inconclusive
+            else { return nil }
+            let scale = max(1, abs(result.value))
+            guard result.error <= 1e-10 * scale,
+                  let fraction = Rational.approximating(result.value, maximumDenominator: 1000,
+                                                        tolerance: max(1e-12 * scale, 2 * result.error)) else { return nil }
+            let magnitude: Node = fraction.denominator == 1
+                ? .number(Double(abs(fraction.numerator)))
+                : .binary(.divide, .number(Double(abs(fraction.numerator))), .number(Double(fraction.denominator)))
+            return fraction.numerator < 0 ? .negate(magnitude) : magnitude
+        }
+    }
+
+    // MARK: Writing an expression back out
+
+    // Calculator syntax with only the parentheses precedence needs, in the display style: "81/(4x)", "x^2 + 1",
+    // "2sin(x)", "x*y".
+    var calculatorText: String { Self.text(root) }
+
+    private static func precedence(_ node: Node) -> Int {
+        switch node {
+        case .binary(.add, _, _), .binary(.subtract, _, _): 1
+        case .binary(.multiply, _, _), .binary(.divide, _, _): 2
+        case .negate: 3
+        case .binary(.power, _, _): 4
+        case .factorial: 5
+        default: 6
+        }
+    }
+
+    private static func isDivision(_ node: Node) -> Bool {
+        if case .binary(.divide, _, _) = node { return true }
+        return false
+    }
+
+    private static func text(_ node: Node, wrappedBelow level: Int) -> String {
+        precedence(node) < level ? "(\(text(node)))" : text(node)
+    }
+
+    fileprivate static func text(_ node: Node) -> String {
+        switch node {
+        case .number(let value):
+            return value == value.rounded() && Swift.abs(value) < 1e15 ? String(Int64(value)) : "\(value)"
+        case .constant(let constant): return constant == .infinity ? "inf" : constant.rawValue
+        case .variable(let name): return name
+        case .negate(let operand): return "-" + text(operand, wrappedBelow: 4)
+        case .factorial(let operand): return text(operand, wrappedBelow: 6) + "!"
+        case .function(let function, let operand): return "\(function.rawValue)(\(text(operand)))"
+        case .calculus(let calculus, let body, let variable, let lower, let upper):
+            return "\(calculus.rawValue)(" + ([text(body), variable] + [lower, upper].compactMap { $0.map(text) })
+                .joined(separator: ", ") + ")"
+        case .binary(let op, let lhs, let rhs):
+            switch op {
+            case .add:
+                if case .negate(let inner) = rhs { return text(lhs) + " - " + text(inner, wrappedBelow: 2) }
+                return text(lhs) + " + " + text(rhs, wrappedBelow: 1)
+            case .subtract:
+                return text(lhs) + " - " + text(rhs, wrappedBelow: 2)
+            case .multiply:
+                // A fraction before a product is bracketed so "81/4*x" can't be read as 81/(4x).
+                let left = isDivision(lhs) ? "(\(text(lhs)))" : text(lhs, wrappedBelow: 2)
+                let right = text(rhs, wrappedBelow: 3)
+                // A number before a letter, function or bracket multiplies without a sign, as handwriting does.
+                if case .number = lhs, let first = right.first, first.isLetter || first == "(" { return left + right }
+                return left + "*" + right
+            case .divide:
+                let left = isDivision(lhs) ? "(\(text(lhs)))" : text(lhs, wrappedBelow: 2)
+                return left + "/" + text(rhs, wrappedBelow: 3)
+            case .power:
+                let base = text(lhs, wrappedBelow: 5)
+                let exponent: String
+                switch rhs {
+                case .number(let value) where value >= 0: exponent = text(rhs)
+                case .variable, .constant, .function: exponent = text(rhs)
+                default: exponent = "(\(text(rhs)))"
+                }
+                return base + "^" + exponent
+            }
         }
     }
 }

@@ -139,6 +139,9 @@ struct OllamaMathReader: Sendable {
             - A small raised character right after a number or letter is an exponent (14^2, x^3), never a variable.
             - When no differential (dx, dt) is written, the variable is x. Use another variable only when it is written \
             in a differential or in the expression itself.
+            - An integral, sum or derivative that is part of a larger expression, a double integral, or a Σ is written \
+            int(f, x, a, b), sum(f, n, a, b) (b may be inf) or diff(f, x): (∫ from 0 to 3 of x^3 dx)/x is kind simplify \
+            with expression "int(x^3, x, 0, 3)/x"; Σ from n=1 to 10 of n is kind evaluate with "sum(n, n, 1, 10)".
 
             Examples:
             ∫ 2x dx = gives
