@@ -12,6 +12,8 @@ enum MathSolver {
     typealias Reader = @Sendable (Data, MathHint) async throws -> MathReading
     // A trace event and its fields, for the gesture trace.
     typealias Note = @Sendable (String, [String: String]) -> Void
+    // The device's own handwriting recognizer, a reader independent of the model.
+    typealias Transcriber = @Sendable ([PKStroke]) async -> String?
 
     enum Result: Sendable {
         case answer(lines: [String], reading: MathReading)
@@ -24,7 +26,55 @@ enum MathSolver {
         region: MathRegion.Region,
         reader: Reader,
         secondLook: Bool,
+        transcribe: Transcriber? = nil,
         note: Note = { _, _ in }
+    ) async -> Result {
+        let result = await read(strokes: strokes, region: region, reader: reader, secondLook: secondLook, note: note)
+        guard case .answer(_, let reading) = result, let transcribe, digitChecked.contains(reading.kind) else { return result }
+        // Both looks come from one model and can share a misreading (a 0 taken for a 6, a times dot for a decimal
+        // point). The device's recognizer reads the same strokes on its own: the digits on the page must be the
+        // reading's digits, in any order, so stacked fractions and exponents still compare.
+        let problemIDs = Set(region.problem.map(\.id))
+        guard let page = await transcribe(strokes.filter { problemIDs.contains($0.id) }) else { return result }
+        let seen = digits(page), read = digits(reading.latex)
+        guard !seen.isEmpty else { return result }
+        if seen != read {
+            solverLog.notice("The page's digits \(describe(seen), privacy: .public) (\(page, privacy: .public)) aren't the reading's \(describe(read), privacy: .public) (\(reading.latex, privacy: .public))")
+            note("math-digits", ["page": page, "latex": reading.latex])
+            return .noAnswer(status: "Not sure I read that right", reading: reading)
+        }
+        if dottedProduct(page: page, latex: reading.latex) {
+            solverLog.notice("The reading has a decimal point the page's recognizer didn't see: \(page, privacy: .public) vs \(reading.latex, privacy: .public)")
+            note("math-digits", ["page": page, "latex": reading.latex, "issue": "decimal point"])
+            return .noAnswer(status: "Not sure I read that right", reading: reading)
+        }
+        return result
+    }
+
+    // Problems written as one run of symbols, where the recognizer reads digits well; not integrals or matrices.
+    static let digitChecked: Set<MathReading.Kind> = [.arithmetic, .evaluate, .simplify, .quantity]
+
+    private static func describe(_ counts: [Character: Int]) -> String {
+        counts.keys.sorted().map { "\($0)x\(counts[$0] ?? 0)" }.joined(separator: " ")
+    }
+
+    static func digits(_ text: String) -> [Character: Int] {
+        text.reduce(into: [:]) { counts, character in if character.isASCII, character.isNumber { counts[character, default: 0] += 1 } }
+    }
+
+    // A reading with a decimal point between digits where the recognizer saw none: a times dot read as a point.
+    static func dottedProduct(page: String, latex: String) -> Bool {
+        let decimal = #"\d\.\d"#
+        return latex.range(of: decimal, options: .regularExpression) != nil && page.range(of: decimal, options: .regularExpression) == nil
+            && page.contains(where: { $0.isNumber })
+    }
+
+    private static func read(
+        strokes: [PKStroke],
+        region: MathRegion.Region,
+        reader: Reader,
+        secondLook: Bool,
+        note: Note
     ) async -> Result {
         guard let picture = await MathRegion.picture(of: strokes) else {
             solverLog.error("Couldn't draw \(strokes.count) strokes of math as a PNG")

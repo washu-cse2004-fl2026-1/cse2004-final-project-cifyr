@@ -382,7 +382,8 @@ struct MathHandwritingBenchmarkTests {
                     strokes: all.filter { ids.contains(InkGestureSession.record(for: $0).id) },
                     region: region,
                     reader: { try await reader.read(image: $0, hint: $1) },
-                    secondLook: environment["ETCH_SECOND_LOOK"] != "0"
+                    secondLook: environment["ETCH_SECOND_LOOK"] != "0",
+                    transcribe: Self.transcriber(environment)
                 )
                 let context = "\(name) (\(outside) outside the crop, \(ContinuousClock.now - started))"
                 guard case .answer(let offered, let reading) = result else {
@@ -415,5 +416,13 @@ struct MathHandwritingBenchmarkTests {
         for (reason, count) in reasons.sorted(by: { $0.value > $1.value }) { print("ETCH-BENCH miss reason x\(count): \(reason)") }
         print("ETCH-BENCH \(model): \(right) RIGHT, \(wrong.count) WRONG \(wrong), \(missed) MISS, \(ungraded.count) UNGRADED \(ungraded), of \(tried)")
         #expect(wrong.isEmpty, "answers offered that don't match the label's answer: \(wrong)")
+    }
+
+    // The device's own recognizer, as the notebook passes it; ETCH_DIGIT_CHECK=0 measures without it.
+    static func transcriber(_ environment: [String: String]) -> MathSolver.Transcriber? {
+        guard environment["ETCH_DIGIT_CHECK"] != "0" else { return nil }
+        return { strokes in
+            await InkGestureTextRecognizer().recognizedText(drawing: PKDrawing(strokes: strokes), strokeIDs: Set(strokes.map(\.id)))
+        }
     }
 }

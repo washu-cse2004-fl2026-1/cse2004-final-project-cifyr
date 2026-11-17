@@ -481,6 +481,9 @@ final class InkGestureSession: ObservableObject {
             region: region,
             reader: reader,
             secondLook: environment.mathSecondLook(),
+            transcribe: { [recognizer] strokes in
+                await recognizer.recognizedText(drawing: PKDrawing(strokes: strokes), strokeIDs: Set(strokes.map(\.id)))
+            },
             note: { event, fields in trace.log(event, pageID: pageID, fields: fields) }
         )
         switch result {

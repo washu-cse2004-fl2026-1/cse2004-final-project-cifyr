@@ -267,7 +267,8 @@ struct MathLiveSuiteTests {
                     strokes: problem.strokes.filter { ids.contains(InkGestureSession.record(for: $0).id) },
                     region: region,
                     reader: { try await reader.read(image: $0, hint: $1) },
-                    secondLook: environment["ETCH_SECOND_LOOK"] != "0"
+                    secondLook: environment["ETCH_SECOND_LOOK"] != "0",
+                    transcribe: Self.transcriber(environment)
                 )
                 context = "[\(problem.level)] \(problem.name) (\(missed) strokes outside the crop, \(ContinuousClock.now - started))"
                 if case .answer(let offered, let reading) = result {
@@ -401,5 +402,13 @@ struct MathLiveSuiteTests {
         #expect(!Self.unitlessMatch(["21.6 J"], against: ["21.6 N"]))
         #expect(!Self.grade(["C1*cos(x) + C2*cos(x)"], against: ["A*cos(x) + B*sin(x)"]))
         #expect(!Self.grade(["[7 5]", "[10 11]"], against: ["[7 5]", "[10 10]"]))
+    }
+
+    // The device's own recognizer, as the notebook passes it; ETCH_DIGIT_CHECK=0 measures without it.
+    static func transcriber(_ environment: [String: String]) -> MathSolver.Transcriber? {
+        guard environment["ETCH_DIGIT_CHECK"] != "0" else { return nil }
+        return { strokes in
+            await InkGestureTextRecognizer().recognizedText(drawing: PKDrawing(strokes: strokes), strokeIDs: Set(strokes.map(\.id)))
+        }
     }
 }

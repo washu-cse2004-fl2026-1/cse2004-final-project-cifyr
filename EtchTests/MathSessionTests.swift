@@ -182,6 +182,43 @@ struct MathSessionTests {
         #expect(await calls.pictures.count == 3)
     }
 
+    // The model reads 1/1000000 as 1/1600000 twice; the device's own recognizer sees six zeros and vetoes it.
+    @Test func theDevicesRecognizerVetoesDigitsTheModelMisread() async throws {
+        let strokes = InkGestureSynthesizer.handwriting("1/1000000=", origin: CGPoint(x: 100, y: 300), style: .init(xHeight: 20))
+        let records = strokes.map(InkGestureSession.record(for:))
+        let equals = Array(records.suffix(2))
+        let region = try #require(MathRegion.region(leftOf: equals.reduce(CGRect.null) { $0.union($1.bounds) }, equalsStrokes: equals, in: Array(records.dropLast(2))))
+        let misread = Self.reading(kind: .arithmetic, display: ["1/1600000"], values: ["1/1600000"])
+        let reading = MathReading(readable: true, kind: .arithmetic, latex: "\\frac{1}{1600000}", variable: nil, expression: "1/1600000",
+                                  equation: nil, lower: nil, upper: nil, matrixOperation: nil, matrices: nil, answer: misread.answer)
+        let vetoed = await MathSolver.solve(strokes: strokes, region: region, reader: { _, _ in reading }, secondLook: true,
+                                            transcribe: { _ in "1/1000000" })
+        guard case .noAnswer(let status, _) = vetoed else {
+            Issue.record("a misread the recognizer contradicts was offered")
+            return
+        }
+        #expect(status == "Not sure I read that right")
+        let agreed = await MathSolver.solve(strokes: strokes, region: region, reader: { _, _ in reading }, secondLook: true,
+                                            transcribe: { _ in "1/1600000" })
+        guard case .answer = agreed else {
+            Issue.record("digits that agree should pass")
+            return
+        }
+        let unread = await MathSolver.solve(strokes: strokes, region: region, reader: { _, _ in reading }, secondLook: true,
+                                            transcribe: { _ in nil })
+        guard case .answer = unread else {
+            Issue.record("no transcription means no veto")
+            return
+        }
+    }
+
+    @Test func aDecimalPointTheRecognizerDidntSeeIsATimesDot() {
+        #expect(MathSolver.dottedProduct(page: "8·9+(5-6-8)", latex: "8.9 + (5 - 6 - 8)"))
+        #expect(MathSolver.dottedProduct(page: "8 9+(5-6-8)", latex: "8.9+(5-6-8)"))
+        #expect(!MathSolver.dottedProduct(page: "3.5x4", latex: "3.5 \\times 4"))
+        #expect(MathSolver.digits("\\frac{3}{4}+x^{2}") == ["3": 1, "4": 1, "2": 1])
+    }
+
     @Test func equivalentAnswersAgree() {
         #expect(MathEquivalence.same(["x^3/3 + C"], ["(1/3)x^3"]))
         #expect(MathEquivalence.same(["-3, 3"], ["3, -3"]))
