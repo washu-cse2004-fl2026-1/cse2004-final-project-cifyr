@@ -148,10 +148,14 @@ struct MathVerifierArithmeticTests {
         #expect(!isVerified(wrong), "rounding can't confirm a value it can't see: \(wrong)")
     }
 
-    @Test func hugeIntegersBeyondExactDoublesAreUnverifiable() {
+    // Integer arithmetic is decided exactly, so every digit of a product past Double's 2^53 is checked.
+    @Test func hugeIntegerProductsAreExact() {
         let verdict = MathVerifier.verify(
             reading(.arithmetic, expression: "123456789*987654321", values: ["121932631112635269"]))
-        #expect(isUnverifiable(verdict), "\(verdict)")
+        #expect(isVerified(verdict), "\(verdict)")
+        let offByOne = MathVerifier.verify(
+            reading(.arithmetic, expression: "123456789*987654321", values: ["121932631112635268"]))
+        #expect(isRejected(offByOne), "\(offByOne)")
     }
 
     @Test func hugeButRepresentableValuesVerify() {

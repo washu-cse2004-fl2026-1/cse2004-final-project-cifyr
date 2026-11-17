@@ -32,7 +32,10 @@ enum MathRegion {
     static func lineHeight(for equals: CGRect) -> CGFloat { max(28, equals.width * 1.4) }
 
     static func region(leftOf equals: CGRect, equalsStrokes: [InkGestureStrokeRecord], in content: [InkGestureStrokeRecord]) -> Region? {
-        let problem = cluster(leftOf: equals, in: content)
+        // "x =" written under tightly spaced lines would otherwise grow into the line above and stop looking like a
+        // request, so the "=" row alone is checked first.
+        let row = rowBefore(equals, in: content)
+        let problem = isLoneVariable(row, line: lineHeight(for: equals)) ? row : cluster(leftOf: equals, in: content)
         guard !problem.isEmpty else { return nil }
         if isLoneVariable(problem, line: lineHeight(for: equals)) {
             let above = equationAbove(problem: problem, equals: equals, in: content)
@@ -78,6 +81,23 @@ enum MathRegion {
         return taken.sorted { $0.bounds.minX < $1.bounds.minX }
     }
 
+    // The marks on the "=" row itself, from the "=" leftwards until a wide gap: centred within half a line of it.
+    static func rowBefore(_ equals: CGRect, in content: [InkGestureStrokeRecord]) -> [InkGestureStrokeRecord] {
+        let line = lineHeight(for: equals)
+        let gapLimit = max(48, line * 1.2)
+        let row = content
+            .filter { $0.bounds.maxX <= equals.minX + 6 && abs($0.bounds.midY - equals.midY) <= line * 0.6 }
+            .sorted { $0.bounds.maxX > $1.bounds.maxX }
+        var picked: [InkGestureStrokeRecord] = []
+        var left = equals.minX
+        for mark in row {
+            guard left - mark.bounds.maxX <= gapLimit else { break }
+            picked.append(mark)
+            left = min(left, mark.bounds.minX)
+        }
+        return picked
+    }
+
     // Close sideways and overlapping in height, or stacked just above or below within the same columns
     // (limits, matrix rows, a denominator).
     private static func isNear(_ bounds: CGRect, _ extent: CGRect, gap: CGFloat, line: CGFloat) -> Bool {
@@ -97,11 +117,13 @@ enum MathRegion {
         return bounds.width <= line * 1.3 && bounds.height <= line * 1.5
     }
 
-    // The lines of writing directly above "x =": up to four lines, overlapping the request sideways or starting near it.
+    // The block of writing directly above "x =", overlapping the request sideways or starting near it: an equation, or
+    // a system of several stacked. A gap of more than a line and a half ends the block.
     static func equationAbove(problem: [InkGestureStrokeRecord], equals: CGRect, in content: [InkGestureStrokeRecord]) -> [InkGestureStrokeRecord] {
-        let line = lineHeight(for: equals)
+        let heights = problem.map(\.bounds.height).sorted()
+        let line = max(lineHeight(for: equals), heights.isEmpty ? 0 : heights[heights.count / 2] * 1.4)
         let request = problem.reduce(CGRect.null) { $0.union($1.bounds) }.union(equals)
-        let top = request.minY - line * 4.5
+        let top = request.minY - line * 9
         let left = request.minX - line * 3, right = request.maxX + line * 14
         let ids = Set(problem.map(\.id))
         let above = content.filter { stroke in
@@ -179,14 +201,20 @@ enum MathRegion {
         return min(40, max(8, heights[heights.count / 2] / 1.2))
     }
 
-    // After a written "x =", the answer continues the writer's line: "x = 2, x = -3" is written as "2, -3".
+    // After a written "x =", the answer continues the writer's line: "x = 2, x = -3" is written as "2, -3". Only the
+    // first line's variable is dropped, so a system's "x = 3", "y = 1" becomes "3, y = 1".
     static func answerLines(_ display: [String], request: Region.Request) -> [String] {
         guard request == .solveFor else { return display }
-        let values = display.map { line -> String in
-            guard let equals = line.firstIndex(of: "=") else { return line }
+        func split(_ line: String) -> (name: String, value: String)? {
+            guard let equals = line.firstIndex(of: "=") else { return nil }
             let name = line[..<equals].trimmingCharacters(in: .whitespaces)
-            guard (1...2).contains(name.count), name.allSatisfy(\.isLetter) else { return line }
-            return line[line.index(after: equals)...].trimmingCharacters(in: .whitespaces)
+            guard (1...2).contains(name.count), name.allSatisfy(\.isLetter) else { return nil }
+            return (name, line[line.index(after: equals)...].trimmingCharacters(in: .whitespaces))
+        }
+        let written = display.first.flatMap(split)?.name
+        let values = display.map { line -> String in
+            guard let parts = split(line), parts.name == written else { return line }
+            return parts.value
         }
         let joined = values.joined(separator: ", ")
         return joined.count <= 24 ? [joined] : values

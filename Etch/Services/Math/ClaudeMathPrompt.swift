@@ -26,21 +26,26 @@ enum ClaudeMathPrompt {
     - kind:
       - arithmetic: numbers and + - * / ^ only.
       - evaluate: a number-valued expression with functions, roots or constants, such as sin(pi/6) or log(1000).
-      - solve: an equation to solve for a variable.
+      - solve: one equation to solve for one variable.
+      - system: two or more equations written together (stacked or joined by a brace) to solve at once.
       - derivative, indefinite_integral, definite_integral, limit, simplify (simplify, expand or factor), matrix.
       - other: anything else; give answer.display_lines and leave answer.values empty.
     - variable: the variable solved for, differentiated or integrated with respect to, or that the limit is taken in. \
+    Otherwise null; null for system.
+    - variables: system only, the unknowns in alphabetical order (["x", "y"]); answer.values follows this order. \
     Otherwise null.
     - expression: the expression for arithmetic, evaluate, simplify, limit, the function being differentiated, and the \
     integrand of an integral (without dx). Null for solve and matrix.
     - equation: solve only, the two sides as written, as {left, right}. Otherwise null.
+    - equations: system only, every equation as {left, right}, in the order written. Never drop one. Otherwise null.
     - lower, upper: the limits of a definite integral. For a limit, lower is the point the variable approaches and \
     upper is null. Otherwise both null.
     - matrix_operation and matrices: matrix only. matrices lists the operands in the order written, each as rows of \
     entries. Otherwise null.
     - answer: null when readable is false.
-      - values: every real solution for solve, in increasing order; the single value for arithmetic, evaluate, \
-    definite_integral and limit. Empty for every other kind, and empty when a solve has no real solution.
+      - values: every real solution for solve, in increasing order; for system, one value per entry of variables, in \
+    that order; the single value for arithmetic, evaluate, definite_integral and limit. Empty for every other kind, \
+    and empty when a solve or system has no solution.
       - expression: the result for derivative, indefinite_integral and simplify. Write an antiderivative without \
     "+ C" here. Otherwise null.
       - matrix: the result for matrix; a determinant is a 1x1 matrix. Otherwise null.
@@ -71,6 +76,9 @@ enum ClaudeMathPrompt {
     - Solve: list every real solution, each once, and give each its own display line: "x = 2", "x = -3". If there is \
     no real solution, values is empty and the display line is "no real solution". If every value works, values is \
     empty and the display line is "all real x".
+    - Systems: one display line per unknown in the order of variables: "x = 2" then "y = 3". If the equations \
+    contradict each other, values is empty and the display line is "no solution"; if they have infinitely many \
+    solutions, values is empty and the display line is "infinitely many solutions".
     - Indefinite integrals: display the antiderivative with "+ C", for example "x^3/3 + C".
     - Matrices: one display line per row with entries separated by single spaces, like "[19 22]" then "[43 50]". \
     A determinant displays as its value alone.
@@ -99,13 +107,16 @@ enum ClaudeMathPrompt {
         case .solveFor(let variable?):
             return """
             The writer wrote "\(variable) =" below an equation. Solve the equation written above it for \(variable), \
-            listing every real solution. The "\(variable) =" line is the request, not part of the equation.
+            listing every real solution. The "\(variable) =" line is the request, not part of the equation. If two \
+            or more equations are written above it, they are one system: read every equation and solve for all the \
+            unknowns.
             """
         case .solveFor(nil):
             return """
             The writer wrote a single letter followed by "=" below an equation. Solve the equation written above it for \
             that letter, listing every real solution. The letter and "=" are the request, not part of the equation. If \
-            you can't tell which letter it is, set readable to false.
+            two or more equations are written above it, they are one system: read every equation and solve for all the \
+            unknowns. If you can't tell which letter it is, set readable to false.
             """
         }
     }

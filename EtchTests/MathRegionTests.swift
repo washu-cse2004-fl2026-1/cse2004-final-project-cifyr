@@ -96,6 +96,20 @@ struct MathRegionTests {
         #expect(!region.hasIntegralLimits)
     }
 
+    @Test func xEqualsUnderASystemReadsEveryEquation() throws {
+        let system = ["x+y+z=6", "x-y=0", "2x+z=5"].enumerated().flatMap { index, text in
+            records(InkGestureSynthesizer.handwriting(text, origin: CGPoint(x: 100, y: 200 + CGFloat(index) * 45), style: style))
+        }
+        let older = records(InkGestureSynthesizer.handwriting("old", origin: CGPoint(x: 100, y: 40), style: style))
+        let request = line("x=", at: CGPoint(x: 100, y: 335))
+        let region = try #require(MathRegion.region(leftOf: bounds(request.equals), equalsStrokes: request.equals,
+                                                    in: older + system + request.all))
+        #expect(region.request == .solveFor)
+        let ids = Set(region.strokes.map(\.id))
+        #expect(ids.isSuperset(of: system.map(\.id)), "all three equations")
+        #expect(ids.isDisjoint(with: older.map(\.id)))
+    }
+
     @Test func nothingBeforeTheEqualsIsNoProblem() {
         let lone = line("=", at: CGPoint(x: 400, y: 300))
         let farAway = records(InkGestureSynthesizer.handwriting("12", origin: CGPoint(x: 60, y: 300), style: style))

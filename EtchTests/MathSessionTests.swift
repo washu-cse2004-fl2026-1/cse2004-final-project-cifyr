@@ -209,6 +209,7 @@ struct MathSessionTests {
     @Test func solveLinesDropTheVariableTheWriterAlreadyWrote() {
         #expect(MathRegion.answerLines(["x = 2", "x = -3"], request: .solveFor) == ["2, -3"])
         #expect(MathRegion.answerLines(["no real solution"], request: .solveFor) == ["no real solution"])
+        #expect(MathRegion.answerLines(["x = 3", "y = 1"], request: .solveFor) == ["3, y = 1"], "a system keeps the names after the first")
         #expect(MathRegion.answerLines(["x = 2"], request: .equals) == ["x = 2"])
         let long = ["x = (-1 + sqrt(17))/4", "x = (-1 - sqrt(17))/4"]
         #expect(MathRegion.answerLines(long, request: .solveFor) == ["(-1 + sqrt(17))/4", "(-1 - sqrt(17))/4"])

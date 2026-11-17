@@ -1,0 +1,293 @@
+import Foundation
+import PencilKit
+import Testing
+@testable import Etch
+
+// The whole iPad path against the writer's tunnel, skipped unless ETCH_OLLAMA_URL is set: problems from arithmetic to
+// linear algebra and differential equations are written in the synthesized hand, cut out by MathRegion from the "="
+// like on the page, drawn as the PNG the iPad sends, read by the model, checked, and graded against the known answer.
+// An offered answer that grades wrong is the failure that matters; a refusal is only a miss. Pictures land in the
+// simulator's tmp/etch-live/. ETCH_LIVE_ONLY=<text> runs the problems whose level or name contains it.
+@MainActor
+struct MathLiveSuiteTests {
+    struct Problem {
+        let level: String
+        let name: String
+        let strokes: [PKStroke]
+        // Lines as the app would write them after the "=" (after "x =", without the "x ="), any order; "+ C" optional.
+        let expected: [String]
+    }
+
+    // One thing written on the baseline, left to right.
+    enum Piece {
+        case text(String)
+        case fraction(String, String)
+        // A tall sign (∫, Σ) with optional limits under its foot and over its top.
+        case big(String, lower: String?, upper: String?)
+        // "lim" with its approach written small underneath.
+        case under(String, String)
+        // A block of "[a b]" rows with tall brackets.
+        case matrix([String])
+    }
+
+    private static let ink = PKInk(.pen, color: .black)
+
+    private static func write(_ text: String, x: CGFloat, baseline: CGFloat, xHeight: CGFloat) -> (strokes: [PKStroke], frame: CGRect) {
+        let frame = MathAnswerWriter.frame(lines: [text], origin: .zero, xHeight: xHeight)
+        let origin = CGPoint(x: x - frame.minX, y: baseline)
+        return (MathAnswerWriter.strokes(lines: [text], origin: origin, xHeight: xHeight, ink: ink, width: 3), frame.offsetBy(dx: origin.x, dy: origin.y))
+    }
+
+    // Pieces on one baseline; returns the strokes and where the line ended.
+    private static func row(_ pieces: [Piece], xHeight h: CGFloat, baseline: CGFloat = 200, x start: CGFloat = 60) -> [PKStroke] {
+        var x = start
+        var strokes: [PKStroke] = []
+        let gap = h * 0.6
+        for piece in pieces {
+            switch piece {
+            case .text(let text):
+                let written = write(text, x: x, baseline: baseline, xHeight: h)
+                strokes += written.strokes
+                x = written.frame.maxX + gap
+            case .fraction(let top, let bottom):
+                let topFrame = MathAnswerWriter.frame(lines: [top], origin: .zero, xHeight: h)
+                let bottomFrame = MathAnswerWriter.frame(lines: [bottom], origin: .zero, xHeight: h)
+                let width = max(topFrame.width, bottomFrame.width) + h * 0.8
+                let barY = baseline - h * 0.7
+                strokes += write(top, x: x + (width - topFrame.width) / 2, baseline: barY - h * 0.5, xHeight: h).strokes
+                strokes.append(InkGestureSynthesizer.line(from: CGPoint(x: x, y: barY), to: CGPoint(x: x + width, y: barY + 1)))
+                strokes += write(bottom, x: x + (width - bottomFrame.width) / 2, baseline: barY + h * 0.6 - bottomFrame.minY, xHeight: h).strokes
+                x += width + gap
+            case .big(let symbol, let lower, let upper):
+                let sign = write(symbol, x: x, baseline: baseline + h * 0.9, xHeight: h * 2)
+                strokes += sign.strokes
+                if let upper { strokes += write(upper, x: sign.frame.midX, baseline: sign.frame.minY - h * 0.25, xHeight: h * 0.6).strokes }
+                if let lower { strokes += write(lower, x: sign.frame.minX - h * 0.2, baseline: sign.frame.maxY + h * 1.0, xHeight: h * 0.6).strokes }
+                x = sign.frame.maxX + gap
+            case .under(let text, let below):
+                let written = write(text, x: x, baseline: baseline, xHeight: h)
+                strokes += written.strokes
+                let small = write(below, x: written.frame.minX, baseline: baseline + h * 1.4, xHeight: h * 0.6)
+                strokes += small.strokes
+                x = max(written.frame.maxX, small.frame.maxX) + gap
+            case .matrix(let rows):
+                let frame = MathAnswerWriter.frame(lines: rows, origin: .zero, xHeight: h)
+                let origin = CGPoint(x: x - frame.minX, y: baseline - h * 0.7 - frame.midY)
+                strokes += MathAnswerWriter.strokes(lines: rows, origin: origin, xHeight: h, ink: ink, width: 3)
+                x += frame.width + gap
+            }
+        }
+        return strokes
+    }
+
+    // Lines top to bottom, each a row of pieces; the last line ends with its "=".
+    private static func lines(_ lines: [[Piece]], xHeight h: CGFloat) -> [PKStroke] {
+        lines.enumerated().flatMap { index, pieces in row(pieces, xHeight: h, baseline: 140 + CGFloat(index) * h * 2.6) }
+    }
+
+    private static func text(_ lines: [String], xHeight h: CGFloat) -> [PKStroke] {
+        Self.lines(lines.map { [.text($0)] }, xHeight: h)
+    }
+
+    private static func p(_ level: String, _ name: String, _ strokes: [PKStroke], _ expected: [String]) -> Problem {
+        Problem(level: level, name: name, strokes: strokes, expected: expected)
+    }
+
+    static var problems: [Problem] {
+        [
+            // Arithmetic
+            p("arithmetic", "addition", text(["7 + 8 ="], xHeight: 18), ["15"]),
+            p("arithmetic", "subtraction to negative", text(["23 - 41 ="], xHeight: 18), ["-18"]),
+            p("arithmetic", "multiplication sign", text(["12 × 13 ="], xHeight: 18), ["156"]),
+            p("arithmetic", "division", row([.fraction("144", "12"), .text("=")], xHeight: 18), ["12"]),
+            p("arithmetic", "power of two", text(["2^10 ="], xHeight: 18), ["1024"]),
+            p("arithmetic", "decimal product", text(["3.5 × 4 ="], xHeight: 18), ["14"]),
+            p("arithmetic", "order of operations", text(["-7 + 3 × 2 ="], xHeight: 18), ["-1"]),
+            p("arithmetic", "brackets", text(["(2 + 3) × 4 ="], xHeight: 18), ["20"]),
+            p("arithmetic", "stacked fraction sum", row([.fraction("1", "2"), .text("+"), .fraction("1", "3"), .text("=")], xHeight: 18), ["5/6"]),
+            p("arithmetic", "square root", text(["√144 ="], xHeight: 18), ["12"]),
+            p("arithmetic", "factorial", text(["5! ="], xHeight: 18), ["120"]),
+            p("arithmetic", "power", text(["14^2 ="], xHeight: 20), ["196"]),
+            p("arithmetic", "tiny writing", text(["12 × 13 ="], xHeight: 8), ["156"]),
+            p("arithmetic", "huge writing", text(["9 × 7 ="], xHeight: 44), ["63"]),
+            // Algebra
+            p("algebra", "linear equation", text(["3x + 5 = 20", "x ="], xHeight: 16), ["5"]),
+            p("algebra", "difference of squares", text(["x^2 - 9 = 0", "x ="], xHeight: 16), ["3", "-3"]),
+            p("algebra", "quadratic with fraction root", text(["2x^2 + 3x - 2 = 0", "x ="], xHeight: 16), ["1/2", "-2"]),
+            p("algebra", "absolute value", text(["|x - 3| = 5", "x ="], xHeight: 16), ["8", "-2"]),
+            p("algebra", "exponential equation", text(["2^x = 32", "x ="], xHeight: 16), ["5"]),
+            p("algebra", "common log", text(["log(1000) ="], xHeight: 18), ["3"]),
+            p("algebra", "natural log", text(["ln(e^3) ="], xHeight: 18), ["3"]),
+            p("algebra", "simplify a fraction", row([.fraction("x^2 - 1", "x - 1"), .text("=")], xHeight: 16), ["x + 1"]),
+            p("algebra", "expand a square", text(["(x + 2)^2 ="], xHeight: 18), ["x^2 + 4x + 4"]),
+            p("algebra", "system 2x2", text(["2x + y = 7", "x - y = 2", "x ="], xHeight: 16), ["3", "y = 1"]),
+            p("algebra", "system 3x3", text(["x + y + z = 6", "x - y = 0", "x + 2z = 9", "x ="], xHeight: 14), ["1", "y = 1", "z = 4"]),
+            // Trigonometry
+            p("trig", "sine of pi over 6", text(["sin(π/6) ="], xHeight: 18), ["1/2"]),
+            p("trig", "cosine of zero", text(["cos(0) ="], xHeight: 18), ["1"]),
+            p("trig", "tangent of pi over 4", text(["tan(π/4) ="], xHeight: 18), ["1"]),
+            p("trig", "pythagorean identity", text(["(sin θ)^2 + (cos θ)^2 ="], xHeight: 16), ["1"]),
+            // Calculus 1
+            p("calc 1", "power rule", text(["d/dx x^3 ="], xHeight: 18), ["3x^2"]),
+            p("calc 1", "chain rule", text(["d/dx sin(2x) ="], xHeight: 18), ["2cos(2x)"]),
+            p("calc 1", "product rule", text(["d/dx x^2 sin(x) ="], xHeight: 16), ["2x sin(x) + x^2 cos(x)"]),
+            p("calc 1", "exponential derivative", text(["d/dx e^(3x) ="], xHeight: 18), ["3e^(3x)"]),
+            p("calc 1", "log derivative", text(["d/dx ln(x^2 + 1) ="], xHeight: 16), ["2x/(x^2 + 1)"]),
+            p("calc 1", "stacked d/dx", row([.fraction("d", "dx"), .text("x^4 ="), ], xHeight: 18), ["4x^3"]),
+            p("calc 1", "sin x over x limit", row([.under("lim", "x→0"), .fraction("sin(x)", "x"), .text("=")], xHeight: 16), ["1"]),
+            p("calc 1", "limit at infinity", row([.under("lim", "x→∞"), .fraction("3x^2 + 1", "x^2"), .text("=")], xHeight: 16), ["3"]),
+            p("calc 1", "integral of x squared", text(["∫ x^2 dx ="], xHeight: 18), ["x^3/3"]),
+            p("calc 1", "integral of 1 over x", row([.text("∫"), .fraction("1", "x"), .text("dx =")], xHeight: 18), ["ln|x|"]),
+            p("calc 1", "integral of cosine", text(["∫ cos(x) dx ="], xHeight: 18), ["sin(x)"]),
+            p("calc 1", "integration by parts", text(["∫ x e^x dx ="], xHeight: 18), ["(x - 1)e^x"]),
+            p("calc 1", "u substitution", row([.text("∫"), .fraction("2x", "x^2 + 1"), .text("dx =")], xHeight: 16), ["ln(x^2 + 1)"]),
+            p("calc 1", "definite polynomial", row([.big("∫", lower: "0", upper: "9"), .text("2x^2 dx =")], xHeight: 18), ["486"]),
+            p("calc 1", "definite sine", row([.big("∫", lower: "0", upper: "π"), .text("sin(x) dx =")], xHeight: 18), ["2"]),
+            p("calc 1", "definite 1 over x", row([.big("∫", lower: "1", upper: "e"), .fraction("1", "x"), .text("dx =")], xHeight: 18), ["1"]),
+            p("calc 1", "tall writing", text(["∫ 3x^2 dx ="], xHeight: 40), ["x^3"]),
+            // Calculus 2
+            p("calc 2", "finite sum", row([.big("Σ", lower: "n=1", upper: "10"), .text("n =")], xHeight: 18), ["55"]),
+            p("calc 2", "geometric series", row([.big("Σ", lower: "n=0", upper: "∞"), .fraction("1", "2^n"), .text("=")], xHeight: 18), ["2"]),
+            p("calc 2", "improper integral", row([.big("∫", lower: "0", upper: "∞"), .text("e^(-x) dx =")], xHeight: 18), ["1"]),
+            // Calculus 3
+            p("calc 3", "partial in x", row([.fraction("∂", "∂x"), .text("(x^2 y) =")], xHeight: 18), ["2xy"]),
+            p("calc 3", "partial in y", row([.fraction("∂", "∂y"), .text("(x^2 y + y^3) =")], xHeight: 16), ["x^2 + 3y^2"]),
+            p("calc 3", "double integral", row([.big("∫", lower: "0", upper: "1"), .big("∫", lower: "0", upper: "2"), .text("xy dy dx =")], xHeight: 16), ["1"]),
+            p("calc 3", "gradient", text(["grad(x^2 + y^2) ="], xHeight: 16), ["(2x, 2y)"]),
+            p("calc 3", "dot product", text(["(1, 2, 3) · (4, 5, 6) ="], xHeight: 16), ["32"]),
+            p("calc 3", "cross product", text(["(1, 0, 0) × (0, 1, 0) ="], xHeight: 16), ["(0, 0, 1)"]),
+            // Linear algebra
+            p("linear algebra", "2x2 product", row([.matrix(["[3 1]", "[4 2]"]), .matrix(["[2 0]", "[1 5]"]), .text("=")], xHeight: 16), ["[7 5]", "[10 10]"]),
+            p("linear algebra", "2x3 by 3x2", row([.matrix(["[1 2 3]", "[4 5 6]"]), .matrix(["[1 0]", "[0 1]", "[1 1]"]), .text("=")], xHeight: 14), ["[4 5]", "[10 11]"]),
+            p("linear algebra", "3x3 product", row([.matrix(["[1 0 2]", "[0 1 0]", "[3 0 1]"]), .matrix(["[2 1 0]", "[1 0 1]", "[0 2 1]"]), .text("=")], xHeight: 13), ["[2 5 2]", "[1 0 1]", "[6 5 1]"]),
+            p("linear algebra", "2x2 determinant", row([.text("det"), .matrix(["[1 2]", "[3 4]"]), .text("=")], xHeight: 16), ["-2"]),
+            p("linear algebra", "3x3 determinant", row([.text("det"), .matrix(["[2 0 1]", "[1 3 2]", "[1 1 1]"]), .text("=")], xHeight: 14), ["0"]),
+            p("linear algebra", "inverse", row([.matrix(["[2 1]", "[1 1]"]), .text("^-1 =")], xHeight: 16), ["[1 -1]", "[-1 2]"]),
+            p("linear algebra", "transpose", row([.matrix(["[1 2 3]", "[4 5 6]"]), .text("^T =")], xHeight: 16), ["[1 4]", "[2 5]", "[3 6]"]),
+            p("linear algebra", "eigenvalues", row([.text("eigenvalues"), .matrix(["[2 1]", "[1 2]"]), .text("=")], xHeight: 14), ["1", "3"]),
+            // Differential equations
+            p("diff eq", "exponential growth", text(["dy/dx = 2y", "y ="], xHeight: 16), ["Ce^(2x)"]),
+            p("diff eq", "harmonic oscillator", text(["y'' + y = 0", "y ="], xHeight: 16), ["A cos(x) + B sin(x)"]),
+        ]
+    }
+
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["ETCH_OLLAMA_URL"] != nil), .timeLimit(.minutes(30)))
+    func everyKindThroughTheTunnel() async throws {
+        let environment = ProcessInfo.processInfo.environment
+        let url = try #require(MathEngine.normalizedURL(environment["ETCH_OLLAMA_URL"] ?? ""))
+        let model = environment["ETCH_OLLAMA_MODEL"].flatMap { $0.isEmpty ? nil : $0 } ?? OllamaMathReader.defaultModel
+        let reader = OllamaMathReader(server: .init(baseURL: url, model: model, token: environment["ETCH_OLLAMA_TOKEN"]))
+        let folder = FileManager.default.temporaryDirectory.appending(path: "etch-live")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let only = environment["ETCH_LIVE_ONLY"]
+        var right = 0, wrong: [String] = [], refused = 0, tried = 0
+        for (index, problem) in Self.problems.enumerated()
+        where only == nil || problem.name.contains(only!) || problem.level.contains(only!) {
+            tried += 1
+            let records = problem.strokes.map(InkGestureSession.record(for:))
+            let equals = Array(records.suffix(2))
+            let equalsBounds = equals.reduce(CGRect.null) { $0.union($1.bounds) }
+            guard let region = MathRegion.region(leftOf: equalsBounds, equalsStrokes: equals, in: Array(records.dropLast(2))) else {
+                refused += 1
+                print("ETCH-SUITE MISS  [\(problem.level)] \(problem.name): no region found before the =")
+                continue
+            }
+            let missed = records.count - region.strokes.count
+            let ids = Set(region.strokes.map { $0.id })
+            let picture = try #require(MathRegion.picture(of: problem.strokes.filter { ids.contains(InkGestureSession.record(for: $0).id) }))
+            let fileName = problem.name.map { $0.isLetter || $0.isNumber ? String($0) : "-" }.joined()
+            try picture.write(to: folder.appending(path: "\(index)-\(fileName).png"))
+            let hint: MathHint = region.request == .solveFor ? .solveFor(variable: nil) : .equals
+            let started = ContinuousClock.now
+            var context = "[\(problem.level)] \(problem.name) (\(missed) strokes outside the crop)"
+            do {
+                let reading = try await reader.read(image: picture, hint: hint)
+                context = "[\(problem.level)] \(problem.name) (\(missed) strokes outside the crop, \(ContinuousClock.now - started))"
+                let verdict = MathRegion.conflict(between: reading, and: region).map { MathVerifier.Verdict.rejected(reason: $0) }
+                    ?? MathVerifier.verify(Self.prepared(reading))
+                let read = reading.plainProblem ?? reading.latex
+                if case .verified(let display) = verdict {
+                    let offered = MathRegion.answerLines(display, request: region.request)
+                    if Self.grade(offered, against: problem.expected) {
+                        right += 1
+                        print("ETCH-SUITE RIGHT \(context) read \(read) -> \(offered.joined(separator: "; "))")
+                    } else {
+                        wrong.append(problem.name)
+                        print("ETCH-SUITE WRONG \(context) read \(read) -> \(offered.joined(separator: "; ")) but expected \(problem.expected.joined(separator: "; "))")
+                    }
+                } else {
+                    refused += 1
+                    print("ETCH-SUITE MISS  \(context) read \(read) [\(reading.kind.rawValue)] -> \(verdict)")
+                }
+            } catch {
+                refused += 1
+                print("ETCH-SUITE MISS  \(context): read failed: \(error.localizedDescription)")
+            }
+        }
+        print("ETCH-SUITE \(model): \(right) right, \(wrong.count) WRONG \(wrong), \(refused) refused, of \(tried)")
+        #expect(wrong.isEmpty, "answers offered that don't match the known answer: \(wrong)")
+    }
+
+    // Whatever the device does to a reading before checking it, as the session does.
+    private static func prepared(_ reading: MathReading) -> MathReading {
+        reading.recomputingOnDevice()
+    }
+
+    // Offered and expected agree as multisets of items; items split on ", " (a solve line "2, -3") and compare by
+    // value at sample points, so "x + 1" matches "1 + x" and "(x - 1)e^x" matches "x e^x - e^x".
+    static func grade(_ offered: [String], against expected: [String]) -> Bool {
+        func items(_ lines: [String]) -> [String] {
+            lines.flatMap { line -> [String] in
+                line.hasPrefix("[") || line.hasPrefix("(") ? [line] : line.components(separatedBy: ", ")
+            }
+            .map { item in
+                var item = item.trimmingCharacters(in: .whitespaces)
+                if let range = item.range(of: #"\s*\+\s*C$"#, options: .regularExpression) { item.removeSubrange(range) }
+                return item
+            }
+        }
+        var remaining = items(expected)
+        for item in items(offered) {
+            guard let match = remaining.firstIndex(where: { same(item, $0) }) else { return false }
+            remaining.remove(at: match)
+        }
+        return remaining.isEmpty
+    }
+
+    static func same(_ a: String, _ b: String) -> Bool {
+        if a.replacingOccurrences(of: " ", with: "") == b.replacingOccurrences(of: " ", with: "") { return true }
+        // "y = 1" against "y = 1": the names must agree, the values by value.
+        if let ae = a.firstIndex(of: "="), let be = b.firstIndex(of: "=") {
+            return a[..<ae].trimmingCharacters(in: .whitespaces) == b[..<be].trimmingCharacters(in: .whitespaces)
+                && same(String(a[a.index(after: ae)...]), String(b[b.index(after: be)...]))
+        }
+        // Rows "[1 -1]" and tuples "(2x, 2y)": entry by entry.
+        for (open, close, separator) in [("[", "]", " "), ("(", ")", ",")] where a.hasPrefix(open) && b.hasPrefix(open) && a.hasSuffix(close) && b.hasSuffix(close) {
+            let split = { (s: String) in s.dropFirst().dropLast().components(separatedBy: separator).map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty } }
+            let (left, right) = (split(a), split(b))
+            if left.count == right.count, left.count > 1 { return zip(left, right).allSatisfy { same($0, $1) } }
+        }
+        guard let left = try? MathExpression(MathLatex.calculatorSyntax(a)), let right = try? MathExpression(MathLatex.calculatorSyntax(b)) else { return false }
+        let names = left.variables.union(right.variables).sorted()
+        for sample in 0..<4 {
+            var bindings: [String: Double] = [:]
+            for (index, name) in names.enumerated() { bindings[name] = 0.37 + Double(sample) * 0.61 + Double(index) * 0.29 }
+            guard let x = try? left.evaluate(bindings), let y = try? right.evaluate(bindings), x.isFinite, y.isFinite else { return false }
+            if abs(x - y) > 1e-6 * max(1, abs(x), abs(y)) { return false }
+        }
+        return true
+    }
+
+    @Test func gradingMatchesEquivalentFormsAndCatchesWrongOnes() {
+        #expect(Self.grade(["x^3/3 + C"], against: ["x^3/3"]))
+        #expect(Self.grade(["x e^x - e^x + C"], against: ["(x - 1)e^x"]))
+        #expect(Self.grade(["-3, 3"], against: ["3", "-3"]))
+        #expect(Self.grade(["1, y = 1, z = 4"], against: ["1", "y = 1", "z = 4"]))
+        #expect(Self.grade(["[1 -1]", "[-1 2]"], against: ["[1 -1]", "[-1 2]"]))
+        #expect(Self.grade(["0.5"], against: ["1/2"]))
+        #expect(!Self.grade(["7a^2 + C"], against: ["196"]))
+        #expect(!Self.grade(["162"], against: ["486"]))
+        #expect(!Self.grade(["3"], against: ["3", "-3"]))
+        #expect(!Self.grade(["[7 5]", "[10 11]"], against: ["[7 5]", "[10 10]"]))
+    }
+}

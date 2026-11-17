@@ -82,7 +82,7 @@ struct OllamaMathReader: Sendable {
         guard http.statusCode == 200 else {
             throw Self.httpError(status: http.statusCode, body: data, ngrokError: http.value(forHTTPHeaderField: "ngrok-error-code"), model: server.model)
         }
-        let reading = try Self.decodeReading(from: data)
+        let reading = Self.filledIn(Self.reclassified(try Self.decodeReading(from: data), hint: hint))
         Self.logger.info("Ollama math read finished in \(String(describing: ContinuousClock.now - started), privacy: .public): readable \(reading.readable), kind \(reading.kind.rawValue, privacy: .public)")
         return reading
     }
@@ -142,22 +142,29 @@ struct OllamaMathReader: Sendable {
 
             Examples:
             ∫ 2x dx = gives
-            {"readable":true,"kind":"indefinite_integral","latex":"\\int 2x\\,dx","variable":"x","expression":"2x",\
-            "equation":null,"lower":null,"upper":null,"matrix_operation":null,"matrices":null,\
+            {"readable":true,"kind":"indefinite_integral","latex":"\\int 2x\\,dx","variable":"x","variables":null,"expression":"2x",\
+            "equation":null,"equations":null,"lower":null,"upper":null,"matrix_operation":null,"matrices":null,\
             "answer":{"display_lines":["x^2 + C"],"values":[],"expression":"x^2","matrix":null}}
             d/dx sin(2x) = gives
-            {"readable":true,"kind":"derivative","latex":"\\frac{d}{dx}\\sin(2x)","variable":"x","expression":"sin(2x)",\
-            "equation":null,"lower":null,"upper":null,"matrix_operation":null,"matrices":null,\
+            {"readable":true,"kind":"derivative","latex":"\\frac{d}{dx}\\sin(2x)","variable":"x","variables":null,"expression":"sin(2x)",\
+            "equation":null,"equations":null,"lower":null,"upper":null,"matrix_operation":null,"matrices":null,\
             "answer":{"display_lines":["2cos(2x)"],"values":[],"expression":"2cos(2x)","matrix":null}}
             ∫ from 0 to 1 of x^2 dx = gives
-            {"readable":true,"kind":"definite_integral","latex":"\\int_0^1 x^2\\,dx","variable":"x","expression":"x^2",\
-            "equation":null,"lower":"0","upper":"1","matrix_operation":null,"matrices":null,\
+            {"readable":true,"kind":"definite_integral","latex":"\\int_0^1 x^2\\,dx","variable":"x","variables":null,"expression":"x^2",\
+            "equation":null,"equations":null,"lower":"0","upper":"1","matrix_operation":null,"matrices":null,\
             "answer":{"display_lines":["1/3"],"values":["1/3"],"expression":null,"matrix":null}}
             Two 2x2 matrices side by side, rows [1 2] over [3 4] and [5 6] over [7 8], then = gives
             {"readable":true,"kind":"matrix","latex":"\\begin{bmatrix}1&2\\\\3&4\\end{bmatrix}\\begin{bmatrix}5&6\\\\7&8\\end{bmatrix}",\
-            "variable":null,"expression":null,"equation":null,"lower":null,"upper":null,"matrix_operation":"multiply",\
+            "variable":null,"variables":null,"expression":null,"equation":null,"equations":null,"lower":null,"upper":null,\
+            "matrix_operation":"multiply",\
             "matrices":[[["1","2"],["3","4"]],[["5","6"],["7","8"]]],\
             "answer":{"display_lines":["[19 22]","[43 50]"],"values":[],"expression":null,"matrix":[["19","22"],["43","50"]]}}
+            2x + y = 7 written above x - y = 2, then x = gives (two or more equations together are one system; keep \
+            every equation)
+            {"readable":true,"kind":"system","latex":"2x+y=7, x-y=2","variable":null,"variables":["x","y"],\
+            "expression":null,"equation":null,"equations":[{"left":"2x+y","right":"7"},{"left":"x-y","right":"2"}],\
+            "lower":null,"upper":null,"matrix_operation":null,"matrices":null,\
+            "answer":{"display_lines":["x = 3","y = 1"],"values":["3","1"],"expression":null,"matrix":null}}
             """
     }
 
@@ -167,11 +174,8 @@ struct OllamaMathReader: Sendable {
         if reading.kind == .matrix, let answer = reading.answer, answer.displayLines.isEmpty, let matrix = answer.matrix, !matrix.isEmpty {
             let rows = matrix.map { "[" + $0.joined(separator: " ") + "]" }
             logger.info("Filled the matrix display lines from answer.matrix: \(rows.joined(separator: " "))")
-            return MathReading(
-                readable: reading.readable, kind: reading.kind, latex: reading.latex, variable: reading.variable,
-                expression: reading.expression, equation: reading.equation, lower: reading.lower, upper: reading.upper,
-                matrixOperation: reading.matrixOperation, matrices: reading.matrices,
-                answer: MathReading.Answer(displayLines: rows, values: answer.values, expression: answer.expression, matrix: matrix)
+            return reading.replacingAnswer(
+                MathReading.Answer(displayLines: rows, values: answer.values, expression: answer.expression, matrix: matrix)
             )
         }
         guard [.derivative, .indefiniteIntegral, .simplify].contains(reading.kind), let answer = reading.answer,
@@ -181,11 +185,36 @@ struct OllamaMathReader: Sendable {
             result.removeSubrange(range)
         }
         logger.info("Filled answer.expression from the display line: \(result)")
+        return reading.replacingAnswer(
+            MathReading.Answer(displayLines: answer.displayLines, values: answer.values, expression: result, matrix: answer.matrix)
+        )
+    }
+
+    // Small models file a problem under the wrong kind or leave its problem field empty. What the page shows decides:
+    // an expression before "=" is a value or a simplification, never an equation, and one with letters is not a number.
+    static func reclassified(_ reading: MathReading, hint: MathHint) -> MathReading {
+        var kind = reading.kind
+        var expression = reading.expression.flatMap { $0.trimmingCharacters(in: .whitespaces).isEmpty ? nil : $0 }
+        if hint == .equals, kind == .solve, reading.equations == nil,
+           reading.equation.map({ $0.right.trimmingCharacters(in: .whitespaces).isEmpty }) ?? true {
+            expression = reading.equation?.left ?? expression
+            kind = .simplify
+        }
+        if expression == nil, [.arithmetic, .evaluate, .simplify].contains(kind) {
+            var fromLatex = MathLatex.calculatorSyntax(reading.latex).trimmingCharacters(in: .whitespaces)
+            while fromLatex.hasSuffix("=") { fromLatex = String(fromLatex.dropLast()).trimmingCharacters(in: .whitespaces) }
+            if !fromLatex.isEmpty, !fromLatex.contains("="), (try? MathExpression(fromLatex)) != nil { expression = fromLatex }
+        }
+        if [.arithmetic, .evaluate].contains(kind), let expression, let parsed = try? MathExpression(expression), !parsed.variables.isEmpty {
+            kind = .simplify
+        }
+        guard kind != reading.kind || expression != reading.expression else { return reading }
+        logger.info("Reclassified a \(reading.kind.rawValue, privacy: .public) reading as \(kind.rawValue, privacy: .public) with expression \(expression ?? "nil")")
         return MathReading(
-            readable: reading.readable, kind: reading.kind, latex: reading.latex, variable: reading.variable,
-            expression: reading.expression, equation: reading.equation, lower: reading.lower, upper: reading.upper,
-            matrixOperation: reading.matrixOperation, matrices: reading.matrices,
-            answer: MathReading.Answer(displayLines: answer.displayLines, values: answer.values, expression: result, matrix: answer.matrix)
+            readable: reading.readable, kind: kind, latex: reading.latex, variable: reading.variable, variables: reading.variables,
+            expression: expression, equation: kind == .simplify ? nil : reading.equation, equations: reading.equations,
+            lower: reading.lower, upper: reading.upper, matrixOperation: reading.matrixOperation, matrices: reading.matrices,
+            answer: reading.answer
         )
     }
 
@@ -239,7 +268,7 @@ struct OllamaMathReader: Sendable {
         logger.info("Ollama wrote \(chat.message.content.count) characters of JSON and \(chat.message.thinking?.count ?? 0) of thinking")
         logger.debug("Ollama's reading JSON: \(chat.message.content)")
         do {
-            let reading = filledIn(try JSONDecoder().decode(MathReading.self, from: Data(jsonObject(in: chat.message.content).utf8)))
+            let reading = filledIn(try JSONDecoder().decode(MathReading.self, from: Data(jsonObject(in: chat.message.content).utf8)).normalizingLatex())
             logger.info("Decoded reading: readable \(reading.readable), kind \(reading.kind.rawValue, privacy: .public), \(reading.answer?.displayLines.count ?? 0) display line(s)")
             return reading
         } catch {

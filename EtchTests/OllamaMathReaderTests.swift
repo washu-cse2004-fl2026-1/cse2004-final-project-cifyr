@@ -200,18 +200,76 @@ struct OllamaMathReaderTests {
             Issue.record("the slip should fail as read")
             return
         }
-        #expect(MathVerifier.verify(reading.recomputingIntegerMatrix()) == .verified(display: ["[2 8]", "[7 19]"]))
+        #expect(MathVerifier.verify(reading.recomputingOnDevice()) == .verified(display: ["[2 8]", "[7 19]"]))
     }
 
-    @Test func matrixSumsAndTransposesAreRedoneButDeterminantsAreLeftToTheReader() {
+    @Test func matrixSumsTransposesAndDeterminantsAreRedoneOnTheDevice() {
         func reading(_ operation: MathReading.MatrixOperation, _ matrices: [[[String]]]) -> MathReading {
             MathReading(readable: true, kind: .matrix, latex: "", variable: nil, expression: nil, equation: nil, lower: nil,
                         upper: nil, matrixOperation: operation, matrices: matrices, answer: nil)
         }
-        #expect(reading(.subtract, [[["5", "1"]], [["2", "3"]]]).recomputingIntegerMatrix().answer?.matrix == [["3", "-2"]])
-        #expect(reading(.transpose, [[["1", "2", "3"]]]).recomputingIntegerMatrix().answer?.displayLines == ["[1]", "[2]", "[3]"])
-        #expect(reading(.determinant, [[["1", "2"], ["3", "4"]]]).recomputingIntegerMatrix().answer == nil)
-        #expect(reading(.multiply, [[["1", "x"]], [["2"], ["3"]]]).recomputingIntegerMatrix().answer == nil, "symbolic entries stay with the reader")
+        #expect(reading(.subtract, [[["5", "1"]], [["2", "3"]]]).recomputingOnDevice().answer?.matrix == [["3", "-2"]])
+        #expect(reading(.transpose, [[["1", "2", "3"]]]).recomputingOnDevice().answer?.displayLines == ["[1]", "[2]", "[3]"])
+        #expect(reading(.determinant, [[["1", "2"], ["3", "4"]]]).recomputingOnDevice().answer?.matrix == [["-2"]])
+        #expect(reading(.multiply, [[["1", "x"]], [["2"], ["3"]]]).recomputingOnDevice().answer == nil, "symbolic entries stay with the reader")
+    }
+
+    @Test(arguments: [
+        ("\\frac{3}{4} + \\frac{1}{6}", "(3)/(4) + (1)/(6)"),
+        ("\\frac{1}{x}", "(1)/(x)"),
+        ("\\frac{\\frac{1}{2}}{x+1}", "((1)/(2))/(x+1)"),
+        ("\\sqrt{x^2+1} \\cdot 2", "sqrt(x^2+1) * 2"),
+        ("x^{2} \\sin(x)", "x^(2) sin(x)"),
+        ("e^{-x^2/2}", "e^(-x^2/2)"),
+        ("3x + 1", "3x + 1"),
+    ])
+    func latexBecomesCalculatorSyntax(latex: String, expected: String) {
+        #expect(MathLatex.calculatorSyntax(latex) == expected)
+    }
+
+    @Test func aStackedFractionSumReadInLatexIsAnswered() {
+        let reading = MathReading(readable: true, kind: .arithmetic, latex: "", variable: nil,
+                                  expression: "\\frac{3}{4} + \\frac{1}{6}", equation: nil, lower: nil, upper: nil,
+                                  matrixOperation: nil, matrices: nil,
+                                  answer: .init(displayLines: ["11/12"], values: ["\\frac{11}{12}"], expression: nil, matrix: nil))
+        #expect(MathVerifier.verify(reading.normalizingLatex()) == .verified(display: ["11/12"]))
+    }
+
+    private static func loose(_ kind: MathReading.Kind, latex: String, expression: String?, equation: MathReading.Equation? = nil,
+                              display: [String], values: [String] = [], answerExpression: String? = nil) -> MathReading {
+        MathReading(readable: true, kind: kind, latex: latex, variable: "x", expression: expression, equation: equation,
+                    lower: nil, upper: nil, matrixOperation: nil, matrices: nil,
+                    answer: .init(displayLines: display, values: values, expression: answerExpression, matrix: nil))
+    }
+
+    @Test func aSumWithItsProblemOnlyInLatexIsStillChecked() {
+        let reading = OllamaMathReader.reclassified(Self.loose(.arithmetic, latex: "\\frac{144}{12}", expression: nil, display: ["12"], values: ["12"]), hint: .equals)
+        #expect(reading.expression == "(144)/(12)")
+        #expect(MathVerifier.verify(reading.recomputingOnDevice()) == .verified(display: ["12"]))
+    }
+
+    @Test func anExpressionBeforeTheEqualsIsNeverAnEquation() {
+        let read = Self.loose(.solve, latex: "\\frac{x^2-1}{x-1} =", expression: nil, equation: .init(left: "(x^2 - 1)/(x - 1)", right: ""), display: ["x + 1"])
+        let reading = OllamaMathReader.filledIn(OllamaMathReader.reclassified(read, hint: .equals))
+        #expect(reading.kind == .simplify)
+        #expect(MathVerifier.verify(reading) == .verified(display: ["x + 1"]))
+    }
+
+    @Test func anEvaluationWithLettersIsASimplification() {
+        let read = Self.loose(.evaluate, latex: "(x+2)^2", expression: "(x + 2)^2", display: ["x^2 + 4x + 4"])
+        let reading = OllamaMathReader.filledIn(OllamaMathReader.reclassified(read, hint: .equals))
+        #expect(reading.kind == .simplify)
+        #expect(MathVerifier.verify(reading) == .verified(display: ["x^2 + 4x + 4"]))
+        let wrong = OllamaMathReader.filledIn(OllamaMathReader.reclassified(Self.loose(.evaluate, latex: "", expression: "(x + 2)^2", display: ["x^2 + 4"]), hint: .equals))
+        guard case .rejected = MathVerifier.verify(wrong) else {
+            Issue.record("a wrong expansion was not rejected")
+            return
+        }
+    }
+
+    @Test func bareFunctionArgumentsGetParentheses() {
+        #expect(MathLatex.calculatorSyntax("(sin theta)^2 + (cos theta)^2") == "(sin(theta))^2 + (cos(theta))^2")
+        #expect(MathLatex.calculatorSyntax("sin(x) + ln x") == "sin(x) + ln(x)")
     }
 
     @Test func aCutOffReplyIsTruncated() async {
@@ -287,7 +345,7 @@ struct OllamaMathLiveTests {
             let picture = try #require(MathRegion.picture(of: strokes))
             let started = ContinuousClock.now
             let reading = try await reader.read(image: picture, hint: problem.hint)
-            let verdict = MathVerifier.verify(reading.recomputingIntegerMatrix())
+            let verdict = MathVerifier.verify(reading.recomputingOnDevice())
             if case .verified = verdict { verified += 1 }
             print("ETCH-LIVE-JSON \(String(decoding: try JSONEncoder().encode(reading), as: UTF8.self))")
             print("ETCH-LIVE \(model) \(problem.lines.joined(separator: " / ")) in \(ContinuousClock.now - started): kind \(reading.kind.rawValue), latex \(reading.latex), display \(reading.answer?.displayLines ?? []), verdict \(verdict)")
@@ -306,7 +364,7 @@ struct OllamaMathLiveTests {
         try picture.write(to: FileManager.default.temporaryDirectory.appending(path: "etch-live-integral.png"))
         let reading = try await reader.read(image: picture, hint: .equals)
         let conflict = MathRegion.conflict(between: reading, and: region)
-        let verdict = conflict.map { MathVerifier.Verdict.rejected(reason: $0) } ?? MathVerifier.verify(reading.recomputingIntegerMatrix())
+        let verdict = conflict.map { MathVerifier.Verdict.rejected(reason: $0) } ?? MathVerifier.verify(reading.recomputingOnDevice())
         print("ETCH-LIVE-JSON \(String(decoding: try JSONEncoder().encode(reading), as: UTF8.self))")
         print("ETCH-LIVE \(model) real ∫(0→1) 14^2: read \(reading.plainProblem ?? "?") -> \(verdict)")
     }

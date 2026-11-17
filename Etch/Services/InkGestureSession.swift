@@ -365,7 +365,7 @@ final class InkGestureSession: ObservableObject {
             if let conflict = MathRegion.conflict(between: reading, and: region) {
                 verdict = .rejected(reason: conflict)
             } else {
-                verdict = MathVerifier.verify(reading.recomputingIntegerMatrix())
+                verdict = MathVerifier.verify(reading.recomputingOnDevice())
             }
         } catch is CancellationError {
             logger.debug("Math read cancelled")

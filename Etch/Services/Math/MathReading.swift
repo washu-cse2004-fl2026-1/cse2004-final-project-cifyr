@@ -13,6 +13,7 @@ struct MathReading: Codable, Equatable, Sendable {
         case definiteIntegral = "definite_integral"
         case simplify
         case matrix
+        case system
         case limit
         case other
     }
@@ -48,9 +49,14 @@ struct MathReading: Codable, Equatable, Sendable {
     let latex: String
     // The variable solved for or differentiated/integrated with respect to ("x").
     let variable: String?
+    // System: the unknowns, in the order values and display lines follow ("x", "y"). Optional in the JSON so older
+    // replies and readers that leave it out still decode.
+    var variables: [String]? = nil
     // Arithmetic, evaluate, derivative, integrals, simplify, limit: the expression in calculator syntax.
     let expression: String?
     let equation: Equation?
+    // System: every equation, each as written.
+    var equations: [Equation]? = nil
     let lower: String?
     let upper: String?
     let matrixOperation: MatrixOperation?
@@ -59,7 +65,7 @@ struct MathReading: Codable, Equatable, Sendable {
     let answer: Answer?
 
     enum CodingKeys: String, CodingKey {
-        case readable, kind, latex, variable, expression, equation, lower, upper
+        case readable, kind, latex, variable, variables, expression, equation, equations, lower, upper
         case matrixOperation = "matrix_operation", matrices, answer
     }
 }
@@ -77,6 +83,9 @@ extension MathReading {
             guard let expression, let lower, let upper else { return nil }
             return "∫(\(lower)→\(upper)) \(expression) d\(v)"
         case .solve: return equation.map { "\($0.left) = \($0.right)" }
+        case .system:
+            guard let equations, !equations.isEmpty else { return nil }
+            return equations.map { "\($0.left) = \($0.right)" }.joined(separator: ", ")
         case .limit:
             guard let expression, let lower else { return nil }
             return "lim \(v)→\(lower) \(expression)"
@@ -91,83 +100,6 @@ extension MathReading {
             case nil: return nil
             }
         case .other: return nil
-        }
-    }
-
-    // Integer matrix arithmetic is redone on the device from the operands as read, so a reader that reads the entries
-    // right but slips in the arithmetic still gets its answer offered. MathVerifier then checks it like any other.
-    func recomputingIntegerMatrix() -> MathReading {
-        guard kind == .matrix, let operation = matrixOperation, let operands = matrices, !operands.isEmpty else { return self }
-        var numbers: [[[Int]]] = []
-        for operand in operands {
-            var rows: [[Int]] = []
-            for row in operand {
-                let entries = row.compactMap { Int($0.trimmingCharacters(in: .whitespaces)) }
-                guard entries.count == row.count, !entries.isEmpty else { return self }
-                rows.append(entries)
-            }
-            guard !rows.isEmpty, rows.allSatisfy({ $0.count == rows[0].count }) else { return self }
-            numbers.append(rows)
-        }
-        guard let result = Self.integerResult(operation, numbers) else { return self }
-        let matrix = result.map { $0.map(String.init) }
-        let display = matrix.map { "[" + $0.joined(separator: " ") + "]" }
-        if answer?.matrix != matrix {
-            MathReadingLog.logger.info("Recomputed the \(operation.rawValue, privacy: .public) on the device: \(display.joined(separator: " ")) (reader had \(answer?.matrix?.description ?? "none"))")
-        }
-        return MathReading(
-            readable: readable, kind: kind, latex: latex, variable: variable, expression: expression, equation: equation,
-            lower: lower, upper: upper, matrixOperation: matrixOperation, matrices: matrices,
-            answer: Answer(displayLines: display, values: [], expression: nil, matrix: matrix)
-        )
-    }
-
-    private static func integerResult(_ operation: MatrixOperation, _ operands: [[[Int]]]) -> [[Int]]? {
-        switch operation {
-        case .transpose:
-            guard operands.count == 1, let only = operands.first else { return nil }
-            return (0..<only[0].count).map { column in only.map { $0[column] } }
-        case .multiply:
-            guard operands.count >= 2 else { return nil }
-            var product = operands[0]
-            for next in operands.dropFirst() {
-                guard product[0].count == next.count else { return nil }
-                var rows: [[Int]] = []
-                for row in product {
-                    var out: [Int] = []
-                    for column in 0..<next[0].count {
-                        var sum = 0
-                        for k in 0..<row.count {
-                            let (term, overflowA) = row[k].multipliedReportingOverflow(by: next[k][column])
-                            let (total, overflowB) = sum.addingReportingOverflow(term)
-                            guard !overflowA, !overflowB else { return nil }
-                            sum = total
-                        }
-                        out.append(sum)
-                    }
-                    rows.append(out)
-                }
-                product = rows
-            }
-            return product
-        case .add, .subtract:
-            guard operands.count >= 2 else { return nil }
-            var total = operands[0]
-            for next in operands.dropFirst() {
-                guard next.count == total.count, next[0].count == total[0].count else { return nil }
-                for r in total.indices {
-                    for c in total[r].indices {
-                        let (value, overflow) = operation == .add
-                            ? total[r][c].addingReportingOverflow(next[r][c])
-                            : total[r][c].subtractingReportingOverflow(next[r][c])
-                        guard !overflow else { return nil }
-                        total[r][c] = value
-                    }
-                }
-            }
-            return total
-        case .determinant, .inverse:
-            return nil
         }
     }
 }

@@ -374,7 +374,7 @@ struct ClaudeMathReader: Sendable {
 
 enum ClaudeMathSchema {
     // Every property is required and nullable ones use a union with null, because each optional property and union
-    // multiplies the grammar the API compiles (limits: 24 optional, 16 unions; this uses 0 and 10). Properties are
+    // multiplies the grammar the API compiles (limits: 24 optional, 16 unions; this uses 0 and 12). Properties are
     // listed in the order Claude writes them, so it reads the problem before it answers.
     static var reading: JSONValue {
         object([
@@ -385,8 +385,10 @@ enum ClaudeMathSchema {
             ])),
             ("latex", string),
             ("variable", nullableString),
+            ("variables", nullable(array(string))),
             ("expression", nullableString),
             ("equation", nullable(object([("left", string), ("right", string)]))),
+            ("equations", nullable(array(object([("left", string), ("right", string)])))),
             ("lower", nullableString),
             ("upper", nullableString),
             ("matrix_operation", nullable(.object([

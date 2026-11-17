@@ -204,7 +204,7 @@ struct ClaudeMathReaderTests {
         #expect(optional == 0)
         #expect(unions <= 16, "the API caps union-typed parameters at 16")
         let properties = try #require(schema["properties"] as? [String: Any])
-        #expect(Set(properties.keys) == ["readable", "kind", "latex", "variable", "expression", "equation", "lower", "upper", "matrix_operation", "matrices", "answer"])
+        #expect(Set(properties.keys) == ["readable", "kind", "latex", "variable", "variables", "expression", "equation", "equations", "lower", "upper", "matrix_operation", "matrices", "answer"])
         let kinds = try #require((properties["kind"] as? [String: Any])?["enum"] as? [String])
         #expect(Set(kinds) == Set(MathReading.Kind.allCases.map(\.rawValue)))
     }

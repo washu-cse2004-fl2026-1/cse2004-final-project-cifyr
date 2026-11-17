@@ -60,6 +60,7 @@ enum MathVerifier {
         case .definiteIntegral: try checkDefiniteIntegral(reading, answer, display)
         case .simplify: try checkSimplify(reading, answer, display)
         case .matrix: try checkMatrix(reading, answer, display)
+        case .system: try checkSystem(reading, answer, display)
         case .limit, .other:
             throw Stop.unverifiable("\(reading.kind.rawValue) answers can't be checked on the device")
         }
@@ -83,6 +84,20 @@ enum MathVerifier {
         let (claimText, claim) = try singleValue(answer)
         let claimed = try constant(claim, "answer value")
         logger.debug("Expression \(expression.description) = \(truth.value) (magnitude \(truth.magnitude)); claimed \(claimed.value)")
+        // Rational arithmetic is decided exactly, so a large integer product isn't left to Double's 16 digits.
+        if let exact = expression.exactValue() {
+            if DecimalLiteral(claimText)?.isApproximation != true, let claimedExact = claim.exactValue() {
+                guard claimedExact == exact else {
+                    throw Stop.rejected("the value is \(exact) but the answer says \(claimedExact)")
+                }
+            } else {
+                try require(agreement(claimText: claimText, claimed: claimed.value, computed: exact.double,
+                                      uncertainty: 4 * claimed.roundingError), what: "the value")
+            }
+            guard display.count == 1 else { throw Stop.rejected("expected one display line, got \(display.count)") }
+            try checkDisplayedValue(display[0], computed: exact.double, uncertainty: 0, exact: exact)
+            return
+        }
         if !truth.value.isFinite {
             if truth.overflowed { throw Stop.unverifiable("the expression is outside Double's range") }
             throw Stop.rejected("the expression is undefined (a division by zero or a value outside a domain)")
@@ -144,6 +159,9 @@ enum MathVerifier {
             return try? difference.evaluateDetailed(full)
         }
         var claims: [Claim] = []
+        // Decimal approximations of a touching root ("1.41421" for (x^2-2)^2 = 0) never change sign; they stand only
+        // if a polynomial's real root lies within their last digit.
+        var provisional: [String] = []
         for (index, (text, value)) in zip(texts, values).enumerated() {
             let x = try evaluate(value, binding, "the solution \(text)")
             guard x.isFinite else {
@@ -157,8 +175,11 @@ enum MathVerifier {
             let exact = r.value.isFinite && abs(r.value) <= 1e-9 * r.magnitude
             let bracketed = claim.approximation.map { hasRoot(near: x, within: $0, residual) } ?? false
             logger.debug("Solution \(text) = \(x): residual \(r.value) against magnitude \(r.magnitude); bracketed \(bracketed)")
-            guard exact || bracketed else {
-                throw Stop.rejected("\(variable) = \(text) leaves left - right = \(r.value), not 0")
+            if !exact, !bracketed {
+                guard claim.approximation != nil else {
+                    throw Stop.rejected("\(variable) = \(text) leaves left - right = \(r.value), not 0")
+                }
+                provisional.append(text)
             }
             claims.append(claim)
         }
@@ -178,6 +199,9 @@ enum MathVerifier {
             return
         }
 
+        if let text = provisional.first {
+            throw Stop.rejected("\(variable) = \(text) doesn't solve the equation to its last digit")
+        }
         guard !values.isEmpty else {
             throw Stop.unverifiable("can't confirm that a non-polynomial equation has no solutions")
         }
@@ -392,7 +416,7 @@ enum MathVerifier {
 
     // Undefined when the integrand is undefined on a stretch of the interval, or the integral grows without bound on
     // either side of the first point where the integrand isn't finite.
-    private static func undefinedIntegral(from a: Double, to b: Double, _ f: (Double) -> Double) -> Bool {
+    static func undefinedIntegral(from a: Double, to b: Double, _ f: (Double) -> Double) -> Bool {
         switch Quadrature.integrate(from: a, to: b, f) {
         case .converged:
             return false
@@ -459,6 +483,109 @@ enum MathVerifier {
         logger.debug("\(labels.0) and \(labels.1) agreed at \(agreed) points; \(oneSided) defined on only one side")
         guard agreed >= min(needed, 4) else {
             throw Stop.unverifiable("only \(agreed) sample points were defined for both \(labels.0) and \(labels.1)")
+        }
+    }
+
+    // MARK: - Systems
+
+    // Linear systems with rational coefficients are solved exactly and the answer must be that solution (or "no
+    // solution" when the equations contradict). A dependent system, or any nonlinear one, can at best be checked by
+    // substitution, which can't rule out other solutions, so it is never verified.
+    private static func checkSystem(_ reading: MathReading, _ answer: MathReading.Answer, _ display: [String]) throws {
+        guard let equations = reading.equations, !equations.isEmpty else {
+            throw Stop.rejected("the system reading has no equations")
+        }
+        var sides: [(MathExpression, MathExpression)] = []
+        for (index, equation) in equations.enumerated() {
+            sides.append((try parse(equation.left, "equations[\(index)].left"), try parse(equation.right, "equations[\(index)].right")))
+        }
+        guard let variables = reading.systemVariables else {
+            throw Stop.rejected("the system's variables are missing, repeated or not variable names")
+        }
+        let mentioned = sides.reduce(Set<String>()) { $0.union($1.0.variables).union($1.1.variables) }
+        let parameters = mentioned.subtracting(variables)
+        guard parameters.isEmpty else {
+            throw Stop.unverifiable("the system has other variables: \(parameters.sorted().joined(separator: ", "))")
+        }
+        logger.debug("System of \(equations.count) equation(s) in \(variables)")
+
+        guard let system = LinearSystem(equations: equations, variables: variables) else {
+            try checkNonlinearSystem(sides, variables: variables, answer: answer)
+            return
+        }
+        switch system.solve() {
+        case nil:
+            throw Stop.unverifiable("the system's numbers grow too large to solve exactly")
+        case .underdetermined:
+            throw Stop.unverifiable("the system has infinitely many solutions")
+        case .inconsistent:
+            guard answer.values.isEmpty else { throw Stop.rejected("the equations contradict each other; there is no solution") }
+            guard display.count == 1, ["no solution", "no solutions"].contains(display[0].lowercased()) else {
+                throw Stop.rejected("there is no solution but the display says \"\(display.joined(separator: " / "))\"")
+            }
+        case .unique(let solution):
+            logger.debug("System solved exactly: \(solution.map(\.description))")
+            guard answer.values.count == variables.count else {
+                throw Stop.rejected("the system has one solution, \(solution.map(\.description).joined(separator: ", ")), "
+                    + "but the answer gives \(answer.values.count) value(s)")
+            }
+            for (index, text) in answer.values.enumerated() {
+                let claim = try parse(text, "answer.values[\(index)]")
+                let label = "\(variables[index]) = \(text)"
+                if DecimalLiteral(text)?.isApproximation != true, let claimedExact = claim.exactValue() {
+                    guard claimedExact == solution[index] else {
+                        throw Stop.rejected("\(variables[index]) is \(solution[index]), not \(claimedExact)")
+                    }
+                } else {
+                    let claimed = try constant(claim, label)
+                    try require(agreement(claimText: text, claimed: claimed.value, computed: solution[index].double,
+                                          uncertainty: 4 * claimed.roundingError), what: label)
+                }
+            }
+            try checkSystemDisplay(display, variables: variables, solution: solution)
+        }
+    }
+
+    private static func checkNonlinearSystem(_ sides: [(MathExpression, MathExpression)], variables: [String],
+                                             answer: MathReading.Answer) throws {
+        guard answer.values.count == variables.count else {
+            throw Stop.unverifiable("a nonlinear system's solution count can't be confirmed")
+        }
+        var binding: [String: Double] = [:]
+        for (index, text) in answer.values.enumerated() {
+            let value = try constant(try parse(text, "answer.values[\(index)]"), "answer.values[\(index)]").value
+            guard value.isFinite else { throw Stop.rejected("\(variables[index]) = \(text) isn't a real number") }
+            binding[variables[index]] = value
+        }
+        for (index, (left, right)) in sides.enumerated() {
+            let difference = MathExpression(source: "(\(left.source)) - (\(right.source))",
+                                            root: .binary(.subtract, left.root, right.root))
+            let r = try evaluateDetailed(difference, binding, "equation \(index + 1)")
+            guard r.value.isFinite, abs(r.value) <= 1e-9 * max(r.magnitude, 1e-300) || abs(r.value) <= 4 * r.roundingError else {
+                throw Stop.rejected("the values leave equation \(index + 1) off by \(format(r.value))")
+            }
+        }
+        throw Stop.unverifiable("the values satisfy the nonlinear system, but other solutions can't be ruled out")
+    }
+
+    // One "v = value" line per unknown (any order), each matching the exact solution.
+    private static func checkSystemDisplay(_ display: [String], variables: [String], solution: [Rational]) throws {
+        guard display.count == variables.count else {
+            throw Stop.rejected("the display shows \(display.count) line(s) for \(variables.count) unknown(s)")
+        }
+        var shown = Set<String>()
+        for line in display {
+            guard let relation = line.firstIndex(where: { $0 == "=" || $0 == "≈" }),
+                  let named = try? MathExpression(line[..<relation].trimmingCharacters(in: .whitespaces)),
+                  case .variable(let name) = named.root, let index = variables.firstIndex(of: name),
+                  shown.insert(name).inserted else {
+                throw Stop.rejected("the display line \"\(line)\" should read \"v = value\" for a new unknown")
+            }
+            let parts = try valueParts(String(line[line.index(after: relation)...]), firstIsApproximate: line[relation] == "≈")
+            for part in parts {
+                try require(try displayedAgreement(part, line: line, computed: solution[index].double, uncertainty: 0,
+                                                   exact: solution[index]), what: "the display \"\(line)\"")
+            }
         }
     }
 
@@ -662,7 +789,8 @@ enum MathVerifier {
 
     // How one displayed part compares with a verified value; a part that's malformed for its role is rejected.
     private static func displayedAgreement(_ part: (text: String, approximate: Bool), line: String, computed: Double,
-                                           uncertainty: Double, binding: [String: Double] = [:]) throws -> Agreement {
+                                           uncertainty: Double, binding: [String: Double] = [:],
+                                           exact: Rational? = nil) throws -> Agreement {
         if part.approximate {
             guard let literal = DecimalLiteral(part.text), literal.significantDigits >= 3, let value = Double(part.text) else {
                 throw Stop.rejected("\"\(part.text)\" after ≈ in \"\(line)\" isn't a decimal to 3 or more significant figures")
@@ -671,6 +799,9 @@ enum MathVerifier {
                              approximate: true)
         }
         let shown = try parseDisplay(part.text, line: line)
+        if let exact, DecimalLiteral(part.text)?.isApproximation != true, let shownExact = shown.exactValue() {
+            return shownExact == exact ? .agrees : .disagrees
+        }
         let unknown = shown.variables.subtracting(binding.keys)
         guard unknown.isEmpty else {
             throw Stop.rejected("the display \"\(line)\" uses \(unknown.sorted().joined(separator: ", ")), which the answer doesn't")
@@ -682,10 +813,11 @@ enum MathVerifier {
                          uncertainty: uncertainty + 4 * value.roundingError)
     }
 
-    private static func checkDisplayedValue(_ line: String, computed: Double, uncertainty: Double) throws {
+    private static func checkDisplayedValue(_ line: String, computed: Double, uncertainty: Double,
+                                            exact: Rational? = nil) throws {
         guard !isUndefinedLine(line) else { throw Stop.rejected("the display says undefined but the value is \(format(computed))") }
         for part in try valueParts(line) {
-            try require(try displayedAgreement(part, line: line, computed: computed, uncertainty: uncertainty),
+            try require(try displayedAgreement(part, line: line, computed: computed, uncertainty: uncertainty, exact: exact),
                         what: "the display \"\(line)\"")
         }
         logger.debug("Display \"\(line)\" matches \(computed)")
