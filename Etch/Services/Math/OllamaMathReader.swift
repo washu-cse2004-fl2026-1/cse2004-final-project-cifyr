@@ -121,10 +121,67 @@ struct OllamaMathReader: Sendable {
         ])
     }
 
-    // Cloud models served through Ollama may ignore `format`, so the schema is spelled out in the request as well.
+    // Cloud models served through Ollama may ignore `format`, so the schema is spelled out in the request as well. Small
+    // local models put the answer where the problem belongs unless shown, so worked examples follow.
     static var schemaInstruction: String {
         "\n\nReply with only a JSON object, no prose and no code fence, matching this JSON schema exactly:\n"
             + String(decoding: ClaudeMathSchema.reading.serialized(), as: UTF8.self)
+            + """
+
+
+            Field rules:
+            - "expression" is always the problem as written: the integrand inside an integral, the function being \
+            differentiated. Never put the answer there.
+            - For derivative, indefinite_integral and simplify, "answer.expression" is required and holds the result.
+            - Include every key; use null where a field doesn't apply.
+
+            Examples:
+            ∫ 2x dx = gives
+            {"readable":true,"kind":"indefinite_integral","latex":"\\int 2x\\,dx","variable":"x","expression":"2x",\
+            "equation":null,"lower":null,"upper":null,"matrix_operation":null,"matrices":null,\
+            "answer":{"display_lines":["x^2 + C"],"values":[],"expression":"x^2","matrix":null}}
+            d/dx sin(2x) = gives
+            {"readable":true,"kind":"derivative","latex":"\\frac{d}{dx}\\sin(2x)","variable":"x","expression":"sin(2x)",\
+            "equation":null,"lower":null,"upper":null,"matrix_operation":null,"matrices":null,\
+            "answer":{"display_lines":["2cos(2x)"],"values":[],"expression":"2cos(2x)","matrix":null}}
+            ∫ from 0 to 1 of x^2 dx = gives
+            {"readable":true,"kind":"definite_integral","latex":"\\int_0^1 x^2\\,dx","variable":"x","expression":"x^2",\
+            "equation":null,"lower":"0","upper":"1","matrix_operation":null,"matrices":null,\
+            "answer":{"display_lines":["1/3"],"values":["1/3"],"expression":null,"matrix":null}}
+            Two 2x2 matrices side by side, rows [1 2] over [3 4] and [5 6] over [7 8], then = gives
+            {"readable":true,"kind":"matrix","latex":"\\begin{bmatrix}1&2\\\\3&4\\end{bmatrix}\\begin{bmatrix}5&6\\\\7&8\\end{bmatrix}",\
+            "variable":null,"expression":null,"equation":null,"lower":null,"upper":null,"matrix_operation":"multiply",\
+            "matrices":[[["1","2"],["3","4"]],[["5","6"],["7","8"]]],\
+            "answer":{"display_lines":["[19 22]","[43 50]"],"values":[],"expression":null,"matrix":[["19","22"],["43","50"]]}}
+            """
+    }
+
+    // A result the model wrote only as a display line is taken from that line. Safe: MathVerifier checks the result
+    // against the problem, and the display against the result.
+    static func filledIn(_ reading: MathReading) -> MathReading {
+        if reading.kind == .matrix, let answer = reading.answer, answer.displayLines.isEmpty, let matrix = answer.matrix, !matrix.isEmpty {
+            let rows = matrix.map { "[" + $0.joined(separator: " ") + "]" }
+            logger.info("Filled the matrix display lines from answer.matrix: \(rows.joined(separator: " "))")
+            return MathReading(
+                readable: reading.readable, kind: reading.kind, latex: reading.latex, variable: reading.variable,
+                expression: reading.expression, equation: reading.equation, lower: reading.lower, upper: reading.upper,
+                matrixOperation: reading.matrixOperation, matrices: reading.matrices,
+                answer: MathReading.Answer(displayLines: rows, values: answer.values, expression: answer.expression, matrix: matrix)
+            )
+        }
+        guard [.derivative, .indefiniteIntegral, .simplify].contains(reading.kind), let answer = reading.answer,
+              answer.expression?.isEmpty ?? true, !answer.displayLines.isEmpty else { return reading }
+        var result = answer.displayLines.map { $0.trimmingCharacters(in: .whitespaces) }.joined(separator: " ")
+        if reading.kind == .indefiniteIntegral, let range = result.range(of: #"\s*\+\s*C$"#, options: .regularExpression) {
+            result.removeSubrange(range)
+        }
+        logger.info("Filled answer.expression from the display line: \(result)")
+        return MathReading(
+            readable: reading.readable, kind: reading.kind, latex: reading.latex, variable: reading.variable,
+            expression: reading.expression, equation: reading.equation, lower: reading.lower, upper: reading.upper,
+            matrixOperation: reading.matrixOperation, matrices: reading.matrices,
+            answer: MathReading.Answer(displayLines: answer.displayLines, values: answer.values, expression: result, matrix: answer.matrix)
+        )
     }
 
     // The outermost {...} of a reply, for models that wrap the JSON in a code fence or a sentence.
@@ -177,7 +234,7 @@ struct OllamaMathReader: Sendable {
         logger.info("Ollama wrote \(chat.message.content.count) characters of JSON and \(chat.message.thinking?.count ?? 0) of thinking")
         logger.debug("Ollama's reading JSON: \(chat.message.content)")
         do {
-            let reading = try JSONDecoder().decode(MathReading.self, from: Data(jsonObject(in: chat.message.content).utf8))
+            let reading = filledIn(try JSONDecoder().decode(MathReading.self, from: Data(jsonObject(in: chat.message.content).utf8)))
             logger.info("Decoded reading: readable \(reading.readable), kind \(reading.kind.rawValue, privacy: .public), \(reading.answer?.displayLines.count ?? 0) display line(s)")
             return reading
         } catch {

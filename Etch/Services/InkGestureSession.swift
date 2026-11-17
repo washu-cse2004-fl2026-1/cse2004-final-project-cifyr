@@ -360,7 +360,7 @@ final class InkGestureSession: ObservableObject {
             let reading = try await reader(picture, hint)
             latex = reading.latex
             readable = reading.readable
-            verdict = MathVerifier.verify(reading)
+            verdict = MathVerifier.verify(reading.recomputingIntegerMatrix())
         } catch is CancellationError {
             logger.debug("Math read cancelled")
             stepBack(from: proposalID, status: nil)

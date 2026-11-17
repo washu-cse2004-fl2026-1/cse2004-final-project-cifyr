@@ -158,6 +158,62 @@ struct OllamaMathReaderTests {
         #expect(reading.answer?.expression == "2*x")
     }
 
+    @Test func aDerivativeWrittenOnlyAsADisplayLineGetsItsResult() {
+        let reading = MathReading(readable: true, kind: .derivative, latex: "", variable: "x", expression: "x^3", equation: nil,
+                                  lower: nil, upper: nil, matrixOperation: nil, matrices: nil,
+                                  answer: .init(displayLines: ["3x^2"], values: [], expression: nil, matrix: nil))
+        #expect(OllamaMathReader.filledIn(reading).answer?.expression == "3x^2")
+        #expect(MathVerifier.verify(OllamaMathReader.filledIn(reading)) == .verified(display: ["3x^2"]))
+    }
+
+    @Test func anAntiderivativeLosesItsConstantWhenFilledIn() {
+        let reading = MathReading(readable: true, kind: .indefiniteIntegral, latex: "", variable: "x", expression: "2x", equation: nil,
+                                  lower: nil, upper: nil, matrixOperation: nil, matrices: nil,
+                                  answer: .init(displayLines: ["x^2 + C"], values: [], expression: nil, matrix: nil))
+        #expect(OllamaMathReader.filledIn(reading).answer?.expression == "x^2")
+    }
+
+    @Test func aWrongDisplayOnlyDerivativeIsStillRejected() {
+        let reading = MathReading(readable: true, kind: .derivative, latex: "", variable: "x", expression: "x^3", equation: nil,
+                                  lower: nil, upper: nil, matrixOperation: nil, matrices: nil,
+                                  answer: .init(displayLines: ["3x"], values: [], expression: nil, matrix: nil))
+        guard case .rejected = MathVerifier.verify(OllamaMathReader.filledIn(reading)) else {
+            Issue.record("a wrong derivative filled in from its display line was not rejected")
+            return
+        }
+    }
+
+    @Test func aMatrixWithoutDisplayLinesIsWrittenFromItsEntries() {
+        let reading = MathReading(readable: true, kind: .matrix, latex: "", variable: nil, expression: nil, equation: nil,
+                                  lower: nil, upper: nil, matrixOperation: .multiply,
+                                  matrices: [[["1", "2"], ["3", "4"]], [["5", "6"], ["7", "8"]]],
+                                  answer: .init(displayLines: [], values: [], expression: nil, matrix: [["19", "22"], ["43", "50"]]))
+        #expect(MathVerifier.verify(OllamaMathReader.filledIn(reading)) == .verified(display: ["[19 22]", "[43 50]"]))
+    }
+
+    @Test func aMatrixProductWithASlipIsRedoneOnTheDevice() {
+        let reading = MathReading(readable: true, kind: .matrix, latex: "", variable: nil, expression: nil, equation: nil,
+                                  lower: nil, upper: nil, matrixOperation: .multiply,
+                                  matrices: [[["2", "0"], ["1", "3"]], [["1", "4"], ["2", "5"]]],
+                                  answer: .init(displayLines: ["[2 8]", "[7 23]"], values: [], expression: nil, matrix: [["2", "8"], ["7", "23"]]))
+        guard case .rejected = MathVerifier.verify(reading) else {
+            Issue.record("the slip should fail as read")
+            return
+        }
+        #expect(MathVerifier.verify(reading.recomputingIntegerMatrix()) == .verified(display: ["[2 8]", "[7 19]"]))
+    }
+
+    @Test func matrixSumsAndTransposesAreRedoneButDeterminantsAreLeftToTheReader() {
+        func reading(_ operation: MathReading.MatrixOperation, _ matrices: [[[String]]]) -> MathReading {
+            MathReading(readable: true, kind: .matrix, latex: "", variable: nil, expression: nil, equation: nil, lower: nil,
+                        upper: nil, matrixOperation: operation, matrices: matrices, answer: nil)
+        }
+        #expect(reading(.subtract, [[["5", "1"]], [["2", "3"]]]).recomputingIntegerMatrix().answer?.matrix == [["3", "-2"]])
+        #expect(reading(.transpose, [[["1", "2", "3"]]]).recomputingIntegerMatrix().answer?.displayLines == ["[1]", "[2]", "[3]"])
+        #expect(reading(.determinant, [[["1", "2"], ["3", "4"]]]).recomputingIntegerMatrix().answer == nil)
+        #expect(reading(.multiply, [[["1", "x"]], [["2"], ["3"]]]).recomputingIntegerMatrix().answer == nil, "symbolic entries stay with the reader")
+    }
+
     @Test func aCutOffReplyIsTruncated() async {
         OllamaStubProtocol.reset([.init(body: Self.chat(#"{"readable":true,"#, doneReason: "length"))])
         await #expect(throws: OllamaMathError.truncated) {
@@ -212,8 +268,17 @@ struct OllamaMathLiveTests {
         let reader = OllamaMathReader(server: .init(baseURL: url, model: model, token: environment["ETCH_OLLAMA_TOKEN"]))
         let problems: [(lines: [String], hint: MathHint)] = [
             (["∫ x^2 dx ="], .equals),
+            (["∫ 2x dx ="], .equals),
+            (["∫ cos(x) dx ="], .equals),
+            (["d/dx x^3 ="], .equals),
+            (["d/dx sin(2x) ="], .equals),
             (["x^2 - 5x + 6 = 0"], .solveFor(variable: nil)),
             (["2x + 3 = 7", "x ="], .solveFor(variable: nil)),
+            (["[2 0] [1 4]", "[1 3] [2 5] ="], .equals),
+            (["∫ e^x dx ="], .equals),
+            (["d/dx x^2 sin(x) ="], .equals),
+            (["3x - 4 = 2x + 5", "x ="], .solveFor(variable: nil)),
+            (["x^2 = 9"], .solveFor(variable: nil)),
         ]
         var verified = 0
         for problem in problems {
@@ -222,7 +287,7 @@ struct OllamaMathLiveTests {
             let picture = try #require(MathRegion.picture(of: strokes))
             let started = ContinuousClock.now
             let reading = try await reader.read(image: picture, hint: problem.hint)
-            let verdict = MathVerifier.verify(reading)
+            let verdict = MathVerifier.verify(reading.recomputingIntegerMatrix())
             if case .verified = verdict { verified += 1 }
             print("ETCH-LIVE-JSON \(String(decoding: try JSONEncoder().encode(reading), as: UTF8.self))")
             print("ETCH-LIVE \(model) \(problem.lines.joined(separator: " / ")) in \(ContinuousClock.now - started): kind \(reading.kind.rawValue), latex \(reading.latex), display \(reading.answer?.displayLines ?? []), verdict \(verdict)")
