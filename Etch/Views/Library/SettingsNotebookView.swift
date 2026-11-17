@@ -5,6 +5,8 @@ import SwiftUI
 // index's footer, and from the editor's more-settings sheet, which pushes this same page.
 struct SettingsNotebookView: View {
     @Environment(\.dismiss) private var dismiss
+    // Nil in previews and unit tests, where there's nothing to sync with; the section is left out.
+    var sync: SyncController? = SyncController.current
     @StateObject private var settings = EtchSettings()
     var handwriting: HandwritingStore = .shared
     // The editor shares its own live trace; opened from the index, the page shares the trace file itself.
@@ -24,6 +26,7 @@ struct SettingsNotebookView: View {
                 writingSection
                 mathSection
                 handwritingSection
+                if let sync { SyncSettingsSection(sync: sync) }
                 diagnosticsSection
             }
             .padding(.leading, 72)
@@ -191,4 +194,25 @@ struct SettingsNotebookView: View {
 
     // Where the editor's trace writes, read without starting a trace of our own.
     private static var traceURL: URL { InkGestureTrace().fileURL }
+}
+
+// Watches the controller itself, so its status line updates while the page is open.
+private struct SyncSettingsSection: View {
+    @ObservedObject var sync: SyncController
+
+    var body: some View {
+        GraphiteFormSection(title: "Sync",
+                            note: "Notebooks are copied to your iCloud Drive and merged with your other iPads. Nothing is deleted "
+                                + "because it's missing; when two iPads change the same page, both versions are kept.") {
+            GraphiteToggle(title: "Sync notebooks with iCloud", isOn: $sync.isEnabled)
+                .accessibilityIdentifier("sync-icloud-toggle")
+            if sync.isEnabled {
+                GraphiteFormNote(text: sync.statusText, isProblem: sync.lastError != nil)
+                    .accessibilityIdentifier("sync-status")
+                GraphiteFormButton(title: "Sync Now", icon: .recenter) { sync.syncNow() }
+                    .disabled(sync.isSyncing)
+                    .accessibilityIdentifier("sync-now")
+            }
+        }
+    }
 }

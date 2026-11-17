@@ -505,7 +505,7 @@ struct SyncEngineTests {
         let b = SyncDevice("B", remote)
         try await b.sync()
 
-        await a.local.edit { $0.notebooks[0].cover = .plum }
+        await a.local.edit { $0.notebooks[0].layoutMode = .canvas }
         try await a.sync()
         await b.local.setEditDuringRound { $0.notebooks[0].name = "Final" }
         let report = try await b.sync()
@@ -516,8 +516,18 @@ struct SyncEngineTests {
         try await a.sync()
         for device in [a, b] {
             #expect(await device.notebook(notebook.id)?.name == "Final")
-            #expect(await device.notebook(notebook.id)?.cover == .plum)
+            #expect(await device.notebook(notebook.id)?.layoutMode == .canvas)
         }
+    }
+
+    @Test func aSectionsInkTravelsWithIt() {
+        let base = NotebookFolder(id: UUID(), name: "Physics", parentID: nil, createdAt: day)
+        var local = base
+        local.inkKey = "red"
+        var conflicts: [String] = []
+        #expect(SyncMerge.mergeFolder(base: base, local: local, remote: base, conflicts: &conflicts).inkKey == "red")
+        #expect(SyncMerge.mergeFolder(base: base, local: base, remote: local, conflicts: &conflicts).inkKey == "red")
+        #expect(conflicts.isEmpty)
     }
 
     @Test func manyNotebooksMissingLocallyPauseSyncInsteadOfDeletingThem() async throws {

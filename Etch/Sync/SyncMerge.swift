@@ -110,7 +110,6 @@ enum SyncMerge {
         merged.name = pick("name", base: old.map(\.name), local: local.name, remote: remote.name, conflicts: &conflicts)
         merged.folderID = pick("folder", base: old.map(\.folderID), local: local.folderID, remote: remote.folderID, conflicts: &conflicts)
         merged.kind = pick("kind", base: old.map(\.kind), local: local.kind, remote: remote.kind, conflicts: &conflicts)
-        merged.cover = pick("cover", base: old.map(\.cover), local: local.cover, remote: remote.cover, conflicts: &conflicts)
         merged.layoutMode = pick("layout", base: old.map(\.layoutMode), local: local.layoutMode, remote: remote.layoutMode, conflicts: &conflicts)
         merged.sourcePDFFile = pick("source PDF", base: old.map(\.sourcePDFFile), local: local.sourcePDFFile, remote: remote.sourcePDFFile, conflicts: &conflicts)
         merged.isQuickNote = pick("quick note", base: old.map(\.isQuickNote), local: local.isQuickNote, remote: remote.isQuickNote, conflicts: &conflicts)
@@ -337,6 +336,7 @@ enum SyncMerge {
         var folder = local
         folder.name = pick("folder name", base: base?.name, local: local.name, remote: remote.name, conflicts: &conflicts)
         folder.parentID = pick("folder parent", base: base.map(\.parentID), local: local.parentID, remote: remote.parentID, conflicts: &conflicts)
+        folder.inkKey = pick("folder ink", base: base.map(\.inkKey), local: local.inkKey, remote: remote.inkKey, conflicts: &conflicts)
         return folder
     }
 

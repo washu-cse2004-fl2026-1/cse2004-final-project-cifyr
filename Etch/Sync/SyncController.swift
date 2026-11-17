@@ -86,7 +86,16 @@ final class SyncController: ObservableObject {
         if enabled, engine == nil { status = .unavailable("iCloud sync is off in test runs.") }
     }
 
+    // The app's one controller, for pages presented outside the root view's environment (the settings sheet).
+    private(set) static weak var current: SyncController?
+
     static func live(store: AppStore, repository: NoteRepository, isTestRun: Bool) -> SyncController {
+        let controller = makeLive(store: store, repository: repository, isTestRun: isTestRun)
+        current = controller
+        return controller
+    }
+
+    private static func makeLive(store: AppStore, repository: NoteRepository, isTestRun: Bool) -> SyncController {
         let underXCTest = ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil
         guard !isTestRun, !underXCTest else {
             SyncLog.logger.info("iCloud sync disabled for this test run")
