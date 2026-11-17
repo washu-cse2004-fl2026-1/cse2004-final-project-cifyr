@@ -1,0 +1,809 @@
+import Foundation
+import PencilKit
+import Testing
+import UIKit
+@testable import Etch
+
+// MARK: Fakes
+
+// One iPad's library and files, in memory. Stamps move on every write, as file modification dates do.
+actor MemoryLocal: SyncLocal {
+    var library: LibrarySnapshot
+    var openNotebookID: UUID?
+    private(set) var drawings: [String: (data: Data, stamp: FileStamp)] = [:]
+    private(set) var assets: [UUID: [String: Data]] = [:]
+    private(set) var reloadedOpenNotebook = 0
+    var pendingInk: Set<String> = []
+    // Ink the writer saves to a page right after sync writes it, before the round ends.
+    var savedRightAfterPull: [String: Data] = [:]
+    var editDuringRound: (@Sendable (inout LibrarySnapshot) -> Void)?
+    private var tick = 0
+
+    init(_ library: LibrarySnapshot = LibrarySnapshot()) {
+        self.library = library
+    }
+
+    func setOpen(_ id: UUID?) { openNotebookID = id }
+    func setPendingInk(_ keys: Set<String>) { pendingInk = keys }
+    func setSavedRightAfterPull(_ ink: [String: Data]) { savedRightAfterPull = ink }
+    func setEditDuringRound(_ edit: (@Sendable (inout LibrarySnapshot) -> Void)?) { editDuringRound = edit }
+    func edit(_ change: (inout LibrarySnapshot) -> Void) { change(&library) }
+
+    private func nextStamp(_ data: Data) -> FileStamp {
+        tick += 1
+        return FileStamp(size: data.count, modified: Date(timeIntervalSince1970: 1_800_000_000 + Double(tick)))
+    }
+
+    func draw(_ data: Data, notebookID: UUID, pageID: UUID) {
+        drawings[SyncState.drawingKey(notebookID, pageID)] = (data, nextStamp(data))
+    }
+
+    func drawing(_ notebookID: UUID, _ pageID: UUID) -> Data? {
+        drawings[SyncState.drawingKey(notebookID, pageID)]?.data
+    }
+
+    func addAsset(_ data: Data, notebookID: UUID, filename: String) {
+        assets[notebookID, default: [:]][filename] = data
+    }
+
+    func asset(_ notebookID: UUID, _ filename: String) -> Data? { assets[notebookID]?[filename] }
+
+    func snapshot(flushingInk: Bool) async throws -> LocalSnapshot {
+        LocalSnapshot(library: library, openNotebookID: openNotebookID)
+    }
+
+    func drawingStamp(notebookID: UUID, pageID: UUID) async -> FileStamp? {
+        drawings[SyncState.drawingKey(notebookID, pageID)]?.stamp
+    }
+
+    func readDrawing(notebookID: UUID, pageID: UUID) async throws -> Data? {
+        drawings[SyncState.drawingKey(notebookID, pageID)]?.data
+    }
+
+    func writeDrawing(_ data: Data, notebookID: UUID, pageID: UUID) async throws -> FileStamp? {
+        let key = SyncState.drawingKey(notebookID, pageID)
+        guard !pendingInk.contains(key) else { return nil }
+        let stamp = nextStamp(data)
+        drawings[key] = (data, stamp)
+        if let mine = savedRightAfterPull.removeValue(forKey: key) { draw(mine, notebookID: notebookID, pageID: pageID) }
+        return stamp
+    }
+
+    func assetNames(notebookID: UUID) async throws -> Set<String> { Set(assets[notebookID].map { Array($0.keys) } ?? []) }
+
+    func readAsset(notebookID: UUID, filename: String) async throws -> Data {
+        guard let data = assets[notebookID]?[filename] else { throw CocoaError(.fileNoSuchFile) }
+        return data
+    }
+
+    func writeAsset(_ data: Data, notebookID: UUID, filename: String) async throws {
+        assets[notebookID, default: [:]][filename] = data
+    }
+
+    func commit(expected: LibrarySnapshot, merged: LibrarySnapshot, touched: Set<UUID>, reloadOpenNotebook: Bool) async throws -> Set<UUID> {
+        if let editDuringRound {
+            self.editDuringRound = nil
+            editDuringRound(&library)
+        }
+        let (rebased, skipped) = SyncMerge.rebase(current: library, expected: expected, merged: merged)
+        library = rebased
+        if reloadOpenNotebook, let open = openNotebookID, touched.contains(open) { reloadedOpenNotebook += 1 }
+        return skipped
+    }
+}
+
+// iCloud as a dictionary of files, with switches for the ways it misbehaves.
+actor MemoryRemote: SyncRemote {
+    private(set) var files: [String: (data: Data, stamp: FileStamp)] = [:]
+    var notDownloaded: Set<String> = []
+    var hiddenFromListing: Set<String> = []
+    var account: SyncAccountStatus = .available
+    var offline = false
+    var conflictVersionsByPath: [String: [Data]] = [:]
+    private(set) var downloadRequests: [String] = []
+    private(set) var writes: [String] = []
+    private var tick = 0
+
+    func setAccount(_ status: SyncAccountStatus) { account = status }
+    func setOffline(_ value: Bool) { offline = value }
+    func setNotDownloaded(_ paths: Set<String>) { notDownloaded = paths }
+    func setHidden(_ paths: Set<String>) { hiddenFromListing = paths }
+    func setConflictVersions(_ versions: [Data], for path: String) { conflictVersionsByPath[path] = versions }
+    func data(_ path: String) -> Data? { files[path]?.data }
+    func put(_ data: Data, at path: String) {
+        tick += 1
+        files[path] = (data, FileStamp(size: data.count, modified: Date(timeIntervalSince1970: 1_900_000_000 + Double(tick))))
+    }
+    func drop(_ path: String) { files[path] = nil }
+    func paths(withPrefix prefix: String) -> [String] { files.keys.filter { $0.hasPrefix(prefix) }.sorted() }
+
+    func document(_ notebookID: UUID) throws -> RemoteNotebookDocument? {
+        try files[SyncPaths.notebook(notebookID)].map { try SyncCoding.decoder().decode(RemoteNotebookDocument.self, from: $0.data) }
+    }
+
+    func putDocument(_ document: RemoteNotebookDocument) throws {
+        put(try SyncCoding.encoder().encode(document), at: SyncPaths.notebook(document.notebook.id))
+    }
+
+    func accountStatus() async -> SyncAccountStatus { account }
+
+    func listFiles() async throws -> [String: RemoteFile] {
+        if offline { throw URLError(.notConnectedToInternet) }
+        var listing: [String: RemoteFile] = [:]
+        for (path, file) in files where !hiddenFromListing.contains(path) {
+            let downloaded = !notDownloaded.contains(path)
+            listing[path] = RemoteFile(path: path, stamp: downloaded ? file.stamp : nil, isDownloaded: downloaded,
+                                       hasConflictVersions: conflictVersionsByPath[path]?.isEmpty == false)
+        }
+        return listing
+    }
+
+    func read(_ path: String) async throws -> Data {
+        if offline { throw URLError(.notConnectedToInternet) }
+        guard !notDownloaded.contains(path) else { throw SyncError.notDownloaded(path: path) }
+        guard let file = files[path] else { throw CocoaError(.fileNoSuchFile) }
+        return file.data
+    }
+
+    func write(_ data: Data, to path: String) async throws -> FileStamp? {
+        put(data, at: path)
+        writes.append(path)
+        return files[path]?.stamp
+    }
+
+    func removeTombstone(_ path: String) async throws {
+        #expect(path.hasPrefix("tombstones/"))
+        files[path] = nil
+    }
+
+    func startDownloading(_ path: String) async { downloadRequests.append(path) }
+
+    func conflictVersions(of path: String) async throws -> [Data] { conflictVersionsByPath[path] ?? [] }
+
+    func markConflictVersionsResolved(of path: String) async throws { conflictVersionsByPath[path] = nil }
+}
+
+struct SyncDevice {
+    let local: MemoryLocal
+    let engine: SyncEngine
+    let stateURL: URL
+
+    init(_ name: String, _ remote: any SyncRemote, _ library: LibrarySnapshot = LibrarySnapshot()) {
+        local = MemoryLocal(library)
+        stateURL = FileManager.default.temporaryDirectory.appendingPathComponent("sync-tests-\(UUID().uuidString)/state.json")
+        engine = SyncEngine(local: local, remote: remote, stateStore: SyncStateStore(url: stateURL), deviceName: name)
+    }
+
+    @discardableResult
+    func sync(safePoint: Bool = true) async throws -> SyncReport {
+        try await engine.run(safePoint: safePoint)
+    }
+
+    func notebook(_ id: UUID) async -> Notebook? {
+        await local.library.notebooks.first { $0.id == id }
+    }
+}
+
+private let day = Date(timeIntervalSince1970: 1_790_000_000)
+
+private func ink(_ text: String) -> Data { Data("ink:\(text)".utf8) }
+
+private func twoPageNotebook(_ name: String) -> Notebook {
+    var notebook = Notebook.make(name: name, now: day)
+    notebook.pages.append(.make(order: 1, now: day))
+    return notebook
+}
+
+// MARK: Engine
+
+struct SyncEngineTests {
+    @Test func firstSyncUploadsEverythingAndASecondIPadPullsIt() async throws {
+        let remote = MemoryRemote()
+        let notebook = Notebook.make(name: "Biology", now: day)
+        let page = notebook.pages[0].id
+        let folder = NotebookFolder(id: UUID(), name: "School", parentID: nil, createdAt: day)
+        let a = SyncDevice("A", remote, LibrarySnapshot(folders: [folder], notebooks: [notebook]))
+        await a.local.draw(ink("cells"), notebookID: notebook.id, pageID: page)
+        await a.local.addAsset(Data([1, 2, 3]), notebookID: notebook.id, filename: "scan.png")
+
+        let first = try await a.sync()
+        #expect(first.pushed == 4, "folder, notebook, page ink and asset")
+        #expect(first.isComplete)
+
+        let b = SyncDevice("B", remote)
+        let pulled = try await b.sync()
+        #expect(pulled.pulled == 2, "page ink and asset; metadata comes with the commit")
+        #expect(await b.local.library.folders == [folder])
+        #expect(await b.notebook(notebook.id)?.name == "Biology")
+        #expect(await b.local.drawing(notebook.id, page) == ink("cells"))
+        #expect(await b.local.asset(notebook.id, "scan.png") == Data([1, 2, 3]))
+
+        let againA = try await a.sync()
+        let againB = try await b.sync()
+        #expect(againA.pushed + againA.pulled + againB.pushed + againB.pulled == 0, "settled: nothing moves twice")
+    }
+
+    @Test func editsToDifferentPagesMergeWithoutConflict() async throws {
+        let remote = MemoryRemote()
+        let notebook = twoPageNotebook("Physics")
+        let (first, second) = (notebook.pages[0].id, notebook.pages[1].id)
+        let a = SyncDevice("A", remote, LibrarySnapshot(notebooks: [notebook]))
+        try await a.sync()
+        let b = SyncDevice("B", remote)
+        try await b.sync()
+
+        await a.local.draw(ink("A on page 1"), notebookID: notebook.id, pageID: first)
+        await b.local.draw(ink("B on page 2"), notebookID: notebook.id, pageID: second)
+        try await a.sync()
+        let report = try await b.sync()
+        try await a.sync()
+
+        #expect(report.conflicts.isEmpty)
+        for device in [a, b] {
+            #expect(await device.local.drawing(notebook.id, first) == ink("A on page 1"))
+            #expect(await device.local.drawing(notebook.id, second) == ink("B on page 2"))
+            #expect(await device.notebook(notebook.id)?.pages.count == 2)
+        }
+    }
+
+    @Test func samePageEditedOnBothIPadsKeepsBothInkAsAConflictedCopy() async throws {
+        let remote = MemoryRemote()
+        let notebook = Notebook.make(name: "Chemistry", now: day)
+        let page = notebook.pages[0].id
+        let a = SyncDevice("A", remote, LibrarySnapshot(notebooks: [notebook]))
+        await a.local.draw(ink("v1"), notebookID: notebook.id, pageID: page)
+        try await a.sync()
+        let b = SyncDevice("B", remote)
+        try await b.sync()
+
+        await a.local.draw(ink("A's edit"), notebookID: notebook.id, pageID: page)
+        await b.local.draw(ink("B's edit"), notebookID: notebook.id, pageID: page)
+        try await a.sync()
+        let report = try await b.sync()
+        try await a.sync()
+
+        #expect(report.conflicts.contains { $0.contains(page.uuidString) && $0.contains("both sides") })
+        for device in [a, b] {
+            let pages = try #require(await device.notebook(notebook.id)?.pages)
+            #expect(pages.count == 2)
+            #expect(pages.map(\.order) == [0, 1])
+            #expect(pages[1].title == "Page 2 (conflicted copy)")
+            let inks = await [device.local.drawing(notebook.id, pages[0].id), device.local.drawing(notebook.id, pages[1].id)]
+            #expect(inks == [ink("B's edit"), ink("A's edit")], "the page keeps the side that found the conflict; the copy has the other")
+        }
+        #expect(await remote.data(SyncPaths.drawing(notebook.id, page)) == ink("B's edit"))
+    }
+
+    @Test func deleteReachesAnIPadThatDidNotChangeTheNotebook() async throws {
+        let remote = MemoryRemote()
+        let doomed = Notebook.make(name: "Old", now: day)
+        let kept = Notebook.make(name: "Kept", now: day)
+        let a = SyncDevice("A", remote, LibrarySnapshot(notebooks: [doomed, kept]))
+        await a.local.draw(ink("old notes"), notebookID: doomed.id, pageID: doomed.pages[0].id)
+        try await a.sync()
+        let b = SyncDevice("B", remote)
+        try await b.sync()
+
+        await a.local.edit { $0.notebooks.removeAll { $0.id == doomed.id } }
+        let deleting = try await a.sync()
+        #expect(deleting.deletedInCloud == [doomed.id])
+        #expect(await remote.data(SyncPaths.tombstone(.notebook, doomed.id)) != nil)
+        #expect(await remote.data(SyncPaths.notebook(doomed.id)) != nil, "the cloud copy stays; only a delete record is added")
+
+        let applying = try await b.sync()
+        #expect(applying.deletedHere == [doomed.id])
+        #expect(await b.notebook(doomed.id) == nil)
+        #expect(await b.notebook(kept.id) != nil)
+        #expect(await b.local.drawing(doomed.id, doomed.pages[0].id) == ink("old notes"), "files stay on disk for recovery")
+    }
+
+    @Test func notebookEditedHereSurvivesADeleteFromAnotherIPad() async throws {
+        let remote = MemoryRemote()
+        let notebook = Notebook.make(name: "Lab", now: day)
+        let page = notebook.pages[0].id
+        let a = SyncDevice("A", remote, LibrarySnapshot(notebooks: [notebook]))
+        try await a.sync()
+        let b = SyncDevice("B", remote)
+        try await b.sync()
+
+        await a.local.edit { $0.notebooks.removeAll { $0.id == notebook.id } }
+        try await a.sync()
+        await b.local.draw(ink("results"), notebookID: notebook.id, pageID: page)
+        let report = try await b.sync()
+
+        #expect(report.deletedHere.isEmpty)
+        #expect(await b.notebook(notebook.id) != nil)
+        #expect(await remote.data(SyncPaths.tombstone(.notebook, notebook.id)) == nil, "the delete record is withdrawn")
+        try await a.sync()
+        #expect(await a.notebook(notebook.id) != nil, "and the notebook comes back where it was deleted")
+        #expect(await a.local.drawing(notebook.id, page) == ink("results"))
+    }
+
+    @Test func notebookMissingFromTheCloudIsUploadedAgainNotDeleted() async throws {
+        let remote = MemoryRemote()
+        let notebook = twoPageNotebook("Calculus")
+        let a = SyncDevice("A", remote, LibrarySnapshot(notebooks: [notebook]))
+        try await a.sync()
+
+        // A listing that doesn't show the notebook yet, then one where the file is gone without a delete record.
+        await remote.setHidden([SyncPaths.notebook(notebook.id)])
+        try await a.sync()
+        #expect(await a.notebook(notebook.id) != nil)
+        await remote.setHidden([])
+        await remote.drop(SyncPaths.notebook(notebook.id))
+        try await a.sync()
+        #expect(await a.notebook(notebook.id)?.pages.count == 2)
+        #expect(try await remote.document(notebook.id) != nil)
+
+        // A cloud copy that lost a page without recording its deletion (a raced write) doesn't remove it here.
+        var shorter = try #require(try await remote.document(notebook.id))
+        shorter.notebook.pages.removeLast()
+        try await remote.putDocument(shorter)
+        try await a.sync()
+        #expect(await a.notebook(notebook.id)?.pages.count == 2)
+        #expect(try await remote.document(notebook.id)?.notebook.pages.count == 2)
+    }
+
+    @Test func pageDeletionTravelsAsARecordAndYieldsToAnEdit() async throws {
+        let remote = MemoryRemote()
+        var notebook = twoPageNotebook("Essays")
+        notebook.pages.append(.make(order: 2, now: day))
+        let (second, third) = (notebook.pages[1].id, notebook.pages[2].id)
+        let a = SyncDevice("A", remote, LibrarySnapshot(notebooks: [notebook]))
+        try await a.sync()
+        let b = SyncDevice("B", remote)
+        try await b.sync()
+
+        await a.local.edit { library in
+            library.notebooks[0].pages.removeAll { $0.id == second || $0.id == third }
+        }
+        await b.local.draw(ink("draft"), notebookID: notebook.id, pageID: third)
+        try await a.sync()
+        #expect(try await remote.document(notebook.id)?.deletedIDs.keys.sorted { $0.uuidString < $1.uuidString } == [second, third].sorted { $0.uuidString < $1.uuidString })
+        try await b.sync()
+        try await a.sync()
+
+        for device in [a, b] {
+            let pages = try #require(await device.notebook(notebook.id)?.pages)
+            #expect(!pages.contains { $0.id == second }, "unchanged on B, so the delete applies")
+            #expect(pages.contains { $0.id == third }, "written on B, so it's kept")
+            #expect(pages.map(\.title) == ["Page 1", "Page 2"])
+        }
+        #expect(try await remote.document(notebook.id)?.deletedIDs[third] == nil)
+    }
+
+    @Test func offlineRoundChangesNothingAndTheNextOneCatchesUp() async throws {
+        let remote = MemoryRemote()
+        let notebook = Notebook.make(name: "Offline", now: day)
+        let a = SyncDevice("A", remote, LibrarySnapshot(notebooks: [notebook]))
+        await remote.setOffline(true)
+
+        await #expect(throws: URLError.self) { try await a.sync() }
+        #expect(await a.local.library.notebooks == [notebook])
+        #expect(await remote.writes.isEmpty)
+        #expect(!FileManager.default.fileExists(atPath: a.stateURL.path))
+
+        await remote.setOffline(false)
+        let report = try await a.sync()
+        #expect(report.pushed == 1)
+        #expect(try await remote.document(notebook.id) != nil)
+    }
+
+    @Test func noICloudAccountStopsTheRoundWithAClearError() async throws {
+        let remote = MemoryRemote()
+        await remote.setAccount(.noAccount)
+        let a = SyncDevice("A", remote, LibrarySnapshot(notebooks: [Notebook.make(name: "Mine", now: day)]))
+        do {
+            try await a.sync()
+            Issue.record("expected the round to stop")
+        } catch SyncError.noAccount {
+            #expect(SyncError.noAccount.localizedDescription.contains("Sign in to iCloud"))
+        }
+        #expect(await remote.writes.isEmpty)
+    }
+
+    @Test func filesStillDownloadingAreAskedForAndWaitedOn() async throws {
+        let remote = MemoryRemote()
+        let notebook = Notebook.make(name: "Big", now: day)
+        let page = notebook.pages[0].id
+        let a = SyncDevice("A", remote, LibrarySnapshot(notebooks: [notebook]))
+        await a.local.draw(ink("lots"), notebookID: notebook.id, pageID: page)
+        try await a.sync()
+
+        let path = SyncPaths.drawing(notebook.id, page)
+        await remote.setNotDownloaded([path])
+        let b = SyncDevice("B", remote)
+        let waiting = try await b.sync()
+        #expect(waiting.waitingForDownload == [path])
+        #expect(await remote.downloadRequests.contains(path))
+        #expect(await b.notebook(notebook.id) == nil, "the notebook arrives whole, not as empty pages")
+
+        await remote.setNotDownloaded([])
+        try await b.sync()
+        #expect(await b.local.drawing(notebook.id, page) == ink("lots"))
+    }
+
+    @Test func openNotebookOnlyPushesUntilASafePoint() async throws {
+        let remote = MemoryRemote()
+        let notebook = twoPageNotebook("Open")
+        let (first, second) = (notebook.pages[0].id, notebook.pages[1].id)
+        let a = SyncDevice("A", remote, LibrarySnapshot(notebooks: [notebook]))
+        try await a.sync()
+        let b = SyncDevice("B", remote)
+        try await b.sync()
+        await b.local.setOpen(notebook.id)
+
+        // B writes in the open notebook: pushed even outside a safe point, since iCloud has nothing newer.
+        await b.local.draw(ink("B live"), notebookID: notebook.id, pageID: second)
+        try await b.sync(safePoint: false)
+        try await a.sync()
+        #expect(await a.local.drawing(notebook.id, second) == ink("B live"))
+
+        // A's change to it waits on B until a safe point, when the editor is rebuilt to show it.
+        await a.local.draw(ink("A later"), notebookID: notebook.id, pageID: first)
+        try await a.sync()
+        let held = try await b.sync(safePoint: false)
+        #expect(held.heldOpenNotebook == notebook.id)
+        #expect(await b.local.drawing(notebook.id, first) == nil)
+        let safe = try await b.sync(safePoint: true)
+        #expect(safe.heldOpenNotebook == nil)
+        #expect(await b.local.drawing(notebook.id, first) == ink("A later"))
+        #expect(await b.local.reloadedOpenNotebook == 1)
+    }
+
+    @Test func pageWithInkWaitingToSaveIsLeftAlone() async throws {
+        let remote = MemoryRemote()
+        let notebook = Notebook.make(name: "Busy", now: day)
+        let page = notebook.pages[0].id
+        let a = SyncDevice("A", remote, LibrarySnapshot(notebooks: [notebook]))
+        try await a.sync()
+        let b = SyncDevice("B", remote)
+        try await b.sync()
+
+        await a.local.draw(ink("from A"), notebookID: notebook.id, pageID: page)
+        try await a.sync()
+        await b.local.setPendingInk([SyncState.drawingKey(notebook.id, page)])
+        try await b.sync()
+        #expect(await b.local.drawing(notebook.id, page) == nil)
+
+        // The pending ink lands; next round both sides changed, so both are kept.
+        await b.local.setPendingInk([])
+        await b.local.draw(ink("from B"), notebookID: notebook.id, pageID: page)
+        try await b.sync()
+        let pages = try #require(await b.notebook(notebook.id)?.pages)
+        let inks = await Set(pages.asyncMap { await b.local.drawing(notebook.id, $0.id) })
+        #expect(inks == [ink("from A"), ink("from B")])
+    }
+
+    @Test func inkSavedOverAPulledPageMidRoundIsKeptToo() async throws {
+        let remote = MemoryRemote()
+        let notebook = Notebook.make(name: "Race", now: day)
+        let page = notebook.pages[0].id
+        let a = SyncDevice("A", remote, LibrarySnapshot(notebooks: [notebook]))
+        await a.local.draw(ink("v1"), notebookID: notebook.id, pageID: page)
+        try await a.sync()
+        let b = SyncDevice("B", remote)
+        try await b.sync()
+
+        await a.local.draw(ink("A v2"), notebookID: notebook.id, pageID: page)
+        try await a.sync()
+        // The editor on B still showed v1 and saved v1 plus a stroke just after sync wrote A's v2.
+        await b.local.setSavedRightAfterPull([SyncState.drawingKey(notebook.id, page): ink("v1 + B stroke")])
+        try await b.sync()
+        try await b.sync()
+
+        let pages = try #require(await b.notebook(notebook.id)?.pages)
+        let inks = await Set(pages.asyncMap { await b.local.drawing(notebook.id, $0.id) })
+        #expect(inks == [ink("A v2"), ink("v1 + B stroke")])
+    }
+
+    @Test func editMadeWhileARoundRunsIsKeptAndMergedNextRound() async throws {
+        let remote = MemoryRemote()
+        let notebook = Notebook.make(name: "Draft", now: day)
+        let a = SyncDevice("A", remote, LibrarySnapshot(notebooks: [notebook]))
+        try await a.sync()
+        let b = SyncDevice("B", remote)
+        try await b.sync()
+
+        await a.local.edit { $0.notebooks[0].cover = .plum }
+        try await a.sync()
+        await b.local.setEditDuringRound { $0.notebooks[0].name = "Final" }
+        let report = try await b.sync()
+        #expect(report.skippedWhileEditing == [notebook.id])
+        #expect(await b.notebook(notebook.id)?.name == "Final")
+
+        try await b.sync()
+        try await a.sync()
+        for device in [a, b] {
+            #expect(await device.notebook(notebook.id)?.name == "Final")
+            #expect(await device.notebook(notebook.id)?.cover == .plum)
+        }
+    }
+
+    @Test func manyNotebooksMissingLocallyPauseSyncInsteadOfDeletingThem() async throws {
+        let remote = MemoryRemote()
+        let notebooks = (0..<6).map { Notebook.make(name: "N\($0)", now: day) }
+        let a = SyncDevice("A", remote, LibrarySnapshot(notebooks: notebooks))
+        try await a.sync()
+
+        await a.local.edit { $0.notebooks = [] }
+        do {
+            try await a.sync()
+            Issue.record("expected the round to stop")
+        } catch SyncError.tooManyLocalDeletions(let missing, let synced) {
+            #expect(missing == 6 && synced == 6)
+        }
+        #expect(await remote.paths(withPrefix: "tombstones/").isEmpty)
+    }
+
+    @Test func eachIPadsQuickNotesSurviveAndOneStaysQuickNotes() async throws {
+        let remote = MemoryRemote()
+        let older = Notebook.make(name: "Quick Notes", isQuickNote: true, now: day)
+        let newer = Notebook.make(name: "Quick Notes", isQuickNote: true, now: day.addingTimeInterval(86_400))
+        let a = SyncDevice("A", remote, LibrarySnapshot(notebooks: [older]))
+        let b = SyncDevice("B", remote, LibrarySnapshot(notebooks: [newer]))
+        await a.local.draw(ink("A's quick"), notebookID: older.id, pageID: older.pages[0].id)
+        await b.local.draw(ink("B's quick"), notebookID: newer.id, pageID: newer.pages[0].id)
+
+        try await a.sync()
+        try await b.sync()
+        try await a.sync()
+
+        for device in [a, b] {
+            let library = await device.local.library
+            #expect(library.notebooks.count == 2)
+            #expect(library.notebooks.filter(\.isQuickNote).map(\.id) == [older.id])
+            #expect(library.notebooks.first { $0.id == newer.id }?.name == "Quick Notes from 2026-09-22")
+            #expect(await device.local.drawing(newer.id, newer.pages[0].id) == ink("B's quick"))
+        }
+        let settled = try await a.sync()
+        #expect(settled.pushed + settled.pulled == 0)
+    }
+
+    @Test func folderDeletedElsewhereMovesItsNotebooksUp() async throws {
+        let remote = MemoryRemote()
+        let parent = NotebookFolder(id: UUID(), name: "School", parentID: nil, createdAt: day)
+        let folder = NotebookFolder(id: UUID(), name: "Bio", parentID: parent.id, createdAt: day)
+        let notebook = Notebook.make(name: "Cells", folderID: folder.id, now: day)
+        let a = SyncDevice("A", remote, LibrarySnapshot(folders: [parent, folder], notebooks: [notebook]))
+        try await a.sync()
+        let b = SyncDevice("B", remote)
+        try await b.sync()
+
+        // B makes a notebook in the folder that A is deleting; A's iPad never saw it.
+        let late = Notebook.make(name: "Late", folderID: folder.id, now: day)
+        await b.local.edit { $0.notebooks.append(late) }
+        await a.local.edit { library in
+            library.folders.removeAll { $0.id == folder.id }
+            library.notebooks[0].folderID = parent.id
+        }
+        try await a.sync()
+        try await b.sync()
+        try await a.sync()
+
+        for device in [a, b] {
+            let library = await device.local.library
+            #expect(library.folders.map(\.id) == [parent.id])
+            #expect(library.notebooks.allSatisfy { $0.folderID == parent.id })
+            #expect(library.notebooks.count == 2)
+        }
+    }
+
+    @Test func simultaneousICloudWritesOfAPageBecomeConflictedCopies() async throws {
+        let remote = MemoryRemote()
+        let notebook = Notebook.make(name: "Versions", now: day)
+        let page = notebook.pages[0].id
+        let a = SyncDevice("A", remote, LibrarySnapshot(notebooks: [notebook]))
+        await a.local.draw(ink("current"), notebookID: notebook.id, pageID: page)
+        try await a.sync()
+
+        let path = SyncPaths.drawing(notebook.id, page)
+        await remote.setConflictVersions([ink("lost race"), ink("current")], for: path)
+        let report = try await a.sync()
+
+        #expect(report.conflicts.contains { $0.contains("simultaneous") })
+        let pages = try #require(await a.notebook(notebook.id)?.pages)
+        #expect(pages.count == 2)
+        #expect(await a.local.drawing(notebook.id, pages[1].id) == ink("lost race"))
+        #expect(await remote.conflictVersionsByPath[path] == nil, "marked resolved once copied")
+    }
+}
+
+extension Sequence {
+    func asyncMap<T>(_ transform: (Element) async -> T) async -> [T] {
+        var result: [T] = []
+        for element in self { result.append(await transform(element)) }
+        return result
+    }
+}
+
+// MARK: Merge rules
+
+struct SyncMergeTests {
+    @Test func fieldPickFollowsTheSideThatChanged() {
+        var conflicts: [String] = []
+        #expect(SyncMerge.pick("name", base: "a", local: "a", remote: "b", conflicts: &conflicts) == "b")
+        #expect(SyncMerge.pick("name", base: "a", local: "c", remote: "a", conflicts: &conflicts) == "c")
+        #expect(conflicts.isEmpty)
+        #expect(SyncMerge.pick("name", base: "a", local: "c", remote: "b", conflicts: &conflicts) == "c")
+        #expect(SyncMerge.pick("name", base: nil, local: "c", remote: "b", conflicts: &conflicts) == "c")
+        #expect(conflicts.count == 2)
+    }
+
+    @Test func drawingActionsNeverTreatAMissingFileAsDeleted() {
+        #expect(SyncMerge.drawingAction(DrawingHashes(base: "a", local: "a", remote: "b")) == .pull)
+        #expect(SyncMerge.drawingAction(DrawingHashes(base: "a", local: "b", remote: "a")) == .push)
+        #expect(SyncMerge.drawingAction(DrawingHashes(base: "a", local: "b", remote: "c")) == .conflict)
+        #expect(SyncMerge.drawingAction(DrawingHashes(base: "a", local: nil, remote: "a")) == .pull)
+        #expect(SyncMerge.drawingAction(DrawingHashes(base: "a", local: "a", remote: nil)) == .push)
+        #expect(SyncMerge.drawingAction(DrawingHashes(base: nil, local: "b", remote: "c")) == .conflict)
+        #expect(SyncMerge.drawingAction(DrawingHashes(base: nil, local: "b", remote: "b")) == .none)
+    }
+
+    @Test func newPagesFromTheOtherSideLandAfterTheirNeighbours() {
+        let ids = (0..<4).map { _ in UUID() }
+        struct Item: Identifiable, Equatable { let id: UUID }
+        let base = [Item(id: ids[0]), Item(id: ids[1])]
+        let local = [Item(id: ids[0]), Item(id: ids[2]), Item(id: ids[1])]
+        let remote = [Item(id: ids[0]), Item(id: ids[1]), Item(id: ids[3])]
+        let merged = SyncMerge.mergeKeyed(base: base, local: local, remote: remote, tombstones: [],
+                                          localUnchanged: { _ in true }, remoteUnchanged: { _ in true },
+                                          mergeBoth: { _, mine, _ in mine })
+        #expect(merged.items.map(\.id) == [ids[0], ids[2], ids[1], ids[3]])
+    }
+
+    @Test func rebaseKeepsWhatTheWriterChangedMeanwhile() {
+        let notebook = Notebook.make(name: "One", now: day)
+        let other = Notebook.make(name: "Two", now: day)
+        let expected = LibrarySnapshot(notebooks: [notebook, other])
+        var merged = expected
+        merged.notebooks[0].name = "One (synced)"
+        merged.notebooks[1].name = "Two (synced)"
+        var current = expected
+        current.notebooks[1].name = "Two (renamed by hand)"
+        current.notebooks[0].lastOpenedAt = day.addingTimeInterval(60)
+
+        let (library, skipped) = SyncMerge.rebase(current: current, expected: expected, merged: merged)
+        #expect(skipped == [other.id])
+        #expect(library.notebooks[0].name == "One (synced)")
+        #expect(library.notebooks[0].lastOpenedAt == day.addingTimeInterval(60), "opening it isn't an edit")
+        #expect(library.notebooks[1].name == "Two (renamed by hand)")
+    }
+}
+
+// MARK: Real files and the app's store
+
+struct FileSyncRemoteTests {
+    private func temporaryFolder() -> URL {
+        FileManager.default.temporaryDirectory.appendingPathComponent("file-remote-\(UUID().uuidString)", isDirectory: true)
+    }
+
+    @Test func listsFilesAndPlaceholdersByTheirRealPaths() async throws {
+        let root = temporaryFolder()
+        let remote = FileSyncRemote(rootURL: root)
+        let id = UUID()
+        _ = try await remote.write(Data("{}".utf8), to: SyncPaths.folder(id))
+        let notebookFolder = root.appendingPathComponent("notebooks/\(id.uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: notebookFolder, withIntermediateDirectories: true)
+        try Data().write(to: notebookFolder.appendingPathComponent(".notebook.json.icloud"))
+
+        let listing = try await remote.listFiles()
+        #expect(listing[SyncPaths.folder(id)]?.isDownloaded == true)
+        #expect(listing[SyncPaths.folder(id)]?.stamp?.size == 2)
+        #expect(listing[SyncPaths.notebook(id)]?.isDownloaded == false)
+        #expect(try await remote.read(SyncPaths.folder(id)) == Data("{}".utf8))
+        #expect(await remote.accountStatus() == .available)
+    }
+
+    @Test func twoIPadsSyncThroughAFolder() async throws {
+        let root = temporaryFolder()
+        let notebook = Notebook.make(name: "Shared", now: day)
+        let a = SyncDevice("A", FileSyncRemote(rootURL: root), LibrarySnapshot(notebooks: [notebook]))
+        await a.local.draw(ink("over the wire"), notebookID: notebook.id, pageID: notebook.pages[0].id)
+        try await a.sync()
+        let b = SyncDevice("B", FileSyncRemote(rootURL: root))
+        try await b.sync()
+        #expect(await b.local.drawing(notebook.id, notebook.pages[0].id) == ink("over the wire"))
+        let settled = try await b.sync()
+        #expect(settled.pushed + settled.pulled == 0)
+    }
+}
+
+@MainActor
+struct AppStoreSyncTests {
+    private func temporaryFolder(_ name: String) -> URL {
+        FileManager.default.temporaryDirectory.appendingPathComponent("\(name)-\(UUID().uuidString)", isDirectory: true)
+    }
+
+    private func engine(for store: AppStore, repository: NoteRepository, cloud: URL, name: String) -> SyncEngine {
+        SyncEngine(
+            local: AppStoreSyncLocal(store: store, repository: repository),
+            remote: FileSyncRemote(rootURL: cloud),
+            stateStore: SyncStateStore(url: temporaryFolder("state-\(name)").appendingPathComponent("state.json")),
+            deviceName: name
+        )
+    }
+
+    @Test func notebookWrittenOnOneIPadOpensOnAnother() async throws {
+        let cloud = temporaryFolder("cloud")
+        let repositoryA = NoteRepository(rootURL: temporaryFolder("library-a"))
+        let storeA = AppStore(repository: repositoryA)
+        await storeA.load()
+        let id = try #require(await storeA.createNotebook(name: "Chemistry"))
+        let page = try #require(storeA.library.notebooks.first { $0.id == id }?.pages.first?.id)
+        let drawing = PKDrawing(strokes: InkGestureSynthesizer.handwriting("salt", origin: CGPoint(x: 100, y: 100)))
+        await storeA.saveDrawingImmediately(notebookID: id, pageID: page, drawing: drawing)
+        let syncA = engine(for: storeA, repository: repositoryA, cloud: cloud, name: "A")
+        try await syncA.run(safePoint: true)
+
+        let rootB = temporaryFolder("library-b")
+        let repositoryB = NoteRepository(rootURL: rootB)
+        let storeB = AppStore(repository: repositoryB)
+        await storeB.load()
+        let syncB = engine(for: storeB, repository: repositoryB, cloud: cloud, name: "B")
+        let report = try await syncB.run(safePoint: true)
+        try await syncA.run(safePoint: true)
+
+        #expect(report.failures.isEmpty)
+        #expect(storeB.library.notebooks.contains { $0.id == id && $0.name == "Chemistry" })
+        #expect(await storeB.loadDrawing(notebookID: id, pageID: page).strokes.count == drawing.strokes.count)
+        #expect(storeB.library.notebooks.filter(\.isQuickNote).count == 1)
+        #expect(storeA.library.notebooks.filter(\.isQuickNote).count == 1)
+        #expect(Set(storeA.library.notebooks.map(\.id)) == Set(storeB.library.notebooks.map(\.id)))
+        let reloaded = try await NoteRepository(rootURL: rootB).loadLibrary()
+        #expect(reloaded.notebooks.contains { $0.id == id }, "the merged library is saved, not only in memory")
+    }
+
+    @Test func libraryThatFailedToLoadIsNeverSynced() async throws {
+        let root = temporaryFolder("broken")
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        try Data("not json".utf8).write(to: root.appendingPathComponent("library.json"))
+        let repository = NoteRepository(rootURL: root)
+        let store = AppStore(repository: repository)
+        await store.load()
+        store.presentedError = nil
+        let cloud = temporaryFolder("cloud")
+        do {
+            try await engine(for: store, repository: repository, cloud: cloud, name: "A").run(safePoint: true)
+            Issue.record("expected the round to stop")
+        } catch SyncError.libraryNotReady {}
+        #expect(!FileManager.default.fileExists(atPath: cloud.appendingPathComponent("tombstones").path))
+    }
+
+    @Test func toggleIsOffByDefaultPersistsAndReportsStatus() async throws {
+        let defaults = try #require(UserDefaults(suiteName: "EtchSyncTests-\(UUID().uuidString)"))
+        let remote = MemoryRemote()
+        await remote.setAccount(.noAccount)
+        let local = MemoryLocal(LibrarySnapshot(notebooks: [Notebook.make(name: "Mine", now: day)]))
+        let engine = SyncEngine(local: local, remote: remote,
+                                stateStore: SyncStateStore(url: temporaryFolder("state").appendingPathComponent("state.json")),
+                                deviceName: "Test")
+        let controller = SyncController(engine: engine, defaults: defaults)
+        #expect(!controller.isEnabled)
+        #expect(controller.status == .off)
+        controller.libraryDidLoad()
+
+        controller.isEnabled = true
+        #expect(defaults.bool(forKey: SyncController.enabledKey))
+        try await waitUntil { controller.status == .noAccount }
+        #expect(controller.statusText.contains("Sign in to iCloud"))
+
+        await remote.setAccount(.available)
+        controller.syncNow()
+        try await waitUntil { controller.status == .upToDate }
+        #expect(controller.lastSyncedAt != nil)
+        let id = await local.library.notebooks[0].id
+        #expect(try await remote.document(id) != nil)
+
+        controller.isEnabled = false
+        #expect(controller.status == .off)
+        #expect(!defaults.bool(forKey: SyncController.enabledKey))
+    }
+
+    private func waitUntil(_ condition: () -> Bool) async throws {
+        for _ in 0..<200 where !condition() {
+            try await Task.sleep(for: .milliseconds(25))
+        }
+        #expect(condition())
+    }
+}

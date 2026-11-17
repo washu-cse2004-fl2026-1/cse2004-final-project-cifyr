@@ -3,13 +3,17 @@ import SwiftUI
 @main
 struct EtchApp: App {
     @StateObject private var store: AppStore
+    @StateObject private var sync: SyncController
     @Environment(\.scenePhase) private var scenePhase
 
     init() {
         let rootURL = ProcessInfo.processInfo.environment["ETCH_UI_TEST_ROOT"].map {
             FileManager.default.temporaryDirectory.appendingPathComponent($0, isDirectory: true)
         }
-        _store = StateObject(wrappedValue: AppStore(repository: NoteRepository(rootURL: rootURL)))
+        let repository = NoteRepository(rootURL: rootURL)
+        let store = AppStore(repository: repository)
+        _store = StateObject(wrappedValue: store)
+        _sync = StateObject(wrappedValue: SyncController.live(store: store, repository: repository, isTestRun: rootURL != nil))
         #if DEBUG
         // UI tests start as a first-time writer who hasn't said which hand they use.
         if UserDefaults.standard.bool(forKey: "EtchResetWritingHand") {
@@ -27,10 +31,15 @@ struct EtchApp: App {
         WindowGroup {
             RootView()
                 .environmentObject(store)
-                .task { await store.load() }
+                .environmentObject(sync)
+                .task {
+                    await store.load()
+                    sync.libraryDidLoad()
+                }
         }
         .onChange(of: scenePhase) { _, phase in
             if phase != .active { store.saveBeforeSuspending() }
+            sync.scenePhaseChanged(phase)
         }
     }
 }
@@ -49,7 +58,7 @@ struct RootView: View {
             EtchTheme.shell.ignoresSafeArea()
             if let notebook = store.selectedNotebook {
                 NotebookEditorView(notebookID: notebook.id)
-                    .id(notebook.id)
+                    .id("\(notebook.id.uuidString)-\(store.editorGeneration)")
             } else if store.isLoaded {
                 // There's no library screen to fall back to; with nothing open the binder opens on Quick Notes.
                 Color.clear
