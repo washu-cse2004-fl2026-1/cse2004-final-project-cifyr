@@ -250,6 +250,13 @@ struct HandwritingProfile: Codable, Equatable, Sendable {
         var kept: [Int] = []
         for index in fits {
             let letter = letters[index]
+            // Vision reads words well and digits and symbols poorly (a "G" or "b" filed as "6", an arrow as "f" on the
+            // writer's own pages), and digits are what answers are made of. Digits and symbols are learned only from
+            // labels known for certain: kept math answers and the lesson.
+            if line.source == .transcription, !letter.character.isLetter {
+                kept.append(index)
+                continue
+            }
             let box = uprightBoxes[index]
             let strokes = upright[index].prefix(Self.strokesPerSample).map { stroke in
                 HandwritingMath.simplify(stroke.map { CGPoint(x: $0.x - box.minX + Self.sideBearing, y: $0.y) }, limit: Self.pointsPerStroke)
@@ -257,7 +264,10 @@ struct HandwritingProfile: Codable, Equatable, Sendable {
             let sample = GlyphSample(strokes: Array(strokes), advance: box.width + 2 * Self.sideBearing, learnedAt: now, source: line.source)
             var list = glyphs[String(letter.character)] ?? []
             list.append(sample)
-            if list.count > Self.samplesPerCharacter { list.removeFirst(list.count - Self.samplesPerCharacter) }
+            // When full, a sample read by Vision makes room before one whose label was certain.
+            while list.count > Self.samplesPerCharacter {
+                list.remove(at: list.firstIndex { $0.source == .transcription } ?? 0)
+            }
             glyphs[String(letter.character)] = list
             report.learned.append(letter.character)
             kept.append(index)
@@ -316,6 +326,52 @@ struct HandwritingProfile: Codable, Equatable, Sendable {
 }
 
 enum HandwritingMath {
+    // `count` points spaced evenly along all of a glyph's strokes, centred on their mean: a shape to compare.
+    static func shapePoints(_ strokes: [[CGPoint]], count: Int = 32) -> [CGPoint] {
+        let segments = strokes.flatMap { stroke in zip(stroke, stroke.dropFirst()).map { ($0, $1) } }
+        let length = segments.reduce(0) { $0 + hypot($1.1.x - $1.0.x, $1.1.y - $1.0.y) }
+        var points: [CGPoint] = []
+        if length <= 0 {
+            points = strokes.flatMap { $0 }
+        } else {
+            for index in 0..<count {
+                var target = length * CGFloat(index) / CGFloat(max(count - 1, 1))
+                for (a, b) in segments {
+                    let piece = hypot(b.x - a.x, b.y - a.y)
+                    if target <= piece || (a, b) == segments.last! {
+                        let t = piece > 0 ? min(target / piece, 1) : 0
+                        points.append(CGPoint(x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t))
+                        break
+                    }
+                    target -= piece
+                }
+            }
+        }
+        guard !points.isEmpty else { return [] }
+        let mean = CGPoint(x: points.map(\.x).reduce(0, +) / CGFloat(points.count), y: points.map(\.y).reduce(0, +) / CGFloat(points.count))
+        let centred = points.map { CGPoint(x: $0.x - mean.x, y: $0.y - mean.y) }
+        // Scaled to unit spread, so a small "6" and a large one compare by shape, and an "@" doesn't pass for a "C".
+        let spread = (centred.reduce(0) { $0 + $1.x * $1.x + $1.y * $1.y } / CGFloat(centred.count)).squareRoot()
+        return spread > 0 ? centred.map { CGPoint(x: $0.x / spread, y: $0.y / spread) } : centred
+    }
+
+    // Chamfer for where the ink lies plus point-by-point distance in writing order, which tells an "f" (a hooked
+    // stroke down, then a bar) from an arrow (a stroke up, then a head) that covers much the same ground.
+    static func sampleDistance(_ a: [CGPoint], _ b: [CGPoint]) -> CGFloat {
+        guard a.count == b.count, !a.isEmpty else { return shapeDistance(a, b) }
+        let ordered = zip(a, b).reduce(0) { $0 + hypot($1.0.x - $1.1.x, $1.0.y - $1.1.y) } / CGFloat(a.count)
+        return (shapeDistance(a, b) + ordered) / 2
+    }
+
+    // Symmetric chamfer distance between two shapes in x-height units: how far each one's points are from the other.
+    static func shapeDistance(_ a: [CGPoint], _ b: [CGPoint]) -> CGFloat {
+        guard !a.isEmpty, !b.isEmpty else { return .infinity }
+        func oneWay(_ from: [CGPoint], _ to: [CGPoint]) -> CGFloat {
+            from.reduce(0) { total, p in total + (to.map { hypot($0.x - p.x, $0.y - p.y) }.min() ?? 0) } / CGFloat(from.count)
+        }
+        return (oneWay(a, b) + oneWay(b, a)) / 2
+    }
+
     static func median(_ values: [CGFloat]) -> CGFloat? {
         guard !values.isEmpty else { return nil }
         let sorted = values.sorted()
