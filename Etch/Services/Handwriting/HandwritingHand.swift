@@ -17,7 +17,7 @@ struct HandwritingGlyph: Sendable, Equatable {
 
 // The writer's hand as learned so far: learned samples where there are some, stock glyphs reshaped to the writer's
 // proportions elsewhere. Nil-able at every call site so an empty profile leaves the stock hand exactly as it was.
-struct HandwritingHand: Sendable {
+struct HandwritingHand: Sendable, Equatable {
     let profile: HandwritingProfile
 
     init?(_ profile: HandwritingProfile) {

@@ -74,7 +74,10 @@ final class InkGestureSession: ObservableObject {
     }
 
     enum MathOutcome {
-        case answer(lines: [String], origin: CGPoint, xHeight: CGFloat, problem: String?, lesson: MathLesson? = nil)
+        // `hand` is the hand the answer was laid out in, so preview and ink match; `problemIDs` are the strokes it
+        // answers, which must still be on the page when it's written.
+        case answer(lines: [String], origin: CGPoint, xHeight: CGFloat, problem: String?, lesson: MathLesson? = nil,
+                    hand: HandwritingHand? = nil, problemIDs: Set<UUID> = [])
         // nil: nothing worth saying (prose before an "=", a cancelled read).
         case noAnswer(status: String?)
     }
@@ -304,12 +307,18 @@ final class InkGestureSession: ObservableObject {
         let content = strokeRecords(in: environment.drawing(pageID), near: around).filter { $0.id != previous.id && $0.id != record.id }
         let local = InkMath.expression(leftOf: equals, in: content)
         let reader = environment.mathReader()
-        let region = reader == nil ? nil : MathRegion.region(leftOf: equals, equalsStrokes: [previous, record], in: content)
-        // The arithmetic reader sees one row (or a fraction); when the problem spreads past that, its reading would be
-        // of part of the problem.
+        let crop = MathRegion.region(leftOf: equals, equalsStrokes: [previous, record], in: content)
+        let region = reader == nil ? nil : crop
+        // The arithmetic reader sees one row (or a fraction) as flat text; when the problem spreads past that, or has
+        // a raised mark ("2²" read as "22"), its reading would be of another problem.
         let localCoversProblem = local.map { expression in
-            guard let region else { return true }
-            return region.request == .equals && Set(region.problem.map(\.id)).isSubset(of: Set(expression.strokes.map(\.id)))
+            guard !expression.hasRaisedMarks else { return false }
+            guard let crop else { return true }
+            let outside = Set(crop.problem.map(\.id)).subtracting(expression.strokes.map(\.id))
+            if !outside.isEmpty {
+                logger.info("The flat reading leaves out \(outside.count) strokes of the \(String(describing: crop.request), privacy: .public) problem: \(crop.problem.filter { outside.contains($0.id) }.map { Self.describe($0.bounds) }.joined(separator: " "), privacy: .public)")
+            }
+            return crop.request == .equals && outside.isEmpty
         } ?? false
         guard localCoversProblem || region != nil else {
             logger.debug("An = was drawn with nothing written before it\(reader == nil ? " the device can read" : "")")
@@ -425,8 +434,10 @@ final class InkGestureSession: ObservableObject {
         guard var current = proposal, let job = mathJob, current.proposal.id == job.proposalID else { return }
         current.isReading = false
         switch outcome {
-        case .answer(let lines, let origin, let xHeight, let problem, let lesson):
+        case .answer(let lines, let origin, let xHeight, let problem, let lesson, let hand, let problemIDs):
             if let lesson { handwritingLesson = (current.proposal.id, lesson) }
+            current.mathHand = hand
+            current.mathProblemIDs = problemIDs
             current.proposal = InkGestureProposal(
                 id: current.proposal.id,
                 kind: .writeAnswer(lines, origin: origin, xHeight: xHeight),
@@ -434,7 +445,7 @@ final class InkGestureSession: ObservableObject {
                 triggerStrokeIDs: current.proposal.triggerStrokeIDs
             )
             current.mathStage = .ready
-            current.ghost = MathAnswerWriter.paths(lines: lines, origin: origin, xHeight: xHeight, hand: environment.handwriting?.hand)
+            current.ghost = MathAnswerWriter.paths(lines: lines, origin: origin, xHeight: xHeight, hand: hand)
             current.label = Self.answerLabel(lines, problem: problem)
             proposal = current
             reach(.answerShown)
@@ -464,7 +475,8 @@ final class InkGestureSession: ObservableObject {
                 trace.log("math", pageID: job.pageID, fields: ["raw": reading.raw, "answer": solution.answer])
                 let origin = CGPoint(x: job.equals.maxX + job.xHeight * 0.45, y: local.answerLine.maxY)
                 let lesson = local.bar == nil ? MathLesson(strokeIDs: Set(local.numerator.map(\.id)), text: reading.raw) : nil
-                return .answer(lines: [solution.answer], origin: origin, xHeight: job.xHeight, problem: nil, lesson: lesson)
+                return .answer(lines: [solution.answer], origin: origin, xHeight: job.xHeight, problem: nil, lesson: lesson,
+                               hand: environment.handwriting?.hand, problemIDs: Set(local.strokes.map(\.id)))
             }
             logger.info("Read \(reading.raw, privacy: .public) before the =; no arithmetic answer: \(reading.outcome, privacy: .public)")
             trace.log("math", pageID: job.pageID, fields: ["raw": reading.raw, "outcome": reading.outcome])
@@ -492,10 +504,12 @@ final class InkGestureSession: ObservableObject {
             let frame = MathAnswerWriter.frame(lines: lines, origin: .zero, xHeight: job.xHeight, hand: hand)
             // The answer block starts just right of the "=" and centres on it, so a matrix stands level with the problem.
             let origin = CGPoint(x: job.equals.maxX + job.xHeight * 0.45 - frame.minX, y: job.equals.midY - frame.midY)
-            // Only kinds whose plain text is exactly what's written: "∫", "d/dx" and limits add marks the page doesn't have.
-            let lessonText = [.arithmetic, .evaluate, .simplify, .solve].contains(reading.kind) ? reading.plainProblem : nil
+            // Only kinds whose plain text is exactly what's written: "∫", "d/dx" and limits add marks the page doesn't have,
+            // and after "x =" the problem's strokes are the letter, not the equation the text spells.
+            let lessonText = region.request == .equals && [.arithmetic, .evaluate, .simplify].contains(reading.kind) ? reading.plainProblem : nil
             let lesson = lessonText.map { MathLesson(strokeIDs: Set(region.problem.map(\.id)), text: $0) }
-            return .answer(lines: lines, origin: origin, xHeight: job.xHeight, problem: reading.plainProblem, lesson: lesson)
+            return .answer(lines: lines, origin: origin, xHeight: job.xHeight, problem: reading.plainProblem, lesson: lesson,
+                           hand: hand, problemIDs: Set(region.strokes.map(\.id)).subtracting(job.triggers))
         case .noAnswer(let status, _):
             return .noAnswer(status: status)
         }
@@ -909,12 +923,21 @@ final class InkGestureSession: ObservableObject {
             reach(.colorCycled)
         case .writeAnswer(let lines, let origin, let xHeight):
             let drawing = environment.drawing(current.pageID)
+            // The answer is for the problem as it was read; erased or edited since, it answers nothing on the page.
+            let present = Set(drawing.strokes.map(\.id))
+            guard current.mathProblemIDs.isSubset(of: present), current.proposal.triggerStrokeIDs.isSubset(of: present) else {
+                logger.notice("The problem behind the answer changed before it was written; not writing it")
+                environment.showStatus("The problem changed")
+                return
+            }
             // Written in the ink and width of the "=", so the answer matches the writer's hand.
             let equals = drawing.strokes.first { current.proposal.triggerStrokeIDs.contains($0.id) }
             let widths = equals.map { Array($0.path).map(\.size.width).sorted() } ?? []
             let ink = equals?.ink ?? PKInk(DrawingToolConfiguration.penInk, color: tools.color)
             let width = widths.isEmpty ? CGFloat(tools.penWidth) : widths[widths.count / 2]
-            let strokes = MathAnswerWriter.strokes(lines: lines, origin: origin, xHeight: xHeight, ink: ink, width: width, hand: environment.handwriting?.hand)
+            // The hand the preview was drawn in, so the ink lands exactly where and how it was shown.
+            let hand = current.mathStage == nil ? environment.handwriting?.hand : current.mathHand
+            let strokes = MathAnswerWriter.strokes(lines: lines, origin: origin, xHeight: xHeight, ink: ink, width: width, hand: hand)
             let updated = PKDrawing(strokes: drawing.strokes + strokes)
             environment.applyDrawing(updated, current.pageID)
             recordDrawingChange(pageID: current.pageID, before: drawing, after: updated, name: "Write answer")
@@ -1537,6 +1560,11 @@ final class InkGestureSession: ObservableObject {
         isReading: Bool = false,
         hidesTriggers: Bool = true
     ) {
+        // A new proposal replaces any "=" still being worked out; its job would only finish for a proposal that's gone.
+        if let job = mathJob {
+            job.task?.cancel()
+            mathJob = nil
+        }
         setRejection(nil)
         let triggers = after.strokes.filter { triggerStrokeIDs.contains($0.id) }
         let outline = triggers.map { Self.finePoints(of: $0) }

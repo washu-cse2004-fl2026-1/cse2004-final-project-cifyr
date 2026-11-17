@@ -22,6 +22,20 @@ enum InkMath {
 
         var strokes: [InkGestureStrokeRecord] { numerator + (bar.map { [$0] } ?? []) + denominator }
         var bounds: CGRect { strokes.reduce(CGRect.null) { $0.union($1.bounds) } }
+
+        // A small mark whose foot is above the middle of the row: an exponent, which the flat reading would run into
+        // the digits beside it ("2²" as "22").
+        var hasRaisedMarks: Bool {
+            let heights = numerator.map(\.bounds.height).sorted()
+            guard heights.count >= 2 else { return false }
+            let typical = heights[heights.count / 2]
+            // The row's own middle, from its full-height marks: a fraction's answer line is at its bar, and an exponent
+            // would pull a plain union upward.
+            let centres = numerator.filter { $0.bounds.height >= typical * 0.7 }.map(\.bounds.midY).sorted()
+            guard !centres.isEmpty else { return false }
+            let middle = centres[centres.count / 2]
+            return numerator.contains { $0.bounds.height < typical * 0.7 && $0.bounds.height > typical * 0.2 && $0.bounds.maxY < middle - typical * 0.1 }
+        }
     }
 
     struct Reading: Sendable {

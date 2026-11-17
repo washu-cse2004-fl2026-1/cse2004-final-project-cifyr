@@ -30,25 +30,59 @@ enum MathSolver {
         note: Note = { _, _ in }
     ) async -> Result {
         let result = await read(strokes: strokes, region: region, reader: reader, secondLook: secondLook, note: note)
-        guard case .answer(_, let reading) = result, let transcribe, digitChecked.contains(reading.kind), !hasCalculus(reading) else { return result }
-        // Both looks come from one model and can share a misreading (a 0 taken for a 6, a times dot for a decimal
-        // point). The device's recognizer reads the same strokes on its own: the digits on the page must be the
-        // reading's digits, in any order, so stacked fractions and exponents still compare.
+        guard case .answer(let display, let reading) = result else { return result }
         let problemIDs = Set(region.problem.map(\.id))
-        guard let page = await transcribe(strokes.filter { problemIDs.contains($0.id) }) else { return result }
-        let seen = digits(page), read = digits(reading.latex)
-        guard !seen.isEmpty else { return result }
-        if !agree(page: seen, standIns: standIns(in: page), reading: read) {
-            solverLog.notice("The page's digits \(describe(seen), privacy: .public) (\(page, privacy: .public)) aren't the reading's \(describe(read), privacy: .public) (\(reading.latex, privacy: .public))")
-            note("math-digits", ["page": page, "latex": reading.latex])
+        let problemStrokes = strokes.filter { problemIDs.contains($0.id) }
+        if let transcribe, digitChecked.contains(reading.kind), !hasCalculus(reading),
+           let page = await transcribe(problemStrokes), let veto = digitVeto(page: page, reading: reading) {
+            note("math-digits", ["page": page, "latex": reading.latex, "issue": veto])
             return .noAnswer(status: "Not sure I read that right", reading: reading)
+        }
+        // After "x =" the answer continues the writer's line, so it must be the letter they wrote. The device's
+        // recognizer reads that letter itself; a digit there ("4 =" under an equation) asks for nothing.
+        var written = reading.variable
+        if region.request == .solveFor, let transcribe, let text = await transcribe(problemStrokes) {
+            let mark = text.trimmingCharacters(in: .whitespacesAndNewlines).replacingOccurrences(of: "×", with: "x")
+            if !mark.isEmpty, mark.allSatisfy(\.isNumber) {
+                solverLog.notice("The mark before the = reads as \(mark, privacy: .public), a number, not a letter to solve for")
+                return .noAnswer(status: "Not sure I read that right", reading: reading)
+            }
+            if (1...2).contains(mark.count), mark.allSatisfy(\.isLetter) { written = mark }
+        }
+        guard let lines = MathRegion.answerLines(display, request: region.request, written: written) else {
+            solverLog.notice("The answer names \(display.joined(separator: " | "), privacy: .public) but the writer asked for \(written ?? "?", privacy: .public)")
+            note("math-variable", ["display": display.joined(separator: " | "), "written": written ?? "?"])
+            return .noAnswer(status: "Not sure I read that right", reading: reading)
+        }
+        return .answer(lines: lines, reading: reading)
+    }
+
+    // Both looks come from one model and can share a misreading (a 0 taken for a 6, a times dot for a decimal point).
+    // The device's recognizer reads the same strokes on its own: the digits on the page must be the reading's digits,
+    // in any order (so stacked fractions and exponents still compare), in its LaTeX and in the fields the device
+    // computes from. Returns why it vetoes, or nil.
+    static func digitVeto(page: String, reading: MathReading) -> String? {
+        let seen = digits(page)
+        guard !seen.isEmpty else { return nil }
+        let slack = standIns(in: page)
+        let fields = [reading.latex, reading.expression, reading.equation.map { "\($0.left)=\($0.right)" }]
+            + (reading.equations ?? []).map { "\($0.left)=\($0.right)" }
+        for field in fields.compactMap({ $0 }) where !field.isEmpty {
+            let read = digits(field)
+            if !agree(page: seen, standIns: slack, reading: read) {
+                solverLog.notice("The page's digits \(describe(seen), privacy: .public) (\(page, privacy: .public)) aren't the reading's \(describe(read), privacy: .public) (\(field, privacy: .public))")
+                return "digits"
+            }
         }
         if dottedProduct(page: page, latex: reading.latex) {
             solverLog.notice("The reading has a decimal point the page's recognizer didn't see: \(page, privacy: .public) vs \(reading.latex, privacy: .public)")
-            note("math-digits", ["page": page, "latex": reading.latex, "issue": "decimal point"])
-            return .noAnswer(status: "Not sure I read that right", reading: reading)
+            return "decimal point added"
         }
-        return result
+        if dottedProduct(page: reading.latex, latex: page) {
+            solverLog.notice("The page has a decimal point the reading lost: \(page, privacy: .public) vs \(reading.latex, privacy: .public)")
+            return "decimal point lost"
+        }
+        return nil
     }
 
     // Problems written as one run of symbols, where the recognizer reads digits well; not integrals or matrices.
@@ -78,7 +112,10 @@ enum MathSolver {
 
     // Letters the recognizer puts where a handwritten digit is ("lon" for "10n", "U" for "0"): each may be any digit.
     static func standIns(in page: String) -> Int {
-        page.filter { "OoUuDIlZzSsbGBgq|".contains($0) }.count
+        // Function names are letters the writer meant as letters, not digits the recognizer missed.
+        var text = page
+        for name in ["sqrt", "sin", "cos", "tan", "log", "exp", "ln"] { text = text.replacingOccurrences(of: name, with: "") }
+        return text.filter { "OoUuDIlZzSsbGBgq|".contains($0) }.count
     }
 
     // Every digit the recognizer saw is in the reading, and the reading's other digits are no more than its stand-ins.
@@ -118,10 +155,11 @@ enum MathSolver {
         let first = await readAndCheck(picture, hint: hint, region: region, reader: reader, note: note)
         guard case .answer(let lines, _) = first, secondLook else { return first }
         // A small model can misread a symbol and the device then answers that other problem faithfully. A second look
-        // at a slightly different rendering has to reach the same answer; a third settles a second look that failed.
-        guard let second = await MathRegion.picture(of: strokes, margin: 44, longestSide: 1000) else { return first }
-        for attempt in 2...3 {
-            switch await readAndCheck(second, hint: hint, region: region, reader: reader, note: note) {
+        // at a slightly different rendering has to reach the same answer; a third, at another, settles a second look
+        // that failed.
+        for (attempt, margin, side) in [(2, CGFloat(44), CGFloat(1000)), (3, CGFloat(64), CGFloat(1300))] {
+            guard let other = await MathRegion.picture(of: strokes, margin: margin, longestSide: side) else { continue }
+            switch await readAndCheck(other, hint: hint, region: region, reader: reader, note: note) {
             case .answer(let other, _):
                 if MathEquivalence.same(lines, other) {
                     solverLog.info("Look \(attempt) agrees: \(other.joined(separator: " | "), privacy: .public)")
@@ -163,10 +201,9 @@ enum MathSolver {
             ?? MathVerifier.verify(reading.recomputingOnDevice())
         switch verdict {
         case .verified(let display):
-            let lines = MathRegion.answerLines(display, request: region.request)
-            solverLog.info("Verified \(reading.latex, privacy: .public); offering \(lines.joined(separator: " | "), privacy: .public)")
-            note("math-remote", ["latex": reading.latex, "answer": lines.joined(separator: " | ")])
-            return .answer(lines: lines, reading: reading)
+            solverLog.info("Verified \(reading.latex, privacy: .public): \(display.joined(separator: " | "), privacy: .public)")
+            note("math-remote", ["latex": reading.latex, "answer": display.joined(separator: " | ")])
+            return .answer(lines: display, reading: reading)
         case .rejected(let reason), .unverifiable(let reason):
             solverLog.notice("Not offering the reader's answer to \(reading.latex, privacy: .public): \(reason, privacy: .public)")
             note("math-remote", ["latex": reading.latex, "unchecked": reason])

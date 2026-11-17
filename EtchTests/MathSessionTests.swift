@@ -225,6 +225,45 @@ struct MathSessionTests {
         #expect(!MathSolver.agree(page: MathSolver.digits("10/5"), standIns: 0, reading: MathSolver.digits("16/5")))
     }
 
+    @Test func answersThatOnlyLookAlikeDisagree() {
+        #expect(!MathEquivalence.same(["[1 2]", "[3 4]"], ["[3 4]", "[1 2]"]), "matrix rows are ordered")
+        #expect(!MathEquivalence.same(["sqrt(x^2)"], ["x"]), "they differ for negative x")
+        #expect(!MathEquivalence.same(["ln|x|"], ["ln(x)"]), "one is undefined where the other isn't")
+        #expect(!MathEquivalence.same(["ln(3)/2 ≈ 0.5"], ["ln(3)/2 ≈ 0.9"]), "the decimal has to agree too")
+        #expect(MathEquivalence.same(["2, y = (1, 3)"], ["2, y = (1, 3)"]))
+        #expect(!MathEquivalence.same(["2, y = (1, 3)"], ["2, y = (1, 4)"]))
+    }
+
+    @Test func theAnswerAfterXEqualsIsForTheLetterWritten() {
+        #expect(MathRegion.answerLines(["y = 1", "x = 3"], request: .solveFor, written: "x") == ["3, y = 1"], "the written letter's value comes first")
+        #expect(MathRegion.answerLines(["y = 3"], request: .solveFor, written: "x") == nil, "an answer for y doesn't continue \"x =\"")
+        #expect(MathRegion.answerLines(["X = 4"], request: .solveFor, written: "x") == ["4"])
+        #expect(MathRegion.answerLines(["no real solution"], request: .solveFor, written: "x") == ["no real solution"])
+    }
+
+    @Test func theDigitCheckReadsEveryFieldTheDeviceComputesFrom() {
+        func reading(latex: String, expression: String) -> MathReading {
+            MathReading(readable: true, kind: .arithmetic, latex: latex, variable: nil, expression: expression, equation: nil,
+                        lower: nil, upper: nil, matrixOperation: nil, matrices: nil, answer: nil)
+        }
+        #expect(MathSolver.digitVeto(page: "12+35", reading: reading(latex: "12+35", expression: "12+36")) != nil, "the expression the device computes has a 6")
+        #expect(MathSolver.digitVeto(page: "2.5×4", reading: reading(latex: "25 \\times 4", expression: "25*4")) != nil, "a decimal point was lost")
+        #expect(MathSolver.digitVeto(page: "12+35", reading: reading(latex: "12+35", expression: "12+35")) == nil)
+        #expect(MathSolver.standIns(in: "ln(20)+sin(3)") == 0, "letters in function names stand in for no digit")
+    }
+
+    // "5+2²=": the flat reader keeps one row and drops the raised 2, so it would answer 7. The crop sees the 2.
+    @Test func aSumWithARaisedMarkIsntAnsweredAsFlatText() async throws {
+        let harness = GestureHarness(recognizer: DelayedRecognizer(text: "5+2", delay: .milliseconds(5)))
+        let style = InkGestureSynthesizer.Style(xHeight: 26)
+        let row = InkGestureSynthesizer.handwriting("5+2", origin: CGPoint(x: 100, y: 300), style: style)
+        let exponent = InkGestureSynthesizer.handwriting("2", origin: CGPoint(x: 168, y: 268), style: .init(xHeight: 12))
+        harness.pencil(row + exponent)
+        harness.pencil(InkGestureSynthesizer.handwriting("=", origin: CGPoint(x: 200, y: 300), style: style, start: Date().addingTimeInterval(60)))
+        await harness.askForAnswer(polls: 40)
+        #expect(readyLines(harness) == nil, "7 would answer a different problem")
+    }
+
     @Test func equivalentAnswersAgree() {
         #expect(MathEquivalence.same(["x^3/3 + C"], ["(1/3)x^3"]))
         #expect(MathEquivalence.same(["-3, 3"], ["3, -3"]))

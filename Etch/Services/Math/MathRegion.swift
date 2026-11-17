@@ -74,7 +74,10 @@ enum MathRegion {
         while grew {
             grew = false
             let bars = taken.map(\.bounds).filter { isFractionBar($0, line: line) }
-            for stroke in pool where isNear(stroke.bounds, extent, gap: gapLimit, line: line) || isOverOrUnder(stroke.bounds, bars, line: line) {
+            let signs = taken.map(\.bounds).filter { $0.height >= line * 1.6 }
+            for stroke in pool where isNear(stroke.bounds, extent, gap: gapLimit, line: line)
+                || isOverOrUnder(stroke.bounds, bars, line: line) || isLimit(stroke.bounds, of: signs, line: line)
+                || opensRow(stroke.bounds, extent, line: line) {
                 taken.append(stroke)
                 extent = extent.union(stroke.bounds)
                 grew = true
@@ -102,6 +105,20 @@ enum MathRegion {
         return picked
     }
 
+    // A tall sign (∫, Σ) spanning the problem's rows and standing to its left: writers leave it a wide gap.
+    private static func opensRow(_ bounds: CGRect, _ extent: CGRect, line: CGFloat) -> Bool {
+        bounds.height >= line * 2.2 && bounds.maxX <= extent.minX && extent.minX - bounds.maxX <= line * 4
+            && bounds.minY <= extent.midY && bounds.maxY >= extent.midY
+    }
+
+    // A small mark over the top or under the foot of a tall sign (∫, Σ), within reach sideways: its limit.
+    private static func isLimit(_ bounds: CGRect, of signs: [CGRect], line: CGFloat) -> Bool {
+        bounds.height < line * 1.2 && signs.contains { sign in
+            bounds.maxX >= sign.minX - line * 0.6 && bounds.minX <= sign.maxX + line * 0.6
+                && max(sign.minY - bounds.maxY, bounds.minY - sign.maxY) <= line * 1.2
+        }
+    }
+
     // A long flat mark: a fraction bar (or a minus, which is harmless here).
     private static func isFractionBar(_ bounds: CGRect, line: CGFloat) -> Bool {
         bounds.width >= line * 0.8 && bounds.height <= max(6, bounds.width * 0.15)
@@ -123,8 +140,10 @@ enum MathRegion {
         let overlapsColumns = horizontalGap == 0
         let overlapsRows = verticalGap == 0
         if overlapsRows { return horizontalGap <= gap }
-        if overlapsColumns { return verticalGap <= line * 1.1 }
-        return horizontalGap <= gap * 0.75 && verticalGap <= line * 0.7
+        // Only marks nearly touching stack by themselves: the line written above can sit as close as most of a line.
+        // Matrix rows join through their tall brackets, fraction parts through their bar, limits through their sign.
+        if overlapsColumns { return verticalGap <= line * 0.5 }
+        return horizontalGap <= gap * 0.5 && verticalGap <= line * 0.5
     }
 
     // "x =" opens its line: nothing else written on the "=" row just left of it. "dx =" at the end of an integral doesn't.
@@ -229,9 +248,10 @@ enum MathRegion {
         return min(40, max(8, heights[heights.count / 2] / 1.2))
     }
 
-    // After a written "x =", the answer continues the writer's line: "x = 2, x = -3" is written as "2, -3". Only the
-    // first line's variable is dropped, so a system's "x = 3", "y = 1" becomes "3, y = 1".
-    static func answerLines(_ display: [String], request: Region.Request) -> [String] {
+    // After a written "x =", the answer continues the writer's line: "x = 2, x = -3" is written as "2, -3", and a
+    // system's "y = 1", "x = 3" as "3, y = 1". `written` is the letter the writer put before the "=" (the first line's
+    // name when unknown). Nil when the answer names other letters but not that one: it answers something else.
+    static func answerLines(_ display: [String], request: Region.Request, written: String? = nil) -> [String]? {
         guard request == .solveFor else { return display }
         func split(_ line: String) -> (name: String, value: String)? {
             guard let equals = line.firstIndex(of: "=") else { return nil }
@@ -239,9 +259,12 @@ enum MathRegion {
             guard (1...2).contains(name.count), name.allSatisfy(\.isLetter) else { return nil }
             return (name, line[line.index(after: equals)...].trimmingCharacters(in: .whitespaces))
         }
-        let written = display.first.flatMap(split)?.name
-        let values = display.map { line -> String in
-            guard let parts = split(line), parts.name == written else { return line }
+        let named = display.compactMap(split)
+        guard let target = (written ?? named.first?.name)?.lowercased() else { return display }
+        if !named.isEmpty, !named.contains(where: { $0.name.lowercased() == target }) { return nil }
+        let ordered = display.filter { split($0)?.name.lowercased() == target } + display.filter { split($0)?.name.lowercased() != target }
+        let values = ordered.map { line -> String in
+            guard let parts = split(line), parts.name.lowercased() == target else { return line }
             return parts.value
         }
         let joined = values.joined(separator: ", ")

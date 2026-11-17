@@ -25,6 +25,9 @@ struct InkGestureActiveProposal: Equatable {
     // Set only for an "=": which of its stages it's in, and the answer's page-coordinate paths while it's previewed.
     var mathStage: MathStage?
     var ghost: [[CGPoint]] = []
+    // The hand the previewed answer was laid out in, and the strokes of the problem it answers.
+    var mathHand: HandwritingHand?
+    var mathProblemIDs: Set<UUID> = []
 }
 
 struct InkMenuState: Equatable {
