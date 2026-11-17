@@ -1491,8 +1491,10 @@ final class InkGestureSession: ObservableObject {
         self.drag = nil
         dragState.transform = nil
         let moved = drag.transform != .identity
+        // A fill is one dab clipped to its shape's outline; moving its points would leave the clip behind, so a pinch
+        // or twist carries it whole, clip and all, like a move does.
         let placed = !moved ? drag.originals : drag.originals.map {
-            drag.reshapes ? Self.reshaped($0, by: drag.transform) : Self.copy($0, transformedBy: drag.transform)
+            drag.reshapes && !ShapeFill.isFill($0) ? Self.reshaped($0, by: drag.transform) : Self.copy($0, transformedBy: drag.transform)
         }
         let current = environment.drawing(drag.pageID)
         if !placed.isEmpty { environment.applyDrawing(PKDrawing(strokes: current.strokes + placed), drag.pageID) }

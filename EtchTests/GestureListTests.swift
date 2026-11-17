@@ -336,6 +336,45 @@ struct DeleteWordTests {
     }
 }
 
+// "Rotating shapes w/ background breaks it": a filled shape turned with two fingers.
+@MainActor
+struct FilledShapeRotationTests {
+    @Test(arguments: [CGFloat.pi / 4, CGFloat.pi / 2, 0.3])
+    func twistingAFilledShapeTurnsTheFillWithIt(angle: CGFloat) async throws {
+        let harness = GestureHarness()
+        let square = InkShape.polygon([CGPoint(x: 100, y: 100), CGPoint(x: 300, y: 100), CGPoint(x: 300, y: 300), CGPoint(x: 100, y: 300)])
+        let outline = InkGestureSession.stroke(for: square, like: InkGestureSynthesizer.line(from: .zero, to: CGPoint(x: 50, y: 0)))
+        harness.drawing = PKDrawing(strokes: [outline])
+        await harness.session.fingerTap(pageID: harness.pageID, point: CGPoint(x: 120, y: 280))
+        harness.session.fillSelection(with: .blue)
+        #expect(harness.session.selection?.strokeIDs.count == 2)
+
+        let anchor = CGPoint(x: 200, y: 200)
+        harness.session.transformSelection(scale: 1.2, rotation: angle, anchor: anchor, translation: CGPoint(x: 30, y: 0), finished: false)
+        harness.session.transformSelection(scale: 1.2, rotation: angle, anchor: anchor, translation: CGPoint(x: 30, y: 0), finished: true)
+
+        let turned = try #require(harness.drawing.strokes.first { !ShapeFill.isFill($0) })
+        let fill = try #require(harness.drawing.strokes.first(where: ShapeFill.isFill), "the fill is still a fill")
+        let corners = try #require(ShapeFill.outline(of: turned))
+        let area = ShapeFill.area(of: fill)
+        let shape = corners.bounds
+        #expect(abs(area.minX - shape.minX) <= 3 && abs(area.maxX - shape.maxX) <= 3 && abs(area.minY - shape.minY) <= 3 && abs(area.maxY - shape.maxY) <= 3,
+                "the fill covers the turned shape: fill \(area) shape \(shape)")
+        #expect(ShapeFill.fill(of: turned, among: harness.drawing.strokes)?.id == fill.id, "still paired")
+        #expect(harness.session.selection?.strokeIDs == [turned.id, fill.id])
+        let selected = try #require(harness.session.selection?.bounds)
+        #expect(abs(selected.width - shape.width) <= 8 && abs(selected.height - shape.height) <= 8, "the selection hugs the turned shape: \(selected) vs \(shape)")
+
+        // Rendered: the middle of the turned shape is tinted, a spot the old square covered but the turned one doesn't is not.
+        let image = try #require(harness.drawing.image(from: CGRect(x: 0, y: 0, width: 600, height: 600), scale: 1).cgImage)
+        let middle = CGPoint(x: shape.midX, y: shape.midY)
+        #expect(alpha(of: image, at: middle) > 30, "tinted inside")
+
+        harness.history.undo()
+        #expect(harness.drawing.strokes.map(\.id).contains(outline.id))
+    }
+}
+
 // "Draw ∩ too, not only ⊓": a held round arch snaps to a clean arc the way a held square one snaps to corners.
 @MainActor
 struct HeldArchTests {
@@ -531,4 +570,12 @@ struct CheckboxTests {
         #expect(!InkShapeRecognizer.isCheckMark([CGPoint(x: 0, y: 0), CGPoint(x: 10, y: 20), CGPoint(x: 20, y: 0)]), "a v's legs are alike")
         #expect(!InkShapeRecognizer.isCheckMark([CGPoint(x: 24, y: -6), CGPoint(x: 6, y: 20), CGPoint(x: 0, y: 10)]), "drawn backwards")
     }
+}
+
+private func alpha(of image: CGImage, at point: CGPoint) -> UInt8 {
+    var pixel = [UInt8](repeating: 0, count: 4)
+    let context = CGContext(data: &pixel, width: 1, height: 1, bitsPerComponent: 8, bytesPerRow: 4,
+                            space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
+    context?.draw(image, in: CGRect(x: -point.x, y: point.y - CGFloat(image.height) + 1, width: CGFloat(image.width), height: CGFloat(image.height)))
+    return pixel[3]
 }
