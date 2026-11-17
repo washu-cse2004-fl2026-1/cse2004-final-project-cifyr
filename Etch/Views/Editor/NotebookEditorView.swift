@@ -634,7 +634,8 @@ struct NotebookEditorView: View {
             hasBackground: { pageID in orderedPages.first(where: { $0.id == pageID })?.backgroundAsset != nil },
             mathReader: { mathReader() },
             prefetchesMath: { MathEngine.current() == .ollama },
-            mathSecondLook: { MathEngine.current() == .ollama }
+            mathSecondLook: { MathEngine.current() == .ollama },
+            handwriting: .shared
         )
         canvasController.viewport.isWatched = { [weak session] in
             guard let session else { return false }

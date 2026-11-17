@@ -1,0 +1,176 @@
+import CoreGraphics
+import Foundation
+import OSLog
+import PencilKit
+import Synchronization
+
+private let storeLog = Logger(subsystem: "com.cadenwarren.etch", category: "handwriting")
+
+// The device's learned hand: read once, kept in memory, saved as JSON in Application Support after each lesson.
+// Learning runs off the main actor; reading `hand` is a lock and a copy, cheap enough for a tap.
+final class HandwritingStore: Sendable {
+    static let shared = HandwritingStore(url: defaultURL)
+
+    static var defaultURL: URL? {
+        FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first?
+            .appendingPathComponent("Handwriting", isDirectory: true)
+            .appendingPathComponent("profile.json")
+    }
+
+    // A profile at its caps is a few hundred KB; anything far past that isn't one of ours.
+    static let maximumFileBytes = 4_000_000
+
+    let url: URL?
+    private let state: Mutex<HandwritingProfile>
+    // Saves happen one at a time and always write the newest profile, so a slow save can't land after a newer one.
+    private let saving = Mutex(())
+    private let observer: HandwritingObserver
+
+    // A nil `url` keeps the profile in memory only (tests, previews).
+    init(url: URL?, observeIdle: Duration = .seconds(4)) {
+        self.url = url
+        state = Mutex(Self.load(from: url))
+        observer = HandwritingObserver(idle: observeIdle)
+    }
+
+    var profile: HandwritingProfile { state.withLock { $0 } }
+    var hand: HandwritingHand? { HandwritingHand(profile) }
+
+    @discardableResult
+    func learn(_ lines: [HandwritingLine]) -> [HandwritingLearnReport] {
+        guard !lines.isEmpty else { return [] }
+        let reports = state.withLock { profile in lines.map { profile.learn($0) } }
+        if reports.contains(where: { !$0.learned.isEmpty }) { save() }
+        return reports
+    }
+
+    // Learns from ink whose text is known, off the main actor. Returns the task so tests can wait for it.
+    @discardableResult
+    func teach(strokes: [PKStroke], text: String, source: HandwritingLine.Source) -> Task<HandwritingLearnReport?, Never> {
+        let inks = strokes.map(HandwritingInk.init)
+        storeLog.info("Learning from \(inks.count) strokes labeled \(text, privacy: .private) (\(source.rawValue, privacy: .public))")
+        return Task.detached(priority: .utility) { [self] in
+            guard let line = HandwritingSegmenter.align(inks, text: text, source: source) else { return nil }
+            return learn([line]).first
+        }
+    }
+
+    // Plain writing, read by Vision once the writer pauses; only confident readings teach the hand.
+    func observe(_ strokes: [PKStroke], pageID: UUID) {
+        guard !strokes.isEmpty else { return }
+        let inks = strokes.map(HandwritingInk.init)
+        let observer = observer
+        Task { await observer.add(inks, pageID: pageID, store: self) }
+    }
+
+    func reset() {
+        storeLog.notice("Resetting the learned hand")
+        state.withLock { $0 = HandwritingProfile() }
+        save()
+    }
+
+    // MARK: Persistence
+
+    private func save() {
+        guard let url else { return }
+        saving.withLock { _ in
+            let profile = self.profile
+            do {
+                try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+                let data = try JSONEncoder().encode(profile)
+                try data.write(to: url, options: [.atomic])
+                storeLog.debug("Saved the learned hand (\(profile.sampleCount) samples, \(data.count) bytes) to \(url.path, privacy: .public)")
+            } catch {
+                storeLog.error("Couldn't save the learned hand to \(url.path, privacy: .public): \(String(reflecting: error), privacy: .public)")
+            }
+        }
+    }
+
+    private static func load(from url: URL?) -> HandwritingProfile {
+        guard let url else { return HandwritingProfile() }
+        let data: Data
+        do {
+            let size = try url.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0
+            guard size <= maximumFileBytes else {
+                storeLog.error("Learned hand at \(url.path, privacy: .public) is \(size) bytes, over the \(maximumFileBytes) cap; starting fresh")
+                setAside(url, reason: "oversized")
+                return HandwritingProfile()
+            }
+            data = try Data(contentsOf: url)
+        } catch let error as CocoaError where error.code == .fileReadNoSuchFile || error.code == .fileNoSuchFile {
+            storeLog.info("No learned hand yet at \(url.path, privacy: .public)")
+            return HandwritingProfile()
+        } catch {
+            storeLog.error("Couldn't read the learned hand at \(url.path, privacy: .public): \(String(reflecting: error), privacy: .public)")
+            return HandwritingProfile()
+        }
+        do {
+            let profile = try JSONDecoder().decode(HandwritingProfile.self, from: data)
+            guard profile.version == HandwritingProfile.currentVersion else {
+                storeLog.notice("Learned hand is version \(profile.version), this build reads \(HandwritingProfile.currentVersion); starting fresh")
+                setAside(url, reason: "v\(profile.version)")
+                return HandwritingProfile()
+            }
+            storeLog.info("Loaded the learned hand: \(profile.sampleCount) samples of \(profile.glyphs.count) characters from \(profile.linesLearned) lines")
+            return profile
+        } catch {
+            storeLog.error("Couldn't decode the learned hand at \(url.path, privacy: .public): \(String(reflecting: error), privacy: .public)")
+            setAside(url, reason: "unreadable")
+            return HandwritingProfile()
+        }
+    }
+
+    // Kept beside the new one instead of overwritten, so a bad upgrade loses nothing.
+    private static func setAside(_ url: URL, reason: String) {
+        let destination = url.deletingPathExtension().appendingPathExtension("\(reason)-\(Int(Date().timeIntervalSince1970)).json")
+        do {
+            try FileManager.default.moveItem(at: url, to: destination)
+        } catch {
+            storeLog.error("Couldn't move \(url.path, privacy: .public) aside to \(destination.lastPathComponent, privacy: .public): \(String(reflecting: error), privacy: .public)")
+        }
+    }
+}
+
+// Collects plain writing per page and has Vision read it once the writer has paused, so reading never competes with
+// a stroke in progress.
+actor HandwritingObserver {
+    static let batchLimit = 80
+    // Vision reads a block of writing around the latest stroke, not the whole page.
+    static let reach = CGSize(width: 900, height: 360)
+
+    private let idle: Duration
+    private var pending: [UUID: [HandwritingInk]] = [:]
+    private var generation = 0
+
+    init(idle: Duration) { self.idle = idle }
+
+    func add(_ inks: [HandwritingInk], pageID: UUID, store: HandwritingStore) {
+        pending[pageID, default: []] += inks
+        if pending[pageID, default: []].count > Self.batchLimit { pending[pageID]?.removeFirst(pending[pageID, default: []].count - Self.batchLimit) }
+        generation += 1
+        let mine = generation
+        Task {
+            try? await Task.sleep(for: idle)
+            await flush(pageID: pageID, generation: mine, store: store)
+        }
+    }
+
+    private func flush(pageID: UUID, generation mine: Int, store: HandwritingStore) async {
+        guard mine == generation, let inks = pending.removeValue(forKey: pageID) else { return }
+        let batch = Self.writing(in: inks)
+        guard batch.count >= 3 else { return }
+        let lines = await Task.detached(priority: .background) { HandwritingSegmenter.transcribe(batch) }.value
+        guard !lines.isEmpty else { return }
+        let reports = store.learn(lines)
+        storeLog.info("Plain writing taught the hand \(reports.reduce(0) { $0 + $1.learned.count }) letters from \(lines.count) lines")
+    }
+
+    // Writing-sized strokes near the latest one: loops, long lines and underlines are gestures or rules, not letters.
+    static func writing(in inks: [HandwritingInk]) -> [HandwritingInk] {
+        guard let last = inks.last else { return [] }
+        let center = CGPoint(x: last.bounds.midX, y: last.bounds.midY)
+        let near = inks.filter { abs($0.bounds.midX - center.x) <= reach.width && abs($0.bounds.midY - center.y) <= reach.height }
+        guard let height = HandwritingMath.median(near.map { max($0.bounds.height, 1) }) else { return [] }
+        return near.filter { $0.bounds.height <= height * 3 && $0.bounds.width <= max(height * 5, 40) }
+    }
+}

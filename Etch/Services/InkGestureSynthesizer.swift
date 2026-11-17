@@ -32,8 +32,12 @@ enum InkGestureSynthesizer {
         style: Style = .neat,
         ink: PKInk = PKInk(.pen, color: .black),
         width: CGFloat = 3,
-        start: Date = Date()
+        start: Date = Date(),
+        hand: HandwritingHand? = nil
     ) -> [PKStroke] {
+        if let hand {
+            return handwriting(text, origin: origin, style: style, ink: ink, width: width, start: start, in: hand)
+        }
         var cursor: CGFloat = 0
         var marks: [Mark] = []
         for character in text.lowercased() {
@@ -45,6 +49,31 @@ enum InkGestureSynthesizer {
             cursor += glyph.advance + style.letterSpacing
         }
         return strokes(for: marks, origin: origin, style: style, seed: style.seed &+ UInt64(text.count), ink: ink, width: width, start: start)
+    }
+
+    // The same text in the writer's learned hand: their samples where learned, stock letters reshaped elsewhere.
+    private static func handwriting(
+        _ text: String,
+        origin: CGPoint,
+        style base: Style,
+        ink: PKInk,
+        width: CGFloat,
+        start: Date,
+        in hand: HandwritingHand
+    ) -> [PKStroke] {
+        let style = hand.style(xHeight: base.xHeight, seed: base.seed)
+        let picker = HandwritingGlyphPicker(hand: hand)
+        var cursor: CGFloat = 0
+        var marks: [Mark] = []
+        for character in text.lowercased() {
+            guard let glyph = picker.next(character) else {
+                cursor += character == " " ? picker.wordSpace : 0.7
+                continue
+            }
+            marks.append(Mark(strokes: glyph.strokes, x: cursor, baseline: glyph.baselineShift))
+            cursor += glyph.advance + style.letterSpacing
+        }
+        return strokes(for: marks, origin: origin, style: style, seed: style.seed &+ UInt64(text.count), ink: ink, width: width, start: start, force: hand.force)
     }
 
     // A shape placed in x-height units, y up from the first baseline. MathAnswerWriter lays these out; `handwriting`
@@ -110,13 +139,14 @@ enum InkGestureSynthesizer {
         seed: UInt64,
         ink: PKInk,
         width: CGFloat,
-        start: Date
+        start: Date,
+        force: CGFloat = 1
     ) -> [PKStroke] {
         var clock: TimeInterval = 0
         return paths(for: marks, origin: origin, style: style, seed: seed).map { points in
             let stroke = timedStroke(points, startOffset: clock, pointsPerSecond: style.pointsPerSecond)
             clock += stroke.duration + style.strokeGap
-            return pkStroke(stroke, ink: ink, width: width, start: start)
+            return pkStroke(stroke, ink: ink, width: width, start: start, force: force)
         }
     }
 
@@ -212,7 +242,7 @@ enum InkGestureSynthesizer {
         return TimedStroke(points: points, duration: max(0.03, TimeInterval(length / pointsPerSecond)), startOffset: startOffset)
     }
 
-    private static func pkStroke(_ stroke: TimedStroke, ink: PKInk, width: CGFloat, start: Date) -> PKStroke {
+    private static func pkStroke(_ stroke: TimedStroke, ink: PKInk, width: CGFloat, start: Date, force: CGFloat = 1) -> PKStroke {
         let lengths = zip(stroke.points, stroke.points.dropFirst()).map { $0.distance(to: $1) }
         let total = max(lengths.reduce(0, +), 0.001)
         var travelled: CGFloat = 0
@@ -223,7 +253,7 @@ enum InkGestureSynthesizer {
                 timeOffset: stroke.duration * TimeInterval(travelled / total),
                 size: CGSize(width: width, height: width),
                 opacity: 1,
-                force: 1,
+                force: force,
                 azimuth: 0,
                 altitude: .pi / 2
             )
