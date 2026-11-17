@@ -191,11 +191,18 @@ struct NotebookSwitcherView: View {
         HStack(spacing: 4) {
             footerButton("import pdf", icon: .pdf, id: "switcher-import-pdf") { importingPDF = true }
             footerButton("new section", icon: .folder, id: "switcher-new-folder") { sheet = .newFolder }
+            footerButton("settings", icon: .settings, id: "switcher-settings") { sheet = .settings }
             Spacer(minLength: 0)
             if GCKeyboard.coalesced != nil {
-                Text("⌘K closes · ⌘0 quick notes")
-                    .font(.graphiteSmall)
-                    .foregroundStyle(GraphitePalette.faint)
+                // The hint gives way first: with three footer actions it only fits on one line, or not at all.
+                ViewThatFits(in: .horizontal) {
+                    Text("⌘K closes · ⌘0 quick notes")
+                    Text("⌘K closes")
+                    Color.clear.frame(width: 0, height: 0)
+                }
+                .font(.graphiteSmall)
+                .foregroundStyle(GraphitePalette.faint)
+                .lineLimit(1)
             }
         }
         .overlay(alignment: .top) {
@@ -208,6 +215,8 @@ struct NotebookSwitcherView: View {
             HStack(spacing: 6) {
                 GraphiteIcon(icon, size: 22, ink: .graphiteSoft, seed: "footer-\(id)").frame(width: 26, height: 26)
                 Text(title).font(Font.graphiteLabel(size: 16)).foregroundStyle(GraphitePalette.graphiteSoft)
+                    .lineLimit(1)
+                    .fixedSize()
             }
                 .padding(.horizontal, 6)
                 .frame(minHeight: 44)
@@ -392,6 +401,10 @@ struct NotebookSwitcherView: View {
             NameEntrySheet(title: "Rename Section", prompt: "Section name", initialValue: folder.name) { name in
                 await store.renameFolder(id: folder.id, name: name)
             }
+        case .settings:
+            // Page-sized, like turning to another page of the binder rather than a small card over it.
+            SettingsNotebookView()
+                .presentationSizing(.page)
         case .export(let notebook):
             NotebookExportSheet(
                 notebook: notebook,
@@ -505,6 +518,7 @@ private enum SwitcherSheet: Identifiable {
     case rename(Notebook)
     case renameFolder(NotebookFolder)
     case export(Notebook)
+    case settings
 
     var id: String {
         switch self {
@@ -513,6 +527,7 @@ private enum SwitcherSheet: Identifiable {
         case .rename(let notebook): "rename-\(notebook.id.uuidString)"
         case .renameFolder(let folder): "rename-folder-\(folder.id.uuidString)"
         case .export(let notebook): "export-\(notebook.id.uuidString)"
+        case .settings: "settings"
         }
     }
 }

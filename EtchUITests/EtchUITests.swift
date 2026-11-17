@@ -181,7 +181,13 @@ final class EtchUITests: XCTestCase {
         let teach = app.buttons["handwriting-teach"]
         let form = app.collectionViews["controls-form"]
         XCTAssertTrue(form.waitForExistence(timeout: 3), "More settings opens its list")
-        for _ in 0..<15 where !(teach.exists && teach.isHittable) { form.swipeUp() }
+        // The handwriting lesson lives on the settings page, which the more-settings list pushes from its first row.
+        let settingsRow = app.buttons["controls-settings"]
+        XCTAssertTrue(settingsRow.waitForExistence(timeout: 3))
+        settingsRow.tap()
+        let page = app.descendants(matching: .any)["settings-page"]
+        XCTAssertTrue(page.waitForExistence(timeout: 3), "the settings row opens the settings page")
+        for _ in 0..<8 where !(teach.exists && teach.isHittable) { app.swipeUp() }
         XCTAssertTrue(teach.waitForExistence(timeout: 3), "the Handwriting section offers the lesson")
         keepScreenshot(of: app, named: "Etch Handwriting Section")
         teach.tap()
@@ -1285,6 +1291,73 @@ final class EtchUITests: XCTestCase {
         openIndex(in: app)
         XCTAssertEqual(app.buttons.matching(identifier: "switcher-notebook").count, 0)
         XCTAssertEqual(app.buttons.matching(identifier: "switcher-folder").count, 0)
+    }
+
+    // The index's footer opens every setting on one paper page, in the binder's own pencil controls.
+    @MainActor
+    func testIndexFooterOpensTheSettingsPage() throws {
+        XCUIDevice.shared.orientation = .portrait
+        let app = launchApp(hasCompletedInkGuide: true)
+        openIndex(in: app)
+        let settingsButton = app.buttons["switcher-settings"]
+        XCTAssertTrue(settingsButton.exists, "settings sits beside import pdf and new section")
+        XCTAssertEqual(settingsButton.frame.midY, app.buttons["switcher-new-folder"].frame.midY, accuracy: 2, "on the same footer line")
+        keepScreenshot(of: app, named: "Etch Index Footer Settings")
+        settingsButton.tap()
+
+        let page = app.descendants(matching: .any)["settings-page"]
+        XCTAssertTrue(page.waitForExistence(timeout: 3))
+        XCTAssertTrue(app.buttons["writing-hand-picker"].exists)
+        let engine = app.buttons["math-engine-picker"]
+        XCTAssertTrue(engine.exists)
+        // The simulator keeps settings between runs; an earlier run that stopped midway may have left Ollama chosen.
+        if engine.value as? String != "Claude" {
+            engine.tap()
+            app.buttons["Claude"].firstMatch.tap()
+        }
+        XCTAssertTrue(waitForValue("Claude", of: engine, timeout: 3))
+        XCTAssertTrue(app.secureTextFields["math-key-field"].exists, "the Anthropic key is typed into a secure field")
+        XCTAssertFalse(app.textFields["math-ollama-url"].exists, "the Mac's address is only asked for with Ollama")
+        keepScreenshot(of: app, named: "Etch Settings Page")
+
+        engine.tap()
+        app.buttons["Ollama"].firstMatch.tap()
+        XCTAssertTrue(waitForValue("Ollama", of: engine, timeout: 3))
+        let address = app.textFields["math-ollama-url"]
+        XCTAssertTrue(address.waitForExistence(timeout: 3))
+        address.tap()
+        address.typeText("http://192.168.1.4")
+        XCTAssertTrue(app.staticTexts["Use the Mac's Tailscale name (….ts.net) or an https address."].waitForExistence(timeout: 2),
+                      "an address that can't be used says so")
+        address.clearAndType("mac.tail1234.ts.net")
+        XCTAssertTrue(app.textFields["math-ollama-model"].exists)
+        XCTAssertTrue(app.secureTextFields["math-key-field"].exists, "the tunnel token is a secure field too")
+        keepScreenshot(of: app, named: "Etch Settings Ollama")
+
+        // A toggle trait, so it may surface as a switch rather than a button.
+        let diagnostics = app.descendants(matching: .any)["gesture-diagnostics-toggle"]
+        for _ in 0..<6 where !(diagnostics.exists && diagnostics.isHittable) { app.swipeUp() }
+        let wasOn = diagnostics.value as? String
+        diagnostics.tap()
+        XCTAssertTrue(predicateWait(timeout: 2) { diagnostics.value as? String != wasOn }, "the pencilled box toggles")
+        keepScreenshot(of: app, named: "Etch Settings Diagnostics")
+        diagnostics.tap()
+
+        app.buttons["settings-done"].tap()
+        XCTAssertTrue(page.waitForNonExistence(timeout: 3))
+        // Saved where the math readers look: reopening shows Ollama and the address.
+        app.buttons["switcher-settings"].tap()
+        XCTAssertTrue(page.waitForExistence(timeout: 3))
+        XCTAssertTrue(waitForValue("Ollama", of: engine, timeout: 3))
+        XCTAssertEqual(app.textFields["math-ollama-url"].value as? String, "mac.tail1234.ts.net")
+
+        // Back to how the other tests expect the simulator.
+        app.textFields["math-ollama-url"].clearAndType("")
+        engine.tap()
+        app.buttons["Claude"].firstMatch.tap()
+        XCTAssertTrue(waitForValue("Claude", of: engine, timeout: 3))
+        app.buttons["settings-done"].tap()
+        XCTAssertTrue(page.waitForNonExistence(timeout: 3))
     }
 
     // A colored section letters its notebooks' names in its ink in the index.

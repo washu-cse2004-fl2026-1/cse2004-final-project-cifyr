@@ -398,15 +398,23 @@ struct EditorControlsSheet: View {
     let onExportPDF: () -> Void
     let onShowGuide: () -> Void
     var onShareGestureTrace: () -> Void = {}
-    @AppStorage(InkGestureTrace.enabledKey) private var gestureDiagnostics = false
-    @AppStorage(WritingHand.storageKey) private var writingHand = WritingHand.right.rawValue
-    @State private var showingHandwritingLesson = false
 
     private let colors = InkNamedColor.palette
 
     var body: some View {
         NavigationStack {
             Form {
+                // Writing hand, math, handwriting and diagnostics live on the settings page, the same one the index
+                // opens, so there's one copy of each. First, so it's found without scrolling the half-height sheet.
+                Section {
+                    NavigationLink {
+                        SettingsNotebookView(onShareGestureTrace: onShareGestureTrace)
+                    } label: {
+                        Label("Settings", systemImage: "slider.horizontal.3")
+                    }
+                    .accessibilityIdentifier("controls-settings")
+                }
+
                 Section("Tool") {
                     Picker("Tool", selection: $tool) {
                         ForEach(DrawingToolKind.allCases) { tool in
@@ -486,35 +494,6 @@ struct EditorControlsSheet: View {
                     Button("Gestures", systemImage: "questionmark.circle", action: onShowGuide)
                 }
 
-                Section {
-                    Picker("Writing hand", selection: $writingHand) {
-                        ForEach(WritingHand.allCases) { hand in
-                            Text(hand.title).tag(hand.rawValue)
-                        }
-                    }
-                    .pickerStyle(.segmented)
-                    .accessibilityIdentifier("writing-hand-picker")
-                } header: {
-                    Text("Writing hand")
-                } footer: {
-                    Text("Tools, undo and redo sit on the side of your other hand.")
-                }
-
-                MathKeySection()
-
-                HandwritingSection(store: .shared, lessonOpen: $showingHandwritingLesson)
-
-                Section {
-                    Toggle("Record gesture diagnostics", isOn: $gestureDiagnostics)
-                        .accessibilityIdentifier("gesture-diagnostics-toggle")
-                    if gestureDiagnostics {
-                        Button("Share Gesture Trace", systemImage: "square.and.arrow.up", action: onShareGestureTrace)
-                    }
-                } header: {
-                    Text("Diagnostics")
-                } footer: {
-                    Text("Shows why a loop or command was not recognized and records each attempt for tuning.")
-                }
             }
             .accessibilityIdentifier("controls-form")
             .navigationTitle(notebookName)
@@ -526,111 +505,6 @@ struct EditorControlsSheet: View {
             }
         }
         .presentationDetents([.medium, .large])
-        .sheet(isPresented: $showingHandwritingLesson) { HandwritingLessonView(store: .shared) }
-    }
-}
-
-// Where an "=" after an integral, a matrix or "x =" is worked out: Claude with an Anthropic key, or a vision model on
-// the writer's own Ollama through a tunnel. Secrets stay in this iPad's Keychain and are never shown again once saved.
-struct MathKeySection: View {
-    @AppStorage(MathEngine.storageKey) private var engine = MathEngine.claude.rawValue
-    @AppStorage(MathEngine.ollamaURLKey) private var ollamaURL = ""
-    @AppStorage(MathEngine.ollamaModelKey) private var ollamaModel = OllamaMathReader.defaultModel
-    @State private var hasKey = false
-    @State private var hasToken = false
-    @State private var draft = ""
-    @State private var problem: String?
-    private let keyStore = MathKeyStore()
-
-    private var isOllama: Bool { engine == MathEngine.ollama.rawValue }
-    private var store: MathKeyStore { isOllama ? MathEngine.tokenStore : keyStore }
-    private var hasSecret: Bool { isOllama ? hasToken : hasKey }
-
-    var body: some View {
-        Section {
-            Picker("Worked out by", selection: $engine) {
-                ForEach(MathEngine.allCases) { Text($0.title).tag($0.rawValue) }
-            }
-            .pickerStyle(.segmented)
-            .accessibilityIdentifier("math-engine-picker")
-
-            if isOllama {
-                TextField("Mac address (name.ts.net or https://…)", text: $ollamaURL)
-                    .textInputAutocapitalization(.never)
-                    .autocorrectionDisabled()
-                    .keyboardType(.URL)
-                    .accessibilityIdentifier("math-ollama-url")
-                TextField("Model", text: $ollamaModel)
-                    .textInputAutocapitalization(.never)
-                    .autocorrectionDisabled()
-                    .accessibilityIdentifier("math-ollama-model")
-                if !ollamaURL.isEmpty, MathEngine.normalizedURL(ollamaURL) == nil {
-                    Text("Use the Mac's Tailscale name (….ts.net) or an https address.").foregroundStyle(GraphitePalette.pencilRed)
-                }
-            }
-
-            if hasSecret {
-                Label(isOllama ? "Token saved on this iPad" : "Key saved on this iPad", systemImage: "key")
-                    .accessibilityIdentifier("math-key-saved")
-                Button(isOllama ? "Remove Token" : "Remove Key", systemImage: "trash", role: .destructive, action: remove)
-                    .accessibilityIdentifier("math-key-remove")
-            } else {
-                SecureField(isOllama ? "Tunnel token" : "Anthropic API key", text: $draft)
-                    .textInputAutocapitalization(.never)
-                    .autocorrectionDisabled()
-                    .onSubmit(save)
-                    .accessibilityIdentifier("math-key-field")
-                Button(isOllama ? "Save Token" : "Save Key", systemImage: "key", action: save)
-                    .disabled(draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                    .accessibilityIdentifier("math-key-save")
-            }
-            if let problem {
-                Text(problem).foregroundStyle(GraphitePalette.pencilRed)
-            }
-        } header: {
-            Text("Math")
-        } footer: {
-            Text(isOllama
-                 ? "Sums are worked out on this iPad. Integrals, derivatives, equations and matrices are sent as a picture of just that handwriting to the Ollama on your Mac, and an answer is offered only after the iPad checks it."
-                 : "Sums are worked out on this iPad. With a key, integrals, derivatives, equations and matrices are sent to Anthropic as a picture of just that handwriting, and an answer is offered only after the iPad checks it.")
-        }
-        .onAppear(perform: refresh)
-        .onChange(of: engine) {
-            draft = ""
-            problem = nil
-        }
-    }
-
-    private func refresh() {
-        do {
-            hasKey = try keyStore.hasKey()
-            hasToken = try MathEngine.tokenStore.hasKey()
-        } catch {
-            problem = "Couldn't read the Keychain: \(error.localizedDescription)"
-        }
-    }
-
-    private func save() {
-        let secret = draft.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !secret.isEmpty else { return }
-        do {
-            try store.save(secret)
-            draft = ""
-            problem = nil
-            refresh()
-        } catch {
-            problem = "Couldn't save: \(error.localizedDescription)"
-        }
-    }
-
-    private func remove() {
-        do {
-            try store.delete()
-            problem = nil
-            refresh()
-        } catch {
-            problem = "Couldn't remove: \(error.localizedDescription)"
-        }
     }
 }
 
