@@ -36,7 +36,16 @@ struct HandwritingRealProbe {
         print("PROBE learned from \(lines) lines in \(files.count) pages: \(profile.glyphCount) characters, \(profile.sampleCount) samples")
         print("PROBE characters: \(String(profile.glyphs.keys.sorted().joined()))")
         let hand = store.hand
+        try? JSONEncoder().encode(profile).write(to: out.appending(path: "profile.json"))
         if let hand {
+            for character in "nyk" {
+                let kept = hand.trusted(profile.samples(for: character), for: character, limit: nil)
+                let seated = kept.map { HandwritingHand.seated($0.strokes, character: character) }
+                let consensus = HandwritingBlend.consensus(seated)
+                let stock = HandwritingHand.stock(character)?.strokes
+                let toStock = consensus.flatMap { c in stock.flatMap { s in HandwritingBlend.matched(HandwritingBlend.resampled(s), to: c.shape).map { HandwritingBlend.mismatch($0, c.shape) } } }
+                print("PROBE-BLEND \(character): \(kept.count) kept, strokes \(kept.map(\.strokes.count)), consensus of \(consensus?.count ?? 0), stock strokes \(stock?.count ?? 0), mismatch to stock \(toStock.map { String(format: "%.2f", $0) } ?? "n/a")")
+            }
             for character in "fCixtohrbnwqeku" {
                 let samples = profile.samples(for: character)
                 let kept = hand.trusted(samples, for: character)
@@ -52,7 +61,7 @@ struct HandwritingRealProbe {
             if let png = MathRegion.picture(of: strokes) { try? png.write(to: out.appending(path: name)) }
         }
         picture(sample, "real-writing.png")
-        for character in "tohr" {
+        for character in "tohrny" {
             var strokes: [PKStroke] = []
             for (index, glyph) in profile.samples(for: character).enumerated() {
                 let ink = PKInk(.pen, color: .black)

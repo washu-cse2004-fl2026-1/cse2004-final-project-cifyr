@@ -44,34 +44,38 @@ struct HandwritingHand: Sendable, Equatable {
         return style
     }
 
-    // `occurrence` counts how many times this character came before in the same answer, so repeats rotate through
-    // the samples and the same answer always comes out the same.
+    // `occurrence` counts how many times this character came before in the same answer, so repeats vary a little and
+    // the same answer always comes out the same.
     func glyph(for character: Character, occurrence: Int) -> HandwritingGlyph? {
         var random = HandwritingRandom(character: character, occurrence: occurrence)
         let shift = wobble == 0 ? 0 : (random.unit() * 2 - 1) * wobble
-        let samples = trusted(profile.samples(for: character), for: character)
-        if !samples.isEmpty {
-            let index = (occurrence + Int(character.unicodeScalars.first?.value ?? 0)) % samples.count
-            let sample = samples[index]
-            // A few percent of size and lean, so a repeated digit isn't a photocopy.
+        // Every sample that passes, so the shape is the writer's over time and not their latest few.
+        let samples = trusted(profile.samples(for: character), for: character, limit: nil)
+        let stockScale = HandwritingMath.stockScale(for: character, digitRatio: profile.currentDigitRatio)
+        let stockStrokes = Self.stock(character)?.strokes.map { $0.map { CGPoint(x: $0.x * stockScale, y: $0.y * stockScale) } }
+        // The writer's samples averaged and drawn partway toward the stock letter: their style, not a copy of one
+        // time they wrote it (HandwritingBlend).
+        if !samples.isEmpty,
+           let shape = HandwritingBlend.blended(samples: samples.map { Self.seated($0.strokes, character: character) }, stock: stockStrokes) {
+            // A few percent of size and lean, so a repeated letter isn't a photocopy.
             let sx = 1 + (random.unit() - 0.5) * 0.06
             let sy = 1 + (random.unit() - 0.5) * 0.05
             let shear = (random.unit() - 0.5) * 0.04
-            let seated = Self.seated(sample.strokes, character: character)
-            let strokes = seated.map { $0.map { CGPoint(x: $0.x * sx + $0.y * shear, y: $0.y * sy) } }
-            let ys = strokes.flatMap { $0 }.map(\.y)
+            let left = shape.flatMap { $0 }.map(\.x).min() ?? 0
+            let strokes = shape.map { $0.map { CGPoint(x: ($0.x - left + HandwritingProfile.sideBearing) * sx + $0.y * shear, y: $0.y * sy) } }
+            let xs = strokes.flatMap { $0 }.map(\.x), ys = strokes.flatMap { $0 }.map(\.y)
             return HandwritingGlyph(
                 strokes: strokes,
-                // Scaled with the seated shape: the ink starts a side bearing in and leaves one after.
-                advance: ((seated.flatMap { $0 }.map(\.x).max() ?? sample.advance) + HandwritingProfile.sideBearing) * sx,
+                advance: (xs.max() ?? 0) + HandwritingProfile.sideBearing,
                 bottom: ys.min() ?? 0,
                 top: ys.max() ?? 0,
                 baselineShift: shift,
                 learned: true
             )
         }
+        // No samples, or one that doesn't line up with the stock letter: the stock letter in the writer's proportions.
         guard var stock = Self.stock(character) else { return nil }
-        let scale = HandwritingMath.stockScale(for: character, digitRatio: profile.currentDigitRatio)
+        let scale = stockScale
         if scale != 1 {
             stock.strokes = stock.strokes.map { $0.map { CGPoint(x: $0.x * scale, y: $0.y * scale) } }
             stock.advance *= scale
@@ -84,7 +88,8 @@ struct HandwritingHand: Sendable, Equatable {
 
     // A mislabeled sample (Vision once read an arrow as "f") must not be written. Among three or more samples the ones
     // that resemble each other are kept, most typical first; one or two must stay recognisably near the stock shape.
-    func trusted(_ samples: [HandwritingProfile.GlyphSample], for character: Character) -> [HandwritingProfile.GlyphSample] {
+    // `limit` caps how many come back, most typical first; nil returns every sample that passes.
+    func trusted(_ samples: [HandwritingProfile.GlyphSample], for character: Character, limit: Int? = writtenSamples) -> [HandwritingProfile.GlyphSample] {
         guard !samples.isEmpty else { return [] }
         let shapes = samples.map { HandwritingMath.shapePoints($0.strokes) }
         if samples.count >= 3 {
@@ -99,7 +104,7 @@ struct HandwritingHand: Sendable, Equatable {
                 handLog.debug("Writing \(String(character), privacy: .private) from \(kept.count) of \(samples.count) samples; the rest look like other marks")
             }
             // Only the most typical few are written: any stray that survived the cut sits at the end.
-            return kept.prefix(Self.writtenSamples).map { samples[$0] }
+            return kept.prefix(limit ?? kept.count).map { samples[$0] }
         }
         guard let stock = Self.stock(character) else { return samples }
         let stockShape = HandwritingMath.shapePoints(stock.strokes)
