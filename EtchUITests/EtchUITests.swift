@@ -168,6 +168,34 @@ final class EtchUITests: XCTestCase {
     }
 
     @MainActor
+    func testHandwritingLessonOpensFromMoreSettings() throws {
+        XCUIDevice.shared.orientation = .portrait
+        let app = launchApp(hasCompletedInkGuide: true, syntheticGesture: "@line")
+        let label = app.buttons["ink-proposal"]
+        XCTAssertTrue(label.waitForExistence(timeout: 8))
+        tapCenter(of: app.descendants(matching: .any)["ink-proposal-glow"], in: app)
+        let menu = app.descendants(matching: .any)["ink-menu"]
+        XCTAssertTrue(menu.waitForExistence(timeout: 3))
+        menu.buttons["More settings"].tap()
+
+        let teach = app.buttons["handwriting-teach"]
+        let form = app.collectionViews.firstMatch
+        XCTAssertTrue(form.waitForExistence(timeout: 3), "More settings opens its list")
+        for _ in 0..<10 where !(teach.exists && teach.isHittable) { form.swipeUp() }
+        XCTAssertTrue(teach.waitForExistence(timeout: 3), "the Handwriting section offers the lesson")
+        keepScreenshot(of: app, named: "Etch Handwriting Section")
+        teach.tap()
+
+        let prompt = app.staticTexts["handwriting-lesson-prompt"]
+        XCTAssertTrue(prompt.waitForExistence(timeout: 3))
+        XCTAssertEqual(prompt.label, "0 1 2 3 4 5 6 7 8 9")
+        XCTAssertFalse(app.buttons["handwriting-lesson-next"].isEnabled, "nothing to learn until something is written")
+        keepScreenshot(of: app, named: "Etch Handwriting Lesson")
+        app.buttons["Skip"].tap()
+        XCTAssertTrue(waitForLabel("a b c d e f g h i j k l m", of: prompt, timeout: 3), "Skip moves to the next prompt")
+    }
+
+    @MainActor
     func testDrawnLineOpensMenuThatSwitchesQuickly() throws {
         XCUIDevice.shared.orientation = .portrait
         let app = launchApp(hasCompletedInkGuide: true, syntheticGesture: "@line")

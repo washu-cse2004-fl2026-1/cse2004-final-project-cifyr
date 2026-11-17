@@ -400,6 +400,7 @@ struct EditorControlsSheet: View {
     var onShareGestureTrace: () -> Void = {}
     @AppStorage(InkGestureTrace.enabledKey) private var gestureDiagnostics = false
     @AppStorage(WritingHand.storageKey) private var writingHand = WritingHand.right.rawValue
+    @State private var showingHandwritingLesson = false
 
     private let colors = InkNamedColor.palette
 
@@ -501,7 +502,7 @@ struct EditorControlsSheet: View {
 
                 MathKeySection()
 
-                HandwritingSection(store: .shared)
+                HandwritingSection(store: .shared, lessonOpen: $showingHandwritingLesson)
 
                 Section {
                     Toggle("Record gesture diagnostics", isOn: $gestureDiagnostics)
@@ -524,6 +525,7 @@ struct EditorControlsSheet: View {
             }
         }
         .presentationDetents([.medium, .large])
+        .sheet(isPresented: $showingHandwritingLesson) { HandwritingLessonView(store: .shared) }
     }
 }
 

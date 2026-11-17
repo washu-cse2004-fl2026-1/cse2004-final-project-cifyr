@@ -139,15 +139,16 @@ private struct LessonCanvas: UIViewRepresentable {
 }
 
 // The hand Etch writes answers in: how much it has learned, a lesson to teach it, and a way to forget it.
+// The lesson is presented by the sheet that holds this section: a sheet hung on a Form row doesn't reliably appear.
 struct HandwritingSection: View {
     let store: HandwritingStore
+    @Binding var lessonOpen: Bool
     @State private var known = 0
-    @State private var showingLesson = false
     @State private var confirmingReset = false
 
     var body: some View {
         Section {
-            Button("Teach Etch My Handwriting", systemImage: "pencil.and.scribble") { showingLesson = true }
+            Button("Teach Etch My Handwriting", systemImage: "pencil.and.scribble") { lessonOpen = true }
                 .accessibilityIdentifier("handwriting-teach")
             if known > 0 {
                 Button("Forget My Handwriting", systemImage: "trash", role: .destructive) { confirmingReset = true }
@@ -162,7 +163,7 @@ struct HandwritingSection: View {
                 .accessibilityIdentifier("handwriting-known")
         }
         .onAppear(perform: refresh)
-        .sheet(isPresented: $showingLesson, onDismiss: refresh) { HandwritingLessonView(store: store) }
+        .onChange(of: lessonOpen) { if !lessonOpen { refresh() } }
         .confirmationDialog("Forget your handwriting?", isPresented: $confirmingReset, titleVisibility: .visible) {
             Button("Forget", role: .destructive) {
                 store.reset()
