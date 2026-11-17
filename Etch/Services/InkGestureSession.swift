@@ -356,11 +356,17 @@ final class InkGestureSession: ObservableObject {
         let verdict: MathVerifier.Verdict
         let latex: String
         let readable: Bool
+        let problemText: String?
         do {
             let reading = try await reader(picture, hint)
             latex = reading.latex
             readable = reading.readable
-            verdict = MathVerifier.verify(reading.recomputingIntegerMatrix())
+            problemText = reading.plainProblem
+            if let conflict = MathRegion.conflict(between: reading, and: region) {
+                verdict = .rejected(reason: conflict)
+            } else {
+                verdict = MathVerifier.verify(reading.recomputingIntegerMatrix())
+            }
         } catch is CancellationError {
             logger.debug("Math read cancelled")
             stepBack(from: proposalID, status: nil)
@@ -401,7 +407,7 @@ final class InkGestureSession: ObservableObject {
                 triggerStrokeIDs: current.proposal.triggerStrokeIDs
             )
             current.isReading = false
-            current.label = "Tap for \(Self.answerLabel(lines))"
+            current.label = Self.answerLabel(lines, problem: problemText)
             proposal = current
             environment.feedback()
         case .rejected(let reason), .unverifiable(let reason):
@@ -418,9 +424,13 @@ final class InkGestureSession: ObservableObject {
         if let status { environment.showStatus(status) }
     }
 
-    static func answerLabel(_ lines: [String]) -> String {
-        let joined = lines.joined(separator: "; ")
-        return joined.count <= 28 ? joined : String(joined.prefix(26)) + "…"
+    // Names the problem as it was read, so a misreading shows before the tap writes anything.
+    static func answerLabel(_ lines: [String], problem: String?) -> String {
+        var answer = lines.joined(separator: "; ")
+        if answer.count > 28 { answer = String(answer.prefix(26)).trimmingCharacters(in: .whitespaces) + "…" }
+        guard var problem, !problem.isEmpty else { return "Tap for \(answer)" }
+        if problem.count > 24 { problem = String(problem.prefix(22)).trimmingCharacters(in: .whitespaces) + "…" }
+        return "Read \(problem) · tap for \(answer)"
     }
 
     static func status(for error: ClaudeMathError) -> String {

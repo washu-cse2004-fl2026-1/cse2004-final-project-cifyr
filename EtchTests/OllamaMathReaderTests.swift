@@ -293,5 +293,23 @@ struct OllamaMathLiveTests {
             print("ETCH-LIVE \(model) \(problem.lines.joined(separator: " / ")) in \(ContinuousClock.now - started): kind \(reading.kind.rawValue), latex \(reading.latex), display \(reading.answer?.displayLines ?? []), verdict \(verdict)")
         }
         print("ETCH-LIVE \(model) verified \(verified) of \(problems.count)")
+
+        // The writer's own integral from 0 to 1 of 14^2, cut out by MathRegion as on the iPad.
+        let fixture = try #require(Bundle(for: OllamaFixtureMarker.self).url(forResource: "ipad-integral-limits", withExtension: "drawing"))
+        let strokes = try PKDrawing(data: Data(contentsOf: fixture)).strokes.sorted { $0.path.creationDate < $1.path.creationDate }
+        let records = strokes.map(InkGestureSession.record(for:))
+        let equals = Array(records.suffix(2))
+        let region = try #require(MathRegion.region(leftOf: equals.reduce(CGRect.null) { $0.union($1.bounds) },
+                                                    equalsStrokes: equals, in: Array(records.dropLast(2))))
+        let ids = Set(region.strokes.map { $0.id })
+        let picture = try #require(MathRegion.picture(of: strokes.filter { ids.contains(InkGestureSession.record(for: $0).id) }))
+        try picture.write(to: FileManager.default.temporaryDirectory.appending(path: "etch-live-integral.png"))
+        let reading = try await reader.read(image: picture, hint: .equals)
+        let conflict = MathRegion.conflict(between: reading, and: region)
+        let verdict = conflict.map { MathVerifier.Verdict.rejected(reason: $0) } ?? MathVerifier.verify(reading.recomputingIntegerMatrix())
+        print("ETCH-LIVE-JSON \(String(decoding: try JSONEncoder().encode(reading), as: UTF8.self))")
+        print("ETCH-LIVE \(model) real ∫(0→1) 14^2: read \(reading.plainProblem ?? "?") -> \(verdict)")
     }
 }
+
+private final class OllamaFixtureMarker {}

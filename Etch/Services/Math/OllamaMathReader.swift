@@ -134,6 +134,11 @@ struct OllamaMathReader: Sendable {
             differentiated. Never put the answer there.
             - For derivative, indefinite_integral and simplify, "answer.expression" is required and holds the result.
             - Include every key; use null where a field doesn't apply.
+            - Small marks written just above and below an integral sign are its limits: that is a definite_integral, \
+            even when they are tiny or touch the sign.
+            - A small raised character right after a number or letter is an exponent (14^2, x^3), never a variable.
+            - When no differential (dx, dt) is written, the variable is x. Use another variable only when it is written \
+            in a differential or in the expression itself.
 
             Examples:
             ∫ 2x dx = gives

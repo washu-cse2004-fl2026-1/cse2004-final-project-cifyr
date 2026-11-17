@@ -80,7 +80,7 @@ struct MathSessionTests {
 
         await waitUntil { offeredLines(harness) != nil }
         #expect(offeredLines(harness) == ["2x"])
-        #expect(harness.session.proposal?.label == "Tap for 2x")
+        #expect(harness.session.proposal?.label == "Read d/dx x^2 · tap for 2x", "the label names the problem as read")
         #expect(await calls.hints == [.equals])
         let picture = try #require(await calls.pictures.first)
         #expect(Array(picture.prefix(4)) == [0x89, 0x50, 0x4E, 0x47], "sent as a PNG")
@@ -160,6 +160,50 @@ struct MathSessionTests {
         await waitUntil { offeredLines(harness) != nil }
         #expect(offeredLines(harness) == ["2"], "the writer already wrote \"x =\"")
         #expect(await calls.hints.last == .solveFor(variable: nil))
+    }
+
+    @Test func labelsNameTheProblemAsReadAndStayShort() {
+        #expect(InkGestureSession.answerLabel(["7a^2 + C"], problem: "∫ 14a da") == "Read ∫ 14a da · tap for 7a^2 + C")
+        #expect(InkGestureSession.answerLabel(["19"], problem: nil) == "Tap for 19")
+        let long = InkGestureSession.answerLabel(["x^5/5 + x^4/4 + x^3/3 + x^2/2 + x + C"], problem: "∫ x^4 + x^3 + x^2 + x + 1 dx")
+        #expect(long == "Read ∫ x^4 + x^3 + x^2 + x… · tap for x^5/5 + x^4/4 + x^3/3 + x^…")
+    }
+
+    @Test func plainProblemsReadLikeTheWriting() {
+        func reading(_ kind: MathReading.Kind, expression: String? = "x^2", lower: String? = nil, upper: String? = nil,
+                     equation: MathReading.Equation? = nil) -> MathReading {
+            MathReading(readable: true, kind: kind, latex: "", variable: "x", expression: expression, equation: equation,
+                        lower: lower, upper: upper, matrixOperation: nil, matrices: nil, answer: nil)
+        }
+        #expect(reading(.definiteIntegral, lower: "0", upper: "1").plainProblem == "∫(0→1) x^2 dx")
+        #expect(reading(.indefiniteIntegral).plainProblem == "∫ x^2 dx")
+        #expect(reading(.derivative).plainProblem == "d/dx x^2")
+        #expect(reading(.solve, expression: nil, equation: .init(left: "2x + 3", right: "7")).plainProblem == "2x + 3 = 7")
+        #expect(reading(.definiteIntegral).plainProblem == nil, "no limits, nothing to name")
+    }
+
+    // The writer's limits are on the page; a reader that calls it indefinite is answering a different problem.
+    @Test func anIntegralReadWithoutItsWrittenLimitsIsNotOffered() async {
+        let calls = Calls()
+        let statuses = StatusLog()
+        let harness = harness(recognized: "ab", calls: calls, statuses: statuses) { _ in
+            Self.reading(kind: .indefiniteIntegral, expression: "14*a", display: ["7a^2 + C"], answerExpression: "7*a^2")
+        }
+        let style = InkGestureSynthesizer.Style(xHeight: 26)
+        let integrand = InkGestureSynthesizer.handwriting("x+1", origin: CGPoint(x: 180, y: 300), style: style)
+        let sign = InkGestureSynthesizer.polyline([
+            CGPoint(x: 166, y: 252), CGPoint(x: 160, y: 250), CGPoint(x: 155, y: 270),
+            CGPoint(x: 150, y: 320), CGPoint(x: 145, y: 336), CGPoint(x: 138, y: 334)
+        ])
+        let upper = InkGestureSynthesizer.handwriting("1", origin: CGPoint(x: 168, y: 240), style: .init(xHeight: 12))
+        let lower = InkGestureSynthesizer.handwriting("0", origin: CGPoint(x: 128, y: 356), style: .init(xHeight: 12))
+        let later = Date().addingTimeInterval(60)
+        harness.pencil(integrand + [sign] + upper + lower)
+        harness.pencil(InkGestureSynthesizer.handwriting("=", origin: CGPoint(x: 250, y: 300), style: style, start: later))
+        await waitUntil { harness.session.proposal?.isReading == true }
+        await waitUntil { harness.session.proposal == nil }
+        #expect(await calls.hints.count == 1)
+        #expect(statuses.messages == ["No answer I could check"])
     }
 
     @Test func solveLinesDropTheVariableTheWriterAlreadyWrote() {

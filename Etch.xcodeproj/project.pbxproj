@@ -7,6 +7,7 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
+		0134BBF73663E3C26E6EDB0F /* ipad-integral-limits.drawing in Resources */ = {isa = PBXBuildFile; fileRef = B6F98F2E796D1C0D53B9B538 /* ipad-integral-limits.drawing */; };
 		03BF1924DC488BFB2CF68E89 /* EditorLatencyTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 23759F0A9B638939E292AC0E /* EditorLatencyTests.swift */; };
 		0459DDFC105D2D4BC2D8F39F /* ArchitectsDaughter-Regular.ttf in Resources */ = {isa = PBXBuildFile; fileRef = 443F99BC54D884BA06535C92 /* ArchitectsDaughter-Regular.ttf */; };
 		047D1FEF6C967B239FF2CE63 /* PagedNotebookCanvasLayoutTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 96ECCA2D7785FEAD4CD73021 /* PagedNotebookCanvasLayoutTests.swift */; };
@@ -220,6 +221,7 @@
 		B23118F52A83D2F1C43579B0 /* ipad-air-attempts.drawing */ = {isa = PBXFileReference; path = "ipad-air-attempts.drawing"; sourceTree = "<group>"; };
 		B5C454CBC7A3EAFE5440765D /* InkGestureSession.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = InkGestureSession.swift; sourceTree = "<group>"; };
 		B6D084D18FE5401150A50511 /* CanvasSupportViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CanvasSupportViews.swift; sourceTree = "<group>"; };
+		B6F98F2E796D1C0D53B9B538 /* ipad-integral-limits.drawing */ = {isa = PBXFileReference; path = "ipad-integral-limits.drawing"; sourceTree = "<group>"; };
 		B7E5AD729F5CF80D53AC7FC9 /* EditorInkControls.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EditorInkControls.swift; sourceTree = "<group>"; };
 		B80372534979B22A0409EDF1 /* CanvasStrokeCommitTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CanvasStrokeCommitTests.swift; sourceTree = "<group>"; };
 		B9F33BD716A7603A577D66B9 /* EtchUITests.xctest */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.cfbundle; path = EtchUITests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
@@ -273,6 +275,7 @@
 				B23118F52A83D2F1C43579B0 /* ipad-air-attempts.drawing */,
 				D1C268A6146EEAC04C6A721B /* ipad-air-controls.drawing */,
 				0668E3CAB4BE5CD41731D267 /* ipad-air-scribble.drawing */,
+				B6F98F2E796D1C0D53B9B538 /* ipad-integral-limits.drawing */,
 				67385F5E571A5FB58D3C02EF /* ipad-trace-scratch-outs.json */,
 			);
 			path = Fixtures;
@@ -651,6 +654,7 @@
 				54309BCE350D4E2C4DC09E0C /* ipad-air-attempts.drawing in Resources */,
 				80F28341C161F6599516E2BD /* ipad-air-controls.drawing in Resources */,
 				BBFAB8524AED6FD897D1945F /* ipad-air-scribble.drawing in Resources */,
+				0134BBF73663E3C26E6EDB0F /* ipad-integral-limits.drawing in Resources */,
 				05B0F282CF699CD2D468B489 /* ipad-trace-scratch-outs.json in Resources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;

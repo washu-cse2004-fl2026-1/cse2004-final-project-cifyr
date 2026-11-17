@@ -65,9 +65,42 @@ struct MathRegionTests {
         #expect(ids.isDisjoint(with: older.map(\.id)), "notes further up are left out")
     }
 
+    // Written on the iPad: an integral sign with a tiny 0 against its foot and a 1 over it, "14" with a raised 2, then
+    // a small "=". A reader once called it "∫ 14a da"; the limits on the page contradict an indefinite reading.
+    @Test func realIntegralLimitsAreSeenOnTheDevice() throws {
+        let url = try #require(Bundle(for: MathFixtureMarker.self).url(forResource: "ipad-integral-limits", withExtension: "drawing"))
+        let strokes = try PKDrawing(data: Data(contentsOf: url)).strokes.sorted { $0.path.creationDate < $1.path.creationDate }
+        let all = records(strokes)
+        let equals = Array(all.suffix(2))
+        let region = try #require(MathRegion.region(leftOf: bounds(equals), equalsStrokes: equals, in: Array(all.dropLast(2))))
+        #expect(region.problem.count == 7, "sign, both limits, 1, two strokes of 4, and the raised 2: \(region.problem.map { $0.bounds.integral }) line \(MathRegion.lineHeight(for: bounds(equals)))")
+        #expect(region.hasIntegralLimits)
+
+        func reading(_ kind: MathReading.Kind) -> MathReading {
+            MathReading(readable: true, kind: kind, latex: "", variable: "a", expression: "14a", equation: nil, lower: nil,
+                        upper: nil, matrixOperation: nil, matrices: nil, answer: nil)
+        }
+        #expect(MathRegion.conflict(between: reading(.indefiniteIntegral), and: region) != nil)
+        #expect(MathRegion.conflict(between: reading(.definiteIntegral), and: region) == nil)
+    }
+
+    @Test func anIntegralSignWithoutLimitsHasNone() throws {
+        let integrand = line("x+1=", at: CGPoint(x: 180, y: 300))
+        let sign = InkGestureSession.record(for: InkGestureSynthesizer.polyline([
+            CGPoint(x: 166, y: 262), CGPoint(x: 160, y: 260), CGPoint(x: 155, y: 280),
+            CGPoint(x: 150, y: 320), CGPoint(x: 145, y: 330), CGPoint(x: 138, y: 328)
+        ]))
+        let region = try #require(MathRegion.region(leftOf: bounds(integrand.equals), equalsStrokes: integrand.equals,
+                                                    in: integrand.all + [sign]))
+        #expect(region.problem.contains { $0.id == sign.id })
+        #expect(!region.hasIntegralLimits)
+    }
+
     @Test func nothingBeforeTheEqualsIsNoProblem() {
         let lone = line("=", at: CGPoint(x: 400, y: 300))
         let farAway = records(InkGestureSynthesizer.handwriting("12", origin: CGPoint(x: 60, y: 300), style: style))
         #expect(MathRegion.region(leftOf: bounds(lone.equals), equalsStrokes: lone.equals, in: farAway + lone.all) == nil)
     }
 }
+
+private final class MathFixtureMarker {}

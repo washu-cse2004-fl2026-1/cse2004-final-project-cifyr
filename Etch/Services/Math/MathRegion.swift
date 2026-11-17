@@ -24,6 +24,8 @@ enum MathRegion {
         // The problem's writing, without the "=" and without anything above a "x =".
         let problem: [InkGestureStrokeRecord]
         var bounds: CGRect { strokes.reduce(CGRect.null) { $0.union($1.bounds) } }
+        // Marks stand above or below an integral sign, so this is a definite integral whatever a reader says.
+        var hasIntegralLimits: Bool { MathRegion.hasIntegralLimits(problem) }
     }
 
     // The line height the "=" implies; digits stand about this tall around it.
@@ -48,12 +50,15 @@ enum MathRegion {
     // Grows from the writing just left of the "=", taking in any stroke close to what's already taken, so a tall
     // integral sign or a bracket pulls in the rows it encloses. A wide empty gap or a far line above or below ends it.
     static func cluster(leftOf equals: CGRect, in content: [InkGestureStrokeRecord]) -> [InkGestureStrokeRecord] {
-        let line = lineHeight(for: equals)
-        let reach = line * 4
-        let gapLimit = max(48, line * 1.2)
+        let equalsLine = lineHeight(for: equals)
+        let reach = equalsLine * 4
         var pool = content.filter { $0.bounds.maxX <= equals.minX + 6 && abs($0.bounds.midY - equals.midY) <= reach }
         // The seed: the nearest writing on the "=" line, or a tall mark passing through it.
-        let onLine = pool.filter { $0.bounds.minY <= equals.maxY + line / 2 && $0.bounds.maxY >= equals.minY - line / 2 }
+        let onLine = pool.filter { $0.bounds.minY <= equals.maxY + equalsLine / 2 && $0.bounds.maxY >= equals.minY - equalsLine / 2 }
+        // A small "=" beside large digits understates the writing; the marks on its line say how big the hand is.
+        let heights = onLine.map(\.bounds.height).sorted()
+        let line = max(equalsLine, heights.isEmpty ? 0 : heights[heights.count / 2])
+        let gapLimit = max(48, line * 1.2)
         guard let seed = onLine.max(by: { $0.bounds.maxX < $1.bounds.maxX }), equals.minX - seed.bounds.maxX <= gapLimit else {
             return []
         }
@@ -113,6 +118,30 @@ enum MathRegion {
             blockTop = min(blockTop, stroke.bounds.minY)
         }
         return picked
+    }
+
+    // The tallest mark, if it stands well above the rest and is narrow like an integral sign, with small marks over its
+    // top or under its foot and close to it sideways.
+    static func hasIntegralLimits(_ problem: [InkGestureStrokeRecord]) -> Bool {
+        guard problem.count >= 3, let sign = problem.max(by: { $0.bounds.height < $1.bounds.height })?.bounds else { return false }
+        let heights = problem.map(\.bounds.height).sorted()
+        let median = heights[heights.count / 2]
+        guard sign.height >= median * 1.6, sign.height >= sign.width * 2.5 else { return false }
+        let reach = sign.height * 0.6
+        let margin = sign.height * 0.15
+        return problem.contains { mark in
+            let b = mark.bounds
+            guard b != sign, b.maxX >= sign.minX - reach, b.minX <= sign.maxX + reach, b.height < sign.height * 0.5 else { return false }
+            return b.maxY <= sign.minY + margin || b.minY >= sign.maxY - margin
+        }
+    }
+
+    // A reading that contradicts what the device can see on the page; nil when nothing does.
+    static func conflict(between reading: MathReading, and region: Region) -> String? {
+        if reading.kind == .indefiniteIntegral, region.hasIntegralLimits {
+            return "limits are written at the integral sign but it was read as an indefinite integral"
+        }
+        return nil
     }
 
     // Black-on-white ink with a margin, light mode regardless of the app's, at up to 2x and at most `longestSide` px.

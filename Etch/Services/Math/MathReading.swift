@@ -65,6 +65,35 @@ struct MathReading: Codable, Equatable, Sendable {
 }
 
 extension MathReading {
+    // The problem as the reader understood it, in the calculator syntax the writer reads easily: "∫ 14a da",
+    // "∫(0→1) x^2 dx", "d/dx sin(2x)", "2x + 3 = 7". Nil when the reading doesn't say enough.
+    var plainProblem: String? {
+        let v = variable ?? "x"
+        switch kind {
+        case .arithmetic, .evaluate, .simplify: return expression
+        case .derivative: return expression.map { "d/d\(v) \($0)" }
+        case .indefiniteIntegral: return expression.map { "∫ \($0) d\(v)" }
+        case .definiteIntegral:
+            guard let expression, let lower, let upper else { return nil }
+            return "∫(\(lower)→\(upper)) \(expression) d\(v)"
+        case .solve: return equation.map { "\($0.left) = \($0.right)" }
+        case .limit:
+            guard let expression, let lower else { return nil }
+            return "lim \(v)→\(lower) \(expression)"
+        case .matrix:
+            switch matrixOperation {
+            case .multiply: return "matrix product"
+            case .add: return "matrix sum"
+            case .subtract: return "matrix difference"
+            case .determinant: return "determinant"
+            case .inverse: return "inverse"
+            case .transpose: return "transpose"
+            case nil: return nil
+            }
+        case .other: return nil
+        }
+    }
+
     // Integer matrix arithmetic is redone on the device from the operands as read, so a reader that reads the entries
     // right but slips in the arithmetic still gets its answer offered. MathVerifier then checks it like any other.
     func recomputingIntegerMatrix() -> MathReading {
