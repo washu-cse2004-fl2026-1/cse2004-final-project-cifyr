@@ -1787,6 +1787,11 @@ final class InkGestureSession: ObservableObject {
         case .controlPart, .colorBars, .dial:
             return false
         case .openArc:
+            // A dome and the line under it is a diagram (a semicircle, a "D"); a loop drawn in two strokes curves twice.
+            if InkShapeRecognizer.straightLine(currentRecord.points, minimumLength: 30) != nil {
+                logger.debug("A straight line after an open arc is a diagram, not the loop's second half")
+                return false
+            }
             let content = strokeRecords(in: previous.before, near: records.reduce(CGRect.null) { $0.union($1.bounds) })
             let evaluation = InkGestureEnclosureRecognizer.evaluate(enclosure: records, content: content)
             traceEnclosure(evaluation, pageID: current.pageID, strokeCount: 2)
@@ -2430,10 +2435,12 @@ final class InkGestureSession: ObservableObject {
             return .flatLine
         }
         let bounds = record.bounds
-        // A large curved stroke that failed only for being open may be the first half of a two-stroke loop.
+        // A large curved stroke that failed only for being open may be the first half of a two-stroke loop. A straight
+        // one never is: a slanted line beside a word is long enough for its box, and the next stroke "closed" it.
         if hasContent, enclosureRejection?.hasPrefix("loop open") == true || enclosureRejection?.hasPrefix("does not wrap") == true,
            min(bounds.width, bounds.height) >= 30,
-           record.pathLength >= (bounds.width + bounds.height) * 0.7 {
+           record.pathLength >= (bounds.width + bounds.height) * 0.7,
+           InkShapeRecognizer.straightLine(record.points, minimumLength: 30) == nil {
             return .openArc
         }
         if Self.couldBeControlPart(hand) {

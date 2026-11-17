@@ -174,3 +174,58 @@ struct MenuLineSpeedTests {
         #expect(harness.drawing.strokes.isEmpty, "both strokes show as the dial's dashes")
     }
 }
+
+// "Lines delete after release - shouldn't count as loop".
+@MainActor
+struct PlainLinesStayInkTests {
+    private func word(_ harness: GestureHarness) -> CGRect {
+        let strokes = InkGestureSynthesizer.handwriting("notes", origin: CGPoint(x: 200, y: 400))
+        harness.pencil(strokes)
+        harness.session.flushDeferred()
+        return InkGestureSynthesizer.bounds(of: strokes)
+    }
+
+    // A dome drawn over a word, then the line under it: a diagram, not a loop.
+    @Test func lineClosingAnArchOverAWordStaysInk() async throws {
+        let harness = GestureHarness()
+        let box = word(harness).insetBy(dx: -20, dy: -20)
+        let count = harness.drawing.strokes.count
+        let start = Date()
+        let dome = (0...24).map { index -> CGPoint in
+            let angle = CGFloat.pi + CGFloat.pi * CGFloat(index) / 24
+            return CGPoint(x: box.midX + cos(angle) * box.width / 2, y: box.maxY + sin(angle) * box.height)
+        }
+        harness.pencil([InkGestureSynthesizer.polyline(dome, start: start)])
+        harness.pencil([InkGestureSynthesizer.line(from: CGPoint(x: box.maxX + 2, y: box.maxY + 2), to: CGPoint(x: box.minX - 2, y: box.maxY), start: start.addingTimeInterval(0.6))])
+        harness.session.flushDeferred()
+        #expect(harness.session.proposal == nil)
+        #expect(harness.drawing.strokes.count == count + 2)
+    }
+
+    // A slanted straight line beside a word was taken for half a loop, so the stroke after it could close one.
+    @Test func slantedLineThenACurveStaysInk() async throws {
+        let harness = GestureHarness()
+        let box = word(harness).insetBy(dx: -24, dy: -24)
+        let count = harness.drawing.strokes.count
+        let start = Date()
+        harness.pencil([InkGestureSynthesizer.line(from: CGPoint(x: box.minX, y: box.maxY), to: CGPoint(x: box.minX + 40, y: box.minY), start: start)])
+        let curve = (0...24).map { index -> CGPoint in
+            let angle = -CGFloat.pi / 2 + CGFloat.pi * CGFloat(index) / 24
+            return CGPoint(x: box.minX + 40 + cos(angle) * (box.width - 40), y: box.midY + sin(angle) * box.height / 2)
+        }
+        harness.pencil([InkGestureSynthesizer.polyline(curve, start: start.addingTimeInterval(0.6))])
+        harness.session.flushDeferred()
+        #expect(harness.session.proposal == nil)
+        #expect(harness.drawing.strokes.count == count + 2)
+    }
+
+    @Test func longLineStaysInkAfterThePencilLifts() async throws {
+        let harness = GestureHarness()
+        let box = word(harness)
+        let count = harness.drawing.strokes.count
+        harness.pencil([InkGestureSynthesizer.line(from: CGPoint(x: box.minX - 30, y: box.maxY + 60), to: CGPoint(x: box.maxX + 140, y: box.minY - 40))])
+        harness.session.flushDeferred()
+        #expect(harness.session.proposal == nil)
+        #expect(harness.drawing.strokes.count == count + 1)
+    }
+}
