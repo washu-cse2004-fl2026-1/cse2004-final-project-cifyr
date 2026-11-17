@@ -15,25 +15,26 @@ enum MathAnswerWriter {
     static let matrixRowGap: CGFloat = 0.6
     static let matrixColumnGap: CGFloat = 1.1
 
-    static func strokes(lines: [String], origin: CGPoint, xHeight: CGFloat, ink: PKInk, width: CGFloat) -> [PKStroke] {
-        mathAnswerLog.debug("Writing \(lines.count) answer lines at (\(origin.x), \(origin.y)), x-height \(xHeight): \(lines.joined(separator: " | "), privacy: .public)")
-        let (marks, style, seed) = plan(lines: lines, xHeight: xHeight)
-        let strokes = InkGestureSynthesizer.strokes(for: marks, origin: origin, style: style, seed: seed, ink: ink, width: width, start: Date())
+    // `hand` is the writer's learned hand; nil writes in the stock hand.
+    static func strokes(lines: [String], origin: CGPoint, xHeight: CGFloat, ink: PKInk, width: CGFloat, hand: HandwritingHand? = nil) -> [PKStroke] {
+        mathAnswerLog.debug("Writing \(lines.count) answer lines at (\(origin.x), \(origin.y)), x-height \(xHeight)\(hand == nil ? "" : " in the learned hand"): \(lines.joined(separator: " | "), privacy: .public)")
+        let (marks, style, seed) = plan(lines: lines, xHeight: xHeight, hand: hand)
+        let strokes = InkGestureSynthesizer.strokes(for: marks, origin: origin, style: style, seed: seed, ink: ink, width: width, start: Date(), force: hand?.force ?? 1)
         mathAnswerLog.debug("Wrote \(lines.count) answer lines as \(strokes.count) strokes")
         return strokes
     }
 
     // The ink's extent in page points when the first baseline starts at `origin`, padded for pen width.
-    static func frame(lines: [String], origin: CGPoint, xHeight: CGFloat) -> CGRect {
-        let (marks, style, seed) = plan(lines: lines, xHeight: xHeight)
+    static func frame(lines: [String], origin: CGPoint, xHeight: CGFloat, hand: HandwritingHand? = nil) -> CGRect {
+        let (marks, style, seed) = plan(lines: lines, xHeight: xHeight, hand: hand)
         let points = InkGestureSynthesizer.paths(for: marks, origin: origin, style: style, seed: seed).flatMap { $0 }
         guard let first = points.first else { return CGRect(origin: origin, size: .zero) }
         let bounds = points.reduce(CGRect(origin: first, size: .zero)) { $0.union(CGRect(origin: $1, size: .zero)) }
         return bounds.insetBy(dx: -xHeight * 0.1, dy: -xHeight * 0.1)
     }
 
-    static func size(lines: [String], xHeight: CGFloat) -> CGSize {
-        frame(lines: lines, origin: .zero, xHeight: xHeight).size
+    static func size(lines: [String], xHeight: CGFloat, hand: HandwritingHand? = nil) -> CGSize {
+        frame(lines: lines, origin: .zero, xHeight: xHeight, hand: hand).size
     }
 
     // MARK: Layout
@@ -68,16 +69,17 @@ enum MathAnswerWriter {
         }
     }
 
-    private static func plan(lines: [String], xHeight: CGFloat) -> ([Mark], InkGestureSynthesizer.Style, UInt64) {
-        let style = InkGestureSynthesizer.Style(xHeight: xHeight)
+    private static func plan(lines: [String], xHeight: CGFloat, hand: HandwritingHand?) -> ([Mark], InkGestureSynthesizer.Style, UInt64) {
+        let style = hand?.style(xHeight: xHeight) ?? InkGestureSynthesizer.Style(xHeight: xHeight)
+        let picker = HandwritingGlyphPicker(hand: hand)
         var page = Box()
         var baseline: CGFloat = 0
         var previousBottom: CGFloat?
         for block in blocks(lines) {
             let box: Box
             switch block {
-            case .text(let line): box = layout(parse(line), size: 1, style: style)
-            case .matrix(let rows): box = matrix(rows, style: style)
+            case .text(let line): box = layout(parse(line), size: 1, style: style, picker: picker)
+            case .matrix(let rows): box = matrix(rows, style: style, picker: picker)
             }
             let top = max(box.top, 1.4)
             let bottom = min(box.bottom, 0)
@@ -123,8 +125,8 @@ enum MathAnswerWriter {
         return cells.isEmpty ? nil : cells
     }
 
-    private static func matrix(_ rows: [[String]], style: InkGestureSynthesizer.Style) -> Box {
-        let cells = rows.map { $0.map { layout(parse($0), size: 1, style: style) } }
+    private static func matrix(_ rows: [[String]], style: InkGestureSynthesizer.Style, picker: HandwritingGlyphPicker) -> Box {
+        let cells = rows.map { $0.map { layout(parse($0), size: 1, style: style, picker: picker) } }
         let columns = cells.map(\.count).max() ?? 0
         let widths = (0..<columns).map { column in cells.compactMap { $0.indices.contains(column) ? $0[column].width : nil }.max() ?? 0 }
         let bracketWidth: CGFloat = 0.3
@@ -174,29 +176,28 @@ enum MathAnswerWriter {
         return box
     }
 
-    private static func layout(_ nodes: [Node], size: CGFloat, style: InkGestureSynthesizer.Style) -> Box {
+    private static func layout(_ nodes: [Node], size: CGFloat, style: InkGestureSynthesizer.Style, picker: HandwritingGlyphPicker) -> Box {
         var box = Box()
         var cursor: CGFloat = 0
         var lastTop: CGFloat = 1
         for node in nodes {
             switch node {
             case .space:
-                cursor += 0.7 * size
+                cursor += picker.wordSpace * size
             case .glyph(let character):
-                guard let metrics = InkGestureSynthesizer.metrics(of: character),
-                      let strokes = InkGestureSynthesizer.glyphStrokes(character) else {
+                guard let glyph = picker.next(character) else {
                     mathAnswerLog.debug("No glyph for \(String(character), privacy: .public); leaving a gap")
                     cursor += 0.7 * size
                     continue
                 }
-                box.marks.append(Mark(strokes: strokes, x: cursor, size: size))
-                box.top = max(box.top, metrics.top * size)
-                box.bottom = min(box.bottom, metrics.bottom * size)
-                box.width = cursor + metrics.advance * size
-                lastTop = metrics.top * size
-                cursor += (metrics.advance + style.letterSpacing) * size
+                box.marks.append(Mark(strokes: glyph.strokes, x: cursor, baseline: glyph.baselineShift * size, size: size))
+                box.top = max(box.top, glyph.top * size)
+                box.bottom = min(box.bottom, glyph.bottom * size)
+                box.width = cursor + glyph.advance * size
+                lastTop = glyph.top * size
+                cursor += (glyph.advance + style.letterSpacing) * size
             case .superscript(let inner):
-                let exponent = layout(inner, size: size * exponentScale, style: style)
+                let exponent = layout(inner, size: size * exponentScale, style: style, picker: picker)
                 // Sits on the shoulder of what it raises: higher after a digit or bracket than after an x.
                 let raise = max(0.7 * size, lastTop - 0.55 * size)
                 let x = cursor - style.letterSpacing * size * 0.5
@@ -204,7 +205,7 @@ enum MathAnswerWriter {
                 cursor = x + exponent.width + style.letterSpacing * size
                 lastTop = exponent.top + raise
             case .root(let inner):
-                let radicand = layout(inner, size: size, style: style)
+                let radicand = layout(inner, size: size, style: style, picker: picker)
                 let bar = max(radicand.top, 1.0 * size) + 0.35 * size
                 let floor = min(radicand.bottom, 0) - 0.1 * size
                 let inset = 0.78 * size
