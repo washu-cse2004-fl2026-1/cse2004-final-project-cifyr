@@ -1,0 +1,55 @@
+import CoreGraphics
+import Foundation
+import Testing
+@testable import Etch
+
+struct UnitConversionTests {
+    @Test(arguments: [
+        ("30 mph to km/h", "48.28", "km/h"),
+        ("30 miles per hour to kilometers per hour", "48.28", "km/h"),
+        ("5 miles in kilometers", "8.047", "km"),
+        ("2.5 kg to lb", "5.512", "lb"),
+        ("12 in to ft", "1", "ft"),
+        ("1 gallon to L", "3.785", "L"),
+        ("10 m/s to mph", "22.37", "mph"),
+        ("100°F to °C", "37.78", "°C"),
+        ("0 C to F", "32", "°F"),
+        ("300 K to C", "26.85", "°C"),
+        ("1,000 m to km =", "1", "km"),
+        ("2 km → mi", "1.243", "mi"),
+        ("1 atm to psi", "14.7", "psi"),
+        ("8 oz to g", "226.8", "g"),
+    ])
+    func everydayConversions(text: String, result: String, unit: String) throws {
+        let conversion = try #require(UnitConversion.parse(text), "\(text) didn't read as a conversion")
+        #expect(conversion.result == result)
+        #expect(conversion.to == unit)
+        #expect(conversion.answer == "= \(result) \(unit)")
+    }
+
+    @Test(arguments: ["5 kg to m", "red", "12 + 7", "12 pt", "to km", "5 C to mC", "30 mph to", "3 apples to oranges"])
+    func notConversions(text: String) {
+        #expect(UnitConversion.parse(text) == nil)
+    }
+
+    @Test func circledConversionsAreCommandsAndOtherWordsStayTheirOwn() {
+        guard case .convert(let conversion) = InkGestureSemanticParser.parse("30 mph to km/h") else {
+            Issue.record("30 mph to km/h isn't a conversion command"); return
+        }
+        #expect(conversion.summary == "30 mph = 48.28 km/h")
+        #expect(InkGestureSemanticParser.parse("red") == .color(InkColorCatalog.color(named: "red")!))
+        #expect(InkGestureSemanticParser.parse("12 pt") == .width(12))
+        #expect(InkGestureSemanticParser.parse("grid") == .paper(.grid))
+    }
+
+    @Test func theResultFollowsTheWordsOnTheirLine() {
+        let placement = ConversionPlacement(words: [
+            (bounds: CGRect(x: 100, y: 200, width: 40, height: 24), widths: [3, 3.4]),
+            (bounds: CGRect(x: 150, y: 196, width: 60, height: 30), widths: [3.2]),
+        ])
+        #expect(placement.origin.x > 210, "after the last word")
+        #expect(abs(placement.origin.y - 211) < 0.5, "on the words' line")
+        #expect(placement.xHeight == 25, "the median word height over 1.2")
+        #expect(placement.penWidth == 3.2)
+    }
+}

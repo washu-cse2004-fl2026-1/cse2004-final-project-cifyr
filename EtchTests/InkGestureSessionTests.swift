@@ -790,6 +790,26 @@ struct InkMenuGestureTests {
         #expect(harness.drawing.strokes.count == 1)
     }
 
+    @Test func circledConversionWritesTheResultAfterTheWordsAndKeepsThem() async throws {
+        let harness = GestureHarness(recognizer: DelayedRecognizer(text: "30 mph to km/h", delay: .milliseconds(10)))
+        let proposal = await harness.writeAndCircle("30 mph to km/h")
+        guard case .semantic(.convert(let conversion)) = proposal?.proposal.kind else {
+            Issue.record("not a conversion: \(String(describing: proposal?.proposal.kind))"); return
+        }
+        #expect(proposal?.label == "30 mph = 48.28 km/h · tap to write")
+        let words = try #require(proposal).selectedStrokeIDs
+        let wordsRight = harness.drawing.strokes.filter { words.contains($0.id) }.map(\.renderBounds.maxX).max() ?? 0
+        await harness.tapProposal()
+        let ids = Set(harness.drawing.strokes.map(\.id))
+        #expect(words.isSubset(of: ids), "the circled words stay")
+        #expect(try #require(proposal).proposal.triggerStrokeIDs.isDisjoint(with: ids), "the circle goes")
+        let written = harness.drawing.strokes.filter { !words.contains($0.id) }
+        #expect(!written.isEmpty, "\(conversion.answer) is written")
+        #expect(written.allSatisfy { $0.renderBounds.minX > wordsRight }, "after the words")
+        harness.session.undo()
+        #expect(Set(harness.drawing.strokes.map(\.id)) == words, "one undo goes back to the words before the circle, like any circled command")
+    }
+
     @Test func circledMenuWordOpensTheMenu() async throws {
         let harness = GestureHarness()
         let proposal = await harness.writeAndCircle("menu")

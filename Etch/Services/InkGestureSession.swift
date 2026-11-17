@@ -1610,6 +1610,10 @@ final class InkGestureSession: ObservableObject {
     // MARK: Actions
 
     private func confirmSemantic(_ action: InkGestureSemanticAction, proposal: InkGestureActiveProposal) {
+        if case .convert(let conversion) = action {
+            confirmConversion(conversion, proposal: proposal)
+            return
+        }
         clearProposal()
         let removedIDs = proposal.proposal.triggerStrokeIDs.union(proposal.selectedStrokeIDs)
         let cleaned = removing(removedIDs, from: proposal.drawingWithGesture)
@@ -1623,6 +1627,27 @@ final class InkGestureSession: ObservableObject {
         }
         reach(.command(action))
         apply(action, pageID: proposal.pageID, before: proposal.beforeGesture, after: cleaned, anchor: proposal.proposal.bounds)
+    }
+
+    // The circled words stay as they were written; only the circle goes, and the result follows them on their line in
+    // their ink, width and the writer's learned hand.
+    private func confirmConversion(_ conversion: UnitConversion, proposal: InkGestureActiveProposal) {
+        clearProposal()
+        let triggers = proposal.proposal.triggerStrokeIDs
+        let cleaned = removing(triggers, from: proposal.drawingWithGesture)
+        dissolve(triggers, of: proposal)
+        let words = proposal.drawingWithGesture.strokes.filter { proposal.selectedStrokeIDs.contains($0.id) }
+        let placement = ConversionPlacement(words: words.map { (bounds: $0.renderBounds, widths: Array($0.path).map(\.size.width)) })
+        let ink = words.first?.ink ?? PKInk(DrawingToolConfiguration.penInk, color: tools.color)
+        let width = placement.penWidth ?? CGFloat(tools.penWidth)
+        let strokes = MathAnswerWriter.strokes(lines: [conversion.answer], origin: placement.origin, xHeight: placement.xHeight,
+                                               ink: ink, width: width, hand: environment.handwriting?.hand)
+        let updated = PKDrawing(strokes: cleaned.strokes + strokes)
+        environment.applyDrawing(updated, proposal.pageID)
+        recordDrawingChange(pageID: proposal.pageID, before: proposal.beforeGesture, after: updated, name: "Convert")
+        logger.info("Wrote the conversion \(conversion.summary, privacy: .public) as \(strokes.count) strokes at \(Self.describe(CGRect(origin: placement.origin, size: .zero)), privacy: .public)")
+        reach(.command(.convert(conversion)))
+        reach(.answerWritten)
     }
 
     // Menu picks reuse the same actions and history as circled words, with no command ink to restore.
@@ -1739,6 +1764,9 @@ final class InkGestureSession: ObservableObject {
             environment.deletePage(pageID)
         case .menu:
             openMenu(pageID: pageID, anchor: anchor)
+        case .convert:
+            // Only a circle around written words asks for one (confirmConversion); the menu has no conversions.
+            logger.notice("A conversion reached apply(); nothing to do without the circled words")
         }
     }
 

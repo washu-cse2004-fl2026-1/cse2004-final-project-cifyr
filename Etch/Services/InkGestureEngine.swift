@@ -54,6 +54,8 @@ enum InkGestureSemanticAction: Equatable, Sendable {
     case newPage
     case deletePage
     case menu
+    // "30 mph to km/h": written after the circled words, which stay.
+    case convert(UnitConversion)
 }
 
 enum InkGestureMilestone: Equatable, Sendable {
@@ -134,6 +136,10 @@ enum InkGestureSemanticParser {
     static func evaluate(_ recognizedText: String) -> InkGestureParseOutcome {
         let token = normalize(recognizedText)
         guard !token.isEmpty else { return .rejected(normalized: token, reason: "no text recognized") }
+        // Before normalizing loses the case that tells mL from ML and the slash in km/h.
+        if let conversion = UnitConversion.parse(recognizedText) {
+            return .action(.convert(conversion), normalized: token)
+        }
 
         if let action = keywords[token] {
             return .action(action, normalized: token)
