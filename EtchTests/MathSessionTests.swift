@@ -217,6 +217,12 @@ struct MathSessionTests {
         #expect(MathSolver.dottedProduct(page: "8 9+(5-6-8)", latex: "8.9+(5-6-8)"))
         #expect(!MathSolver.dottedProduct(page: "3.5x4", latex: "3.5 \\times 4"))
         #expect(MathSolver.digits("\\frac{3}{4}+x^{2}") == ["3": 1, "4": 1, "2": 1])
+        #expect(MathSolver.digits("(7/2)³") == ["7": 1, "2": 1, "3": 1], "raised digits count")
+        // "lon" for "10n": two stand-ins cover the 1 and 0 the reading has.
+        #expect(MathSolver.agree(page: MathSolver.digits("lon+24"), standIns: MathSolver.standIns(in: "lon+24"), reading: MathSolver.digits("10n+24")))
+        #expect(MathSolver.agree(page: MathSolver.digits("1/10U"), standIns: MathSolver.standIns(in: "1/10U"), reading: MathSolver.digits("1/100")))
+        #expect(!MathSolver.agree(page: MathSolver.digits("1/1000000"), standIns: 0, reading: MathSolver.digits("1/1600000")), "a 6 the page doesn't have")
+        #expect(!MathSolver.agree(page: MathSolver.digits("10/5"), standIns: 0, reading: MathSolver.digits("16/5")))
     }
 
     @Test func equivalentAnswersAgree() {

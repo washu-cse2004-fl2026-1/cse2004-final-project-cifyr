@@ -231,7 +231,7 @@ struct MathLiveSuiteTests {
         ]
     }
 
-    @Test(.enabled(if: ProcessInfo.processInfo.environment["ETCH_OLLAMA_URL"] != nil), .timeLimit(.minutes(30)))
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["ETCH_OLLAMA_URL"] != nil), .timeLimit(.minutes(120)))
     func everyKindThroughTheTunnel() async throws {
         let environment = ProcessInfo.processInfo.environment
         let url = try #require(MathEngine.normalizedURL(environment["ETCH_OLLAMA_URL"] ?? "") ?? URL(string: environment["ETCH_OLLAMA_URL"] ?? ""))

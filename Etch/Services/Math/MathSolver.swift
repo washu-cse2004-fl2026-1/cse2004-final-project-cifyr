@@ -30,7 +30,7 @@ enum MathSolver {
         note: Note = { _, _ in }
     ) async -> Result {
         let result = await read(strokes: strokes, region: region, reader: reader, secondLook: secondLook, note: note)
-        guard case .answer(_, let reading) = result, let transcribe, digitChecked.contains(reading.kind) else { return result }
+        guard case .answer(_, let reading) = result, let transcribe, digitChecked.contains(reading.kind), !hasCalculus(reading) else { return result }
         // Both looks come from one model and can share a misreading (a 0 taken for a 6, a times dot for a decimal
         // point). The device's recognizer reads the same strokes on its own: the digits on the page must be the
         // reading's digits, in any order, so stacked fractions and exponents still compare.
@@ -38,7 +38,7 @@ enum MathSolver {
         guard let page = await transcribe(strokes.filter { problemIDs.contains($0.id) }) else { return result }
         let seen = digits(page), read = digits(reading.latex)
         guard !seen.isEmpty else { return result }
-        if seen != read {
+        if !agree(page: seen, standIns: standIns(in: page), reading: read) {
             solverLog.notice("The page's digits \(describe(seen), privacy: .public) (\(page, privacy: .public)) aren't the reading's \(describe(read), privacy: .public) (\(reading.latex, privacy: .public))")
             note("math-digits", ["page": page, "latex": reading.latex])
             return .noAnswer(status: "Not sure I read that right", reading: reading)
@@ -58,8 +58,42 @@ enum MathSolver {
         counts.keys.sorted().map { "\($0)x\(counts[$0] ?? 0)" }.joined(separator: " ")
     }
 
+    // Raised and lowered digits count as digits: the recognizer writes an exponent 2 as "²".
     static func digits(_ text: String) -> [Character: Int] {
-        text.reduce(into: [:]) { counts, character in if character.isASCII, character.isNumber { counts[character, default: 0] += 1 } }
+        text.reduce(into: [:]) { counts, character in
+            if character.isASCII, character.isNumber {
+                counts[character, default: 0] += 1
+            } else if let plain = Self.raised[character] {
+                counts[plain, default: 0] += 1
+            }
+        }
+    }
+
+    private static let raised: [Character: Character] = {
+        var map: [Character: Character] = [:]
+        for (index, character) in "⁰¹²³⁴⁵⁶⁷⁸⁹".enumerated() { map[character] = Character(String(index)) }
+        for (index, character) in "₀₁₂₃₄₅₆₇₈₉".enumerated() { map[character] = Character(String(index)) }
+        return map
+    }()
+
+    // Letters the recognizer puts where a handwritten digit is ("lon" for "10n", "U" for "0"): each may be any digit.
+    static func standIns(in page: String) -> Int {
+        page.filter { "OoUuDIlZzSsbGBgq|".contains($0) }.count
+    }
+
+    // Every digit the recognizer saw is in the reading, and the reading's other digits are no more than its stand-ins.
+    static func agree(page: [Character: Int], standIns: Int, reading: [Character: Int]) -> Bool {
+        var unexplained = 0
+        for (digit, count) in reading { unexplained += max(0, count - page[digit, default: 0]) }
+        let missing = page.contains { digit, count in reading[digit, default: 0] < count }
+        return !missing && unexplained <= standIns
+    }
+
+    // Sums, integrals, limits and derivatives are laid out in two dimensions, where the recognizer's reading of the
+    // digits (limits as exponents, a sigma as a letter) says little.
+    static func hasCalculus(_ reading: MathReading) -> Bool {
+        let text = reading.latex + " " + (reading.expression ?? "")
+        return ["\\sum", "\\int", "\\lim", "\\frac{d", "sum(", "int(", "diff(", "prod("].contains { text.contains($0) }
     }
 
     // A reading with a decimal point between digits where the recognizer saw none: a times dot read as a point.
