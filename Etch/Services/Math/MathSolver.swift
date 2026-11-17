@@ -33,10 +33,20 @@ enum MathSolver {
         guard case .answer(let display, let reading) = result else { return result }
         let problemIDs = Set(region.problem.map(\.id))
         let problemStrokes = strokes.filter { problemIDs.contains($0.id) }
-        if let transcribe, digitChecked.contains(reading.kind), !hasCalculus(reading),
-           let page = await transcribe(problemStrokes), let veto = digitVeto(page: page, reading: reading) {
-            note("math-digits", ["page": page, "latex": reading.latex, "issue": veto])
+        if let veto = dotVeto(problem: region.problem, reading: reading) {
+            note("math-digits", ["latex": reading.latex, "issue": veto])
             return .noAnswer(status: "Not sure I read that right", reading: reading)
+        }
+        if let transcribe, reading.kind != .matrix, let page = await transcribe(problemStrokes) {
+            // Sums, integrals and the like are laid out in two dimensions, where the recognizer misses digits but
+            // rarely invents them: there, every digit it saw must be in the reading.
+            let veto = digitChecked.contains(reading.kind) && !hasCalculus(reading)
+                ? digitVeto(page: page, reading: reading)
+                : missingDigits(page: page, reading: reading)
+            if let veto {
+                note("math-digits", ["page": page, "latex": reading.latex, "issue": veto])
+                return .noAnswer(status: "Not sure I read that right", reading: reading)
+            }
         }
         // After "x =" the answer continues the writer's line, so it must be the letter they wrote. The device's
         // recognizer reads that letter itself; a digit there ("4 =" under an equation) asks for nothing.
@@ -83,6 +93,33 @@ enum MathSolver {
             return "decimal point lost"
         }
         return nil
+    }
+
+    static func missingDigits(page: String, reading: MathReading) -> String? {
+        let seen = digits(page), read = digits(reading.latex)
+        guard seen.contains(where: { digit, count in read[digit, default: 0] < count }) else { return nil }
+        solverLog.notice("The page has digits the reading lacks: \(describe(seen), privacy: .public) (\(page, privacy: .public)) vs \(describe(read), privacy: .public) (\(reading.latex, privacy: .public))")
+        return "digits missing"
+    }
+
+    // A decimal point sits on the baseline, a times dot halfway up the digits. The strokes say which the page has; a
+    // reading with a decimal point where the page has only raised dots read a product as a decimal.
+    static func dotVeto(problem: [InkGestureStrokeRecord], reading: MathReading) -> String? {
+        guard reading.latex.range(of: #"\d\.\d"#, options: .regularExpression) != nil else { return nil }
+        let heights = problem.map(\.bounds.height).sorted()
+        guard !heights.isEmpty else { return nil }
+        let typical = heights[heights.count / 2]
+        guard typical > 0 else { return nil }
+        let digits = problem.filter { $0.bounds.height >= typical * 0.6 }
+        let feet = digits.map(\.bounds.maxY).sorted()
+        guard !feet.isEmpty else { return nil }
+        let baseline = feet[feet.count / 2]
+        let dots = problem.filter { max($0.bounds.width, $0.bounds.height) <= typical * 0.25 }
+        guard !dots.isEmpty else { return nil }
+        let raised = dots.filter { baseline - $0.bounds.midY > typical * 0.3 }
+        guard raised.count == dots.count else { return nil }
+        solverLog.notice("The reading has a decimal point but every dot on the page stands halfway up: \(reading.latex, privacy: .public)")
+        return "times dot read as a decimal point"
     }
 
     // Problems written as one run of symbols, where the recognizer reads digits well; not integrals or matrices.

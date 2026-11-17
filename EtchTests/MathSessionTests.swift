@@ -225,6 +225,32 @@ struct MathSessionTests {
         #expect(!MathSolver.agree(page: MathSolver.digits("10/5"), standIns: 0, reading: MathSolver.digits("16/5")))
     }
 
+    @Test func aTimesDotIsntADecimalPoint() {
+        func record(_ x: CGFloat, _ y: CGFloat, _ w: CGFloat, _ h: CGFloat) -> InkGestureStrokeRecord {
+            InkGestureSession.record(for: InkGestureSynthesizer.polyline([CGPoint(x: x, y: y), CGPoint(x: x + w, y: y + h)]))
+        }
+        func reading(_ latex: String) -> MathReading {
+            MathReading(readable: true, kind: .arithmetic, latex: latex, variable: nil, expression: latex, equation: nil,
+                        lower: nil, upper: nil, matrixOperation: nil, matrices: nil, answer: nil)
+        }
+        // A 3, a dot halfway up, a 6: digits 30 tall standing on y = 330.
+        let product = [record(100, 300, 18, 30), record(126, 313, 3, 3), record(136, 300, 18, 30)]
+        #expect(MathSolver.dotVeto(problem: product, reading: reading("3.6")) != nil)
+        #expect(MathSolver.dotVeto(problem: product, reading: reading("3 \\cdot 6")) == nil)
+        // The same dot on the baseline is a decimal point.
+        let decimal = [record(100, 300, 18, 30), record(126, 327, 3, 3), record(136, 300, 18, 30)]
+        #expect(MathSolver.dotVeto(problem: decimal, reading: reading("3.6")) == nil)
+    }
+
+    @Test func inTwoDimensionsEveryDigitTheRecognizerSawMustBeRead() {
+        let misread = MathReading(readable: true, kind: .evaluate, latex: "\\sum_{n=1}^{3} n^2+10n+2", variable: "n", expression: nil,
+                                  equation: nil, lower: nil, upper: nil, matrixOperation: nil, matrices: nil, answer: nil)
+        #expect(MathSolver.missingDigits(page: "En=1^j n²+lon+24", reading: misread) != nil, "the 4 of 24 isn't in the reading")
+        let right = MathReading(readable: true, kind: .evaluate, latex: "\\sum_{n=1}^{5} n^2+10n+24", variable: "n", expression: nil,
+                                equation: nil, lower: nil, upper: nil, matrixOperation: nil, matrices: nil, answer: nil)
+        #expect(MathSolver.missingDigits(page: "En=1^j n²+lon+24", reading: right) == nil)
+    }
+
     @Test func answersThatOnlyLookAlikeDisagree() {
         #expect(!MathEquivalence.same(["[1 2]", "[3 4]"], ["[3 4]", "[1 2]"]), "matrix rows are ordered")
         #expect(!MathEquivalence.same(["sqrt(x^2)"], ["x"]), "they differ for negative x")
