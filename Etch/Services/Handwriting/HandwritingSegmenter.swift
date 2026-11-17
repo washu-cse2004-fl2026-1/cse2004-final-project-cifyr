@@ -61,7 +61,13 @@ enum HandwritingSegmenter {
 
     // Pairs ink with `text` (spaces mark word gaps). Nil when the marks and characters don't line up one to one.
     static func align(_ inks: [HandwritingInk], text: String, source: HandwritingLine.Source) -> HandwritingLine? {
-        let groups = marks(inks)
+        var groups = marks(inks)
+        let wanted = text.filter { !$0.isWhitespace }.count
+        // A lesson asks for space between characters, so its widest gaps are the character boundaries: pieces of one
+        // character (a "d"'s bowl and stem, the strokes of an "H") merge across the narrowest gaps until they match.
+        if source == .lesson, groups.count > wanted, wanted > 0 {
+            groups = mergedAcrossNarrowestGaps(groups, inks: inks, to: wanted)
+        }
         for variant in variants(of: text) {
             var characters: [(Character, Bool)] = []
             var pendingSpace = false
@@ -78,6 +84,21 @@ enum HandwritingSegmenter {
         }
         segmenterLog.debug("\(groups.count) marks don't match the \(text.filter { !$0.isWhitespace }.count) characters of \(text, privacy: .private); not learning from it")
         return nil
+    }
+
+    static func mergedAcrossNarrowestGaps(_ groups: [[Int]], inks: [HandwritingInk], to count: Int) -> [[Int]] {
+        func span(_ group: [Int]) -> (minX: CGFloat, maxX: CGFloat) {
+            let xs = group.flatMap { inks[$0].points.map(\.x) }
+            return (xs.min() ?? 0, xs.max() ?? 0)
+        }
+        var merged = groups.sorted { span($0).minX < span($1).minX }
+        while merged.count > count {
+            let gaps = zip(merged, merged.dropFirst()).map { span($1).minX - span($0).maxX }
+            guard let narrowest = gaps.indices.min(by: { gaps[$0] < gaps[$1] }) else { break }
+            merged[narrowest] = (merged[narrowest] + merged[narrowest + 1]).sorted { inks[$0].start < inks[$1].start }
+            merged.remove(at: narrowest + 1)
+        }
+        return merged
     }
 
     // The text as given, then without characters a reader adds that the hand doesn't write ("2*x" for "2x").

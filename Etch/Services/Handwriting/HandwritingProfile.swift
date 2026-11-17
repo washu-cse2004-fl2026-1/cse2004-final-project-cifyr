@@ -67,6 +67,8 @@ struct HandwritingLine: Sendable {
         case verifiedMath
         case transcription
         case explicit
+        // Copied from a prompt in the handwriting lesson: labels are certain, spacing is the lesson's, not the hand's.
+        case lesson
     }
 
     var letters: [HandwritingLetter]
@@ -169,6 +171,8 @@ struct HandwritingProfile: Codable, Equatable, Sendable {
 
     var isEmpty: Bool { glyphs.isEmpty && slant == nil && digitRatio == nil && letterSpacing == nil }
     var sampleCount: Int { glyphs.values.reduce(0) { $0 + $1.count } }
+    // Distinct characters with at least one learned sample.
+    var glyphCount: Int { glyphs.values.filter { !$0.isEmpty }.count }
 
     func samples(for character: Character) -> [GlyphSample] { glyphs[String(character)] ?? [] }
 
@@ -259,10 +263,11 @@ struct HandwritingProfile: Codable, Equatable, Sendable {
             kept.append(index)
         }
 
-        // Spacing only between letters that fit, so a misread letter can't stretch the gaps.
+        // Spacing only between letters that fit, so a misread letter can't stretch the gaps. A lesson line is spaced
+        // out on request, so it says nothing about the writer's spacing.
         let keptSet = Set(kept)
         var letterGaps: [CGFloat] = [], wordGaps: [CGFloat] = []
-        for index in letters.indices.dropFirst() where keptSet.contains(index) && keptSet.contains(index - 1) {
+        for index in letters.indices.dropFirst() where line.source != .lesson && keptSet.contains(index) && keptSet.contains(index - 1) {
             let gap = uprightBoxes[index].minX - uprightBoxes[index - 1].maxX
             if letters[index].startsWord { wordGaps.append(gap) } else { letterGaps.append(gap) }
         }

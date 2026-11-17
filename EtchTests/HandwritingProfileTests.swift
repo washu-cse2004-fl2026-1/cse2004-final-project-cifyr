@@ -493,3 +493,20 @@ struct HandwritingSampleImages {
         }
     }
 }
+
+@MainActor
+struct HandwritingLessonTests {
+    // Every lesson prompt, written spaced out in a distinctive hand, splits into exactly its characters and teaches them.
+    @Test func everyLessonPromptTeachesItsCharacters() throws {
+        let store = HandwritingStore(url: nil, observeIdle: .seconds(60))
+        for (index, prompt) in HandwritingLessonView.prompts.enumerated() {
+            let text = prompt.replacingOccurrences(of: " ", with: "")
+            let strokes = SyntheticHand.write(prompt, origin: CGPoint(x: 40, y: 100 + CGFloat(index) * 70), seed: UInt64(index + 11))
+            let line = HandwritingSegmenter.align(strokes.map(HandwritingInk.init), text: text, source: .lesson)
+            let report = store.learn(line.map { [$0] } ?? []).first
+            #expect(line != nil, "\(prompt) didn't split into \(text.count) characters")
+            #expect((report?.learned.count ?? 0) >= text.count * 3 / 4, "\(prompt): learned \(report?.learned.count ?? 0) of \(text.count); rejected \(report?.rejected ?? []) line \(report?.lineRejection ?? "-")")
+        }
+        #expect(store.profile.glyphCount >= 50, "knows \(store.profile.glyphCount) characters after the lesson")
+    }
+}

@@ -501,6 +501,8 @@ struct EditorControlsSheet: View {
 
                 MathKeySection()
 
+                HandwritingSection(store: .shared)
+
                 Section {
                     Toggle("Record gesture diagnostics", isOn: $gestureDiagnostics)
                         .accessibilityIdentifier("gesture-diagnostics-toggle")
