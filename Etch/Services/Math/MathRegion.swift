@@ -35,9 +35,10 @@ enum MathRegion {
         // "x =" written under tightly spaced lines would otherwise grow into the line above and stop looking like a
         // request, so the "=" row alone is checked first.
         let row = rowBefore(equals, in: content)
-        let problem = isLoneVariable(row, line: lineHeight(for: equals)) ? row : cluster(leftOf: equals, in: content)
+        let asks = isLoneVariable(row, line: lineHeight(for: equals)) && startsItsRow(row, equals: equals, in: content)
+        let problem = asks ? row : cluster(leftOf: equals, in: content)
         guard !problem.isEmpty else { return nil }
-        if isLoneVariable(problem, line: lineHeight(for: equals)) {
+        if isLoneVariable(problem, line: lineHeight(for: equals)), startsItsRow(problem, equals: equals, in: content) {
             let above = equationAbove(problem: problem, equals: equals, in: content)
             guard !above.isEmpty else {
                 logger.debug("A lone letter before the = with nothing written above it to solve")
@@ -61,7 +62,8 @@ enum MathRegion {
         // A small "=" beside large digits understates the writing; the marks on its line say how big the hand is.
         let heights = onLine.map(\.bounds.height).sorted()
         let line = max(equalsLine, heights.isEmpty ? 0 : heights[heights.count / 2])
-        let gapLimit = max(48, line * 1.2)
+        // Writers leave a digit and a half after a fraction or a dot; a wider gap than that starts other writing.
+        let gapLimit = max(60, line * 1.8)
         guard let seed = onLine.max(by: { $0.bounds.maxX < $1.bounds.maxX }), equals.minX - seed.bounds.maxX <= gapLimit else {
             return []
         }
@@ -71,7 +73,8 @@ enum MathRegion {
         var grew = true
         while grew {
             grew = false
-            for stroke in pool where isNear(stroke.bounds, extent, gap: gapLimit, line: line) {
+            let bars = taken.map(\.bounds).filter { isFractionBar($0, line: line) }
+            for stroke in pool where isNear(stroke.bounds, extent, gap: gapLimit, line: line) || isOverOrUnder(stroke.bounds, bars, line: line) {
                 taken.append(stroke)
                 extent = extent.union(stroke.bounds)
                 grew = true
@@ -84,9 +87,10 @@ enum MathRegion {
     // The marks on the "=" row itself, from the "=" leftwards until a wide gap: centred within half a line of it.
     static func rowBefore(_ equals: CGRect, in content: [InkGestureStrokeRecord]) -> [InkGestureStrokeRecord] {
         let line = lineHeight(for: equals)
-        let gapLimit = max(48, line * 1.2)
+        let gapLimit = max(60, line * 1.8)
+        // Overlapping the "=" band, not centred on it: a "d" or "f" reaches well above the line its bowl sits on.
         let row = content
-            .filter { $0.bounds.maxX <= equals.minX + 6 && abs($0.bounds.midY - equals.midY) <= line * 0.6 }
+            .filter { $0.bounds.maxX <= equals.minX + 6 && $0.bounds.minY <= equals.midY + line * 0.35 && $0.bounds.maxY >= equals.midY - line * 0.35 }
             .sorted { $0.bounds.maxX > $1.bounds.maxX }
         var picked: [InkGestureStrokeRecord] = []
         var left = equals.minX
@@ -98,6 +102,19 @@ enum MathRegion {
         return picked
     }
 
+    // A long flat mark: a fraction bar (or a minus, which is harmless here).
+    private static func isFractionBar(_ bounds: CGRect, line: CGFloat) -> Bool {
+        bounds.width >= line * 0.8 && bounds.height <= max(6, bounds.width * 0.15)
+    }
+
+    // Numerators and denominators stand well clear of their bar, further than rows of one expression do.
+    private static func isOverOrUnder(_ bounds: CGRect, _ bars: [CGRect], line: CGFloat) -> Bool {
+        bars.contains { bar in
+            bounds.minX >= bar.minX - line * 0.3 && bounds.maxX <= bar.maxX + line * 0.3
+                && max(bar.minY - bounds.maxY, bounds.minY - bar.maxY) <= line * 1.6
+        }
+    }
+
     // Close sideways and overlapping in height, or stacked just above or below within the same columns
     // (limits, matrix rows, a denominator).
     private static func isNear(_ bounds: CGRect, _ extent: CGRect, gap: CGFloat, line: CGFloat) -> Bool {
@@ -106,8 +123,19 @@ enum MathRegion {
         let overlapsColumns = horizontalGap == 0
         let overlapsRows = verticalGap == 0
         if overlapsRows { return horizontalGap <= gap }
-        if overlapsColumns { return verticalGap <= line * 0.8 }
-        return horizontalGap <= gap * 0.5 && verticalGap <= line * 0.5
+        if overlapsColumns { return verticalGap <= line * 1.1 }
+        return horizontalGap <= gap * 0.75 && verticalGap <= line * 0.7
+    }
+
+    // "x =" opens its line: nothing else written on the "=" row just left of it. "dx =" at the end of an integral doesn't.
+    private static func startsItsRow(_ marks: [InkGestureStrokeRecord], equals: CGRect, in content: [InkGestureStrokeRecord]) -> Bool {
+        let line = lineHeight(for: equals)
+        let left = marks.reduce(CGFloat.infinity) { min($0, $1.bounds.minX) }
+        let ids = Set(marks.map(\.id))
+        return !content.contains { stroke in
+            !ids.contains(stroke.id) && stroke.bounds.maxX <= left && left - stroke.bounds.maxX <= line * 4
+                && stroke.bounds.minY <= equals.maxY + line * 0.5 && stroke.bounds.maxY >= equals.minY - line * 0.5
+        }
     }
 
     // One short mark, or two crossing strokes ("x"), no wider than a letter: a variable, not a problem.

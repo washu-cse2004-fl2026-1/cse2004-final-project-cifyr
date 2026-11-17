@@ -301,13 +301,7 @@ struct MathHandwritingBenchmarkTests {
     //  c) limits or a numerator more than 0.8 lines above or below their sign or bar are left out
     //  d) an integral sign and its limits are not joined to an integrand that starts far right of the upper limit
     //  e) a fraction bar much shorter than its numerator and denominator leaves no seed on the "=" line
-    static let knownCropMisses: Set<String> = [
-        "c286694babf2851c", "26f7bc8b08d1afbd", "5925e3bee6e7a618",
-        "c6b450615612fef1", "6d83f5d84b423c4b",
-        "3624a8825505024e", "52f9ce2ecc68f62f", "28fcc0f0efe0b5fc",
-        "c0204efcead00c7c",
-        "148533f19320d702",
-    ]
+    static let knownCropMisses: Set<String> = []
 
     @Test func everySampleConvertsAndIsCroppedWhole() throws {
         let fixture = try #require(Self.fixture)
@@ -344,7 +338,7 @@ struct MathHandwritingBenchmarkTests {
     func realHandwritingThroughTheTunnel() async throws {
         let environment = ProcessInfo.processInfo.environment
         let fixture = try #require(Self.fixture)
-        let url = try #require(MathEngine.normalizedURL(environment["ETCH_OLLAMA_URL"] ?? ""))
+        let url = try #require(MathEngine.normalizedURL(environment["ETCH_OLLAMA_URL"] ?? "") ?? URL(string: environment["ETCH_OLLAMA_URL"] ?? ""))
         let model = environment["ETCH_OLLAMA_MODEL"].flatMap { $0.isEmpty ? nil : $0 } ?? OllamaMathReader.defaultModel
         let reader = OllamaMathReader(server: .init(baseURL: url, model: model, token: environment["ETCH_OLLAMA_TOKEN"]))
         let folder = FileManager.default.temporaryDirectory.appending(path: "etch-bench")

@@ -192,7 +192,7 @@ struct MathLiveSuiteTests {
     @Test(.enabled(if: ProcessInfo.processInfo.environment["ETCH_OLLAMA_URL"] != nil), .timeLimit(.minutes(30)))
     func everyKindThroughTheTunnel() async throws {
         let environment = ProcessInfo.processInfo.environment
-        let url = try #require(MathEngine.normalizedURL(environment["ETCH_OLLAMA_URL"] ?? ""))
+        let url = try #require(MathEngine.normalizedURL(environment["ETCH_OLLAMA_URL"] ?? "") ?? URL(string: environment["ETCH_OLLAMA_URL"] ?? ""))
         let model = environment["ETCH_OLLAMA_MODEL"].flatMap { $0.isEmpty ? nil : $0 } ?? OllamaMathReader.defaultModel
         let reader = OllamaMathReader(server: .init(baseURL: url, model: model, token: environment["ETCH_OLLAMA_TOKEN"]))
         let folder = FileManager.default.temporaryDirectory.appending(path: "etch-live")
