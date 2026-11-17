@@ -92,6 +92,7 @@ struct InkGestureOverlay: View {
                     .accessibilityIdentifier("ink-proposal")
                     .accessibilityValue(proposal.label)
                     .tappedByFingerOrPencil { Task { await session.confirmProposal() } }
+                    .graphiteSketchIn(from: .leading, seed: "proposal")
                     .position(x: clampedX(rect.midX), y: max(92, rect.minY - 25))
                 }
             }
@@ -146,6 +147,7 @@ struct InkGestureOverlay: View {
                         },
                         fill: fillable.map { target in (target.ink, { ink in act { session.fillSelection(with: ink) } }) }
                     )
+                    .graphiteSketchIn(from: .top, seed: "selection-palette")
                     .position(palettePosition(for: frame, fillable: fillable != nil))
                 }
             }
@@ -175,7 +177,7 @@ struct InkGestureOverlay: View {
                 .onGeometryChange(for: CGSize.self) { $0.size } action: { menuSize = $0 }
                 .environment(\.layoutDirection, mirrored ? .rightToLeft : .leftToRight)
                 .position(menu.beside ? menuBeside(anchor) : menuPosition(anchor: anchor))
-                .transition(.opacity.combined(with: .scale(scale: 0.96, anchor: .top)))
+                .transition(.graphiteSketch(from: .top, seed: "ink-menu"))
             }
 
             if showsDiagnostics, let note = session.lastRejection {

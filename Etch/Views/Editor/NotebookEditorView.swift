@@ -125,7 +125,8 @@ struct NotebookEditorView: View {
                 StatusPill(message: statusMessage)
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
                     .padding(.bottom, statusBottomPadding)
-                    .transition(.move(edge: .bottom).combined(with: .opacity))
+                    // Written out left to right, like the word it says.
+                    .transition(.graphiteSketch(from: .leading, seed: "status"))
             }
 
             binderMarks
@@ -153,7 +154,7 @@ struct NotebookEditorView: View {
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
                 }
                 .padding(.horizontal, 16)
-                .transition(.move(edge: .top).combined(with: .opacity))
+                .transition(.graphiteSketch(from: .top, seed: "switcher"))
             }
 
             // Above the index, so the corner that opened it also closes it.
@@ -344,7 +345,7 @@ struct NotebookEditorView: View {
     private var onboardingLayer: some View {
         if writingHand == nil {
             HandQuestionView(onPick: pickHand)
-                .transition(.opacity)
+                .transition(.graphiteSmudge)
         } else if let tour = store.tour {
             GestureTourCard(
                 progress: tour,
@@ -357,7 +358,7 @@ struct NotebookEditorView: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: showingSwitcher ? .bottomTrailing : .bottom)
             .padding(.leading, showingSwitcher ? 344 : 0)
             .padding(.bottom, 20)
-            .transition(.move(edge: .bottom).combined(with: .opacity))
+            .transition(.graphiteSketch(from: .bottom, seed: "tour"))
         } else if !hasCompletedInkGuide {
             InkGestureGuide(
                 onTour: startTour,
@@ -365,14 +366,14 @@ struct NotebookEditorView: View {
                     showingGestureGuide = true
                 },
                 onDismiss: {
-                    withAnimation(reduceMotion ? nil : .easeOut(duration: 0.16)) {
+                    withAnimation(GraphiteMotion.motion(GraphiteMotion.lift, reduceMotion: reduceMotion)) {
                         hasCompletedInkGuide = true
                     }
                 }
             )
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
             .padding(.bottom, 24)
-            .transition(.move(edge: .bottom).combined(with: .opacity))
+            .transition(.graphiteSketch(from: .bottom, seed: "ink-guide"))
             .accessibilityElement(children: .contain)
             .accessibilityIdentifier("ink-gesture-guide")
         }
@@ -456,7 +457,7 @@ struct NotebookEditorView: View {
         let edge = distances.min { $0.1 < $1.1 }?.0 ?? islandEdge
         let along = edge.isVertical ? landing.y / max(area.height, 1) : landing.x / max(area.width, 1)
         logger.info("Island thrown to the \(edge.rawValue, privacy: .public) edge at \(along)")
-        withAnimation(reduceMotion ? nil : .spring(response: 0.38, dampingFraction: 0.8)) {
+        withAnimation(GraphiteMotion.motion(GraphiteMotion.settle, reduceMotion: reduceMotion)) {
             islandEdgeRaw = edge.rawValue
             islandPosition = min(max(along, 0.08), 0.92)
             islandDrag = .zero
@@ -487,7 +488,7 @@ struct NotebookEditorView: View {
                 ZStack(alignment: .bottomTrailing) {
                     GraphiteIcon(tools.tool.graphiteIcon, size: 30, seed: "island-tool-\(tools.tool.rawValue)")
                         .id(tools.tool)
-                        .transition(.opacity)
+                        .transition(.graphiteSketch(from: .leading, seed: "island-tool"))
                     // The ink in use, scribbled on like a swatch.
                     // The ink in use, as a solid swatch: a thin ring is too small to tell blue from black.
                     Circle()
@@ -496,8 +497,8 @@ struct NotebookEditorView: View {
                         .overlay { Circle().stroke(GraphitePalette.sheet, lineWidth: 1.5) }
                         .offset(x: 3, y: 3)
                 }
-                .animation(reduceMotion ? nil : .snappy(duration: 0.25), value: tools.tool)
-                .animation(reduceMotion ? nil : .easeInOut(duration: 0.25), value: tools.colorName)
+                .animation(GraphiteMotion.motion(GraphiteMotion.sketch, reduceMotion: reduceMotion), value: tools.tool)
+                .animation(GraphiteMotion.motion(GraphiteMotion.quick, reduceMotion: reduceMotion), value: tools.colorName)
             }
             .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { railToolFrame = $0 }
             .accessibilityLabel("Writing controls")
@@ -537,10 +538,10 @@ struct NotebookEditorView: View {
                 }
                 .accessibilityLabel("Redo")
                 .accessibilityIdentifier("redo")
-                .transition(.scale(scale: 0.6, anchor: islandEdge.isVertical ? .top : .leading).combined(with: .opacity))
+                .transition(.graphiteSketch(from: islandEdge.isVertical ? .top : .leading, seed: "island-redo"))
             }
         }
-        .animation(reduceMotion ? nil : .snappy(duration: 0.22), value: history.canRedo)
+        .animation(GraphiteMotion.motion(GraphiteMotion.sketch, reduceMotion: reduceMotion), value: history.canRedo)
         .padding(5)
         .etchFloating(Capsule(), seed: "island")
         .accessibilityElement(children: .contain)
@@ -601,7 +602,7 @@ struct NotebookEditorView: View {
     }
 
     private func pickHand(_ hand: WritingHand) {
-        withAnimation(reduceMotion ? nil : .snappy(duration: 0.3)) { writingHandRaw = hand.rawValue }
+        withAnimation(GraphiteMotion.motion(GraphiteMotion.sketch, reduceMotion: reduceMotion)) { writingHandRaw = hand.rawValue }
         // A first-time writer goes straight into the tour; the loop gesture is the app's core.
         if !hasCompletedInkGuide, store.tour == nil { startTour() }
     }
@@ -730,7 +731,9 @@ struct NotebookEditorView: View {
             // The list shows this notebook's preview; saves while writing leave it for later.
             Task { await store.recordSavedPages() }
         }
-        withAnimation(reduceMotion ? nil : .snappy(duration: 0.22)) { showingSwitcher = visible }
+        withAnimation(GraphiteMotion.motion(visible ? GraphiteMotion.sketch : GraphiteMotion.lift, reduceMotion: reduceMotion)) {
+            showingSwitcher = visible
+        }
         if visible { handleTour(.notebooksOpened) }
     }
 
@@ -757,14 +760,14 @@ struct NotebookEditorView: View {
         guard var tour = store.tour else { return }
         change(&tour)
         tourHint = nil
-        withAnimation(reduceMotion ? nil : .snappy(duration: 0.25)) { store.tour = tour }
+        withAnimation(GraphiteMotion.motion(GraphiteMotion.sketch, reduceMotion: reduceMotion)) { store.tour = tour }
     }
 
     // A finished step shows its check for a moment, then the next step slides in.
     private func handleTour(_ event: GestureTourEvent) {
         guard var tour = store.tour, tour.handle(event) else { return }
         logger.info("Tour step \(tour.step?.id ?? "?", privacy: .public) done by \(String(describing: event), privacy: .public)")
-        withAnimation(reduceMotion ? nil : .snappy(duration: 0.2)) { store.tour = tour }
+        withAnimation(GraphiteMotion.motion(GraphiteMotion.sketch, reduceMotion: reduceMotion)) { store.tour = tour }
         tourHint = nil
         UINotificationFeedbackGenerator().notificationOccurred(.success)
         let index = tour.index
@@ -774,7 +777,7 @@ struct NotebookEditorView: View {
             current.advance()
             // The last step opens the notebook list; close it so "You're set" lands on a clean page.
             if current.isFinished, showingSwitcher { setSwitcher(visible: false) }
-            withAnimation(reduceMotion ? nil : .snappy(duration: 0.25)) { store.tour = current }
+            withAnimation(GraphiteMotion.motion(GraphiteMotion.sketch, reduceMotion: reduceMotion)) { store.tour = current }
         }
     }
 
@@ -1171,11 +1174,11 @@ struct NotebookEditorView: View {
     }
 
     private func showStatus(_ message: String) {
-        withAnimation(reduceMotion ? nil : .snappy(duration: 0.16)) { statusMessage = message }
+        withAnimation(GraphiteMotion.motion(GraphiteMotion.sketch, reduceMotion: reduceMotion)) { statusMessage = message }
         Task {
             try? await Task.sleep(for: .seconds(1.6))
             guard statusMessage == message else { return }
-            withAnimation(reduceMotion ? nil : .easeOut(duration: 0.12)) { statusMessage = nil }
+            withAnimation(GraphiteMotion.motion(GraphiteMotion.lift, reduceMotion: reduceMotion)) { statusMessage = nil }
         }
     }
 

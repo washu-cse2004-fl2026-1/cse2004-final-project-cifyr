@@ -438,7 +438,7 @@ struct GestureTourCard: View {
                                     .font(.system(size: 24, weight: .semibold))
                                     .foregroundStyle(EtchTheme.onAccent, EtchTheme.accentFill)
                                     .padding(6)
-                                    .transition(.scale.combined(with: .opacity))
+                                    .transition(.graphiteSketch(from: .leading, seed: "tour-check"))
                             }
                         }
                     VStack(alignment: .leading, spacing: 5) {
@@ -524,7 +524,7 @@ struct GestureTourCard: View {
         .task(id: progress.index) {
             guard progress.index == 0, !firstStepNextShown else { return }
             try? await Task.sleep(for: .seconds(10))
-            withAnimation(.easeOut(duration: 0.3)) { firstStepNextShown = true }
+            withAnimation(GraphiteMotion.motion(GraphiteMotion.sketch)) { firstStepNextShown = true }
         }
         .padding(.horizontal, 16)
         .frame(maxWidth: 600)
