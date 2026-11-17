@@ -1834,7 +1834,7 @@ final class InkGestureSession: ObservableObject {
         if selection != nil { endSelection() }
         logger.info("Ink menu opened at \(Self.describe(anchor), privacy: .public)")
         trace.log("menu-open", pageID: pageID, fields: ["anchor": Self.describe(anchor)])
-        withAnimation(Self.motion(.snappy(duration: 0.2))) { menu = InkMenuState(pageID: pageID, anchor: anchor, beside: beside) }
+        withAnimation(Self.motion(GraphiteMotion.sketch)) { menu = InkMenuState(pageID: pageID, anchor: anchor, beside: beside) }
         environment.feedback()
     }
 
@@ -1861,8 +1861,9 @@ final class InkGestureSession: ObservableObject {
             let oldTool = tools.tool
             if newTool != oldTool { tools.previousTool = oldTool }
             tools.tool = newTool
-            recordStateChange(name: "Set tool", pageID: pageID, before: before, after: cleaned) { [weak self] undo in
-                self?.tools.tool = undo ? oldTool : newTool
+            // A tool switch is never an undo step; only the circled word's ink leaving the page is.
+            if before.strokes.map(\.id) != cleaned.strokes.map(\.id) {
+                recordDrawingChange(pageID: pageID, before: before, after: cleaned, name: "Write")
             }
             environment.showStatus(newTool.title)
         case .width(let width):

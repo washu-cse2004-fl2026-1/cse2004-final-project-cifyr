@@ -897,15 +897,26 @@ struct InkMenuGestureTests {
         #expect(harness.session.menu == nil)
     }
 
-    @Test func menuToolPickSwitchesAndUndoes() async throws {
+    // The writer's rule: switching tools is never an undo step, from the menu or a circled word.
+    @Test func menuToolPickSwitchesAndIsNeverUndone() async throws {
         let harness = GestureHarness()
         harness.session.openMenu(pageID: nil, anchor: .zero)
         harness.session.performMenuAction(.tool(.eraser), pageID: harness.pageID)
         #expect(harness.tools.tool == .eraser)
         harness.session.performMenuAction(.tool(.marker), pageID: harness.pageID)
         #expect(harness.tools.tool == .highlighter)
-        harness.history.undo()
+        #expect(!harness.history.canUndo)
+    }
+
+    @Test func undoingACircledToolWordBringsBackTheWordNotTheOldTool() async throws {
+        let harness = GestureHarness()
+        harness.tools.tool = .pen
+        await harness.writeAndCircle("eraser")
+        await harness.tapProposal()
         #expect(harness.tools.tool == .eraser)
+        harness.session.undo()
+        #expect(harness.tools.tool == .eraser)
+        #expect(!harness.drawing.strokes.isEmpty, "the word comes back")
     }
 }
 
