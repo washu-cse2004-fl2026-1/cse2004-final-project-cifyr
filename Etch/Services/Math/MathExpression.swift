@@ -475,6 +475,11 @@ private struct Parser {
             }
             exponent = try parsePrimary()
         }
+        // "ln|x|": bars are brackets that take an absolute value.
+        if case .bar = current.kind {
+            let call = MathExpression.Node.function(function, try parsePrimary())
+            return exponent.map { .binary(.power, call, $0) } ?? call
+        }
         guard case .open(let opening) = current.kind else {
             throw .functionNeedsParentheses(token.text, at: token.position)
         }

@@ -7,7 +7,8 @@ enum MathLatex {
         var out = functionArguments(text)
         guard out.contains("\\") || out.contains("{") else { return out }
         for (latex, plain) in [("\\left", ""), ("\\right", ""), ("\\cdot", "*"), ("\\times", "*"), ("\\div", "/"),
-                               ("\\,", ""), ("\\;", ""), ("\\!", ""), ("\\ ", " "), ("\\infty", "inf"), ("\\pi", "pi")] {
+                               ("\\,", ""), ("\\;", ""), ("\\!", ""), ("\\ ", " "), ("\\infty", "inf"), ("\\pi", "pi"),
+                               ("\\lvert", "|"), ("\\rvert", "|"), ("\\vert", "|")] {
             out = out.replacingOccurrences(of: latex, with: plain)
         }
         out = replacingCommand("frac", arguments: 2, in: out) { "(\($0[0]))/(\($0[1]))" }
@@ -16,7 +17,8 @@ enum MathLatex {
         // \sin, \ln, \theta: the name without its backslash.
         out = out.replacingOccurrences(of: #"\\([A-Za-z]+)"#, with: "$1", options: .regularExpression)
         out = out.replacingOccurrences(of: "{", with: "(").replacingOccurrences(of: "}", with: ")")
-        return out
+        // "\sin \theta" only becomes "sin theta" once the backslashes are gone.
+        return functionArguments(out)
     }
 
     // "sin theta", "cos x": a function name followed by a bare name or number takes it as its argument.

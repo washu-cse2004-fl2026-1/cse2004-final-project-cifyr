@@ -36,7 +36,7 @@ extension MathReading {
         case .matrix: return deviceMatrix()
         case .system: return deviceSystem()
         case .simplify: return deviceSimplify()
-        case .derivative, .indefiniteIntegral, .limit, .other: return nil
+        case .derivative, .gradient, .indefiniteIntegral, .limit, .other: return nil
         }
     }
 
@@ -107,28 +107,26 @@ extension MathReading {
     }
 
     private func deviceMatrix() -> Answer? {
-        guard let operation = matrixOperation, let texts = matrices, !texts.isEmpty else { return nil }
-        var operands: [[[Rational]]] = []
-        for operand in texts {
-            guard let first = operand.first, !first.isEmpty, operand.allSatisfy({ $0.count == first.count }) else { return nil }
-            var rows: [[Rational]] = []
-            for row in operand {
-                var entries: [Rational] = []
-                for text in row {
-                    guard let parsed = try? MathExpression(text), let value = parsed.exactValue() else { return nil }
-                    entries.append(value)
-                }
-                rows.append(entries)
-            }
-            operands.append(rows)
+        guard let operation = matrixOperation, let texts = matrices, let operands = ExactMatrix.operands(texts) else {
+            return nil
+        }
+        if operation == .eigenvalues {
+            guard operands.count == 1, let eigenvalues = ExactMatrix.realEigenvalues(operands[0]) else { return nil }
+            let values = eigenvalues.compactMap(MathFormat.number)
+            guard values.count == eigenvalues.count else { return nil }
+            return Answer(displayLines: [values.joined(separator: ", ")], values: values, expression: nil, matrix: nil)
         }
         guard let result = ExactMatrix.result(operation, operands) else { return nil }
         let matrix = result.map { $0.map(MathFormat.rational) }
-        if operation == .determinant {
+        switch operation {
+        case .determinant, .trace, .rank, .dot:
             return Answer(displayLines: [matrix[0][0]], values: [], expression: nil, matrix: matrix)
+        case .cross:
+            return Answer(displayLines: ["(" + matrix[0].joined(separator: ", ") + ")"], values: [], expression: nil, matrix: matrix)
+        default:
+            return Answer(displayLines: matrix.map { "[" + $0.joined(separator: " ") + "]" }, values: [], expression: nil,
+                          matrix: matrix)
         }
-        return Answer(displayLines: matrix.map { "[" + $0.joined(separator: " ") + "]" }, values: [], expression: nil,
-                      matrix: matrix)
     }
 
     // Linear systems with rational coefficients are solved exactly; a dependent system and every nonlinear one stay
@@ -466,8 +464,207 @@ struct LinearSystem: Sendable {
 }
 
 enum ExactMatrix {
+    // Every operand as exact rationals; nil if any entry isn't rational or a matrix is ragged or empty.
+    static func operands(_ texts: [[[String]]]) -> [[[Rational]]]? {
+        guard !texts.isEmpty else { return nil }
+        var operands: [[[Rational]]] = []
+        for operand in texts {
+            guard let first = operand.first, !first.isEmpty, operand.allSatisfy({ $0.count == first.count }) else { return nil }
+            var rows: [[Rational]] = []
+            for row in operand {
+                var entries: [Rational] = []
+                for text in row {
+                    guard let parsed = try? MathExpression(text), let value = parsed.exactValue() else { return nil }
+                    entries.append(value)
+                }
+                rows.append(entries)
+            }
+            operands.append(rows)
+        }
+        return operands
+    }
+
+    // A 1xn or nx1 matrix as a list.
+    static func vector<T>(_ matrix: [[T]]) -> [T]? {
+        if matrix.count == 1 { return matrix[0] }
+        if matrix.allSatisfy({ $0.count == 1 }) { return matrix.map { $0[0] } }
+        return nil
+    }
+
+    static func identity(_ n: Int) -> [[Rational]] {
+        (0..<n).map { i in (0..<n).map { $0 == i ? Rational.one : .zero } }
+    }
+
+    static func product(_ a: [[Rational]], _ b: [[Rational]]) -> [[Rational]]? {
+        guard let width = a.first?.count, width == b.count else { return nil }
+        var rows: [[Rational]] = []
+        for row in a {
+            var out: [Rational] = []
+            for column in 0..<b[0].count {
+                var sum = Rational.zero
+                for k in row.indices {
+                    guard let term = row[k].multiplying(b[k][column]), let total = sum.adding(term) else { return nil }
+                    sum = total
+                }
+                out.append(sum)
+            }
+            rows.append(out)
+        }
+        return rows
+    }
+
+    static func rank(_ matrix: [[Rational]]) -> Int? {
+        var rows = matrix
+        var rank = 0
+        for column in 0..<(rows.first?.count ?? 0) where rank < rows.count {
+            guard let pivot = (rank..<rows.count).first(where: { !rows[$0][column].isZero }) else { continue }
+            rows.swapAt(pivot, rank)
+            for row in (rank + 1)..<rows.count where !rows[row][column].isZero {
+                guard let factor = rows[row][column].dividing(rows[rank][column]),
+                      let reduced = subtract(rows[rank], times: factor, from: rows[row]) else { return nil }
+                rows[row] = reduced
+            }
+            rank += 1
+        }
+        return rank
+    }
+
+    // det(λI - A), ascending, by Faddeev-LeVerrier in exact arithmetic.
+    static func characteristicPolynomial(_ matrix: [[Rational]]) -> [Rational]? {
+        let n = matrix.count
+        guard n > 0, matrix.allSatisfy({ $0.count == n }) else { return nil }
+        var coefficients = Array(repeating: Rational.zero, count: n + 1)
+        coefficients[n] = .one
+        var m = Array(repeating: Array(repeating: Rational.zero, count: n), count: n)
+        for k in 1...n {
+            guard var next = product(matrix, m) else { return nil }
+            for i in 0..<n {
+                guard let shifted = next[i][i].adding(coefficients[n - k + 1]) else { return nil }
+                next[i][i] = shifted
+            }
+            m = next
+            guard let am = product(matrix, m) else { return nil }
+            var trace = Rational.zero
+            for i in 0..<n {
+                guard let total = trace.adding(am[i][i]) else { return nil }
+                trace = total
+            }
+            guard let c = trace.dividing(Rational(-k)) else { return nil }
+            coefficients[n - k] = c
+        }
+        return coefficients
+    }
+
+    // The distinct real eigenvalues in increasing order, or nil unless every eigenvalue is real (counted with
+    // multiplicity: a rational root's multiplicity is found exactly, an irrational one counts 1, or 2 if it touches).
+    static func realEigenvalues(_ matrix: [[Rational]]) -> [Double]? {
+        guard let characteristic = characteristicPolynomial(matrix) else { return nil }
+        let polynomial = Polynomial(coefficients: characteristic.map(\.double))
+        let roots = polynomial.realRoots()
+        var counted = 0
+        for root in roots {
+            if let exact = Rational.approximating(root.value, maximumDenominator: 1_000_000, tolerance: 1e-9 * max(1, abs(root.value))),
+               let multiplicity = multiplicity(of: exact, in: characteristic) {
+                counted += multiplicity
+            } else {
+                counted += root.touching ? 2 : 1
+            }
+        }
+        guard counted == matrix.count else { return nil }
+        return roots.map(\.value)
+    }
+
+    // How many times (λ - r) divides the polynomial exactly; nil if r isn't a root or a number overflows.
+    static func multiplicity(of root: Rational, in coefficients: [Rational]) -> Int? {
+        var current = coefficients
+        var count = 0
+        while current.count > 1 {
+            // Synthetic division from the top coefficient down.
+            var quotient: [Rational] = []
+            var carry = Rational.zero
+            for coefficient in current.reversed() {
+                guard let product = carry.multiplying(root), let next = coefficient.adding(product) else { return nil }
+                quotient.append(next)
+                carry = next
+            }
+            guard let remainder = quotient.popLast(), remainder.isZero else { break }
+            current = quotient.reversed()
+            count += 1
+        }
+        return count == 0 ? nil : count
+    }
+
     static func result(_ operation: MathReading.MatrixOperation, _ operands: [[[Rational]]]) -> [[Rational]]? {
         switch operation {
+        case .scale:
+            guard operands.count == 2 else { return nil }
+            let isNumber = { (m: [[Rational]]) in m.count == 1 && m[0].count == 1 }
+            let factor: Rational, matrix: [[Rational]]
+            if isNumber(operands[0]) {
+                (factor, matrix) = (operands[0][0][0], operands[1])
+            } else if isNumber(operands[1]) {
+                (factor, matrix) = (operands[1][0][0], operands[0])
+            } else {
+                return nil
+            }
+            var out: [[Rational]] = []
+            for row in matrix {
+                var scaled: [Rational] = []
+                for entry in row {
+                    guard let value = entry.multiplying(factor) else { return nil }
+                    scaled.append(value)
+                }
+                out.append(scaled)
+            }
+            return out
+        case .power:
+            guard operands.count == 2, operands[1].count == 1, operands[1][0].count == 1,
+                  operands[1][0][0].denominator == 1, abs(operands[1][0][0].numerator) <= 64 else { return nil }
+            let exponent = operands[1][0][0].numerator
+            var base = operands[0]
+            guard base.count == base[0].count else { return nil }
+            if exponent < 0 {
+                guard let inverted = inverse(base) else { return nil }
+                base = inverted
+            }
+            var result = identity(base.count)
+            for _ in 0..<abs(exponent) {
+                guard let next = product(result, base) else { return nil }
+                result = next
+            }
+            return result
+        case .trace:
+            guard operands.count == 1, let only = operands.first, only.count == only[0].count else { return nil }
+            var total = Rational.zero
+            for i in only.indices {
+                guard let next = total.adding(only[i][i]) else { return nil }
+                total = next
+            }
+            return [[total]]
+        case .rank:
+            guard operands.count == 1, let rank = rank(operands[0]) else { return nil }
+            return [[Rational(rank)]]
+        case .dot:
+            guard operands.count == 2, let u = vector(operands[0]), let v = vector(operands[1]), u.count == v.count else {
+                return nil
+            }
+            var total = Rational.zero
+            for (a, b) in zip(u, v) {
+                guard let term = a.multiplying(b), let next = total.adding(term) else { return nil }
+                total = next
+            }
+            return [[total]]
+        case .cross:
+            guard operands.count == 2, let u = vector(operands[0]), let v = vector(operands[1]), u.count == 3, v.count == 3
+            else { return nil }
+            var out: [Rational] = []
+            for (i, j) in [(1, 2), (2, 0), (0, 1)] {
+                guard let a = u[i].multiplying(v[j]), let b = u[j].multiplying(v[i]), let c = a.subtracting(b) else { return nil }
+                out.append(c)
+            }
+            return [out]
+        case .eigenvalues:
+            return nil
         case .transpose:
             guard operands.count == 1, let only = operands.first else { return nil }
             return (0..<only[0].count).map { column in only.map { $0[column] } }

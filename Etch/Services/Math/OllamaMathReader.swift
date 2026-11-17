@@ -181,12 +181,15 @@ struct OllamaMathReader: Sendable {
                 MathReading.Answer(displayLines: rows, values: answer.values, expression: answer.expression, matrix: matrix)
             )
         }
+        // An expression that doesn't parse ("x = 1") is no better than none, when the display line does.
         guard [.derivative, .indefiniteIntegral, .simplify].contains(reading.kind), let answer = reading.answer,
-              answer.expression?.isEmpty ?? true, !answer.displayLines.isEmpty else { return reading }
+              answer.expression.map({ $0.isEmpty || (try? MathExpression($0)) == nil }) ?? true,
+              !answer.displayLines.isEmpty else { return reading }
         var result = answer.displayLines.map { $0.trimmingCharacters(in: .whitespaces) }.joined(separator: " ")
         if reading.kind == .indefiniteIntegral, let range = result.range(of: #"\s*\+\s*C$"#, options: .regularExpression) {
             result.removeSubrange(range)
         }
+        guard (try? MathExpression(result)) != nil else { return reading }
         logger.info("Filled answer.expression from the display line: \(result)")
         return reading.replacingAnswer(
             MathReading.Answer(displayLines: answer.displayLines, values: answer.values, expression: result, matrix: answer.matrix)

@@ -9,6 +9,8 @@ struct MathReading: Codable, Equatable, Sendable {
         case evaluate
         case solve
         case derivative
+        // Every partial derivative of `expression`, one per entry of `variables`, as a vector.
+        case gradient
         case indefiniteIntegral = "indefinite_integral"
         case definiteIntegral = "definite_integral"
         case simplify
@@ -18,8 +20,11 @@ struct MathReading: Codable, Equatable, Sendable {
         case other
     }
 
+    // Vectors are 1xn (or nx1) matrices. scale takes the number as a 1x1 matrix first; power takes the whole-number
+    // exponent as a 1x1 matrix second. determinant, trace, rank and dot give a 1x1 result; eigenvalues go in values.
     enum MatrixOperation: String, Codable, Sendable, CaseIterable {
         case multiply, add, subtract, determinant, inverse, transpose
+        case scale, power, trace, rank, eigenvalues, dot, cross
     }
 
     struct Equation: Codable, Equatable, Sendable {
@@ -78,6 +83,7 @@ extension MathReading {
         switch kind {
         case .arithmetic, .evaluate, .simplify: return expression
         case .derivative: return expression.map { "d/d\(v) \($0)" }
+        case .gradient: return expression.map { "grad \($0)" }
         case .indefiniteIntegral: return expression.map { "∫ \($0) d\(v)" }
         case .definiteIntegral:
             guard let expression, let lower, let upper else { return nil }
@@ -97,6 +103,13 @@ extension MathReading {
             case .determinant: return "determinant"
             case .inverse: return "inverse"
             case .transpose: return "transpose"
+            case .scale: return "scalar multiple"
+            case .power: return "matrix power"
+            case .trace: return "trace"
+            case .rank: return "rank"
+            case .eigenvalues: return "eigenvalues"
+            case .dot: return "dot product"
+            case .cross: return "cross product"
             case nil: return nil
             }
         case .other: return nil

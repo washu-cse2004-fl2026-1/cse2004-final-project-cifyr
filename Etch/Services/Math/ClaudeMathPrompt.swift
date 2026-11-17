@@ -29,7 +29,11 @@ enum ClaudeMathPrompt {
     including double and triple integrals, sums and series (Σ), and products written with int, sum and prod.
       - solve: one equation to solve for one variable.
       - system: two or more equations written together (stacked or joined by a brace) to solve at once.
-      - derivative, indefinite_integral, definite_integral, limit, simplify (simplify, expand or factor), matrix.
+      - derivative (including a partial derivative ∂/∂y: variable is y and every other letter is a constant), \
+    indefinite_integral, definite_integral, limit, simplify (simplify, expand or factor), matrix (matrices and vectors).
+      - gradient: ∇f or grad f, every partial derivative of expression; variables lists the letters in order.
+    - Read the symbols carefully: a tall S (∫) is an integral; a capital sigma (Σ) is a sum, written with sum(...) \
+    and kind evaluate, never an integral.
       - other: anything else; give answer.display_lines and leave answer.values empty.
     - variable: the variable solved for, differentiated or integrated with respect to, or that the limit is taken in. \
     Otherwise null; null for system.
@@ -42,7 +46,11 @@ enum ClaudeMathPrompt {
     - lower, upper: the limits of a definite integral. For a limit, lower is the point the variable approaches and \
     upper is null. Otherwise both null.
     - matrix_operation and matrices: matrix only. matrices lists the operands in the order written, each as rows of \
-    entries. Otherwise null.
+    entries. Rows stacked inside one pair of tall brackets are ONE matrix with several rows. A vector (1, 2, 3) is a \
+    matrix with one row. Operations: multiply, add, subtract, determinant, inverse, transpose, trace, rank, \
+    eigenvalues (one matrix); dot and cross (two vectors); scale (the number as a 1x1 matrix first, then the \
+    matrix); power (the matrix, then the whole-number exponent as a 1x1 matrix; A^-1 is inverse, A^T transpose). \
+    Otherwise null.
     - answer: null when readable is false.
       - values: every real solution for solve, in increasing order; for system, one value per entry of variables, in \
     that order; the single value for arithmetic, evaluate, definite_integral and limit. Empty for every other kind, \
@@ -86,7 +94,10 @@ enum ClaudeMathPrompt {
     solutions, values is empty and the display line is "infinitely many solutions".
     - Indefinite integrals: display the antiderivative with "+ C", for example "x^3/3 + C".
     - Matrices: one display line per row with entries separated by single spaces, like "[19 22]" then "[43 50]". \
-    A determinant displays as its value alone.
+    A determinant, trace, rank or dot product is a 1x1 answer.matrix and displays as its value alone. A cross \
+    product is a 1x3 answer.matrix displayed as "(0, 0, 1)". Eigenvalues: answer.values holds every real eigenvalue \
+    in increasing order, each once, answer.matrix is null, and the display is one line "1, 3".
+    - Gradients: answer.values holds one partial derivative per entry of variables, displayed as one line "(2x, 2y)".
     - Undefined results (division by zero, a divergent integral, a limit that doesn't exist): values empty, and a \
     single display line "undefined" or "does not exist".
 
