@@ -131,6 +131,54 @@ final class EtchUITests: XCTestCase {
     }
 
     @MainActor
+    func testCircledConversionWritesTheResult() throws {
+        XCUIDevice.shared.orientation = .portrait
+        let app = launchApp(hasCompletedInkGuide: true, syntheticGesture: "30 mph to km/h")
+
+        let label = app.buttons["ink-proposal"]
+        XCTAssertTrue(label.waitForExistence(timeout: 8))
+        XCTAssertTrue(waitForValue(containing: "48.28 km/h", of: label), "proposal read: \(label.value ?? "nil")")
+        keepScreenshot(of: app, named: "Etch Conversion Proposal")
+        tapCenter(of: app.descendants(matching: .any)["ink-proposal-glow"], in: app)
+        XCTAssertTrue(label.waitForNonExistence(timeout: 3))
+        keepScreenshot(of: app, named: "Etch Conversion Written")
+    }
+
+    @MainActor
+    func testCircledDictateStartsAndATapStopsListening() throws {
+        XCUIDevice.shared.orientation = .portrait
+        let springboard = XCUIApplication(bundleIdentifier: "com.apple.springboard")
+        let app = launchApp(hasCompletedInkGuide: true, syntheticGesture: "dictate")
+
+        let label = app.buttons["ink-proposal"]
+        XCTAssertTrue(label.waitForExistence(timeout: 8))
+        XCTAssertTrue(waitForValue("Tap to dictate", of: label), "proposal read: \(label.value ?? "nil")")
+        tapCenter(of: app.descendants(matching: .any)["ink-proposal-glow"], in: app)
+        let listening = app.descendants(matching: .any)["dictation-listening"]
+        // The simulator has no working speech recognizer ("Failed to initialize recognizer"); there the app must say
+        // so and keep running. On hardware the dot shows and a tap stops it.
+        let stoppedWorking = app.staticTexts["Speech recognition stopped working"]
+        // Whichever comes first: the explanation (it shows for under two seconds), or the dot lasting two seconds.
+        var listenedFor = 0, explained = false
+        for _ in 0..<80 where !explained && listenedFor < 10 {
+            // Speech and microphone permission prompts belong to the system, not the app; granted once, they're gone.
+            for title in ["OK", "Allow"] where springboard.buttons[title].exists { springboard.buttons[title].tap() }
+            explained = stoppedWorking.exists
+            listenedFor = listening.exists ? listenedFor + 1 : 0
+            if !explained { Thread.sleep(forTimeInterval: 0.2) }
+        }
+        if !explained, listenedFor >= 10 {
+            keepScreenshot(of: app, named: "Etch Dictation Listening")
+            app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.75)).tap()
+            XCTAssertTrue(listening.waitForNonExistence(timeout: 3), "a tap stops listening")
+        } else {
+            XCTAssertTrue(explained, "speech that can't start is explained")
+            XCTAssertEqual(app.state, .runningForeground, "and the app keeps running")
+            XCTAssertFalse(listening.exists)
+        }
+    }
+
+    @MainActor
     func testCircledWidthSetsPenWidth() throws {
         XCUIDevice.shared.orientation = .portrait
         let app = launchApp(hasCompletedInkGuide: true, syntheticGesture: "12 point")

@@ -44,6 +44,11 @@ final class SpeechDictation: DictationListening {
     private var pauseTimer: Task<Void, Never>?
     private var onEvent: (@MainActor (DictationEvent) -> Void)?
     private var listening = false
+    private var failures = 0
+    // On-device first; when its model won't load (seen on the simulator: "Failed to initialize recognizer"), Apple's
+    // regular dictation service takes over for the rest of the session.
+    private var onDevice = true
+    static let failureLimit = 5
 
     func start(_ onEvent: @escaping @MainActor (DictationEvent) -> Void) async {
         self.onEvent = onEvent
@@ -63,8 +68,7 @@ final class SpeechDictation: DictationListening {
             let input = engine.inputNode
             let format = input.outputFormat(forBus: 0)
             input.removeTap(onBus: 0)
-            let feed = feeding
-            input.installTap(onBus: 0, bufferSize: 1024, format: format) { buffer, _ in feed.append(buffer) }
+            input.installTap(onBus: 0, bufferSize: 1024, format: format, block: Self.tap(feeding: feeding))
             engine.prepare()
             try engine.start()
         } catch {
@@ -77,15 +81,18 @@ final class SpeechDictation: DictationListening {
         beginPhrase()
     }
 
-    func stop() {
+    func stop() { stop(reason: nil) }
+
+    // One `.stopped` event, carrying why when it wasn't asked for.
+    private func stop(reason: String?) {
         guard listening else { return }
         listening = false
         finishPhrase()
         engine.stop()
         engine.inputNode.removeTap(onBus: 0)
         try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
-        speechLog.info("Stopped listening")
-        onEvent?(.stopped(reason: nil))
+        speechLog.info("Stopped listening\(reason.map { ": \($0)" } ?? "", privacy: .public)")
+        onEvent?(.stopped(reason: reason))
         onEvent = nil
     }
 
@@ -94,16 +101,33 @@ final class SpeechDictation: DictationListening {
         let request = SFSpeechAudioBufferRecognitionRequest()
         request.shouldReportPartialResults = true
         request.addsPunctuation = true
-        if recognizer.supportsOnDeviceRecognition { request.requiresOnDeviceRecognition = true }
+        if recognizer.supportsOnDeviceRecognition, onDevice { request.requiresOnDeviceRecognition = true }
         self.request = request
         feeding.set(request)
         heard = ""
-        let phraseID = ObjectIdentifier(request)
-        task = recognizer.recognitionTask(with: request) { [weak self] result, error in
+        task = recognizer.recognitionTask(with: request, resultHandler: Self.results(for: self, phraseID: ObjectIdentifier(request)))
+    }
+
+    // The audio tap, recognition results and permission replies arrive on the framework's own queues. Closures made
+    // inside this main-actor class would be main-actor isolated, and Swift traps when one runs elsewhere (a crash
+    // seen in the UI test), so they're made here, outside the actor, and hop back explicitly.
+    nonisolated private static func tap(feeding: FeedingRequest) -> AVAudioNodeTapBlock {
+        { buffer, _ in feeding.append(buffer) }
+    }
+
+    nonisolated private static func results(for listener: SpeechDictation, phraseID: ObjectIdentifier)
+        -> @Sendable (SFSpeechRecognitionResult?, (any Error)?) -> Void {
+        { [weak listener] result, error in
             let text = result?.bestTranscription.formattedString
             let isFinal = result?.isFinal ?? false
             let failure = error.map { String(reflecting: $0) }
-            Task { @MainActor in self?.handle(text: text, isFinal: isFinal, failure: failure, phraseID: phraseID) }
+            Task { @MainActor in listener?.handle(text: text, isFinal: isFinal, failure: failure, phraseID: phraseID) }
+        }
+    }
+
+    nonisolated private static func speechAuthorization() async -> SFSpeechRecognizerAuthorizationStatus {
+        await withCheckedContinuation { continuation in
+            SFSpeechRecognizer.requestAuthorization { continuation.resume(returning: $0) }
         }
     }
 
@@ -111,6 +135,7 @@ final class SpeechDictation: DictationListening {
         // Results of a phrase already closed arrive late; only the current request's count.
         guard let request, ObjectIdentifier(request) == phraseID else { return }
         if let text, !text.isEmpty {
+            failures = 0
             heard = text
             onEvent?(.partial(text))
             pauseTimer?.cancel()
@@ -125,10 +150,21 @@ final class SpeechDictation: DictationListening {
             finishPhrase()
             beginPhrase()
         } else if let failure, listening {
-            // "No speech detected" ends a request after silence; listening goes on with a new one.
-            speechLog.debug("Recognition request ended: \(failure, privacy: .public)")
+            // "No speech detected" ends a request after silence; listening goes on with a new one, unless requests
+            // keep failing with nothing heard, which would only spin.
+            failures += 1
+            if onDevice, heard.isEmpty, failure.contains("Failed to initialize") {
+                speechLog.notice("On-device speech recognition won't start; using Apple's dictation service")
+                onDevice = false
+            }
+            speechLog.debug("Recognition request ended (\(self.failures) in a row): \(failure, privacy: .public)")
             finishPhrase()
-            beginPhrase()
+            if failures >= Self.failureLimit {
+                speechLog.error("Speech recognition failed \(self.failures) times in a row; stopping: \(failure, privacy: .public)")
+                stop(reason: "Speech recognition stopped working")
+            } else {
+                beginPhrase()
+            }
         }
     }
 
@@ -149,9 +185,7 @@ final class SpeechDictation: DictationListening {
     }
 
     private static func authorized() async -> Bool {
-        let speech = await withCheckedContinuation { continuation in
-            SFSpeechRecognizer.requestAuthorization { continuation.resume(returning: $0) }
-        }
+        let speech = await speechAuthorization()
         guard speech == .authorized else {
             speechLog.notice("Speech recognition not authorized: \(speech.rawValue)")
             return false
