@@ -478,27 +478,79 @@ struct PagedNotebookCanvasLayoutTests {
     @Test func inkFanOpensTowardThePageAndPicksTheSliceTheFingerIsIn() {
         let area = CGRect(x: 0, y: 0, width: 1000, height: 1300)
         let fan = IslandInkFan(center: CGPoint(x: 40, y: 650), area: area)
-        #expect(fan.angles.count == IslandInkFan.inks.count)
+        #expect(fan.angles.count == IslandInkFan.inks.count + 2, "four inks and two tools")
+        #expect(fan.radius == IslandInkFan.radius, "beside the middle of an edge the fan needs no turning or reaching")
         for index in fan.angles.indices {
             let swatch = fan.position(of: index)
             #expect(swatch.x > fan.center.x, "a fan from the left edge opens to the right")
             #expect(fan.index(at: swatch) == index)
             let past = CGPoint(x: fan.center.x + (swatch.x - fan.center.x) * 2, y: fan.center.y + (swatch.y - fan.center.y) * 2)
-            #expect(fan.index(at: past) == index, "sliding past an ink still picks it")
+            #expect(fan.index(at: past) == index, "sliding past a swatch still picks it")
         }
         #expect(fan.index(at: CGPoint(x: 60, y: 660)) == nil, "letting go near the button picks nothing")
         #expect(fan.index(at: CGPoint(x: -60, y: 650)) == nil, "nothing behind the button")
     }
 
+    @Test func inkFanOffersTheTwoToolsNotInHandAfterTheInks() {
+        let inks = IslandInkFan.inks.map(IslandInkFan.Slot.ink)
+        let expected: [DrawingToolKind: [DrawingToolKind]] = [
+            .pen: [.highlighter, .eraser],
+            .highlighter: [.pen, .eraser],
+            .eraser: [.pen, .highlighter],
+            .lasso: [.pen, .eraser]
+        ]
+        for (active, offered) in expected {
+            let fan = IslandInkFan(center: CGPoint(x: 960, y: 600), area: CGRect(x: 0, y: 0, width: 1000, height: 1300), activeTool: active)
+            #expect(fan.slots == inks + offered.map(IslandInkFan.Slot.tool), "with the \(active.rawValue) in hand")
+            #expect(!fan.slots.contains(.tool(active)), "the tool in hand isn't offered")
+        }
+    }
+
+    @Test func inkFanLeavesAGapBetweenInksAndTools() {
+        let fan = IslandInkFan(center: CGPoint(x: 960, y: 600), area: CGRect(x: 0, y: 0, width: 1000, height: 1300))
+        let steps = zip(fan.angles, fan.angles.dropFirst()).map { $1 - $0 }
+        let inkCount = IslandInkFan.inks.count
+        for (index, step) in steps.enumerated() where index != inkCount - 1 {
+            #expect(abs(step - fan.spacing) < 1e-9, "swatches within a group sit evenly")
+        }
+        #expect(abs(steps[inkCount - 1] - (fan.spacing + IslandInkFan.groupGap)) < 1e-9, "the tools sit apart from the inks")
+        let neighbors = hypot(fan.position(of: 1).x - fan.position(of: 0).x, fan.position(of: 1).y - fan.position(of: 0).y)
+        let across = hypot(fan.position(of: inkCount).x - fan.position(of: inkCount - 1).x,
+                           fan.position(of: inkCount).y - fan.position(of: inkCount - 1).y)
+        #expect(neighbors > IslandInkFan.swatch, "swatches don't overlap")
+        #expect(across - IslandInkFan.swatch > 4 * (neighbors - IslandInkFan.swatch), "the gap reads clearly wider: \(across) vs \(neighbors)")
+        // Halfway across the gap is neither the last ink nor the first tool.
+        let middle = (fan.angles[inkCount - 1] + fan.angles[inkCount]) / 2
+        let inGap = CGPoint(x: fan.center.x + fan.radius * cos(middle), y: fan.center.y + fan.radius * sin(middle))
+        #expect(fan.index(at: inGap) == nil, "letting go in the gap picks nothing")
+    }
+
     @Test func inkFanFromACornerStaysOnScreen() {
         let area = CGRect(x: 0, y: 0, width: 1000, height: 1300)
-        for corner in [CGPoint(x: 40, y: 40), CGPoint(x: 960, y: 1260), CGPoint(x: 500, y: 1270)] {
+        for corner in [CGPoint(x: 40, y: 40), CGPoint(x: 960, y: 1260), CGPoint(x: 500, y: 1270), CGPoint(x: 30, y: 110)] {
             let fan = IslandInkFan(center: corner, area: area)
             for index in fan.angles.indices {
                 let swatch = fan.position(of: index)
                 #expect(area.insetBy(dx: IslandInkFan.swatch / 2, dy: IslandInkFan.swatch / 2).contains(swatch), "\(swatch) from \(corner)")
+                #expect(fan.index(at: swatch) == index, "every swatch is still pickable from \(corner)")
             }
+            let first = fan.position(of: 0), second = fan.position(of: 1)
+            #expect(hypot(second.x - first.x, second.y - first.y) > IslandInkFan.swatch, "turned or reached, swatches still don't overlap")
         }
+    }
+
+    @MainActor @Test func switchingToolsRemembersTheOneLeft() throws {
+        let defaults = try #require(UserDefaults(suiteName: "switchingToolsRemembersTheOneLeft"))
+        defaults.removePersistentDomain(forName: "switchingToolsRemembersTheOneLeft")
+        let tools = InkToolState(defaults: defaults)
+        tools.switchTool(to: .highlighter)
+        #expect(tools.tool == .highlighter)
+        #expect(tools.previousTool == .pen)
+        tools.switchTool(to: .highlighter)
+        #expect(tools.previousTool == .pen, "picking the tool in hand changes nothing")
+        tools.switchTool(to: .eraser)
+        #expect(tools.tool == .eraser)
+        #expect(tools.previousTool == .highlighter)
     }
 }
 
