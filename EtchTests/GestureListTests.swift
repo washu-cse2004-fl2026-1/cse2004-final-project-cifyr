@@ -229,3 +229,96 @@ struct PlainLinesStayInkTests {
         #expect(harness.drawing.strokes.count == count + 1)
     }
 }
+
+// "Draw ∩ too, not only ⊓": a held round arch snaps to a clean arc the way a held square one snaps to corners.
+@MainActor
+struct HeldArchTests {
+    // A dome `width` wide rising `rise` above its ends at `base`, drawn left to right with a little tremor.
+    static func dome(at base: CGPoint, width: CGFloat, rise: CGFloat, tremor: CGFloat = 1.5) -> [CGPoint] {
+        (0...40).map { index in
+            let t = CGFloat(index) / 40
+            let wobble = sin(t * 23) * tremor
+            return CGPoint(x: base.x + width * t, y: base.y - rise * sin(t * .pi) + wobble)
+        }
+    }
+
+    // A semicircle, a low dome, and a tall "∩" with nearly upright legs.
+    @Test(arguments: [(160.0, 80.0), (200.0, 60.0), (120.0, 110.0)])
+    func heldRoundArchSnapsToAnArch(width: Double, rise: Double) async throws {
+        let harness = GestureHarness()
+        let rough = InkGestureSynthesizer.polyline(Self.dome(at: CGPoint(x: 300, y: 500), width: width, rise: rise), hold: 0.4)
+        harness.pencil([rough])
+        harness.session.flushDeferred()
+        let placed = try #require(harness.drawing.strokes.first)
+        #expect(harness.drawing.strokes.count == 1)
+        guard case .arc(let start, let top, let end) = try #require(InkGestureSession.cleanShape(of: placed)) else {
+            Issue.record("not an arch: \(String(describing: InkGestureSession.cleanShape(of: placed)))"); return
+        }
+        #expect(start.distance(to: CGPoint(x: 300, y: 500)) < 4 && end.distance(to: CGPoint(x: 300 + width, y: 500)) < 4)
+        #expect(abs(top.y - (500 - rise)) < 5 && abs(top.x - (300 + width / 2)) < 3, "rises as drawn: \(top)")
+        let points = InkGestureSession.finePoints(of: placed)
+        let local = points.compactMap { InkShape.archCoordinates(of: $0, start: start, top: top, end: end) }
+        #expect(local.count == points.count && local.allSatisfy { abs(($0.x * $0.x + $0.y * $0.y).squareRoot() - 1) < 0.03 }, "round, with no corners")
+        #expect(harness.session.proposal == nil, "a held arch is ink, not half a loop")
+        harness.history.undo()
+        #expect(harness.drawing.strokes.isEmpty)
+    }
+
+    @Test func heldSquareArchStillSnapsToCorners() async throws {
+        let harness = GestureHarness()
+        harness.pencil([InkGestureSynthesizer.polyline([
+            CGPoint(x: 300, y: 500), CGPoint(x: 302, y: 400), CGPoint(x: 458, y: 403), CGPoint(x: 460, y: 500)
+        ], hold: 0.4)])
+        guard case .polyline(let corners) = try #require(harness.drawing.strokes.first.flatMap(InkGestureSession.cleanShape(of:))) else {
+            Issue.record("not a polyline"); return
+        }
+        #expect(corners.count == 4)
+    }
+
+    // An "n" or "m" ending a word with a pause is a letter beside the writing, never a shape.
+    @Test(arguments: [1, 2])
+    func heldArchesEndingAWordStayLetters(humps: Int) async throws {
+        let harness = GestureHarness()
+        let word = InkGestureSynthesizer.handwriting("ru", origin: CGPoint(x: 200, y: 400))
+        harness.pencil(word)
+        harness.session.flushDeferred()
+        let x = InkGestureSynthesizer.bounds(of: word).maxX + 6
+        let letter = WritingSurvivesTests.cursive(arches: humps, xHeight: 22, at: CGPoint(x: x, y: 400), hold: 0.4)
+        harness.pencil([letter])
+        harness.session.flushDeferred()
+        #expect(harness.drawing.strokes.map(\.id) == (word + [letter]).map(\.id))
+    }
+
+    @Test func unheldArchStaysAsDrawn() async throws {
+        let harness = GestureHarness()
+        let rough = InkGestureSynthesizer.polyline(Self.dome(at: CGPoint(x: 300, y: 500), width: 160, rise: 80))
+        harness.pencil([rough])
+        harness.session.flushDeferred()
+        #expect(harness.drawing.strokes.map(\.id) == [rough.id])
+    }
+
+    @Test func wavesAndSquareArchesAreNotRoundArches() {
+        let wave = (0...40).map { CGPoint(x: 300 + CGFloat($0) * 5, y: 500 + sin(CGFloat($0) / 40 * 2 * .pi) * 40) }
+        #expect(InkShapeRecognizer.roundArc(wave) == nil)
+        let squareArch = [CGPoint(x: 300, y: 500), CGPoint(x: 300, y: 420), CGPoint(x: 460, y: 420), CGPoint(x: 460, y: 500)]
+        #expect(InkShapeRecognizer.roundArc(InkGestureSession.finePoints(of: InkGestureSynthesizer.polyline(squareArch))) == nil)
+    }
+
+    @Test func anArchReshapesByItsHandles() throws {
+        let arc = try #require(InkShape.arch(from: CGPoint(x: 100, y: 300), toward: CGPoint(x: 180, y: 260), to: CGPoint(x: 300, y: 300)))
+        #expect(arc.handles.count == 3)
+        // Dragged out to half a circle it settles on one.
+        let (semicircle, settled) = arc.movingHandle(1, to: CGPoint(x: 203, y: 199))
+        guard case .arc(_, let middle, _) = semicircle else { Issue.record("not an arc"); return }
+        #expect(settled && abs(middle.y - 200) < 0.5 && abs(middle.x - 200) < 0.5)
+        let (longer, _) = arc.movingHandle(2, to: CGPoint(x: 360, y: 300))
+        guard case .arc(_, let raised, let end) = longer else { Issue.record("not an arc"); return }
+        #expect(end == CGPoint(x: 360, y: 300) && abs(raised.y - 260) < 0.01 && abs(raised.x - 230) < 0.01, "keeps its height")
+        // Drawn as a stroke, it reads back as the same arc.
+        let stroke = InkGestureSession.stroke(for: arc, ink: PKInk(.pen, color: .black), width: 3)
+        guard case .arc(let a, let b, let c) = try #require(InkGestureSession.cleanShape(of: stroke)), case .arc(let a0, let b0, let c0) = arc else {
+            Issue.record("didn't read back as an arc"); return
+        }
+        #expect(a.distance(to: a0) < 0.5 && b.distance(to: b0) < 1 && c.distance(to: c0) < 0.5)
+    }
+}

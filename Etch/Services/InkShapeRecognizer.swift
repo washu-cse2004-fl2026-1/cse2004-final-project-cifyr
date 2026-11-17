@@ -8,6 +8,9 @@ enum InkShape: Equatable, Sendable {
     case ellipse(center: CGPoint, radiusX: CGFloat, radiusY: CGFloat, rotation: CGFloat)
     // A shaft from `tail` to `tip` with two barbs `head` points long folding back from the tip.
     case arrow(tail: CGPoint, tip: CGPoint, head: CGFloat)
+    // A round arch: half an ellipse standing on the line from `start` to `end`, rising to `top` over that line's middle
+    // ("∩", "∪", "(" at any size; a semicircle when it rises half as far as it spans). Made by InkShape.arch.
+    case arc(start: CGPoint, top: CGPoint, end: CGPoint)
 
     var name: String {
         switch self {
@@ -16,13 +19,14 @@ enum InkShape: Equatable, Sendable {
         case .polygon(let corners): corners.count == 3 ? "triangle" : corners.count == 4 ? "rectangle" : "shape"
         case .ellipse(_, let rx, let ry, _): abs(rx - ry) < 0.5 ? "circle" : "oval"
         case .arrow: "arrow"
+        case .arc: "arch"
         }
     }
 
     var isClosed: Bool {
         switch self {
         case .polygon, .ellipse: true
-        case .line, .polyline, .arrow: false
+        case .line, .polyline, .arrow, .arc: false
         }
     }
 
@@ -31,7 +35,35 @@ enum InkShape: Equatable, Sendable {
         case .line(let a, let b), .arrow(let a, let b, _): CGPoint(x: (a.x + b.x) / 2, y: (a.y + b.y) / 2)
         case .polyline(let points), .polygon(let points): CGPoint(x: points.bounds.midX, y: points.bounds.midY)
         case .ellipse(let center, _, _, _): center
+        case .arc(let start, let top, let end): CGPoint(x: [start, top, end].bounds.midX, y: [start, top, end].bounds.midY)
         }
+    }
+
+    // The arch on `start`-`end` rising as far from that line as `guide` does, its top over the middle; nil when it
+    // hardly rises or the ends meet.
+    static func arch(from start: CGPoint, toward guide: CGPoint, to end: CGPoint) -> InkShape? {
+        guard let frame = archFrame(start: start, end: end) else { return nil }
+        let rise = (guide.x - frame.middle.x) * frame.normal.x + (guide.y - frame.middle.y) * frame.normal.y
+        guard abs(rise) >= 1 else { return nil }
+        return .arc(start: start, top: CGPoint(x: frame.middle.x + frame.normal.x * rise, y: frame.middle.y + frame.normal.y * rise), end: end)
+    }
+
+    // The middle of `start`-`end`, the unit direction along it, the unit normal an arch rises along, and half its span.
+    static func archFrame(start: CGPoint, end: CGPoint) -> (middle: CGPoint, along: CGPoint, normal: CGPoint, half: CGFloat)? {
+        let span = start.distance(to: end)
+        guard span >= 1 else { return nil }
+        let along = CGPoint(x: (end.x - start.x) / span, y: (end.y - start.y) / span)
+        return (CGPoint(x: (start.x + end.x) / 2, y: (start.y + end.y) / 2), along, CGPoint(x: -along.y, y: along.x), span / 2)
+    }
+
+    // Where `point` sits against an arch, in its own units: -1 to 1 along the span, 0 to 1 up toward the top. On the
+    // arch, x * x + y * y is 1.
+    static func archCoordinates(of point: CGPoint, start: CGPoint, top: CGPoint, end: CGPoint) -> CGPoint? {
+        guard let frame = archFrame(start: start, end: end) else { return nil }
+        let rise = (top.x - frame.middle.x) * frame.normal.x + (top.y - frame.middle.y) * frame.normal.y
+        guard abs(rise) >= 1 else { return nil }
+        let dx = point.x - frame.middle.x, dy = point.y - frame.middle.y
+        return CGPoint(x: (dx * frame.along.x + dy * frame.along.y) / frame.half, y: (dx * frame.normal.x + dy * frame.normal.y) / rise)
     }
 
     // Barbs fold back this far either side of the shaft.
@@ -68,6 +100,7 @@ enum InkShape: Equatable, Sendable {
         case .ellipse(let center, let rx, let ry, let rotation):
             return .ellipse(center: move(center), radiusX: rx * scale, radiusY: ry * scale, rotation: rotation + angle)
         case .arrow(let tail, let tip, let head): return .arrow(tail: move(tail), tip: move(tip), head: head * scale)
+        case .arc(let start, let top, let end): return .arc(start: move(start), top: move(top), end: move(end))
         }
     }
 
@@ -84,6 +117,19 @@ enum InkShape: Equatable, Sendable {
             // One stroke, as a hand draws it: along the shaft, out one barb and back, then out the other.
             let (left, right) = Self.arrowBarbs(tail: tail, tip: tip, head: head)
             return Self.densify([tail, tip, left, tip, right], spacing: spacing)
+        case .arc(let start, let top, let end):
+            // Evenly round with no repeated point, so InkShape.recovered tells it from a corner shape.
+            guard let frame = Self.archFrame(start: start, end: end) else { return [start, end] }
+            let rise = (top.x - frame.middle.x) * frame.normal.x + (top.y - frame.middle.y) * frame.normal.y
+            let a = frame.half, b = abs(rise)
+            let halfPerimeter = CGFloat.pi * (3 * (a + b) - ((3 * a + b) * (a + 3 * b)).squareRoot()) / 2
+            // Even, so the top is one of the points.
+            let count = max(12, Int(halfPerimeter / spacing) / 2 * 2)
+            return (0...count).map { index in
+                let angle = CGFloat.pi * CGFloat(index) / CGFloat(count)
+                let x = -cos(angle) * frame.half, y = sin(angle) * rise
+                return CGPoint(x: frame.middle.x + frame.along.x * x + frame.normal.x * y, y: frame.middle.y + frame.along.y * x + frame.normal.y * y)
+            }
         case .ellipse(let center, let rx, let ry, let rotation):
             let count = max(36, Int(2 * .pi * max(rx, ry) / spacing))
             return (0...count).map { index in
@@ -165,13 +211,45 @@ enum InkShapeRecognizer {
     static let rightAngleTolerance: CGFloat = .pi / 22
     static let equalSideTolerance: CGFloat = 0.08
 
-    // An open stroke with corners: an arrow (a shaft with a head drawn on in the same stroke) or a polyline.
+    // An open stroke: a round arch (an arc), or with corners an arrow (a shaft with a head drawn on in the same stroke)
+    // or a polyline.
     private static func openShape(_ points: [CGPoint], size: CGFloat) -> InkShape? {
+        if let arc = roundArc(points) { return arc }
         let corners = simplify(points, tolerance: size * 0.07)
         if let arrow = arrow(corners) { return arrow }
         // More corners than this is writing or a scribble, not a figure.
         guard corners.count >= 3, corners.count <= 5 else { return nil }
         return .polyline(cleanPolyline(corners))
+    }
+
+    // Asked for on the iPad: "∩" as well as "⊓". A stroke that stays close to half an ellipse standing on the line
+    // between its ends, going round it once from end to end, is a round arch. A square-cornered arch strays far from
+    // that half ellipse at its corners (41% of its size), so it stays a polyline, and so does a pointed "Λ".
+    static func roundArc(_ points: [CGPoint]) -> InkShape? {
+        guard points.count >= 6, let first = points.first, let last = points.last,
+              let frame = InkShape.archFrame(start: first, end: last) else { return nil }
+        let even = points.resampled(count: 48)
+        // The top is where the stroke stands farthest from the line between its ends.
+        let heights = even.map { ($0.x - frame.middle.x) * frame.normal.x + ($0.y - frame.middle.y) * frame.normal.y }
+        guard let highest = heights.indices.max(by: { abs(heights[$0]) < abs(heights[$1]) }) else { return nil }
+        let rise = heights[highest]
+        guard abs(rise) >= frame.half * 0.25, abs(rise) <= frame.half * 5,
+              let shape = InkShape.arch(from: first, toward: even[highest], to: last),
+              case .arc(let start, let top, let end) = shape else { return nil }
+        var strays: [CGFloat] = []
+        var reached: CGFloat = -1
+        for point in even {
+            guard let local = InkShape.archCoordinates(of: point, start: start, top: top, end: end),
+                  local.y >= -0.12, abs(local.x) <= 1.1,
+                  // Round from one end to the other: no doubling back along the span.
+                  local.x >= reached - 0.1 else { return nil }
+            reached = max(reached, local.x)
+            strays.append(abs((local.x * local.x + local.y * local.y).squareRoot() - 1))
+        }
+        let rms = (strays.map { $0 * $0 }.reduce(0, +) / CGFloat(strays.count)).squareRoot()
+        // A hand's dome is often more a parabola or a sine than an ellipse (12% off it on average, 17% at most); a "Λ"
+        // strays 19% on average and 29% at its legs' middles.
+        return rms <= 0.13 && (strays.max() ?? 1) <= 0.22 ? shape : nil
     }
 
     // tail, tip, barb, back to the tip, barb: both barbs short beside the shaft and folding back along it. A head of one
@@ -797,6 +875,13 @@ struct InkShapeFollow {
             guard points.count >= 2 else { return (base, false) }
             let end = Self.magnetized(tip, from: points[points.count - 2])
             return (.polyline(Array(points.dropLast()) + [end.point]), end.magnetized)
+        case .arc(let start, _, let end):
+            // The arch keeps its shape, swung and stretched about its start so its end stays under the tip.
+            let moved = Self.magnetized(tip, from: start)
+            let from = end.distance(to: start), to = moved.point.distance(to: start)
+            guard from >= 1, to >= 1 else { return (base, false) }
+            let turn = atan2(moved.point.y - start.y, moved.point.x - start.x) - atan2(end.y - start.y, end.x - start.x)
+            return (base.scaled(to / from, turnedBy: turn, about: start), moved.magnetized)
         case .polygon, .ellipse:
             let pivot = base.center
             let from = anchor.distance(to: pivot), to = tip.distance(to: pivot)
@@ -830,6 +915,8 @@ extension InkShape {
             return [a, b]
         case .polyline(let points), .polygon(let points):
             return points
+        case .arc(let start, let top, let end):
+            return [start, top, end]
         case .ellipse(let center, let rx, let ry, let rotation):
             let u = CGPoint(x: cos(rotation), y: sin(rotation)), v = CGPoint(x: -sin(rotation), y: cos(rotation))
             return [
@@ -859,6 +946,22 @@ extension InkShape {
             let moved = InkShapeFollow.magnetized(point, from: index == 0 ? points[1] : points[index - 1])
             points[index] = moved.point
             return (.polyline(points), moved.magnetized)
+        case .arc(let start, let top, let end):
+            guard (0...2).contains(index), let frame = Self.archFrame(start: start, end: end) else { return (self, false) }
+            let rise = (top.x - frame.middle.x) * frame.normal.x + (top.y - frame.middle.y) * frame.normal.y
+            guard index == 1 else {
+                // An end goes where it's taken; the arch keeps its height.
+                let (from, to) = index == 0 ? (point, end) : (start, point)
+                guard let moved = Self.archFrame(start: from, end: to) else { return (self, false) }
+                let raised = CGPoint(x: moved.middle.x + moved.normal.x * rise, y: moved.middle.y + moved.normal.y * rise)
+                return (.arc(start: from, top: raised, end: to), false)
+            }
+            // The top raises or lowers the arch; as tall as half its span, it settles on a semicircle.
+            var height = (point.x - frame.middle.x) * frame.normal.x + (point.y - frame.middle.y) * frame.normal.y
+            let round = abs(abs(height) - frame.half) <= frame.half * 2 * Self.dragEqualTolerance
+            if round { height = height < 0 ? -frame.half : frame.half }
+            guard abs(height) >= 4 else { return (self, false) }
+            return (.arc(start: start, top: CGPoint(x: frame.middle.x + frame.normal.x * height, y: frame.middle.y + frame.normal.y * height), end: end), round)
         case .polygon(var corners):
             guard corners.indices.contains(index) else { return (self, false) }
             guard Self.isRectangle(corners) else {
@@ -939,7 +1042,21 @@ extension InkShape {
             }
             return corners.count == 2 ? .line(corners[0], corners[1]) : .polyline(corners)
         }
-        guard corners.isEmpty, let first = points.first, let last = points.last, first.distance(to: last) <= tolerance else { return nil }
+        guard corners.isEmpty, let first = points.first, let last = points.last else { return nil }
+        if first.distance(to: last) > tolerance {
+            // Open and round: an arch, if every point sits on the half ellipse through its ends and middle.
+            guard let line = archFrame(start: first, end: last),
+                  let highest = points.max(by: { abs(($0.x - line.middle.x) * line.normal.x + ($0.y - line.middle.y) * line.normal.y) <
+                                                 abs(($1.x - line.middle.x) * line.normal.x + ($1.y - line.middle.y) * line.normal.y) }),
+                  let arch = arch(from: first, toward: highest, to: last), case .arc(let start, let top, let end) = arch,
+                  let frame = archFrame(start: start, end: end) else { return nil }
+            let size = min(frame.half, top.distance(to: frame.middle))
+            let fits = points.allSatisfy { point in
+                guard let local = archCoordinates(of: point, start: start, top: top, end: end) else { return false }
+                return abs((local.x * local.x + local.y * local.y).squareRoot() - 1) * size <= tolerance
+            }
+            return fits ? arch : nil
+        }
         let count = points.count - 1
         let ring = points.dropLast()
         let center = CGPoint(x: ring.map(\.x).reduce(0, +) / CGFloat(count), y: ring.map(\.y).reduce(0, +) / CGFloat(count))
