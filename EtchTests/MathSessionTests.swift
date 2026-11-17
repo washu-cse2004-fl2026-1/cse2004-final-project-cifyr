@@ -261,6 +261,13 @@ struct MathSessionTests {
         #expect(MathSolver.judgeDigits(page: "(12V)1(4 ohm)", reading: reading("(12 V)/(4 ohm)", kind: .quantity), linear: true) == .doubt("digits"))
         #expect(MathSolver.judgeDigits(page: "1/1000000", reading: reading("1/1600000"), linear: true) == .veto("digits"), "a 0 isn't a 6")
         #expect(MathSolver.judgeDigits(page: "3√3+√2", reading: reading("3\\sqrt{3}+5\\sqrt{2}"), linear: true) == .veto("digits"), "a 5 from nowhere")
+        // Seen on real handwriting: raised digits the recognizer dropped, a sigma read as a 9, a times dot as a period.
+        #expect(MathSolver.judgeDigits(page: "P°+23+3+4}", reading: reading("1^3+2^3+3^3+4^3"), linear: true) == .doubt("digits"))
+        #expect(MathSolver.judgeDigits(page: "9_n=5⁹ n(n+2)", reading: reading("\\sum_{n=5}^{9} n(n+2)", kind: .evaluate), linear: false) == .doubt("digits missing"))
+        #expect(MathSolver.judgeDigits(page: "23.3.5", reading: reading("2^3 \\cdot 3 \\cdot 5"), linear: true, raisedDots: true) == .doubt("decimal point lost"))
+        #expect(MathSolver.judgeDigits(page: "23.3.5", reading: reading("2^3 \\cdot 3 \\cdot 5"), linear: true) == .veto("decimal point lost"), "a dot on the baseline is a decimal point")
+        #expect(MathSolver.judgeDigits(page: "2^5", reading: reading("2^3"), linear: true) == .veto("digits"), "exponents excuse missing digits, not different ones")
+        #expect(MathSolver.exponentDigits(in: "1^3+2^{10}") == 3)
     }
 
     @Test func answersThatOnlyLookAlikeDisagree() {

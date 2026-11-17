@@ -166,11 +166,23 @@ struct OllamaMathReader: Sendable {
         var lower = reading.lower
         var matrixOperation = reading.matrixOperation
         var matrices = reading.matrices
+        // The writer's own "=" read into the problem ("\sqrt{10} =" with "=" as its right side) leaves nothing after it.
+        let right = reading.equation.map { $0.right.trimmingCharacters(in: CharacterSet.whitespaces.union(["="])) }
         // "(x + 2)^2 =" read as the equation (x + 2)^2 = 0: the writer asked for the left side, not its roots.
-        if hint == .equals, kind == .solve, reading.equations == nil,
-           reading.equation.map({ ["", "0"].contains($0.right.trimmingCharacters(in: .whitespaces)) }) ?? true {
+        if hint == .equals, kind == .solve, reading.equations == nil, right.map({ ["", "0"].contains($0) }) ?? true {
             expression = reading.equation?.left ?? expression
             kind = .simplify
+        }
+        // "d/dx 7 =" read as a differential equation with nothing on its right: a derivative to take. Only when the
+        // function is in that variable or constant, since "d/dx u" more likely misread the x.
+        if hint == .equals, kind == .differentialEquation, reading.equations == nil, right == "",
+           let left = reading.equation?.left,
+           let match = MathLatex.calculatorSyntax(left).wholeMatch(of: /\s*d\s*\/\s*d([a-z])\s*(.+)/),
+           let function = try? MathExpression(String(match.output.2)),
+           function.variables.isSubset(of: [String(match.output.1)]) {
+            kind = .derivative
+            expression = String(match.output.2).trimmingCharacters(in: .whitespaces)
+            variable = String(match.output.1)
         }
         // "pH = -log(0.001)", "F = (2 N)(3)": the name is a label, the value is the right side.
         if [.arithmetic, .evaluate, .simplify, .quantity].contains(kind), let text = expression,

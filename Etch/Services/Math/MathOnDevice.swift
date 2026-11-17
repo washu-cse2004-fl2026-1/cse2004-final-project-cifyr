@@ -37,8 +37,15 @@ extension MathReading {
         case .system: return deviceSystem()
         case .quantity: return deviceQuantity()
         case .simplify: return deviceSimplify()
-        case .derivative, .gradient, .indefiniteIntegral, .differentialEquation, .limit, .other: return nil
+        case .derivative: return deviceConstantDerivative()
+        case .gradient, .indefiniteIntegral, .differentialEquation, .limit, .other: return nil
         }
+    }
+
+    // "d/dx 7": only a constant's derivative is worked out here; the rest are the reader's, checked by MathVerifier.
+    private func deviceConstantDerivative() -> Answer? {
+        guard let text = expression, let parsed = try? MathExpression(text), parsed.variables.isEmpty else { return nil }
+        return Answer(displayLines: ["0"], values: ["0"], expression: "0", matrix: nil)
     }
 
     private func deviceValue() -> Answer? {

@@ -368,6 +368,24 @@ struct OllamaMathLiveTests {
         print("ETCH-LIVE-JSON \(String(decoding: try JSONEncoder().encode(reading), as: UTF8.self))")
         print("ETCH-LIVE \(model) real ∫(0→1) 14^2: read \(reading.plainProblem ?? "?") -> \(verdict)")
     }
+
+    @Test func theWritersOwnEqualsSignLeavesAProblemToWorkOut() {
+        func read(_ kind: MathReading.Kind, latex: String, left: String) -> MathReading {
+            MathReading(readable: true, kind: kind, latex: latex, variable: nil, expression: nil,
+                        equation: MathReading.Equation(left: left, right: "="), lower: nil, upper: nil,
+                        matrixOperation: nil, matrices: nil, answer: nil)
+        }
+        let root = OllamaMathReader.reclassified(read(.solve, latex: "\\sqrt{10} =", left: "sqrt(10)"), hint: .equals)
+        #expect(root.kind == .simplify && root.expression == "sqrt(10)")
+        let constant = OllamaMathReader.reclassified(read(.differentialEquation, latex: "\\frac{d}{dx}7 =", left: "d/dx 7"), hint: .equals)
+        #expect(constant.kind == .derivative && constant.expression == "7" && constant.variable == "x")
+        let worked = constant.recomputingOnDevice()
+        #expect(worked.answer?.displayLines == ["0"])
+        guard case .verified = MathVerifier.verify(worked) else { Issue.record("d/dx 7 = 0 didn't verify"); return }
+        let otherLetter = OllamaMathReader.reclassified(read(.differentialEquation, latex: "\\frac{d}{dx} u =", left: "d/dx u"), hint: .equals)
+        #expect(otherLetter.kind == .differentialEquation, "d/dx u more likely misread an x than asks for 0")
+    }
+
 }
 
 private final class OllamaFixtureMarker {}

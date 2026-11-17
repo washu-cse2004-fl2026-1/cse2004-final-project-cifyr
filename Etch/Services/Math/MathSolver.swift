@@ -44,7 +44,7 @@ enum MathSolver {
             // Sums, integrals and the like are laid out in two dimensions, where the recognizer misses digits but
             // rarely invents them: there, every digit it saw must be in the reading.
             let linear = digitChecked.contains(reading.kind) && !hasCalculus(reading)
-            switch judgeDigits(page: page, reading: reading, linear: linear) {
+            switch judgeDigits(page: page, reading: reading, linear: linear, raisedDots: dotsRaised(region.problem) ?? false) {
             case .veto(let why):
                 note("math-digits", ["page": page, "latex": reading.latex, "issue": why])
                 return .noAnswer(status: "Not sure I read that right", reading: reading)
@@ -115,19 +115,34 @@ enum MathSolver {
         case veto(String)
     }
 
-    static func judgeDigits(page: String, reading: MathReading, linear: Bool) -> DigitJudgement {
+    static func judgeDigits(page: String, reading: MathReading, linear: Bool, raisedDots: Bool = false) -> DigitJudgement {
         guard let issue = linear ? digitVeto(page: page, reading: reading) : missingDigits(page: page, reading: reading) else { return .pass }
         if reading.kind == .quantity { return .doubt(issue) }
+        // The recognizer writes a times dot as "."; when every dot on the page stands halfway up, the reading's product
+        // may be right, and the model has to read it that way twice.
+        if issue == "decimal point lost", raisedDots, reading.latex.range(of: #"\\cdot|\\times|\*"#, options: .regularExpression) != nil {
+            return .doubt(issue)
+        }
         if issue.hasPrefix("decimal") { return .veto(issue) }
         let fractions = reading.latex.filter { $0 == "/" }.count + reading.latex.components(separatedBy: "\\frac").count - 1
-        return confusable(page: digits(page), reading: digits(reading.latex), slashes: fractions, standIns: standIns(in: page))
+        let operators = ["\\sum", "\\prod", "\\int"].reduce(0) { $0 + reading.latex.components(separatedBy: $1).count - 1 }
+        return confusable(page: digits(page), reading: digits(reading.latex), slashes: fractions,
+                          standIns: standIns(in: page) + exponentDigits(in: reading.latex), operators: operators)
             ? .doubt(issue) : .veto(issue)
+    }
+
+    // The recognizer drops or garbles raised digits ("1^3+2^3" as "P°+23"): the reading's exponent digits may be
+    // missing from its text.
+    static func exponentDigits(in latex: String) -> Int {
+        var count = 0
+        for match in latex.matches(of: /\^(\{[^}]*\}|\d)/) { count += match.output.1.filter(\.isNumber).count }
+        return count
     }
 
     // Whether the page's extra digits are all the recognizer's usual swaps for the reading's (4 and 9, 1 and 7) or a
     // fraction slash read as a 1, with whatever the reading has beyond that covered by stand-ins. A 6 where the page has
     // a 0 is not among them: that was a real misreading (1000000 as 1600000).
-    static func confusable(page: [Character: Int], reading: [Character: Int], slashes: Int, standIns: Int) -> Bool {
+    static func confusable(page: [Character: Int], reading: [Character: Int], slashes: Int, standIns: Int, operators: Int = 0) -> Bool {
         var pageExtra: [Character] = [], readingExtra: [Character] = []
         for digit in Set(page.keys).union(reading.keys).sorted() {
             let difference = page[digit, default: 0] - reading[digit, default: 0]
@@ -140,6 +155,8 @@ enum MathSolver {
             slashOnes -= 1
             return true
         }
+        // A big sign (a sum's sigma, an integral) is often read as one digit of its own: a 9, a 2, a 1.
+        pageExtra = Array(pageExtra.dropFirst(min(operators, pageExtra.count)))
         let swaps: [Character: Character] = ["4": "9", "9": "4", "1": "7", "7": "1"]
         for digit in pageExtra {
             guard let partner = swaps[digit], let index = readingExtra.firstIndex(of: partner) else { return false }
@@ -158,7 +175,13 @@ enum MathSolver {
     // A decimal point sits on the baseline, a times dot halfway up the digits. The strokes say which the page has; a
     // reading with a decimal point where the page has only raised dots read a product as a decimal.
     static func dotVeto(problem: [InkGestureStrokeRecord], reading: MathReading) -> String? {
-        guard reading.latex.range(of: #"\d\.\d"#, options: .regularExpression) != nil else { return nil }
+        guard reading.latex.range(of: #"\d\.\d"#, options: .regularExpression) != nil, dotsRaised(problem) == true else { return nil }
+        solverLog.notice("The reading has a decimal point but every dot on the page stands halfway up: \(reading.latex, privacy: .public)")
+        return "times dot read as a decimal point"
+    }
+
+    // Whether every dot on the page stands halfway up the digits; nil when there are no dots to judge.
+    static func dotsRaised(_ problem: [InkGestureStrokeRecord]) -> Bool? {
         let heights = problem.map(\.bounds.height).sorted()
         guard !heights.isEmpty else { return nil }
         let typical = heights[heights.count / 2]
@@ -169,10 +192,7 @@ enum MathSolver {
         let baseline = feet[feet.count / 2]
         let dots = problem.filter { max($0.bounds.width, $0.bounds.height) <= typical * 0.25 }
         guard !dots.isEmpty else { return nil }
-        let raised = dots.filter { baseline - $0.bounds.midY > typical * 0.3 }
-        guard raised.count == dots.count else { return nil }
-        solverLog.notice("The reading has a decimal point but every dot on the page stands halfway up: \(reading.latex, privacy: .public)")
-        return "times dot read as a decimal point"
+        return dots.allSatisfy { baseline - $0.bounds.midY > typical * 0.3 }
     }
 
     // Problems written as one run of symbols, where the recognizer reads digits well; not integrals or matrices.
