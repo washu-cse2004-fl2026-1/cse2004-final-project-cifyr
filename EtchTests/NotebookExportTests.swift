@@ -104,6 +104,28 @@ struct NotebookExportTests {
         #expect(NotebookExportOptions(pageCount: 1, currentPage: nil).allowsPNG)
     }
 
+    // An export opens an imported PDF once for all its pages; each page must still show its own slide.
+    @Test func exportedPDFPagesKeepTheirOwnSlides() async throws {
+        let store = await makeStore()
+        let source = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID().uuidString).pdf")
+        try UIGraphicsPDFRenderer(bounds: CGRect(x: 0, y: 0, width: 792, height: 612)).writePDF(to: source) { context in
+            for number in 1...4 {
+                context.beginPage()
+                ("Slide \(number)" as NSString).draw(at: CGPoint(x: 72, y: 72), withAttributes: [.font: UIFont.systemFont(ofSize: 48)])
+            }
+        }
+        let id = try #require(await store.importPDF(from: source, name: "Slides"))
+        let notebook = try #require(store.library.notebooks.first { $0.id == id })
+
+        let url = try await ExportService.notebookPDF(notebook: notebook, pageNumbers: 2...4, store: store)
+
+        let exported = try #require(PDFDocument(url: url))
+        #expect(exported.pageCount == 3)
+        for index in 0..<3 {
+            #expect(exported.page(at: index)?.string?.contains("Slide \(index + 2)") == true, "exported page \(index + 1)")
+        }
+    }
+
     @Test func exportsOnePageAsPNG() async throws {
         let store = await makeStore()
         let notebook = try await notebook(pages: 3, in: store)

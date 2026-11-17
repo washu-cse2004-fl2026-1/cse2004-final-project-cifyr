@@ -79,19 +79,38 @@ enum ExportService {
             }
             payloads.append((page, drawing, assetURL, await imageURLs(for: page, notebookID: notebook.id, store: store)))
         }
-        let renderer = UIGraphicsPDFRenderer(bounds: CGRect(origin: .zero, size: first.size.cgSize))
-
-        try renderer.writePDF(to: outputURL) { context in
-            for (page, drawing, assetURL, urls) in payloads {
-                let bounds = CGRect(origin: .zero, size: page.size.cgSize)
-                context.beginPage(withBounds: bounds, pageInfo: [:])
-                renderBackground(page: page, assetURL: assetURL, in: context.cgContext, bounds: bounds)
-                renderImages(page.images, urls: urls)
-                drawing.lightImage(from: bounds, scale: 1).draw(in: bounds)
+        let firstSize = first.size.cgSize, drawn = payloads
+        let started = ProcessInfo.processInfo.systemUptime
+        // Off the main thread: every page is drawn here, and a long notebook would freeze the app until it's done.
+        try await Task.detached(priority: .userInitiated) {
+            let documents = OpenPDFs()
+            try UIGraphicsPDFRenderer(bounds: CGRect(origin: .zero, size: firstSize)).writePDF(to: outputURL) { context in
+                for (page, drawing, assetURL, urls) in drawn {
+                    let bounds = CGRect(origin: .zero, size: page.size.cgSize)
+                    context.beginPage(withBounds: bounds, pageInfo: [:])
+                    renderBackground(page: page, assetURL: assetURL, in: context.cgContext, bounds: bounds, documents: documents)
+                    renderImages(page.images, urls: urls)
+                    drawing.lightImage(from: bounds, scale: 1).draw(in: bounds)
+                }
             }
-        }
+        }.value
         guard FileManager.default.fileExists(atPath: outputURL.path) else { throw ExportError.couldNotCreatePDF }
+        logger.info("Drew \(drawn.count) pages to \(outputURL.lastPathComponent, privacy: .public) in \(ProcessInfo.processInfo.systemUptime - started) s")
         return outputURL
+    }
+
+    // Every page of an imported PDF points at the same file; one export opens it once instead of once per page.
+    private final class OpenPDFs {
+        private let logger = Logger(subsystem: "com.cadenwarren.etch", category: "export")
+        private var opened: [URL: PDFDocument?] = [:]
+
+        func document(at url: URL) -> PDFDocument? {
+            if let known = opened[url] { return known }
+            let document = PDFDocument(url: url)
+            if document == nil { logger.error("PDF background \(url.lastPathComponent, privacy: .public) could not be opened") }
+            opened[url] = document
+            return document
+        }
     }
 
     static func pagePNG(notebook: Notebook, page: NotePage, drawing: PKDrawing, store: AppStore) async throws -> URL {
@@ -102,15 +121,19 @@ enum ExportService {
             nil
         }
         let urls = await imageURLs(for: page, notebookID: notebook.id, store: store)
-        let format = UIGraphicsImageRendererFormat()
-        format.scale = 1
-        format.opaque = true
-        let image = UIGraphicsImageRenderer(bounds: bounds, format: format).image { context in
-            renderBackground(page: page, assetURL: assetURL, in: context.cgContext, bounds: bounds)
-            renderImages(page.images, urls: urls)
-            drawing.lightImage(from: bounds, scale: 1).draw(in: bounds)
-        }
-        guard let data = image.pngData() else { throw ExportError.couldNotCreatePNG }
+        // Drawing and encoding a full page held the main thread 0.2 s in the simulator; off it the app keeps responding.
+        let data = try await Task.detached(priority: .userInitiated) {
+            let format = UIGraphicsImageRendererFormat()
+            format.scale = 1
+            format.opaque = true
+            let image = UIGraphicsImageRenderer(bounds: bounds, format: format).image { context in
+                renderBackground(page: page, assetURL: assetURL, in: context.cgContext, bounds: bounds)
+                renderImages(page.images, urls: urls)
+                drawing.lightImage(from: bounds, scale: 1).draw(in: bounds)
+            }
+            guard let data = image.pngData() else { throw ExportError.couldNotCreatePNG }
+            return data
+        }.value
         let outputURL = try await store.repositoryExportURL(filename: "\(sanitized(notebook.name))-page-\(page.order + 1).png")
         try data.write(to: outputURL, options: .atomic)
         return outputURL
@@ -152,7 +175,7 @@ enum ExportService {
         }
     }
 
-    private static func renderImages(_ images: [PageImage], urls: [String: URL]) {
+    nonisolated private static func renderImages(_ images: [PageImage], urls: [String: URL]) {
         for image in images {
             guard let url = urls[image.filename], let picture = UIImage(contentsOfFile: url.path) else { continue }
             picture.draw(in: image.frame)
@@ -171,7 +194,8 @@ enum ExportService {
         page: NotePage,
         assetURL: URL?,
         in context: CGContext,
-        bounds: CGRect
+        bounds: CGRect,
+        documents: OpenPDFs? = nil
     ) {
         PaperBackgroundView.paperColor.setFill()
         context.fill(bounds)
@@ -185,7 +209,7 @@ enum ExportService {
 
         switch asset.kind {
         case .pdf:
-            guard let document = PDFDocument(url: url),
+            guard let document = documents.map({ $0.document(at: url) }) ?? PDFDocument(url: url),
                   let page = document.page(at: asset.pageIndex ?? 0) else { return }
             // The crop box, as the page on screen shows it, so a capture matches what was looped.
             let source = page.bounds(for: .cropBox)
