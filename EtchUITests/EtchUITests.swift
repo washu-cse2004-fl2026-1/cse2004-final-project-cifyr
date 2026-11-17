@@ -1038,16 +1038,37 @@ final class EtchUITests: XCTestCase {
         XCTAssertTrue(controls.waitForExistence(timeout: 5))
         XCTAssertTrue(waitForValue(containing: "Black", of: controls))
 
-        // The fan opens toward the middle of the screen; red sits just past the middle of its four inks.
+        // The fan opens toward the middle of the screen: four inks, a gap, then the two tools not in hand. Slot i sits
+        // at facing + (i - 2.5 -+ 0.3) * spacing (IslandInkFan.spacing and groupGap), so red is just before the middle.
         let button = CGPoint(x: controls.frame.midX, y: controls.frame.midY)
         let facing = atan2(app.frame.midY - button.y, app.frame.midX - button.x)
-        let red = facing + .pi / 5.5 * 0.5
+        let spacing = Double.pi / 8.5
+        func slot(_ index: Int) -> Double { facing + (Double(index) - 2.5 + (index < 4 ? -0.3 : 0.3)) * spacing }
         let start = controls.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
-        let target = start.withOffset(CGVector(dx: 120 * cos(red), dy: 120 * sin(red)))
-        start.press(forDuration: 0.7, thenDragTo: target, withVelocity: .slow, thenHoldForDuration: 0.3)
+        func slide(to index: Int) {
+            let target = start.withOffset(CGVector(dx: 150 * cos(slot(index)), dy: 150 * sin(slot(index))))
+            start.press(forDuration: 0.7, thenDragTo: target, withVelocity: .slow, thenHoldForDuration: 0.3)
+        }
+        slide(to: 2)
         XCTAssertTrue(waitForValue(containing: "Red", of: controls), "sliding to red and letting go picks it: \(controls.value ?? "nil")")
         XCTAssertFalse(app.descendants(matching: .any)["ink-menu"].exists, "a hold doesn't open the menu")
         XCTAssertFalse(app.descendants(matching: .any)["ink-fan-red"].exists, "the fan closes")
+
+        // Past the gap, with the pen in hand: the highlighter, then the eraser.
+        slide(to: 4)
+        XCTAssertTrue(waitForValue(containing: "Highlighter", of: controls), "the first tool is the highlighter: \(controls.value ?? "nil")")
+        XCTAssertTrue((controls.value as? String ?? "").contains("Red"), "a tool pick keeps the ink")
+        // A tool switch is never an undo step: undo takes back the red pick and leaves the highlighter in hand.
+        app.buttons["undo"].tap()
+        XCTAssertTrue(waitForValue(containing: "Black", of: controls), "undo skips the tool switch: \(controls.value ?? "nil")")
+        XCTAssertTrue((controls.value as? String ?? "").contains("Highlighter"))
+        // With the highlighter in hand the fan offers the pen and the eraser; the eraser sits last.
+        slide(to: 5)
+        XCTAssertTrue(waitForValue(containing: "Eraser", of: controls), "the last tool is the eraser: \(controls.value ?? "nil")")
+        slide(to: 4)
+        XCTAssertTrue(waitForValue(containing: "Pen", of: controls), "with the eraser in hand the pen comes first: \(controls.value ?? "nil")")
+        slide(to: 2)
+        XCTAssertTrue(waitForValue(containing: "Red", of: controls))
 
         // A slide that lets go still close to the button opens the fan but picks nothing, nor opens the menu.
         start.press(forDuration: 0.05, thenDragTo: start.withOffset(CGVector(dx: 20, dy: 0)), withVelocity: .slow, thenHoldForDuration: 0.1)

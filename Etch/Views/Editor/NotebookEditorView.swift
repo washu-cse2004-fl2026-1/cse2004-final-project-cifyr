@@ -566,7 +566,7 @@ struct NotebookEditorView: View {
             began: { _ in
                 if session.menu != nil { session.closeMenu() }
                 let button = CGPoint(x: railToolFrame.midX, y: railToolFrame.midY)
-                inkFan = IslandInkFan(center: local(button), area: CGRect(origin: .zero, size: chromeFrame.size))
+                inkFan = IslandInkFan(center: local(button), area: CGRect(origin: .zero, size: chromeFrame.size), activeTool: tools.tool)
                 logger.debug("Ink fan opened from the island at \(button.debugDescription, privacy: .public)")
             },
             moved: { point in
@@ -583,9 +583,16 @@ struct NotebookEditorView: View {
                     logger.debug("Ink fan closed without a pick")
                     return
                 }
-                let ink = IslandInkFan.inks[index]
-                logger.info("Picked \(ink.name, privacy: .public) from the island ink fan")
-                pickPencilColor(ink)
+                switch fan.slots[index] {
+                case .ink(let ink):
+                    logger.info("Picked \(ink.name, privacy: .public) from the island ink fan")
+                    pickPencilColor(ink)
+                case .tool(let tool):
+                    logger.info("Picked the \(tool.rawValue, privacy: .public) from the island ink fan, leaving the \(tools.tool.rawValue, privacy: .public)")
+                    tools.switchTool(to: tool)
+                    UIImpactFeedbackGenerator(style: .soft).impactOccurred()
+                    showStatus(tool.title)
+                }
             }
         )
     }

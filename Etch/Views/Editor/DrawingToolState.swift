@@ -82,6 +82,14 @@ final class InkToolState: ObservableObject {
 
     static let finePenMigrationKey = "penWidthFinePenMigrated"
 
+    // Remembers the tool it leaves, so the Pencil's "switch to previous" and the eraser toggle come back to it.
+    // Never an undo step: undo after a quick switch should take back ink, not flip the tool.
+    func switchTool(to newTool: DrawingToolKind) {
+        guard newTool != tool else { return }
+        previousTool = tool
+        tool = newTool
+    }
+
     // -1 when the ink is a named color outside the three-color palette.
     var colorIndex: Int {
         get { InkNamedColor.palette.firstIndex(of: inkColor) ?? -1 }
