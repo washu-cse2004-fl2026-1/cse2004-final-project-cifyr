@@ -114,8 +114,8 @@ struct NotebookEditorView: View {
             gestureOverlay
             .environment(\.colorScheme, .light)
             .ignoresSafeArea()
-            // Paper is always light, so chrome that floats on it stays light too. Above the index's wash, since the
-            // island's notebooks button is also how the index closes.
+            // Paper is always light, so chrome that floats on it stays light too. Above the index's wash, so the
+            // pens and undo stay in reach while it's open.
             minimalChrome
                 .environment(\.colorScheme, .light)
                 .zIndex(2)
@@ -464,25 +464,11 @@ struct NotebookEditorView: View {
         if session.menu?.beside == true { session.closeMenu() }
     }
 
-    // Everything reached for mid-sentence, in one island under the free hand: notebooks, tools, then undo and redo.
+    // Everything reached for mid-sentence, in one island under the free hand: tools, then undo and redo. The
+    // notebooks live behind the dog-ear in the top-right corner.
     private func island(throwingFrom center: CGPoint, in area: CGRect) -> some View {
         let layout = islandEdge.isVertical ? AnyLayout(VStackLayout(spacing: 2)) : AnyLayout(HStackLayout(spacing: 2))
         return layout {
-            FingerOnlyButton(action: { setSwitcher(visible: !showingSwitcher) }, selected: showingSwitcher, name: "Notebooks") {
-                GraphiteIcon(.notebooks, size: 30, seed: "island-notebooks")
-            }
-            .accessibilityLabel("Notebooks")
-            .accessibilityHint("Shows every notebook to switch to, and the library")
-            .accessibilityIdentifier("open-switcher")
-            // Only the notebooks button carries the island, so a slip off undo or a hold on the pen never moves it.
-            // Measured on screen, since the button moves with the finger.
-            .simultaneousGesture(
-                // A long drag, so a hurried tap that slides a little still opens the index instead of throwing the island.
-                DragGesture(minimumDistance: 28, coordinateSpace: .global)
-                    .onChanged { value in islandDrag = value.translation }
-                    .onEnded { value in throwIsland(from: center, by: value, in: area) }
-            )
-
             FingerOnlyButton(action: toggleToolMenu, selected: session.menu?.beside == true, name: "Pens and paper", pressSlide: inkFanSlide) {
                 ZStack(alignment: .bottomTrailing) {
                     GraphiteIcon(tools.tool.graphiteIcon, size: 30, seed: "island-tool-\(tools.tool.rawValue)")
@@ -516,7 +502,15 @@ struct NotebookEditorView: View {
             SketchLine(from: islandEdge.isVertical ? .leading : .top, to: islandEdge.isVertical ? .trailing : .bottom,
                        seed: "island-divider", lineWidth: 1, ink: .faint, roughness: 0.4)
                 .frame(width: islandEdge.isVertical ? 24 : 6, height: islandEdge.isVertical ? 6 : 24)
-                .padding(islandEdge.isVertical ? .vertical : .horizontal, 3)
+                // Only the divider carries the island, so a slip off undo or a hold on the pen never moves it. Taller
+                // than the line so a finger can find it; measured on screen, since it moves with the finger.
+                .frame(width: islandEdge.isVertical ? 44 : 18, height: islandEdge.isVertical ? 18 : 44)
+                .contentShape(Rectangle())
+                .gesture(
+                    DragGesture(minimumDistance: 6, coordinateSpace: .global)
+                        .onChanged { value in islandDrag = value.translation }
+                        .onEnded { value in throwIsland(from: center, by: value, in: area) }
+                )
                 .accessibilityHidden(true)
 
             IslandUndoButton(pendingInk: session.pendingInk, canUndo: history.canUndo) {

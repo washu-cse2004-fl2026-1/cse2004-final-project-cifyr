@@ -61,13 +61,16 @@ struct BinderDogEar: View {
             VStack(alignment: .trailing, spacing: 4) {
                 DogEarCorner()
                     .frame(width: 46, height: 46)
-                // On a scrap of paper, so it stays readable over a PDF's printed margin.
-                Text(indexOpen ? "close" : "notebooks")
-                    .font(Font.graphiteLabel(size: 15))
-                    .foregroundStyle(GraphitePalette.graphiteSoft)
-                    .padding(.horizontal, 5)
-                    .background(GraphitePalette.sheet.opacity(0.92), in: RoundedRectangle(cornerRadius: 3))
-                    .padding(.trailing, 10)
+                // The folded corner alone says notebooks; only the way back out is spelled. On a scrap of paper, so
+                // it stays readable over a PDF's printed margin.
+                if indexOpen {
+                    Text("close")
+                        .font(Font.graphiteLabel(size: 15))
+                        .foregroundStyle(GraphitePalette.graphiteSoft)
+                        .padding(.horizontal, 5)
+                        .background(GraphitePalette.sheet.opacity(0.92), in: RoundedRectangle(cornerRadius: 3))
+                        .padding(.trailing, 10)
+                }
             }
             .frame(minWidth: 72, minHeight: 60, alignment: .topTrailing)
             .contentShape(Rectangle())

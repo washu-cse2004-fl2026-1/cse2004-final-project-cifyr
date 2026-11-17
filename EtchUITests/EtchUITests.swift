@@ -612,10 +612,14 @@ final class EtchUITests: XCTestCase {
         let pen = app.buttons["Writing controls"].coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
         pen.press(forDuration: 0.05, thenDragTo: pen.withOffset(CGVector(dx: 260, dy: -520)), withVelocity: 1600, thenHoldForDuration: 0)
         sleep(1)
-        XCTAssertEqual(island.frame, before, "only the notebooks button carries the island")
+        XCTAssertEqual(island.frame, before, "only the divider carries the island")
+        XCTAssertFalse(app.buttons["open-switcher"].exists, "the notebooks are behind the dog-ear, not on the island")
 
-        // Grabbed by the notebooks button, it's thrown.
-        let grab = app.buttons["open-switcher"].coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+        // Grabbed by the divider between the pen and undo, it's thrown.
+        let penFrame = app.buttons["Writing controls"].frame
+        let undoFrame = app.buttons["undo"].frame
+        let grab = app.coordinate(withNormalizedOffset: .zero)
+            .withOffset(CGVector(dx: penFrame.midX, dy: (penFrame.maxY + undoFrame.minY) / 2))
         grab.press(forDuration: 0.05, thenDragTo: grab.withOffset(CGVector(dx: 260, dy: -520)), withVelocity: 1600, thenHoldForDuration: 0)
         XCTAssertTrue(predicateWait { island.frame.minY < 120 && island.frame.width > island.frame.height }, "frame: \(island.frame)")
         XCTAssertFalse(app.descendants(matching: .any)["ink-menu"].exists, "throwing the island presses nothing")
@@ -626,7 +630,7 @@ final class EtchUITests: XCTestCase {
         app.buttons["Writing controls"].tap()
         XCTAssertTrue(app.descendants(matching: .any)["ink-menu"].waitForExistence(timeout: 3), "buttons still work after a throw")
         // Measured against the buttons: the island's pencil outline is drawn a few points past its edge.
-        let buttonsBottom = max(app.buttons["Writing controls"].frame.maxY, app.buttons["open-switcher"].frame.maxY)
+        let buttonsBottom = max(app.buttons["Writing controls"].frame.maxY, undo.frame.maxY)
         XCTAssertGreaterThan(app.descendants(matching: .any)["ink-menu"].frame.minY, buttonsBottom + 5, "the menu opens below a top island")
         XCTAssertTrue(undo.exists)
     }
@@ -936,7 +940,7 @@ final class EtchUITests: XCTestCase {
         XCTAssertTrue(waitForLabel("Switch notebooks", of: title, timeout: 2))
         keepScreenshot(of: app, named: "Etch Tour Last Step")
 
-        app.buttons["open-switcher"].tap()
+        app.buttons["binder-dog-ear"].tap()
         XCTAssertTrue(app.descendants(matching: .any)["notebook-switcher"].waitForExistence(timeout: 3))
         XCTAssertTrue(waitForLabel("You're set", of: title, timeout: 4), "title: \(title.label)")
         let done = app.buttons["tour-done"]
@@ -1566,7 +1570,7 @@ final class EtchUITests: XCTestCase {
 
     @MainActor
     @discardableResult
-    private func openIndex(in app: XCUIApplication, using opener: String = "open-switcher") -> XCUIElement {
+    private func openIndex(in app: XCUIApplication, using opener: String = "binder-dog-ear") -> XCUIElement {
         let button = app.buttons[opener]
         XCTAssertTrue(button.waitForExistence(timeout: 5))
         button.tap()

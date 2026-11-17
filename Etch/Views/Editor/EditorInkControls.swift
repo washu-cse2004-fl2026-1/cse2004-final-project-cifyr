@@ -190,7 +190,7 @@ struct GestureWalkthroughSheet: View {
                         number: "14",
                         symbol: "sidebar.left",
                         title: "Switch notebooks",
-                        detail: "Swipe in from the left edge with a finger, or tap the sidebar button, to see every notebook, newest first. Tap one to jump straight to it."
+                        detail: "Swipe in from the left edge with a finger, or tap the folded corner at the top right, to see every notebook, newest first. Tap one to jump straight to it."
                     )
                     GestureWalkthroughCard(
                         number: "15",
