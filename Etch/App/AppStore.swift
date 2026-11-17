@@ -97,7 +97,7 @@ final class AppStore: ObservableObject {
             library = try await repository.loadLibrary()
             // There is no home screen: every launch opens on Quick Notes, made on first launch.
             if !library.notebooks.contains(where: \.isQuickNote) {
-                var quickNote = Notebook.make(name: Self.quickNotesName, paper: .dotted, cover: .ink, isQuickNote: true)
+                var quickNote = Notebook.make(name: Self.quickNotesName, paper: .dotted, isQuickNote: true)
                 quickNote.lastOpenedAt = .now
                 library.notebooks.append(quickNote)
                 logger.info("Made Quick Notes \(quickNote.id.uuidString, privacy: .public) for a library of \(self.library.notebooks.count - 1) notebooks")
@@ -126,7 +126,6 @@ final class AppStore: ObservableObject {
         name: String,
         folderID: UUID? = nil,
         paper: PaperStyle = .blank,
-        cover: CoverStyle = .clay,
         layoutMode: NotebookLayoutMode = .pages,
         isQuickNote: Bool = false
     ) async -> UUID? {
@@ -136,7 +135,6 @@ final class AppStore: ObservableObject {
             name: cleanName,
             folderID: folderID,
             paper: paper,
-            cover: cover,
             layoutMode: layoutMode,
             isQuickNote: isQuickNote
         )
@@ -173,7 +171,6 @@ final class AppStore: ObservableObject {
             name: form.resolvedName,
             folderID: folderID,
             paper: form.paper,
-            cover: form.cover,
             layoutMode: form.layoutMode
         )
     }
@@ -200,6 +197,17 @@ final class AppStore: ObservableObject {
         logger.info("Renaming folder \(id.uuidString, privacy: .public) from \(self.library.folders[index].name, privacy: .public) to \(cleanName, privacy: .public)")
         library.folders[index].name = cleanName
         await persistLibrary(operation: "rename folder \(id.uuidString)")
+    }
+
+    // Nil takes the color off, so the folder's notebooks are lettered in plain graphite again.
+    func setFolderInk(id: UUID, inkKey: String?) async {
+        guard let index = library.folders.firstIndex(where: { $0.id == id }) else {
+            logger.error("Can't color folder \(id.uuidString, privacy: .public): it no longer exists")
+            return
+        }
+        logger.info("Coloring folder \(id.uuidString, privacy: .public) \(self.library.folders[index].name, privacy: .public) with \(inkKey ?? "no ink", privacy: .public)")
+        library.folders[index].inkKey = inkKey
+        await persistLibrary(operation: "color folder \(id.uuidString)")
     }
 
     // Removing a folder never removes ink: its notebooks and folders move up to where the folder was.
@@ -292,7 +300,7 @@ final class AppStore: ObservableObject {
     func openQuickNote() async {
         if let quickNote = library.notebooks.first(where: \.isQuickNote) {
             await openNotebook(id: quickNote.id)
-        } else if let id = await createNotebook(name: Self.quickNotesName, paper: .dotted, cover: .ink, isQuickNote: true) {
+        } else if let id = await createNotebook(name: Self.quickNotesName, paper: .dotted, isQuickNote: true) {
             await openNotebook(id: id)
         }
     }
@@ -315,7 +323,7 @@ final class AppStore: ObservableObject {
             await openNotebook(id: id)
             return
         }
-        guard let id = await createNotebook(name: "Tour", paper: .ruled, cover: .moss) else {
+        guard let id = await createNotebook(name: "Tour", paper: .ruled) else {
             logger.error("Could not create the tour notebook; starting the tour in place")
             return
         }
@@ -431,7 +439,7 @@ final class AppStore: ObservableObject {
             await openNotebook(id: id)
             return
         }
-        let notebook = Notebook.make(name: "Practice", cover: .moss)
+        let notebook = Notebook.make(name: "Practice")
         library.notebooks.append(notebook)
         guard await refreshPracticeSheets(notebookID: notebook.id) else {
             library.notebooks.removeAll { $0.id == notebook.id }
@@ -888,7 +896,6 @@ final class AppStore: ObservableObject {
                     ?? url.deletingPathExtension().lastPathComponent,
                 folderID: folderID ?? selectedFolderID,
                 kind: .pdf,
-                cover: .sand,
                 layoutMode: .pages,
                 pages: pages,
                 sourcePDFFile: filename,

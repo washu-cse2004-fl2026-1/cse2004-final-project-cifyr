@@ -191,11 +191,18 @@ struct NotebookSwitcherView: View {
         HStack(spacing: 4) {
             footerButton("import pdf", icon: .pdf, id: "switcher-import-pdf") { importingPDF = true }
             footerButton("new section", icon: .folder, id: "switcher-new-folder") { sheet = .newFolder }
+            footerButton("settings", icon: .settings, id: "switcher-settings") { sheet = .settings }
             Spacer(minLength: 0)
             if GCKeyboard.coalesced != nil {
-                Text("⌘K closes · ⌘0 quick notes")
-                    .font(.graphiteSmall)
-                    .foregroundStyle(GraphitePalette.faint)
+                // The hint gives way first: with three footer actions it only fits on one line, or not at all.
+                ViewThatFits(in: .horizontal) {
+                    Text("⌘K closes · ⌘0 quick notes")
+                    Text("⌘K closes")
+                    Color.clear.frame(width: 0, height: 0)
+                }
+                .font(.graphiteSmall)
+                .foregroundStyle(GraphitePalette.faint)
+                .lineLimit(1)
             }
         }
         .overlay(alignment: .top) {
@@ -208,6 +215,8 @@ struct NotebookSwitcherView: View {
             HStack(spacing: 6) {
                 GraphiteIcon(icon, size: 22, ink: .graphiteSoft, seed: "footer-\(id)").frame(width: 26, height: 26)
                 Text(title).font(Font.graphiteLabel(size: 16)).foregroundStyle(GraphitePalette.graphiteSoft)
+                    .lineLimit(1)
+                    .fixedSize()
             }
                 .padding(.horizontal, 6)
                 .frame(minHeight: 44)
@@ -229,7 +238,8 @@ struct NotebookSwitcherView: View {
             .accessibilityIdentifier("switcher-quick-notes")
         case .notebook(let notebook):
             rowButton(row, title: notebook.name, detail: detail(for: notebook),
-                      icon: icon(for: notebook), isCurrent: notebook.id == currentNotebookID, isHighlighted: isHighlighted) {
+                      icon: icon(for: notebook), isCurrent: notebook.id == currentNotebookID, isHighlighted: isHighlighted,
+                      ink: store.library.ink(forFolder: notebook.folderID)) {
                 open(notebook)
             }
             .contextMenu { notebookMenu(notebook) }
@@ -238,7 +248,8 @@ struct NotebookSwitcherView: View {
             .overlay(alignment: .trailing) { rowMenuButton(id: "notebook-\(notebook.id.uuidString)") { notebookMenu(notebook) } }
         case .folder(let id, let title, let count):
             rowButton(row, title: title, detail: count == 1 ? "1 notebook" : "\(count) notebooks",
-                      icon: .folder, isCurrent: false, isHighlighted: isHighlighted, chevron: true) {
+                      icon: .folder, isCurrent: false, isHighlighted: isHighlighted, chevron: true,
+                      ink: store.library.ink(forFolder: id)) {
                 step(into: id)
             }
             .contextMenu {
@@ -274,6 +285,8 @@ struct NotebookSwitcherView: View {
         isCurrent: Bool,
         isHighlighted: Bool,
         chevron: Bool = false,
+        // A colored folder letters its own name and its notebooks' names in its ink.
+        ink: InkNamedColor? = nil,
         action: @escaping () -> Void
     ) -> some View {
         Button(action: action) {
@@ -283,7 +296,7 @@ struct NotebookSwitcherView: View {
                     .accessibilityHidden(true)
                 Text(title)
                     .font(Font.graphiteLabel(size: 17))
-                    .foregroundStyle(GraphitePalette.graphite)
+                    .foregroundStyle(ink.map { Color(uiColor: $0.uiColor) } ?? GraphitePalette.graphite)
                     .lineLimit(1)
                     // Exam PDFs share their start and end ("Midterm_2_…_Exam"); the middle is what's dropped.
                     .truncationMode(.middle)
@@ -357,6 +370,16 @@ struct NotebookSwitcherView: View {
     @ViewBuilder
     private func folderMenu(_ folder: NotebookFolder) -> some View {
         Button { sheet = .renameFolder(folder) } label: { Label("Rename", systemImage: "pencil") }
+        Menu {
+            Button { color(folder, with: nil) } label: {
+                Label("No Color", systemImage: folder.inkKey == nil ? "checkmark" : "circle")
+            }
+            ForEach(NotebookFolder.inkChoices, id: \.key) { ink in
+                Button { color(folder, with: ink.key) } label: {
+                    Label(ink.title, systemImage: folder.inkKey == ink.key ? "checkmark" : "circle.fill")
+                }
+            }
+        } label: { Label("Color", systemImage: "paintpalette") }
         Button(role: .destructive) { folderToDelete = folder } label: { Label("Delete Section", systemImage: "trash") }
     }
 
@@ -378,6 +401,10 @@ struct NotebookSwitcherView: View {
             NameEntrySheet(title: "Rename Section", prompt: "Section name", initialValue: folder.name) { name in
                 await store.renameFolder(id: folder.id, name: name)
             }
+        case .settings:
+            // Page-sized, like turning to another page of the binder rather than a small card over it.
+            SettingsNotebookView()
+                .presentationSizing(.page)
         case .export(let notebook):
             NotebookExportSheet(
                 notebook: notebook,
@@ -411,6 +438,11 @@ struct NotebookSwitcherView: View {
         logger.debug("Stepping into section \(folderID?.uuidString ?? "loose", privacy: .public)")
         query = ""
         withAnimation(reduceMotion ? nil : .snappy(duration: 0.18)) { place = .folder(folderID) }
+    }
+
+    private func color(_ folder: NotebookFolder, with inkKey: String?) {
+        logger.info("Coloring section \(folder.id.uuidString, privacy: .public) \(inkKey ?? "none", privacy: .public) from the switcher")
+        Task { await store.setFolderInk(id: folder.id, inkKey: inkKey) }
     }
 
     private func move(_ notebook: Notebook, to folderID: UUID?) {
@@ -486,6 +518,7 @@ private enum SwitcherSheet: Identifiable {
     case rename(Notebook)
     case renameFolder(NotebookFolder)
     case export(Notebook)
+    case settings
 
     var id: String {
         switch self {
@@ -494,6 +527,7 @@ private enum SwitcherSheet: Identifiable {
         case .rename(let notebook): "rename-\(notebook.id.uuidString)"
         case .renameFolder(let folder): "rename-folder-\(folder.id.uuidString)"
         case .export(let notebook): "export-\(notebook.id.uuidString)"
+        case .settings: "settings"
         }
     }
 }

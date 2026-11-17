@@ -229,7 +229,13 @@ final class EtchUITests: XCTestCase {
         let teach = app.buttons["handwriting-teach"]
         let form = app.collectionViews["controls-form"]
         XCTAssertTrue(form.waitForExistence(timeout: 3), "More settings opens its list")
-        for _ in 0..<15 where !(teach.exists && teach.isHittable) { form.swipeUp() }
+        // The handwriting lesson lives on the settings page, which the more-settings list pushes from its first row.
+        let settingsRow = app.buttons["controls-settings"]
+        XCTAssertTrue(settingsRow.waitForExistence(timeout: 3))
+        settingsRow.tap()
+        let page = app.descendants(matching: .any)["settings-page"]
+        XCTAssertTrue(page.waitForExistence(timeout: 3), "the settings row opens the settings page")
+        for _ in 0..<8 where !(teach.exists && teach.isHittable) { app.swipeUp() }
         XCTAssertTrue(teach.waitForExistence(timeout: 3), "the Handwriting section offers the lesson")
         keepScreenshot(of: app, named: "Etch Handwriting Section")
         teach.tap()
@@ -660,10 +666,14 @@ final class EtchUITests: XCTestCase {
         let pen = app.buttons["Writing controls"].coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
         pen.press(forDuration: 0.05, thenDragTo: pen.withOffset(CGVector(dx: 260, dy: -520)), withVelocity: 1600, thenHoldForDuration: 0)
         sleep(1)
-        XCTAssertEqual(island.frame, before, "only the notebooks button carries the island")
+        XCTAssertEqual(island.frame, before, "only the divider carries the island")
+        XCTAssertFalse(app.buttons["open-switcher"].exists, "the notebooks are behind the dog-ear, not on the island")
 
-        // Grabbed by the notebooks button, it's thrown.
-        let grab = app.buttons["open-switcher"].coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+        // Grabbed by the divider between the pen and undo, it's thrown.
+        let penFrame = app.buttons["Writing controls"].frame
+        let undoFrame = app.buttons["undo"].frame
+        let grab = app.coordinate(withNormalizedOffset: .zero)
+            .withOffset(CGVector(dx: penFrame.midX, dy: (penFrame.maxY + undoFrame.minY) / 2))
         grab.press(forDuration: 0.05, thenDragTo: grab.withOffset(CGVector(dx: 260, dy: -520)), withVelocity: 1600, thenHoldForDuration: 0)
         XCTAssertTrue(predicateWait { island.frame.minY < 120 && island.frame.width > island.frame.height }, "frame: \(island.frame)")
         XCTAssertFalse(app.descendants(matching: .any)["ink-menu"].exists, "throwing the island presses nothing")
@@ -674,7 +684,7 @@ final class EtchUITests: XCTestCase {
         app.buttons["Writing controls"].tap()
         XCTAssertTrue(app.descendants(matching: .any)["ink-menu"].waitForExistence(timeout: 3), "buttons still work after a throw")
         // Measured against the buttons: the island's pencil outline is drawn a few points past its edge.
-        let buttonsBottom = max(app.buttons["Writing controls"].frame.maxY, app.buttons["open-switcher"].frame.maxY)
+        let buttonsBottom = max(app.buttons["Writing controls"].frame.maxY, undo.frame.maxY)
         XCTAssertGreaterThan(app.descendants(matching: .any)["ink-menu"].frame.minY, buttonsBottom + 5, "the menu opens below a top island")
         XCTAssertTrue(undo.exists)
     }
@@ -984,7 +994,7 @@ final class EtchUITests: XCTestCase {
         XCTAssertTrue(waitForLabel("Switch notebooks", of: title, timeout: 2))
         keepScreenshot(of: app, named: "Etch Tour Last Step")
 
-        app.buttons["open-switcher"].tap()
+        app.buttons["binder-dog-ear"].tap()
         XCTAssertTrue(app.descendants(matching: .any)["notebook-switcher"].waitForExistence(timeout: 3))
         XCTAssertTrue(waitForLabel("You're set", of: title, timeout: 4), "title: \(title.label)")
         let done = app.buttons["tour-done"]
@@ -1352,6 +1362,154 @@ final class EtchUITests: XCTestCase {
         XCTAssertEqual(app.buttons.matching(identifier: "switcher-folder").count, 0)
     }
 
+    // The index's footer opens every setting on one paper page, in the binder's own pencil controls.
+    @MainActor
+    func testIndexFooterOpensTheSettingsPage() throws {
+        XCUIDevice.shared.orientation = .portrait
+        let app = launchApp(hasCompletedInkGuide: true)
+        openIndex(in: app)
+        let settingsButton = app.buttons["switcher-settings"]
+        XCTAssertTrue(settingsButton.exists, "settings sits beside import pdf and new section")
+        XCTAssertEqual(settingsButton.frame.midY, app.buttons["switcher-new-folder"].frame.midY, accuracy: 2, "on the same footer line")
+        keepScreenshot(of: app, named: "Etch Index Footer Settings")
+        settingsButton.tap()
+
+        let page = app.descendants(matching: .any)["settings-page"]
+        XCTAssertTrue(page.waitForExistence(timeout: 3))
+        XCTAssertTrue(app.buttons["writing-hand-picker"].exists)
+        let engine = app.buttons["math-engine-picker"]
+        XCTAssertTrue(engine.exists)
+        // The simulator keeps settings between runs; an earlier run that stopped midway may have left Ollama chosen.
+        if engine.value as? String != "Claude" {
+            engine.tap()
+            app.buttons["Claude"].firstMatch.tap()
+        }
+        XCTAssertTrue(waitForValue("Claude", of: engine, timeout: 3))
+        XCTAssertTrue(app.secureTextFields["math-key-field"].exists, "the Anthropic key is typed into a secure field")
+        XCTAssertFalse(app.textFields["math-ollama-url"].exists, "the Mac's address is only asked for with Ollama")
+        keepScreenshot(of: app, named: "Etch Settings Page")
+
+        engine.tap()
+        app.buttons["Ollama"].firstMatch.tap()
+        XCTAssertTrue(waitForValue("Ollama", of: engine, timeout: 3))
+        let address = app.textFields["math-ollama-url"]
+        XCTAssertTrue(address.waitForExistence(timeout: 3))
+        address.tap()
+        address.typeText("http://192.168.1.4")
+        XCTAssertTrue(app.staticTexts["Use the Mac's Tailscale name (….ts.net) or an https address."].waitForExistence(timeout: 2),
+                      "an address that can't be used says so")
+        address.clearAndType("mac.tail1234.ts.net")
+        XCTAssertTrue(app.textFields["math-ollama-model"].exists)
+        XCTAssertTrue(app.secureTextFields["math-key-field"].exists, "the tunnel token is a secure field too")
+        keepScreenshot(of: app, named: "Etch Settings Ollama")
+
+        // A toggle trait, so it may surface as a switch rather than a button.
+        let diagnostics = app.descendants(matching: .any)["gesture-diagnostics-toggle"]
+        for _ in 0..<6 where !(diagnostics.exists && diagnostics.isHittable) { app.swipeUp() }
+        let wasOn = diagnostics.value as? String
+        diagnostics.tap()
+        XCTAssertTrue(predicateWait(timeout: 2) { diagnostics.value as? String != wasOn }, "the pencilled box toggles")
+        keepScreenshot(of: app, named: "Etch Settings Diagnostics")
+        diagnostics.tap()
+
+        app.buttons["settings-done"].tap()
+        XCTAssertTrue(page.waitForNonExistence(timeout: 3))
+        // Saved where the math readers look: reopening shows Ollama and the address.
+        app.buttons["switcher-settings"].tap()
+        XCTAssertTrue(page.waitForExistence(timeout: 3))
+        XCTAssertTrue(waitForValue("Ollama", of: engine, timeout: 3))
+        XCTAssertEqual(app.textFields["math-ollama-url"].value as? String, "mac.tail1234.ts.net")
+
+        // Back to how the other tests expect the simulator.
+        app.textFields["math-ollama-url"].clearAndType("")
+        engine.tap()
+        app.buttons["Claude"].firstMatch.tap()
+        XCTAssertTrue(waitForValue("Claude", of: engine, timeout: 3))
+        app.buttons["settings-done"].tap()
+        XCTAssertTrue(page.waitForNonExistence(timeout: 3))
+    }
+
+    // A colored section letters its notebooks' names in its ink in the index.
+    @MainActor
+    func testColoredSectionLettersItsNotebooksInItsInk() throws {
+        XCUIDevice.shared.orientation = .portrait
+        let app = launchApp(hasCompletedInkGuide: true)
+        createNotebook(named: "Lab", in: app)
+        XCTAssertTrue(waitForLabel(binderTitle("Lab"), of: app.buttons["binder-title"], timeout: 5))
+
+        openIndex(in: app)
+        app.buttons["switcher-new-folder"].tap()
+        let folderName = app.textFields["Section name, like MTX"]
+        XCTAssertTrue(folderName.waitForExistence(timeout: 3))
+        folderName.tap()
+        folderName.typeText("Physics")
+        app.buttons["Save"].tap()
+        XCTAssertTrue(waitForLabel("New notebook in Physics", of: app.buttons["switcher-new-notebook"], timeout: 3))
+        app.buttons["switcher-back"].tap()
+
+        sectionRow("Loose sheets", in: app).tap()
+        let lab = notebookRow("Lab", in: app)
+        XCTAssertTrue(lab.waitForExistence(timeout: 3))
+        lab.press(forDuration: 1.0)
+        app.buttons["Move to Section"].tap()
+        app.buttons["Physics"].firstMatch.tap()
+        XCTAssertTrue(lab.waitForNonExistence(timeout: 3))
+        app.buttons["switcher-back"].tap()
+
+        let physics = sectionRow("Physics", in: app)
+        XCTAssertTrue(physics.waitForExistence(timeout: 3))
+        physics.tap()
+        XCTAssertTrue(lab.waitForExistence(timeout: 3))
+        XCTAssertEqual(redPixelCount(in: lab.frame), 0, "an uncolored section keeps graphite names")
+        app.buttons["switcher-back"].tap()
+
+        physics.press(forDuration: 1.0)
+        app.buttons["Color"].tap()
+        let red = app.buttons["Red"].firstMatch
+        XCTAssertTrue(red.waitForExistence(timeout: 3), "the section's color menu offers the island's inks")
+        red.tap()
+        XCTAssertTrue(predicateWait(timeout: 3) { self.redPixelCount(in: physics.frame) > 20 }, "the section's own name takes its ink")
+
+        physics.tap()
+        XCTAssertTrue(lab.waitForExistence(timeout: 3))
+        XCTAssertTrue(predicateWait(timeout: 3) { self.redPixelCount(in: lab.frame) > 20 }, "its notebook's name is lettered in red")
+        keepScreenshot(of: app, named: "Etch Colored Section")
+
+        // Search finds it lettered the same way.
+        app.buttons["switcher-back"].tap()
+        let search = app.textFields["switcher-search"]
+        search.tap()
+        search.typeText("lab")
+        XCTAssertTrue(lab.waitForExistence(timeout: 3))
+        XCTAssertTrue(predicateWait(timeout: 3) { self.redPixelCount(in: lab.frame) > 20 }, "search results keep the color")
+        app.buttons["Clear search"].tap()
+
+        physics.press(forDuration: 1.0)
+        app.buttons["Color"].tap()
+        app.buttons["No Color"].firstMatch.tap()
+        XCTAssertTrue(predicateWait(timeout: 3) { self.redPixelCount(in: physics.frame) == 0 }, "no color goes back to graphite")
+    }
+
+    // Red-ink pixels (not graphite or the blue pencil) in `rect`, in screen points.
+    private func redPixelCount(in rect: CGRect) -> Int {
+        let image = XCUIScreen.main.screenshot().image
+        guard let cgImage = image.cgImage, !rect.isEmpty else { return 0 }
+        let scale = CGFloat(cgImage.width) / image.size.width
+        let pixelRect = CGRect(x: rect.minX * scale, y: rect.minY * scale, width: rect.width * scale, height: rect.height * scale).integral
+        guard let cropped = cgImage.cropping(to: pixelRect) else { return 0 }
+        let width = cropped.width, height = cropped.height
+        var pixels = [UInt8](repeating: 0, count: width * height * 4)
+        let context = CGContext(data: &pixels, width: width, height: height, bitsPerComponent: 8, bytesPerRow: width * 4,
+                                space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
+        context.draw(cropped, in: CGRect(x: 0, y: 0, width: width, height: height))
+        var count = 0
+        for index in stride(from: 0, to: pixels.count, by: 4) {
+            let red = Int(pixels[index]), green = Int(pixels[index + 1]), blue = Int(pixels[index + 2])
+            if red > 140, red - green > 70, red - blue > 70 { count += 1 }
+        }
+        return count
+    }
+
     @MainActor
     private func launchApp(
         hasCompletedInkGuide: Bool,
@@ -1554,7 +1712,7 @@ final class EtchUITests: XCTestCase {
 
     @MainActor
     @discardableResult
-    private func openIndex(in app: XCUIApplication, using opener: String = "open-switcher") -> XCUIElement {
+    private func openIndex(in app: XCUIApplication, using opener: String = "binder-dog-ear") -> XCUIElement {
         let button = app.buttons[opener]
         XCTAssertTrue(button.waitForExistence(timeout: 5))
         button.tap()

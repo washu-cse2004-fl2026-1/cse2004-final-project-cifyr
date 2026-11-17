@@ -78,29 +78,6 @@ enum EtchTheme {
     )
     // One interactive hue: selections use the accent too.
     static let selection = accent
-    static let moss = adaptive(
-        light: RGB(0.255, 0.365, 0.302),
-        dark: RGB(0.224, 0.341, 0.278)
-    )
-    static let plum = adaptive(
-        light: RGB(0.345, 0.235, 0.337),
-        dark: RGB(0.302, 0.204, 0.294)
-    )
-
-    static func coverColor(_ style: CoverStyle) -> Color {
-        switch style {
-        case .clay:
-            adaptive(light: RGB(0.588, 0.267, 0.235), dark: RGB(0.475, 0.204, 0.180))
-        case .moss:
-            moss
-        case .ink:
-            adaptive(light: RGB(0.137, 0.145, 0.161), dark: RGB(0.102, 0.110, 0.125))
-        case .sand:
-            adaptive(light: RGB(0.475, 0.373, 0.251), dark: RGB(0.392, 0.298, 0.196))
-        case .plum:
-            plum
-        }
-    }
 
     private struct RGB {
         let red: CGFloat

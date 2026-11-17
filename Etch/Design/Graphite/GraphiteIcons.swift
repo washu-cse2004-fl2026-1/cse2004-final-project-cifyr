@@ -2,12 +2,12 @@ import SwiftUI
 
 enum GraphiteIconName: String, CaseIterable, Sendable {
     case notebooks, pencil, eraser, highlighter, undo, redo, search, folder, page, pdf, canvas, plus, recenter
-    case dogEar, dial, share, trash, more, back
+    case dogEar, dial, share, trash, more, back, settings
 
     /// The prototype draws island icons in a 30-unit box and row icons in 26 (back in 22); new icons use 30.
     var viewBox: CGFloat {
         switch self {
-        case .search, .folder, .page, .pdf, .canvas, .plus, .dogEar, .dial: 26
+        case .search, .folder, .page, .pdf, .canvas, .plus, .dogEar, .dial, .settings: 26
         case .back: 22
         default: 30
         }
@@ -121,6 +121,12 @@ enum GraphiteIcons {
         case .back:
             pen.line(18, 11, 4, 11, width: 1.5, roughness: 0.4)
             pen.arrowHead(at: p(4, 11), angle: .pi, size: 6, width: 1.5)
+        case .settings:
+            // Three slider rails, each knob set somewhere else along its line.
+            for (y, knob): (CGFloat, CGFloat) in [(7, 17), (13, 8), (19, 14)] {
+                pen.line(4, y, 22, y, width: 1.2, roughness: 0.4)
+                pen.loop(center: p(knob, y), rx: 2.4, ry: 2.4, turns: 1.6, width: 1.5)
+            }
         }
     }
 }

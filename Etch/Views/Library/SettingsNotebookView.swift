@@ -1,0 +1,194 @@
+import OSLog
+import SwiftUI
+
+// Every setting on one page of the binder, lettered in pencil like the rest of the notebook. Opened from the
+// index's footer, and from the editor's more-settings sheet, which pushes this same page.
+struct SettingsNotebookView: View {
+    @Environment(\.dismiss) private var dismiss
+    @StateObject private var settings = EtchSettings()
+    var handwriting: HandwritingStore = .shared
+    // The editor shares its own live trace; opened from the index, the page shares the trace file itself.
+    var onShareGestureTrace: (() -> Void)?
+
+    @State private var knownGlyphs = 0
+    @State private var lessonOpen = false
+    @State private var confirmingForget = false
+    @State private var sharingTrace = false
+    @State private var traceProblem: String?
+    private let logger = Logger(subsystem: "com.cadenwarren.etch", category: "settings")
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 40) {
+                header
+                writingSection
+                mathSection
+                handwritingSection
+                diagnosticsSection
+            }
+            .padding(.leading, 72)
+            .padding(.trailing, 40)
+            .padding(.vertical, 36)
+            .frame(maxWidth: 700, alignment: .leading)
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .scrollDismissesKeyboard(.interactively)
+        .background(alignment: .leading) {
+            // The margin rule of a notebook page, in faint red pencil.
+            SketchLine(from: .top, to: .bottom, seed: "settings-margin", lineWidth: 1, ink: .pencilRed, roughness: 0.2)
+                .frame(width: 6)
+                .opacity(0.35)
+                .padding(.leading, 48)
+                .ignoresSafeArea()
+                .accessibilityHidden(true)
+        }
+        .graphitePaper()
+        .environment(\.colorScheme, .light)
+        .toolbar(.hidden, for: .navigationBar)
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("settings-page")
+        .onAppear(perform: appear)
+        .onChange(of: lessonOpen) { if !lessonOpen { refreshHandwriting() } }
+        .sheet(isPresented: $lessonOpen) { HandwritingLessonView(store: handwriting) }
+        .sheet(isPresented: $sharingTrace) { ShareSheet(items: [Self.traceURL]) }
+        .confirmationDialog("Forget your handwriting?", isPresented: $confirmingForget, titleVisibility: .visible) {
+            Button("Forget", role: .destructive) {
+                logger.info("Forgetting the writer's handwriting (\(knownGlyphs) characters) from settings")
+                handwriting.reset()
+                refreshHandwriting()
+            }
+        } message: {
+            Text("Answers go back to Etch's own hand until it learns yours again.")
+        }
+    }
+
+    // MARK: Sections
+
+    private var header: some View {
+        HStack(alignment: .firstTextBaseline) {
+            Text("Settings")
+                .font(.graphiteLabel(size: 38, relativeTo: .largeTitle))
+                .foregroundStyle(GraphitePalette.graphite)
+                .graphiteUnderline(seed: "settings-title", lineWidth: 1.4, ink: .graphiteSoft)
+                .accessibilityAddTraits(.isHeader)
+            Spacer(minLength: 16)
+            Button { dismiss() } label: {
+                Text("done")
+                    .font(.graphiteLabel(size: 19))
+                    .foregroundStyle(GraphitePalette.pencilBlue)
+                    .frame(minWidth: 44, minHeight: 44)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Done")
+            .accessibilityIdentifier("settings-done")
+        }
+    }
+
+    private var writingSection: some View {
+        GraphiteFormSection(title: "Writing", note: "Tools, undo and redo sit on the side of your other hand.") {
+            GraphiteMenuPicker(title: "Writing hand", selection: $settings.writingHand,
+                               options: WritingHand.allCases.map { ($0, $0.title) }, identifier: "writing-hand-picker")
+        }
+    }
+
+    private var mathSection: some View {
+        GraphiteFormSection(title: "Math", note: settings.isOllama
+            ? "Sums are worked out on this iPad. Integrals, derivatives, equations and matrices are sent as a picture of just that handwriting to the Ollama on your Mac, and an answer is offered only after the iPad checks it."
+            : "Sums are worked out on this iPad. With a key, integrals, derivatives, equations and matrices are sent to Anthropic as a picture of just that handwriting, and an answer is offered only after the iPad checks it."
+        ) {
+            GraphiteMenuPicker(title: "Worked out by", selection: $settings.mathEngine,
+                               options: MathEngine.allCases.map { ($0, $0.title) }, identifier: "math-engine-picker")
+
+            if settings.isOllama {
+                GraphiteTextField(title: "Mac address", text: $settings.ollamaURL, prompt: "name.ts.net or https://…", keyboard: .URL,
+                                  identifier: "math-ollama-url")
+                if let problem = settings.ollamaURLProblem {
+                    GraphiteFormNote(text: problem, isProblem: true)
+                }
+                GraphiteTextField(title: "Model", text: $settings.ollamaModel, prompt: OllamaMathReader.defaultModel,
+                                  identifier: "math-ollama-model")
+            }
+
+            if settings.hasSecret {
+                GraphiteFormNote(text: settings.isOllama ? "Token saved on this iPad." : "Key saved on this iPad.")
+                    .accessibilityIdentifier("math-key-saved")
+                GraphiteFormButton(title: settings.isOllama ? "Remove Token" : "Remove Key", icon: .trash, isDestructive: true,
+                                   action: settings.removeSecret)
+                    .accessibilityIdentifier("math-key-remove")
+            } else {
+                GraphiteTextField(title: settings.isOllama ? "Tunnel token" : "Anthropic API key", text: $settings.secretDraft,
+                                  prompt: settings.isOllama ? "paste the token" : "sk-ant-…", isSecure: true,
+                                  identifier: "math-key-field", onSubmit: settings.saveSecret)
+                GraphiteFormButton(title: settings.isOllama ? "Save Token" : "Save Key", isEnabled: settings.canSaveSecret,
+                                   action: settings.saveSecret)
+                    .accessibilityIdentifier("math-key-save")
+            }
+            if let problem = settings.problem {
+                GraphiteFormNote(text: problem, isProblem: true)
+            }
+        }
+    }
+
+    private var handwritingSection: some View {
+        GraphiteFormSection(
+            title: "Handwriting",
+            note: knownGlyphs == 0
+                ? "Answers are written in Etch's own hand until it learns yours, from a short lesson or from math you keep."
+                : "Etch writes answers in your hand. It knows \(knownGlyphs) characters and keeps learning from math you keep.",
+            noteID: "handwriting-known"
+        ) {
+            GraphiteFormButton(title: "Teach Etch My Handwriting", icon: .pencil) { lessonOpen = true }
+                .accessibilityIdentifier("handwriting-teach")
+            if knownGlyphs > 0 {
+                GraphiteFormButton(title: "Forget My Handwriting", icon: .trash, isDestructive: true) { confirmingForget = true }
+                    .accessibilityIdentifier("handwriting-forget")
+            }
+        }
+    }
+
+    private var diagnosticsSection: some View {
+        GraphiteFormSection(title: "Diagnostics",
+                            note: "Shows why a loop or command was not recognized and records each attempt for tuning.") {
+            GraphiteToggle(title: "Record gesture diagnostics", isOn: $settings.gestureDiagnostics)
+                .accessibilityIdentifier("gesture-diagnostics-toggle")
+            if settings.gestureDiagnostics {
+                GraphiteFormButton(title: "Share Gesture Trace", icon: .share, action: shareTrace)
+                    .accessibilityIdentifier("gesture-trace-share")
+                if let traceProblem {
+                    GraphiteFormNote(text: traceProblem, isProblem: true)
+                }
+            }
+        }
+    }
+
+    // MARK: Behaviour
+
+    private func appear() {
+        logger.debug("Settings opened: math by \(settings.mathEngine.rawValue, privacy: .public), \(settings.writingHand.rawValue, privacy: .public) hand")
+        settings.refreshSecrets()
+        refreshHandwriting()
+    }
+
+    private func refreshHandwriting() {
+        knownGlyphs = handwriting.profile.glyphCount
+    }
+
+    private func shareTrace() {
+        if let onShareGestureTrace {
+            onShareGestureTrace()
+            return
+        }
+        let url = Self.traceURL
+        guard FileManager.default.fileExists(atPath: url.path) else {
+            logger.info("No gesture trace to share yet at \(url.path, privacy: .public)")
+            traceProblem = "Nothing recorded yet. Try a gesture, then share."
+            return
+        }
+        traceProblem = nil
+        sharingTrace = true
+    }
+
+    // Where the editor's trace writes, read without starting a trace of our own.
+    private static var traceURL: URL { InkGestureTrace().fileURL }
+}
