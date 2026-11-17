@@ -19,6 +19,18 @@ extension LibrarySnapshot {
         }
         return names.joined(separator: " / ")
     }
+
+    // The ink a notebook's name is lettered in: its folder's, or the nearest enclosing folder's that has one.
+    // Nil means the plain graphite every name had before folders took a color.
+    func ink(forFolder folderID: UUID?) -> InkNamedColor? {
+        var current = folderID.flatMap { id in folders.first { $0.id == id } }
+        var seen: Set<UUID> = []
+        while let folder = current, seen.insert(folder.id).inserted {
+            if let ink = folder.ink { return ink }
+            current = folder.parentID.flatMap { parent in folders.first { $0.id == parent } }
+        }
+        return nil
+    }
 }
 
 struct NotebookFolder: Identifiable, Codable, Equatable, Sendable {
@@ -26,6 +38,14 @@ struct NotebookFolder: Identifiable, Codable, Equatable, Sendable {
     var name: String
     var parentID: UUID?
     let createdAt: Date
+    // An InkColorCatalog key such as "red". Optional, so folders saved before colors existed decode without one.
+    var inkKey: String? = nil
+
+    // The inks a folder can take: the same few the island fans out and shapes fill with.
+    static var inkChoices: [InkNamedColor] { ShapeFill.inks }
+
+    // A key that no longer names a color reads as no color rather than failing the whole library.
+    var ink: InkNamedColor? { inkKey.flatMap(InkColorCatalog.color(named:)) }
 }
 
 struct Notebook: Identifiable, Codable, Equatable, Sendable {

@@ -197,6 +197,17 @@ final class AppStore: ObservableObject {
         await persistLibrary(operation: "rename folder \(id.uuidString)")
     }
 
+    // Nil takes the color off, so the folder's notebooks are lettered in plain graphite again.
+    func setFolderInk(id: UUID, inkKey: String?) async {
+        guard let index = library.folders.firstIndex(where: { $0.id == id }) else {
+            logger.error("Can't color folder \(id.uuidString, privacy: .public): it no longer exists")
+            return
+        }
+        logger.info("Coloring folder \(id.uuidString, privacy: .public) \(self.library.folders[index].name, privacy: .public) with \(inkKey ?? "no ink", privacy: .public)")
+        library.folders[index].inkKey = inkKey
+        await persistLibrary(operation: "color folder \(id.uuidString)")
+    }
+
     // Removing a folder never removes ink: its notebooks and folders move up to where the folder was.
     func deleteFolder(id: UUID) async {
         guard let folder = library.folders.first(where: { $0.id == id }) else { return }

@@ -1283,6 +1283,87 @@ final class EtchUITests: XCTestCase {
         XCTAssertEqual(app.buttons.matching(identifier: "switcher-folder").count, 0)
     }
 
+    // A colored section letters its notebooks' names in its ink in the index.
+    @MainActor
+    func testColoredSectionLettersItsNotebooksInItsInk() throws {
+        XCUIDevice.shared.orientation = .portrait
+        let app = launchApp(hasCompletedInkGuide: true)
+        createNotebook(named: "Lab", in: app)
+        XCTAssertTrue(waitForLabel(binderTitle("Lab"), of: app.buttons["binder-title"], timeout: 5))
+
+        openIndex(in: app)
+        app.buttons["switcher-new-folder"].tap()
+        let folderName = app.textFields["Section name, like MTX"]
+        XCTAssertTrue(folderName.waitForExistence(timeout: 3))
+        folderName.tap()
+        folderName.typeText("Physics")
+        app.buttons["Save"].tap()
+        XCTAssertTrue(waitForLabel("New notebook in Physics", of: app.buttons["switcher-new-notebook"], timeout: 3))
+        app.buttons["switcher-back"].tap()
+
+        sectionRow("Loose sheets", in: app).tap()
+        let lab = notebookRow("Lab", in: app)
+        XCTAssertTrue(lab.waitForExistence(timeout: 3))
+        lab.press(forDuration: 1.0)
+        app.buttons["Move to Section"].tap()
+        app.buttons["Physics"].firstMatch.tap()
+        XCTAssertTrue(lab.waitForNonExistence(timeout: 3))
+        app.buttons["switcher-back"].tap()
+
+        let physics = sectionRow("Physics", in: app)
+        XCTAssertTrue(physics.waitForExistence(timeout: 3))
+        physics.tap()
+        XCTAssertTrue(lab.waitForExistence(timeout: 3))
+        XCTAssertEqual(redPixelCount(in: lab.frame), 0, "an uncolored section keeps graphite names")
+        app.buttons["switcher-back"].tap()
+
+        physics.press(forDuration: 1.0)
+        app.buttons["Color"].tap()
+        let red = app.buttons["Red"].firstMatch
+        XCTAssertTrue(red.waitForExistence(timeout: 3), "the section's color menu offers the island's inks")
+        red.tap()
+        XCTAssertTrue(predicateWait(timeout: 3) { self.redPixelCount(in: physics.frame) > 20 }, "the section's own name takes its ink")
+
+        physics.tap()
+        XCTAssertTrue(lab.waitForExistence(timeout: 3))
+        XCTAssertTrue(predicateWait(timeout: 3) { self.redPixelCount(in: lab.frame) > 20 }, "its notebook's name is lettered in red")
+        keepScreenshot(of: app, named: "Etch Colored Section")
+
+        // Search finds it lettered the same way.
+        app.buttons["switcher-back"].tap()
+        let search = app.textFields["switcher-search"]
+        search.tap()
+        search.typeText("lab")
+        XCTAssertTrue(lab.waitForExistence(timeout: 3))
+        XCTAssertTrue(predicateWait(timeout: 3) { self.redPixelCount(in: lab.frame) > 20 }, "search results keep the color")
+        app.buttons["Clear search"].tap()
+
+        physics.press(forDuration: 1.0)
+        app.buttons["Color"].tap()
+        app.buttons["No Color"].firstMatch.tap()
+        XCTAssertTrue(predicateWait(timeout: 3) { self.redPixelCount(in: physics.frame) == 0 }, "no color goes back to graphite")
+    }
+
+    // Red-ink pixels (not graphite or the blue pencil) in `rect`, in screen points.
+    private func redPixelCount(in rect: CGRect) -> Int {
+        let image = XCUIScreen.main.screenshot().image
+        guard let cgImage = image.cgImage, !rect.isEmpty else { return 0 }
+        let scale = CGFloat(cgImage.width) / image.size.width
+        let pixelRect = CGRect(x: rect.minX * scale, y: rect.minY * scale, width: rect.width * scale, height: rect.height * scale).integral
+        guard let cropped = cgImage.cropping(to: pixelRect) else { return 0 }
+        let width = cropped.width, height = cropped.height
+        var pixels = [UInt8](repeating: 0, count: width * height * 4)
+        let context = CGContext(data: &pixels, width: width, height: height, bitsPerComponent: 8, bytesPerRow: width * 4,
+                                space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
+        context.draw(cropped, in: CGRect(x: 0, y: 0, width: width, height: height))
+        var count = 0
+        for index in stride(from: 0, to: pixels.count, by: 4) {
+            let red = Int(pixels[index]), green = Int(pixels[index + 1]), blue = Int(pixels[index + 2])
+            if red > 140, red - green > 70, red - blue > 70 { count += 1 }
+        }
+        return count
+    }
+
     @MainActor
     private func launchApp(
         hasCompletedInkGuide: Bool,

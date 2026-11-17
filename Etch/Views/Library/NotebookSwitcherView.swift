@@ -229,7 +229,8 @@ struct NotebookSwitcherView: View {
             .accessibilityIdentifier("switcher-quick-notes")
         case .notebook(let notebook):
             rowButton(row, title: notebook.name, detail: detail(for: notebook),
-                      icon: icon(for: notebook), isCurrent: notebook.id == currentNotebookID, isHighlighted: isHighlighted) {
+                      icon: icon(for: notebook), isCurrent: notebook.id == currentNotebookID, isHighlighted: isHighlighted,
+                      ink: store.library.ink(forFolder: notebook.folderID)) {
                 open(notebook)
             }
             .contextMenu { notebookMenu(notebook) }
@@ -238,7 +239,8 @@ struct NotebookSwitcherView: View {
             .overlay(alignment: .trailing) { rowMenuButton(id: "notebook-\(notebook.id.uuidString)") { notebookMenu(notebook) } }
         case .folder(let id, let title, let count):
             rowButton(row, title: title, detail: count == 1 ? "1 notebook" : "\(count) notebooks",
-                      icon: .folder, isCurrent: false, isHighlighted: isHighlighted, chevron: true) {
+                      icon: .folder, isCurrent: false, isHighlighted: isHighlighted, chevron: true,
+                      ink: store.library.ink(forFolder: id)) {
                 step(into: id)
             }
             .contextMenu {
@@ -274,6 +276,8 @@ struct NotebookSwitcherView: View {
         isCurrent: Bool,
         isHighlighted: Bool,
         chevron: Bool = false,
+        // A colored folder letters its own name and its notebooks' names in its ink.
+        ink: InkNamedColor? = nil,
         action: @escaping () -> Void
     ) -> some View {
         Button(action: action) {
@@ -283,7 +287,7 @@ struct NotebookSwitcherView: View {
                     .accessibilityHidden(true)
                 Text(title)
                     .font(Font.graphiteLabel(size: 17))
-                    .foregroundStyle(GraphitePalette.graphite)
+                    .foregroundStyle(ink.map { Color(uiColor: $0.uiColor) } ?? GraphitePalette.graphite)
                     .lineLimit(1)
                     // Exam PDFs share their start and end ("Midterm_2_…_Exam"); the middle is what's dropped.
                     .truncationMode(.middle)
@@ -357,6 +361,16 @@ struct NotebookSwitcherView: View {
     @ViewBuilder
     private func folderMenu(_ folder: NotebookFolder) -> some View {
         Button { sheet = .renameFolder(folder) } label: { Label("Rename", systemImage: "pencil") }
+        Menu {
+            Button { color(folder, with: nil) } label: {
+                Label("No Color", systemImage: folder.inkKey == nil ? "checkmark" : "circle")
+            }
+            ForEach(NotebookFolder.inkChoices, id: \.key) { ink in
+                Button { color(folder, with: ink.key) } label: {
+                    Label(ink.title, systemImage: folder.inkKey == ink.key ? "checkmark" : "circle.fill")
+                }
+            }
+        } label: { Label("Color", systemImage: "paintpalette") }
         Button(role: .destructive) { folderToDelete = folder } label: { Label("Delete Section", systemImage: "trash") }
     }
 
@@ -411,6 +425,11 @@ struct NotebookSwitcherView: View {
         logger.debug("Stepping into section \(folderID?.uuidString ?? "loose", privacy: .public)")
         query = ""
         withAnimation(reduceMotion ? nil : .snappy(duration: 0.18)) { place = .folder(folderID) }
+    }
+
+    private func color(_ folder: NotebookFolder, with inkKey: String?) {
+        logger.info("Coloring section \(folder.id.uuidString, privacy: .public) \(inkKey ?? "none", privacy: .public) from the switcher")
+        Task { await store.setFolderInk(id: folder.id, inkKey: inkKey) }
     }
 
     private func move(_ notebook: Notebook, to folderID: UUID?) {
