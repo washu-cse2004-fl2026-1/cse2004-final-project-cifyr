@@ -17,6 +17,10 @@
 			</array>
 		</dict>
 	</array>
+	<key>NSMicrophoneUsageDescription</key>
+	<string>Etch listens while you dictate, and writes what you say on the page in your handwriting.</string>
+	<key>NSSpeechRecognitionUsageDescription</key>
+	<string>Etch turns your dictation into text to write on the page. On this iPad it's recognized on the device when possible.</string>
 	<key>NSAppTransportSecurity</key>
 	<dict>
 		<key>NSExceptionDomains</key>

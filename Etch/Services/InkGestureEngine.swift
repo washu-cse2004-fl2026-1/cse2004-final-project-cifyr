@@ -56,6 +56,8 @@ enum InkGestureSemanticAction: Equatable, Sendable {
     case menu
     // "30 mph to km/h": written after the circled words, which stay.
     case convert(UnitConversion)
+    // Listens, and writes what's said in the writer's hand where the word was.
+    case dictate
 }
 
 enum InkGestureMilestone: Equatable, Sendable {
@@ -101,7 +103,8 @@ enum InkGestureSemanticParser {
         "paste": .paste, "undo": .undo, "redo": .redo,
         "new page": .newPage, "add page": .newPage, "next page": .newPage,
         "delete page": .deletePage, "remove page": .deletePage, "delete this page": .deletePage,
-        "menu": .menu, "tools": .menu
+        "menu": .menu, "tools": .menu,
+        "dictate": .dictate, "dictation": .dictate, "listen": .dictate
     ]
 
     // Words worth searching for when the top reading isn't a command. Single letters are left out: alone they match too much.

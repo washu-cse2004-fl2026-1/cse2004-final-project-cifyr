@@ -169,6 +169,7 @@ extension InkGestureSession {
         case .deletePage: "Tap to delete this page"
         case .menu: "Tap for menu"
         case .convert(let conversion): "\(conversion.summary) · tap to write"
+        case .dictate: "Tap to dictate"
         }
     }
 

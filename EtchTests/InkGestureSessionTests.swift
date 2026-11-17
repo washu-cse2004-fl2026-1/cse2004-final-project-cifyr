@@ -832,6 +832,54 @@ struct InkMenuGestureTests {
         #expect(store.profile.sampleCount == 0, "graen was read as green, so its letters aren't known")
     }
 
+    @Test func circledDictateListensAndWritesEachPhraseInTheHand() async throws {
+        let harness = GestureHarness(recognizer: DelayedRecognizer(text: "dictate", delay: .milliseconds(10)))
+        let listener = FakeDictation()
+        harness.session.environment.makeDictation = { listener }
+        harness.session.environment.pageBounds = { _ in CGRect(x: 0, y: 0, width: 1536, height: 2048) }
+        let proposal = await harness.writeAndCircle("dictate")
+        #expect(proposal?.proposal.kind == .semantic(.dictate))
+        #expect(proposal?.label == "Tap to dictate")
+        await harness.tapProposal()
+        for _ in 0..<40 where listener.onEvent == nil { try? await Task.sleep(for: .milliseconds(10)) }
+        #expect(harness.session.isDictating)
+        #expect(harness.drawing.strokes.isEmpty, "the word and its circle leave")
+        listener.send(.partial("hello"))
+        #expect(harness.session.dictation?.ghost.isEmpty == false, "what's heard shows faintly first")
+        #expect(harness.drawing.strokes.isEmpty, "nothing is ink until the phrase ends")
+        listener.send(.phrase("Hello world."))
+        let written = harness.drawing.strokes.count
+        #expect(written > 0)
+        #expect(harness.session.dictation?.ghost.isEmpty == true)
+        listener.send(.phrase("And more."))
+        #expect(harness.drawing.strokes.count > written, "the next phrase adds to the line")
+        harness.session.undo()
+        #expect(harness.drawing.strokes.count == written, "each phrase is one undo")
+        await harness.session.fingerTap(pageID: harness.pageID, point: CGPoint(x: 900, y: 900))
+        #expect(!harness.session.isDictating, "a tap stops listening")
+        #expect(listener.stopped)
+    }
+
+    @Test func writingWithThePencilStopsDictation() async throws {
+        let harness = GestureHarness()
+        let listener = FakeDictation()
+        harness.session.environment.makeDictation = { listener }
+        harness.session.startDictation(pageID: harness.pageID, at: CGRect(x: 100, y: 100, width: 50, height: 20), xHeight: 14,
+                                       ink: PKInk(.pen, color: .black), width: 3)
+        #expect(harness.session.isDictating)
+        harness.pencil([InkGestureSynthesizer.line(from: CGPoint(x: 300, y: 700), to: CGPoint(x: 310, y: 760))])
+        #expect(!harness.session.isDictating)
+    }
+
+    @Test func dictationWithoutAListenerSaysSo() async throws {
+        let harness = GestureHarness()
+        var status: [String] = []
+        harness.session.environment.showStatus = { status.append($0) }
+        harness.session.startDictation(pageID: harness.pageID, at: .zero, xHeight: 14, ink: PKInk(.pen, color: .black), width: 3)
+        #expect(!harness.session.isDictating)
+        #expect(status == ["Dictation isn't available here"])
+    }
+
     @Test func circledMenuWordOpensTheMenu() async throws {
         let harness = GestureHarness()
         let proposal = await harness.writeAndCircle("menu")
@@ -1386,4 +1434,15 @@ struct DelayedRecognizer: InkGestureTextRecognizing {
         try? await Task.sleep(for: delay)
         return text
     }
+}
+
+
+@MainActor
+final class FakeDictation: DictationListening {
+    var onEvent: (@MainActor (DictationEvent) -> Void)?
+    var stopped = false
+
+    func start(_ onEvent: @escaping @MainActor (DictationEvent) -> Void) async { self.onEvent = onEvent }
+    func stop() { stopped = true }
+    func send(_ event: DictationEvent) { onEvent?(event) }
 }

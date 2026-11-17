@@ -635,11 +635,14 @@ struct NotebookEditorView: View {
             mathReader: { mathReader() },
             prefetchesMath: { MathEngine.current() == .ollama },
             mathSecondLook: { MathEngine.current() == .ollama },
-            handwriting: .shared
+            handwriting: .shared,
+            makeDictation: { SpeechDictation() },
+            pageBounds: { pageID in orderedPages.first(where: { $0.id == pageID }).map { CGRect(origin: .zero, size: $0.size.cgSize) } }
         )
         canvasController.viewport.isWatched = { [weak session] in
             guard let session else { return false }
             return session.proposal != nil || session.selection != nil || session.pendingSelection != nil || session.menu != nil
+                || session.isDictating
         }
         // Captures only references: the store outlives this view and must not keep it alive.
         store.setSuspendPreparation(owner: editorID) { [session, drawings, unsavedPages, store, notebookID] in

@@ -26,6 +26,24 @@ struct InkGestureOverlay: View {
     var body: some View {
         let _ = viewport.revision
         ZStack {
+            if let dictation = session.dictation {
+                let size = dictation.cursor.xHeight * canvasController.zoomScale
+                if !dictation.ghost.isEmpty {
+                    GhostAnswer(paths: canvasController.viewPaths(for: dictation.ghost, on: dictation.pageID), lineWidth: max(1.6, size * 0.16))
+                        .allowsHitTesting(false)
+                }
+                // The breathing dot sits where the next word will be written: after what's heard, or at the cursor.
+                let next = dictation.ghost.last?.last.map { CGPoint(x: $0.x + dictation.cursor.xHeight * 0.8, y: dictation.cursor.baseline - dictation.cursor.xHeight * 0.5) }
+                    ?? CGPoint(x: dictation.cursor.x + (dictation.cursor.atLineStart ? 0 : dictation.cursor.xHeight * 0.8),
+                               y: dictation.cursor.baseline - dictation.cursor.xHeight * 0.5)
+                if let point = canvasController.viewPaths(for: [[next]], on: dictation.pageID).first?.first {
+                    ListeningDot(center: point, diameter: max(7, size * 0.5))
+                        .allowsHitTesting(false)
+                        .accessibilityElement(children: .ignore)
+                        .accessibilityIdentifier("dictation-listening")
+                        .accessibilityLabel("Listening. Tap the page to stop.")
+                }
+            }
             if let proposal = session.proposal,
                let rect = canvasController.viewRect(for: proposal.proposal.bounds, on: proposal.pageID) {
                 let tint = glowColor(proposal.proposal.glow)
@@ -311,6 +329,24 @@ private struct GhostAnswer: View {
         Path(MarchingInk.path(paths))
             .stroke(GraphitePalette.graphite.opacity(0.34), style: StrokeStyle(lineWidth: lineWidth, lineCap: .round, lineJoin: .round))
             .accessibilityHidden(true)
+    }
+}
+
+// One graphite dot breathing where dictated words will be written, while the iPad is listening.
+private struct ListeningDot: View {
+    let center: CGPoint
+    let diameter: CGFloat
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        TimelineView(.animation(minimumInterval: 1 / 20, paused: reduceMotion)) { context in
+            let wave = reduceMotion ? 0.5 : (sin(context.date.timeIntervalSinceReferenceDate * 2.4) + 1) / 2
+            Circle()
+                .fill(GraphitePalette.pencilBlue.opacity(0.35 + 0.45 * wave))
+                .frame(width: diameter * (0.85 + 0.3 * wave), height: diameter * (0.85 + 0.3 * wave))
+                .position(center)
+        }
+        .accessibilityHidden(true)
     }
 }
 
