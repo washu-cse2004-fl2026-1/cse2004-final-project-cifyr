@@ -293,6 +293,8 @@ struct OllamaMathReaderTests {
         ("https://abc.ngrok-free.app", "https://abc.ngrok-free.app"),
         ("abc.ngrok-free.app/", "https://abc.ngrok-free.app"),
         (" https://abc.ngrok-free.app/api/ ", "https://abc.ngrok-free.app"),
+        ("cadens-macbook-pro.tail104c7c.ts.net", "http://cadens-macbook-pro.tail104c7c.ts.net"),
+        ("http://cadens-macbook-pro.tail104c7c.ts.net/", "http://cadens-macbook-pro.tail104c7c.ts.net"),
     ])
     func pastedAddressesAreNormalized(text: String, expected: String) {
         #expect(MathEngine.normalizedURL(text)?.absoluteString == expected)
@@ -300,6 +302,8 @@ struct OllamaMathReaderTests {
 
     @Test func plainHttpIsRefused() {
         #expect(MathEngine.normalizedURL("http://192.168.1.4:11434") == nil)
+        #expect(MathEngine.normalizedURL("http://evil.example/x.ts.net") == nil, "only the host decides")
+        #expect(MathEngine.normalizedURL("http://ts.net.example.com") == nil)
     }
 
     @Test func theServerNeedsAnAddressAndDefaultsTheModel() throws {

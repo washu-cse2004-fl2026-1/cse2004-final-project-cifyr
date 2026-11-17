@@ -561,9 +561,16 @@ enum MathEngine: String, CaseIterable, Identifiable, Sendable {
         var trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         while trimmed.hasSuffix("/") { trimmed.removeLast() }
         if trimmed.hasSuffix("/api") { trimmed.removeLast(4) }
-        if !trimmed.contains("://") { trimmed = "https://" + trimmed }
-        // https only: App Transport Security blocks plain http, and the tunnel serves https anyway.
-        guard let url = URL(string: trimmed), url.scheme == "https", url.host() != nil else { return nil }
+        if !trimmed.contains("://") { trimmed = (isTailnet(trimmed) ? "http://" : "https://") + trimmed }
+        // https, except a Tailscale name: tailnet traffic is already encrypted end to end, and Info.plist lets
+        // App Transport Security load ts.net over http. Plain http anywhere else would cross the network in the clear.
+        guard let url = URL(string: trimmed), let host = url.host(), url.scheme == "https" || (url.scheme == "http" && isTailnet(host))
+        else { return nil }
         return url
+    }
+
+    static func isTailnet(_ host: String) -> Bool {
+        let name = host.split(separator: "/").first.map(String.init)?.split(separator: ":").first.map(String.init)?.lowercased() ?? ""
+        return name.hasSuffix(".ts.net")
     }
 }

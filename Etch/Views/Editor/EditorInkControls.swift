@@ -555,7 +555,7 @@ struct MathKeySection: View {
             .accessibilityIdentifier("math-engine-picker")
 
             if isOllama {
-                TextField("Tunnel address (https://…)", text: $ollamaURL)
+                TextField("Mac address (name.ts.net or https://…)", text: $ollamaURL)
                     .textInputAutocapitalization(.never)
                     .autocorrectionDisabled()
                     .keyboardType(.URL)
@@ -565,7 +565,7 @@ struct MathKeySection: View {
                     .autocorrectionDisabled()
                     .accessibilityIdentifier("math-ollama-model")
                 if !ollamaURL.isEmpty, MathEngine.normalizedURL(ollamaURL) == nil {
-                    Text("Use the tunnel's https address.").foregroundStyle(GraphitePalette.pencilRed)
+                    Text("Use the Mac's Tailscale name (….ts.net) or an https address.").foregroundStyle(GraphitePalette.pencilRed)
                 }
             }
 
