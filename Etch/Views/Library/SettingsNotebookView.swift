@@ -134,8 +134,8 @@ struct SettingsNotebookView: View {
         GraphiteFormSection(
             title: "Handwriting",
             note: knownGlyphs == 0
-                ? "Answers are written in Etch's own hand until it learns yours, from a short lesson or from math you keep."
-                : "Etch writes answers in your hand. It knows \(knownGlyphs) characters and keeps learning from math you keep.",
+                ? "Answers and dictation are written in Etch's own hand until it learns yours: from your writing as you go, words you circle and tap, math you keep, or a short lesson."
+                : "Etch writes answers and dictation in your hand. It knows \(knownGlyphs) characters and keeps learning as you write.",
             noteID: "handwriting-known"
         ) {
             GraphiteFormButton(title: "Teach Etch My Handwriting", icon: .pencil) { lessonOpen = true }
