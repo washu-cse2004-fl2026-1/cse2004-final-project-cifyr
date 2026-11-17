@@ -230,6 +230,79 @@ struct PlainLinesStayInkTests {
     }
 }
 
+// "I want to be able to quickly wiggle for like .5 s to erase if fast enough".
+@MainActor
+struct QuickWiggleEraseTests {
+    // `passes` up-and-down passes `amplitude` tall moving right across `width`, drawn in `duration` seconds.
+    static func wiggle(at origin: CGPoint, passes: Int, amplitude: CGFloat, width: CGFloat, duration: TimeInterval, start: Date = Date()) -> PKStroke {
+        let points = (0...passes).map { index in
+            CGPoint(x: origin.x + width * CGFloat(index) / CGFloat(passes), y: origin.y + (index % 2 == 0 ? 0 : amplitude))
+        }
+        let length = points.pathLength
+        return InkGestureSynthesizer.polyline(points, start: start, pointsPerSecond: length / CGFloat(duration))
+    }
+
+    private func wordToErase(_ harness: GestureHarness) -> (word: [PKStroke], keep: [PKStroke]) {
+        let word = InkGestureSynthesizer.handwriting("note", origin: CGPoint(x: 100, y: 600))
+        let keep = InkGestureSynthesizer.handwriting("keep", origin: CGPoint(x: 100, y: 800))
+        harness.pencil(word + keep)
+        harness.session.flushDeferred()
+        return (word, keep)
+    }
+
+    @Test(arguments: [6, 7, 8])
+    func quickWiggleOverAWordErasesIt(passes: Int) async throws {
+        let harness = GestureHarness()
+        let (word, keep) = wordToErase(harness)
+        let bounds = InkGestureSynthesizer.bounds(of: word)
+        harness.pencil([Self.wiggle(at: CGPoint(x: bounds.minX - 4, y: bounds.minY - 6), passes: passes, amplitude: bounds.height + 12, width: bounds.width + 8, duration: 0.5)])
+        #expect(Set(harness.drawing.strokes.map(\.id)) == Set(keep.map(\.id)), "the word and the wiggle are gone, without a hold")
+        harness.history.undo()
+        #expect(harness.drawing.strokes.count == word.count + keep.count)
+    }
+
+    // The same wiggle drawn slowly is shading; it erases only with the hold.
+    @Test func slowWiggleStaysAsShading() async throws {
+        let harness = GestureHarness()
+        let (word, keep) = wordToErase(harness)
+        let bounds = InkGestureSynthesizer.bounds(of: word)
+        harness.pencil([Self.wiggle(at: CGPoint(x: bounds.minX - 4, y: bounds.minY - 6), passes: 6, amplitude: bounds.height + 12, width: bounds.width + 8, duration: 1.6)])
+        harness.session.flushDeferred()
+        #expect(harness.drawing.strokes.count == word.count + keep.count + 1)
+    }
+
+    // Writing quickly right under other writing, with every zigzag letter there is, erases nothing.
+    @Test(arguments: ["www", "mmm", "NNN", "minimum", "wow mum"])
+    func quickWritingUnderWritingErasesNothing(_ text: String) async throws {
+        for pace in [CGFloat(520), 900] {
+            let harness = GestureHarness()
+            let above = InkGestureSynthesizer.handwriting("the note", origin: CGPoint(x: 100, y: 600))
+            harness.pencil(above)
+            harness.session.flushDeferred()
+            let style = InkGestureSynthesizer.Style(xHeight: 26, slant: 0.2, letterSpacing: 0.2, pointsPerSecond: pace, seed: 5)
+            let below = InkGestureSynthesizer.handwriting(text, origin: CGPoint(x: 104, y: 636), style: style)
+            harness.pencil(below)
+            harness.session.flushDeferred()
+            #expect(harness.drawing.strokes.count == above.count + below.count, "\(text) at \(pace) pt/s")
+        }
+    }
+
+    // Cursive humps written fast across the end of a word ("mum" running into the last letter).
+    @Test func fastCursiveAcrossAWordEndErasesNothing() async throws {
+        let harness = GestureHarness()
+        let earlier = InkGestureSynthesizer.handwriting("so", origin: CGPoint(x: 100, y: 400), style: InkGestureSynthesizer.Style(xHeight: 26))
+        harness.pencil(earlier)
+        harness.session.flushDeferred()
+        let humps = WritingSurvivesTests.cursive(arches: 8, xHeight: 26, at: CGPoint(x: 120, y: 400), hold: 0)
+        let fast = PKStroke(ink: humps.ink, path: PKStrokePath(controlPoints: humps.path.map {
+            PKStrokePoint(location: $0.location, timeOffset: $0.timeOffset * 0.4, size: $0.size, opacity: $0.opacity, force: $0.force, azimuth: $0.azimuth, altitude: $0.altitude)
+        }, creationDate: Date()))
+        harness.pencil([fast])
+        harness.session.flushDeferred()
+        #expect(harness.drawing.strokes.count == earlier.count + 1)
+    }
+}
+
 // "Draw ∩ too, not only ⊓": a held round arch snaps to a clean arc the way a held square one snaps to corners.
 @MainActor
 struct HeldArchTests {

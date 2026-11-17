@@ -710,20 +710,22 @@ final class InkGestureSession: ObservableObject {
         let points = Self.finePoints(of: stroke)
         let hand = handScaled(points)
         let loops = InkShapeRecognizer.isLoopScratch(hand)
+        let duration = stroke.path.last?.timeOffset ?? 0
+        let quick = !held && InkShapeRecognizer.isQuickWiggle(hand, duration: duration)
         // Most strokes are writing; only a scratch-shaped one is worth comparing against the ink under it.
-        guard loops || InkShapeRecognizer.isDenseScribble(hand) || (held && InkShapeRecognizer.isScribble(hand)) else { return false }
-        let covered = InkShapeRecognizer.scratchOut(points, hand: hand, held: held, content: strokeRecords(in: commit.before, near: points.bounds))
+        guard loops || quick || InkShapeRecognizer.isDenseScribble(hand) || (held && InkShapeRecognizer.isScribble(hand)) else { return false }
+        let covered = InkShapeRecognizer.scratchOut(points, hand: hand, held: held, quick: quick, content: strokeRecords(in: commit.before, near: points.bounds))
         guard !covered.isEmpty else {
-            logger.debug("\(reason, privacy: .public) (\(loops ? "loops" : "zigzag", privacy: .public), held: \(held)) at \(Self.describe(stroke.renderBounds), privacy: .public) doesn't cross out the ink under it; keeping it as ink")
+            logger.debug("\(reason, privacy: .public) (\(loops ? "loops" : quick ? "quick wiggle" : "zigzag", privacy: .public), held: \(held), \(Int(duration * 1000)) ms) at \(Self.describe(stroke.renderBounds), privacy: .public) doesn't cross out the ink under it; keeping it as ink")
             return false
         }
         let cleaned = removing(covered.union([stroke.id]), from: commit.after)
         environment.dissolveInk(commit.before.strokes.filter { covered.contains($0.id) }, commit.pageID)
         environment.applyDrawing(cleaned, commit.pageID)
         recordDrawingChange(pageID: commit.pageID, before: commit.before, after: cleaned, name: "Scratch out")
-        logger.info("\(reason, privacy: .public) (\(loops ? "loops" : "zigzag", privacy: .public), held: \(held)) erased \(covered.count) strokes")
+        logger.info("\(reason, privacy: .public) (\(loops ? "loops" : quick ? "quick wiggle" : "zigzag", privacy: .public), held: \(held), \(Int(duration * 1000)) ms) erased \(covered.count) strokes")
         trace.log("scratch-out", pageID: commit.pageID, fields: [
-            "erased": "\(covered.count)", "reason": reason, "shape": loops ? "loops" : "zigzag", "held": held ? "1" : "0"
+            "erased": "\(covered.count)", "reason": reason, "shape": loops ? "loops" : quick ? "wiggle" : "zigzag", "held": held ? "1" : "0"
         ])
         environment.feedback()
         environment.showStatus("Erased")

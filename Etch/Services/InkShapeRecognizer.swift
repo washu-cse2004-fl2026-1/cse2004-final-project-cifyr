@@ -512,14 +512,25 @@ enum InkShapeRecognizer {
     }
 
     // What lifting the Pencil would erase. `points` are in page points; `hand` is the same stroke at the tuned zoom.
-    // Without a hold only an unmistakable scratch erases; a held zigzag needs less.
-    static func scratchOut(_ points: [CGPoint], hand: [CGPoint], held: Bool, content: [InkGestureStrokeRecord]) -> Set<UUID> {
+    // Without a hold only an unmistakable scratch erases: dense, or a quick wiggle (`quick`, see isQuickWiggle). A held
+    // zigzag needs less.
+    static func scratchOut(_ points: [CGPoint], hand: [CGPoint], held: Bool, quick: Bool = false, content: [InkGestureStrokeRecord]) -> Set<UUID> {
         if isLoopScratch(hand) {
             let covered = loopedOut(by: points, content: content)
             if !covered.isEmpty { return covered }
         }
-        guard isDenseScribble(hand) || (held && isScribble(hand)) else { return [] }
+        guard isDenseScribble(hand) || (held && isScribble(hand)) || (quick && isScribble(hand)) else { return [] }
         return scratchedOut(by: points, content: content, minimumCrossings: held ? 2 : 3)
+    }
+
+    // Asked for on the iPad: a fast wiggle of about half a second erases without the hold. Six or more passes back and
+    // forth across a word, at nine or more a second, no longer than 0.9 s. A few-pass zigzag stays shading. Quick
+    // cursive passes this too, but it runs beside ink rather than over it: scratchOut asks for three crossings of ink
+    // that fills the wiggle or that it runs right across.
+    static func isQuickWiggle(_ points: [CGPoint], duration: TimeInterval) -> Bool {
+        guard duration > 0, duration <= 0.9, let (passes, amplitude, advance) = scribblePasses(points),
+              passes >= 6, amplitude >= 24, advance / CGFloat(passes) <= amplitude * 0.5 else { return false }
+        return Double(passes) / duration >= 9
     }
 
     // Handwriting scribbles too: a cursive "mum" reverses a dozen times and is several times longer than it is wide.
