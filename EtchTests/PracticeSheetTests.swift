@@ -39,7 +39,7 @@ struct PracticeSheetTests {
             Issue.record("the 12+7= example offered no answer")
             return
         }
-        #expect(answer == "19")
+        #expect(answer == ["19"])
     }
 
     @Test func circledInkExampleBecomesASelection() async throws {

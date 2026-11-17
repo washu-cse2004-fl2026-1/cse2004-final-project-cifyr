@@ -37,7 +37,12 @@ final class InkGestureSession: ObservableObject {
         var isLoaded: (UUID) -> Bool = { _ in true }
         // The page shows a PDF page or picture, so an empty loop on it can pick out part of it.
         var hasBackground: (UUID) -> Bool = { _ in false }
+        // Reads math the device can't work out from a picture of it; nil when no Anthropic key is saved, so no
+        // handwriting leaves the iPad.
+        var mathReader: () -> MathRemoteReader? = { nil }
     }
+
+    typealias MathRemoteReader = @Sendable (Data, MathHint) async throws -> MathReading
 
     // Smaller loops on a PDF are circled answers and letters, not areas to capture.
     static let areaSelectionMinimum: CGFloat = 80
@@ -96,6 +101,7 @@ final class InkGestureSession: ObservableObject {
     private var recentLine: (pageID: UUID, strokeID: UUID, start: CGPoint, end: CGPoint, time: TimeInterval, entry: UUID?)?
     private var strokeSerial: UInt64 = 0
     private var mathTask: Task<Void, Never>?
+    var remoteMathPause: Duration = .milliseconds(700)
     private var drag: SelectionDrag?
     // The page whose selected ink is off it for a drag; persistableDrawing puts that ink back for saves.
     var liftedPageID: UUID? { drag?.pageID }
@@ -232,7 +238,9 @@ final class InkGestureSession: ObservableObject {
         if records.count == 1, let record = records.first { checkForEquation(record, pageID: pageID, before: commit.before) }
     }
 
-    // "12+7=": once an "=" follows writing, read what's before it and offer the answer, as dashes on the "=".
+    // "12+7=": once an "=" follows writing, read what's before it and offer the answer, as dashes on the "=". Plain
+    // arithmetic is read on the device; anything else (an integral, a matrix, "x =" under an equation) goes to Claude
+    // as a picture when a key is saved, and is offered only once MathVerifier has checked it.
     private func checkForEquation(_ record: InkGestureStrokeRecord, pageID: UUID, before: PKDrawing) {
         // Most strokes aren't a bar, so the page isn't searched for the stroke before them.
         guard tools.tool == .pen, proposal == nil, InkMath.isEqualsBar(record),
@@ -240,48 +248,183 @@ final class InkGestureSession: ObservableObject {
         let previous = cachedRecord(previousStroke)
         guard InkMath.isEqualsSign(previous, record) else { return }
         let equals = previous.bounds.union(record.bounds)
-        let leftward = CGRect(x: equals.minX - 900, y: equals.midY - 200, width: 900 + equals.width, height: 400)
-        let content = strokeRecords(in: environment.drawing(pageID), near: leftward).filter { $0.id != previous.id && $0.id != record.id }
-        guard let expression = InkMath.expression(leftOf: equals, in: content) else {
-            logger.debug("An = was drawn with nothing written before it")
+        let line = MathRegion.lineHeight(for: equals)
+        // Wide enough for a solve request's equation, which can stand several lines up and run right of the "x =".
+        let around = CGRect(
+            x: equals.minX - 900,
+            y: equals.midY - max(200, line * 6),
+            width: 900 + equals.width + line * 15,
+            height: max(200, line * 6) + 200
+        )
+        let content = strokeRecords(in: environment.drawing(pageID), near: around).filter { $0.id != previous.id && $0.id != record.id }
+        let local = InkMath.expression(leftOf: equals, in: content)
+        let reader = environment.mathReader()
+        let region = reader == nil ? nil : MathRegion.region(leftOf: equals, equalsStrokes: [previous, record], in: content)
+        // The arithmetic reader sees one row (or a fraction); when the problem spreads past that, its reading would be
+        // of part of the problem.
+        let localCoversProblem = local.map { expression in
+            guard let region else { return true }
+            return region.request == .equals && Set(region.problem.map(\.id)).isSubset(of: Set(expression.strokes.map(\.id)))
+        } ?? false
+        guard localCoversProblem || region != nil else {
+            logger.debug("An = was drawn with nothing written before it\(reader == nil ? " the device can read" : "")")
             return
         }
         flushDeferred()
         let serial = strokeSerial
         let drawing = environment.drawing(pageID)
-        let expressionBounds = expression.bounds
-        logger.info("An = follows \(expression.strokes.count) strokes\(expression.bar == nil ? "" : " stacked as a fraction"); reading them as arithmetic")
+        let triggers: Set<UUID> = [previous.id, record.id]
         let recognizer = recognizer
         mathTask?.cancel()
         mathTask = Task { [weak self] in
-            let reading = await InkMath.read(expression, in: drawing, with: recognizer)
-            guard let self, !Task.isCancelled else { return }
-            guard self.strokeSerial == serial, self.proposal == nil, self.selection == nil else {
-                self.logger.debug("Writing moved on before the arithmetic was read; not offering an answer")
-                return
-            }
-            guard let solution = reading.solution else {
-                self.logger.info("Read \(reading.raw, privacy: .public) before the =; no answer: \(reading.outcome, privacy: .public)")
+            if localCoversProblem, let local {
+                self?.logger.info("An = follows \(local.strokes.count) strokes\(local.bar == nil ? "" : " stacked as a fraction"); reading them as arithmetic")
+                let reading = await InkMath.read(local, in: drawing, with: recognizer)
+                guard let self, !Task.isCancelled else { return }
+                guard self.strokeSerial == serial, self.proposal == nil, self.selection == nil else {
+                    self.logger.debug("Writing moved on before the arithmetic was read; not offering an answer")
+                    return
+                }
+                if let solution = reading.solution {
+                    self.logger.info("Read \(reading.raw, privacy: .public) as \(solution.expression, privacy: .public) = \(solution.answer, privacy: .public)")
+                    self.trace.log("math", pageID: pageID, fields: ["raw": reading.raw, "answer": solution.answer])
+                    // Digits stand 1.4 x-heights tall in the handwriting the answer is written in.
+                    let xHeight = max(8, local.answerLine.height / 1.4)
+                    let origin = CGPoint(x: equals.maxX + xHeight * 0.45, y: local.answerLine.maxY)
+                    let current = self.environment.drawing(pageID)
+                    self.setProposal(
+                        kind: .writeAnswer([solution.answer], origin: origin, xHeight: xHeight),
+                        label: "Tap for \(solution.answer)",
+                        bounds: equals.union(local.bounds),
+                        triggerStrokeIDs: triggers,
+                        selectedStrokeIDs: [],
+                        pageID: pageID,
+                        before: current,
+                        after: current,
+                        hidesTriggers: false
+                    )
+                    return
+                }
+                self.logger.info("Read \(reading.raw, privacy: .public) before the =; no arithmetic answer: \(reading.outcome, privacy: .public)")
                 self.trace.log("math", pageID: pageID, fields: ["raw": reading.raw, "outcome": reading.outcome])
+                guard region != nil else { return }
+            }
+            guard let self, !Task.isCancelled, let region, let reader else { return }
+            // "2x+3=" is often the start of "2x+3=7": a pause first, so a writer still going doesn't send a picture.
+            try? await Task.sleep(for: self.remoteMathPause)
+            guard !Task.isCancelled, self.strokeSerial == serial, self.proposal == nil, self.selection == nil else {
+                self.logger.debug("Writing moved on before the math could be sent; not reading it")
                 return
             }
-            self.logger.info("Read \(reading.raw, privacy: .public) as \(solution.expression, privacy: .public) = \(solution.answer, privacy: .public)")
-            self.trace.log("math", pageID: pageID, fields: ["raw": reading.raw, "answer": solution.answer])
-            // Digits stand 1.4 x-heights tall in the handwriting the answer is written in.
-            let xHeight = max(8, expression.answerLine.height / 1.4)
-            let origin = CGPoint(x: equals.maxX + xHeight * 0.45, y: expression.answerLine.maxY)
-            let current = self.environment.drawing(pageID)
-            self.setProposal(
-                kind: .writeAnswer(solution.answer, origin: origin, xHeight: xHeight),
-                label: "Tap for \(solution.answer)",
-                bounds: equals.union(expressionBounds),
-                triggerStrokeIDs: [previous.id, record.id],
-                selectedStrokeIDs: [],
-                pageID: pageID,
-                before: current,
-                after: current,
-                hidesTriggers: false
+            await self.readMathRemotely(region, equals: equals, triggers: triggers, pageID: pageID, reader: reader)
+        }
+    }
+
+    // The "=" marches while Claude reads; the answer replaces the wait only once it's verified on the device.
+    private func readMathRemotely(
+        _ region: MathRegion.Region,
+        equals: CGRect,
+        triggers: Set<UUID>,
+        pageID: UUID,
+        reader: @escaping MathRemoteReader
+    ) async {
+        let drawing = environment.drawing(pageID)
+        let ids = Set(region.strokes.map(\.id))
+        let strokes = drawing.strokes.filter { ids.contains($0.id) }
+        guard let picture = MathRegion.picture(of: strokes) else {
+            logger.error("Couldn't draw \(strokes.count) strokes of math as a PNG at \(Self.describe(region.bounds), privacy: .public)")
+            return
+        }
+        let hint: MathHint = region.request == .solveFor ? .solveFor(variable: nil) : .equals
+        let xHeight = MathRegion.answerXHeight(problem: region.problem, equals: equals)
+        setProposal(
+            kind: .writeAnswer([], origin: CGPoint(x: equals.maxX, y: equals.midY), xHeight: xHeight),
+            label: "Working it out…",
+            bounds: equals.union(region.bounds),
+            triggerStrokeIDs: triggers,
+            selectedStrokeIDs: [],
+            pageID: pageID,
+            before: drawing,
+            after: drawing,
+            isReading: true,
+            hidesTriggers: false
+        )
+        guard let proposalID = proposal?.proposal.id else { return }
+        logger.info("Sending \(strokes.count) strokes (\(picture.count) PNG bytes) to Claude as \(String(describing: hint), privacy: .public)")
+        trace.log("math-remote", pageID: pageID, fields: ["strokes": "\(strokes.count)", "bytes": "\(picture.count)", "hint": String(describing: hint)])
+        let started = environment.now()
+        let verdict: MathVerifier.Verdict
+        let latex: String
+        let readable: Bool
+        do {
+            let reading = try await reader(picture, hint)
+            latex = reading.latex
+            readable = reading.readable
+            verdict = MathVerifier.verify(reading)
+        } catch is CancellationError {
+            logger.debug("Math read cancelled")
+            stepBack(from: proposalID, status: nil)
+            return
+        } catch let error as ClaudeMathError {
+            logger.error("Claude couldn't read the math: \(error.localizedDescription, privacy: .public)")
+            trace.log("math-remote", pageID: pageID, fields: ["error": String(describing: error)])
+            stepBack(from: proposalID, status: Self.status(for: error))
+            return
+        } catch {
+            logger.error("Math read failed unexpectedly: \(String(reflecting: error), privacy: .public)")
+            trace.log("math-remote", pageID: pageID, fields: ["error": String(reflecting: error)])
+            stepBack(from: proposalID, status: "Couldn't read that math")
+            return
+        }
+        let elapsed = Int((environment.now() - started) * 1000)
+        guard var current = proposal, current.proposal.id == proposalID else {
+            logger.info("Writing moved on while Claude read the math (\(elapsed) ms); dropping its answer")
+            return
+        }
+        switch verdict {
+        case .verified(let display):
+            let lines = MathRegion.answerLines(display, request: region.request)
+            let frame = MathAnswerWriter.frame(lines: lines, origin: .zero, xHeight: xHeight)
+            // The answer block starts just right of the "=" and centres on it, so a matrix stands level with the problem.
+            let origin = CGPoint(x: equals.maxX + xHeight * 0.45 - frame.minX, y: equals.midY - frame.midY)
+            logger.info("Verified \(latex, privacy: .public) in \(elapsed) ms; offering \(lines.joined(separator: " | "), privacy: .public)")
+            trace.log("math-remote", pageID: pageID, fields: ["latex": latex, "answer": lines.joined(separator: " | "), "ms": "\(elapsed)"])
+            current.proposal = InkGestureProposal(
+                id: proposalID,
+                kind: .writeAnswer(lines, origin: origin, xHeight: xHeight),
+                bounds: current.proposal.bounds,
+                triggerStrokeIDs: current.proposal.triggerStrokeIDs
             )
+            current.isReading = false
+            current.label = "Tap for \(Self.answerLabel(lines))"
+            proposal = current
+            environment.feedback()
+        case .rejected(let reason), .unverifiable(let reason):
+            logger.notice("Not offering Claude's answer to \(latex, privacy: .public) after \(elapsed) ms: \(reason, privacy: .public)")
+            trace.log("math-remote", pageID: pageID, fields: ["latex": latex, "unchecked": reason, "ms": "\(elapsed)"])
+            // An unreadable picture is usually an "=" in prose, not a problem; it steps back quietly.
+            stepBack(from: proposalID, status: readable ? "No answer I could check" : nil)
+        }
+    }
+
+    private func stepBack(from proposalID: UUID, status: String?) {
+        guard proposal?.proposal.id == proposalID else { return }
+        clearProposal()
+        if let status { environment.showStatus(status) }
+    }
+
+    static func answerLabel(_ lines: [String]) -> String {
+        let joined = lines.joined(separator: "; ")
+        return joined.count <= 28 ? joined : String(joined.prefix(26)) + "…"
+    }
+
+    static func status(for error: ClaudeMathError) -> String {
+        switch error {
+        case .missingKey, .badKey: "Math: API key rejected"
+        case .billing: "Math: check Anthropic billing"
+        case .network: "Math needs a connection"
+        case .rateLimited, .overloaded, .server: "Claude is busy; try again"
+        default: "Couldn't read that math"
         }
     }
 
@@ -607,6 +750,10 @@ final class InkGestureSession: ObservableObject {
 
     func confirmProposal() async {
         guard var current = proposal else { return }
+        if current.isReading, case .writeAnswer = current.proposal.kind {
+            logger.debug("Tap on an = whose math is still being worked out; nothing to write yet")
+            return
+        }
         if current.recognizedText == nil, case .selection = current.proposal.kind, readingProposalID == current.proposal.id {
             logger.debug("Tap arrived while handwriting was still being read; waiting up to \(self.recognitionWait, privacy: .public) for it")
             // Polled: awaiting the read itself can't be cut short, and a stuck read must not hold the tap.
@@ -668,24 +815,18 @@ final class InkGestureSession: ObservableObject {
             }
             environment.showStatus(tools.colorName)
             reach(.colorCycled)
-        case .writeAnswer(let answer, let origin, let xHeight):
+        case .writeAnswer(let lines, let origin, let xHeight):
             let drawing = environment.drawing(current.pageID)
             // Written in the ink and width of the "=", so the answer matches the writer's hand.
             let equals = drawing.strokes.first { current.proposal.triggerStrokeIDs.contains($0.id) }
             let widths = equals.map { Array($0.path).map(\.size.width).sorted() } ?? []
             let ink = equals?.ink ?? PKInk(DrawingToolConfiguration.penInk, color: tools.color)
             let width = widths.isEmpty ? CGFloat(tools.penWidth) : widths[widths.count / 2]
-            let strokes = InkGestureSynthesizer.handwriting(
-                answer,
-                origin: origin,
-                style: InkGestureSynthesizer.Style(xHeight: xHeight),
-                ink: ink,
-                width: width
-            )
+            let strokes = MathAnswerWriter.strokes(lines: lines, origin: origin, xHeight: xHeight, ink: ink, width: width)
             let updated = PKDrawing(strokes: drawing.strokes + strokes)
             environment.applyDrawing(updated, current.pageID)
             recordDrawingChange(pageID: current.pageID, before: drawing, after: updated, name: "Write answer")
-            logger.info("Wrote the answer \(answer, privacy: .public) as \(strokes.count) strokes")
+            logger.info("Wrote the answer \(lines.joined(separator: " | "), privacy: .public) as \(strokes.count) strokes")
             reach(.answerWritten)
         case .undo, .redo:
             dissolve(current.proposal.triggerStrokeIDs, of: current)

@@ -499,6 +499,8 @@ struct EditorControlsSheet: View {
                     Text("Tools, undo and redo sit on the side of your other hand.")
                 }
 
+                MathKeySection()
+
                 Section {
                     Toggle("Record gesture diagnostics", isOn: $gestureDiagnostics)
                         .accessibilityIdentifier("gesture-diagnostics-toggle")
@@ -520,6 +522,74 @@ struct EditorControlsSheet: View {
             }
         }
         .presentationDetents([.medium, .large])
+    }
+}
+
+// The Anthropic key that lets an "=" after an integral, a matrix or "x =" be worked out by Claude. Kept only in this
+// iPad's Keychain; never shown again once saved.
+struct MathKeySection: View {
+    @State private var hasKey = false
+    @State private var draft = ""
+    @State private var problem: String?
+    private let store = MathKeyStore()
+
+    var body: some View {
+        Section {
+            if hasKey {
+                Label("Key saved on this iPad", systemImage: "key")
+                    .accessibilityIdentifier("math-key-saved")
+                Button("Remove Key", systemImage: "trash", role: .destructive, action: remove)
+                    .accessibilityIdentifier("math-key-remove")
+            } else {
+                SecureField("Anthropic API key", text: $draft)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                    .onSubmit(save)
+                    .accessibilityIdentifier("math-key-field")
+                Button("Save Key", systemImage: "key", action: save)
+                    .disabled(draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    .accessibilityIdentifier("math-key-save")
+            }
+            if let problem {
+                Text(problem).foregroundStyle(GraphitePalette.pencilRed)
+            }
+        } header: {
+            Text("Math")
+        } footer: {
+            Text("Sums are worked out on this iPad. With a key, integrals, derivatives, equations and matrices are sent to Anthropic as a picture of just that handwriting, and an answer is offered only after the iPad checks it.")
+        }
+        .onAppear(perform: refresh)
+    }
+
+    private func refresh() {
+        do {
+            hasKey = try store.hasKey()
+        } catch {
+            problem = "Couldn't read the Keychain: \(error.localizedDescription)"
+        }
+    }
+
+    private func save() {
+        let key = draft.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !key.isEmpty else { return }
+        do {
+            try store.save(key)
+            draft = ""
+            problem = nil
+            hasKey = true
+        } catch {
+            problem = "Couldn't save the key: \(error.localizedDescription)"
+        }
+    }
+
+    private func remove() {
+        do {
+            try store.delete()
+            problem = nil
+            hasKey = false
+        } catch {
+            problem = "Couldn't remove the key: \(error.localizedDescription)"
+        }
     }
 }
 

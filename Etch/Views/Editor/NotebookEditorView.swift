@@ -631,7 +631,17 @@ struct NotebookEditorView: View {
             dropLiftedInk: { canvasController.dropLiftedInk() },
             isInkInFlight: { PencilActivity.isDown || canvasController.hasInkInFlight },
             isLoaded: { [drawings] pageID in drawings.isLoaded(pageID) },
-            hasBackground: { pageID in orderedPages.first(where: { $0.id == pageID })?.backgroundAsset != nil }
+            hasBackground: { pageID in orderedPages.first(where: { $0.id == pageID })?.backgroundAsset != nil },
+            mathReader: {
+                do {
+                    guard try MathKeyStore().hasKey() else { return nil }
+                } catch {
+                    logger.error("Couldn't read the Anthropic key from the Keychain: \(error.localizedDescription, privacy: .public)")
+                    return nil
+                }
+                let reader = ClaudeMathReader()
+                return { image, hint in try await reader.read(image: image, hint: hint) }
+            }
         )
         canvasController.viewport.isWatched = { [weak session] in
             guard let session else { return false }

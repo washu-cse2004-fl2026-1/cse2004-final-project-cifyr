@@ -1,0 +1,165 @@
+import CoreGraphics
+import Foundation
+import OSLog
+import PencilKit
+import UIKit
+
+// Finds the handwriting a math request is about, for the reader that looks at it as a picture. Unlike InkMath's
+// single line, it follows 2D writing: an integral sign taller than the line, limits above and below it, exponents, and
+// matrices whose rows stand above and below the "=".
+enum MathRegion {
+    private static let logger = Logger(subsystem: "com.cadenwarren.etch", category: "math-region")
+
+    struct Region: Equatable, Sendable {
+        enum Request: Equatable, Sendable {
+            // The problem stands left of the "=".
+            case equals
+            // A lone variable before the "=" ("x ="): solve the equation written above for it.
+            case solveFor
+        }
+
+        let request: Request
+        // Everything the reader should see, including the "=" itself.
+        let strokes: [InkGestureStrokeRecord]
+        // The problem's writing, without the "=" and without anything above a "x =".
+        let problem: [InkGestureStrokeRecord]
+        var bounds: CGRect { strokes.reduce(CGRect.null) { $0.union($1.bounds) } }
+    }
+
+    // The line height the "=" implies; digits stand about this tall around it.
+    static func lineHeight(for equals: CGRect) -> CGFloat { max(28, equals.width * 1.4) }
+
+    static func region(leftOf equals: CGRect, equalsStrokes: [InkGestureStrokeRecord], in content: [InkGestureStrokeRecord]) -> Region? {
+        let problem = cluster(leftOf: equals, in: content)
+        guard !problem.isEmpty else { return nil }
+        if isLoneVariable(problem, line: lineHeight(for: equals)) {
+            let above = equationAbove(problem: problem, equals: equals, in: content)
+            guard !above.isEmpty else {
+                logger.debug("A lone letter before the = with nothing written above it to solve")
+                return nil
+            }
+            logger.info("Solve-for request: \(problem.count) strokes before the =, \(above.count) strokes of equation above")
+            return Region(request: .solveFor, strokes: above + problem + equalsStrokes, problem: problem)
+        }
+        logger.info("Math problem before the =: \(problem.count) strokes over \(Int(problem.reduce(CGRect.null) { $0.union($1.bounds) }.height)) pt")
+        return Region(request: .equals, strokes: problem + equalsStrokes, problem: problem)
+    }
+
+    // Grows from the writing just left of the "=", taking in any stroke close to what's already taken, so a tall
+    // integral sign or a bracket pulls in the rows it encloses. A wide empty gap or a far line above or below ends it.
+    static func cluster(leftOf equals: CGRect, in content: [InkGestureStrokeRecord]) -> [InkGestureStrokeRecord] {
+        let line = lineHeight(for: equals)
+        let reach = line * 4
+        let gapLimit = max(48, line * 1.2)
+        var pool = content.filter { $0.bounds.maxX <= equals.minX + 6 && abs($0.bounds.midY - equals.midY) <= reach }
+        // The seed: the nearest writing on the "=" line, or a tall mark passing through it.
+        let onLine = pool.filter { $0.bounds.minY <= equals.maxY + line / 2 && $0.bounds.maxY >= equals.minY - line / 2 }
+        guard let seed = onLine.max(by: { $0.bounds.maxX < $1.bounds.maxX }), equals.minX - seed.bounds.maxX <= gapLimit else {
+            return []
+        }
+        var taken = [seed]
+        pool.removeAll { $0.id == seed.id }
+        var extent = seed.bounds
+        var grew = true
+        while grew {
+            grew = false
+            for stroke in pool where isNear(stroke.bounds, extent, gap: gapLimit, line: line) {
+                taken.append(stroke)
+                extent = extent.union(stroke.bounds)
+                grew = true
+            }
+            pool.removeAll { stroke in taken.contains { $0.id == stroke.id } }
+        }
+        return taken.sorted { $0.bounds.minX < $1.bounds.minX }
+    }
+
+    // Close sideways and overlapping in height, or stacked just above or below within the same columns
+    // (limits, matrix rows, a denominator).
+    private static func isNear(_ bounds: CGRect, _ extent: CGRect, gap: CGFloat, line: CGFloat) -> Bool {
+        let horizontalGap = max(0, max(extent.minX - bounds.maxX, bounds.minX - extent.maxX))
+        let verticalGap = max(0, max(extent.minY - bounds.maxY, bounds.minY - extent.maxY))
+        let overlapsColumns = horizontalGap == 0
+        let overlapsRows = verticalGap == 0
+        if overlapsRows { return horizontalGap <= gap }
+        if overlapsColumns { return verticalGap <= line * 0.8 }
+        return horizontalGap <= gap * 0.5 && verticalGap <= line * 0.5
+    }
+
+    // One short mark, or two crossing strokes ("x"), no wider than a letter: a variable, not a problem.
+    private static func isLoneVariable(_ strokes: [InkGestureStrokeRecord], line: CGFloat) -> Bool {
+        guard (1...2).contains(InkMath.markCount(of: strokes)) else { return false }
+        let bounds = strokes.reduce(CGRect.null) { $0.union($1.bounds) }
+        return bounds.width <= line * 1.3 && bounds.height <= line * 1.5
+    }
+
+    // The lines of writing directly above "x =": up to four lines, overlapping the request sideways or starting near it.
+    static func equationAbove(problem: [InkGestureStrokeRecord], equals: CGRect, in content: [InkGestureStrokeRecord]) -> [InkGestureStrokeRecord] {
+        let line = lineHeight(for: equals)
+        let request = problem.reduce(CGRect.null) { $0.union($1.bounds) }.union(equals)
+        let top = request.minY - line * 4.5
+        let left = request.minX - line * 3, right = request.maxX + line * 14
+        let ids = Set(problem.map(\.id))
+        let above = content.filter { stroke in
+            !ids.contains(stroke.id) && stroke.bounds.maxY <= request.minY + line * 0.2 && stroke.bounds.minY >= top &&
+                stroke.bounds.maxX >= left && stroke.bounds.minX <= right
+        }
+        // Only the nearest block of writing: a gap of more than a line and a half separates it from older notes.
+        let sorted = above.sorted { $0.bounds.maxY > $1.bounds.maxY }
+        var picked: [InkGestureStrokeRecord] = []
+        var blockTop = request.minY
+        for stroke in sorted {
+            guard blockTop - stroke.bounds.maxY <= line * 1.5 else { break }
+            picked.append(stroke)
+            blockTop = min(blockTop, stroke.bounds.minY)
+        }
+        return picked
+    }
+
+    // Black-on-white ink with a margin, light mode regardless of the app's, at up to 2x and at most `longestSide` px.
+    @MainActor
+    static func picture(of strokes: [PKStroke], margin: CGFloat = 24, longestSide: CGFloat = 1568) -> Data? {
+        let drawing = PKDrawing(strokes: strokes)
+        let area = drawing.bounds.insetBy(dx: -margin, dy: -margin)
+        guard !strokes.isEmpty, area.width > 0, area.height > 0 else { return nil }
+        let scale = min(2, longestSide / max(area.width, area.height))
+        var ink = UIImage()
+        UITraitCollection(userInterfaceStyle: .light).performAsCurrent {
+            ink = drawing.image(from: area, scale: scale)
+        }
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = scale
+        format.opaque = true
+        let image = UIGraphicsImageRenderer(size: area.size, format: format).image { context in
+            UIColor.white.setFill()
+            context.fill(CGRect(origin: .zero, size: area.size))
+            ink.draw(in: CGRect(origin: .zero, size: area.size))
+        }
+        let data = image.pngData()
+        logger.debug("Drew \(strokes.count) strokes over \(Int(area.width))x\(Int(area.height)) pt at \(scale)x: \(data?.count ?? 0) PNG bytes")
+        return data
+    }
+
+    // The writer's own letter size, from the marks on the "=" line; digits are 1.4 x-heights tall in the answer's hand.
+    static func answerXHeight(problem: [InkGestureStrokeRecord], equals: CGRect) -> CGFloat {
+        let line = lineHeight(for: equals)
+        let heights = problem
+            .filter { abs($0.bounds.midY - equals.midY) <= line && $0.bounds.height >= 4 }
+            .map(\.bounds.height)
+            .sorted()
+        guard !heights.isEmpty else { return min(40, max(8, equals.width / 0.6)) }
+        return min(40, max(8, heights[heights.count / 2] / 1.2))
+    }
+
+    // After a written "x =", the answer continues the writer's line: "x = 2, x = -3" is written as "2, -3".
+    static func answerLines(_ display: [String], request: Region.Request) -> [String] {
+        guard request == .solveFor else { return display }
+        let values = display.map { line -> String in
+            guard let equals = line.firstIndex(of: "=") else { return line }
+            let name = line[..<equals].trimmingCharacters(in: .whitespaces)
+            guard (1...2).contains(name.count), name.allSatisfy(\.isLetter) else { return line }
+            return line[line.index(after: equals)...].trimmingCharacters(in: .whitespaces)
+        }
+        let joined = values.joined(separator: ", ")
+        return joined.count <= 24 ? [joined] : values
+    }
+}

@@ -34,7 +34,7 @@ struct InkMathSessionTests {
             Issue.record("no answer offered: \(String(describing: harness.session.proposal?.proposal.kind))")
             return
         }
-        #expect(answer == "19")
+        #expect(answer == ["19"])
         #expect(harness.drawing.strokes.count == written.count, "the = stays on the page while the answer waits")
         #expect(origin.x > InkGestureSynthesizer.bounds(of: written).maxX)
 
@@ -89,7 +89,7 @@ struct InkMathRecognitionTests {
             Issue.record("\(text) offered nothing")
             return
         }
-        #expect(offered == answer, "\(text)")
+        #expect(offered == [answer], "\(text)")
     }
 }
 
@@ -214,7 +214,7 @@ struct InkMathSafetyTests {
 
     private func offered(_ harness: GestureHarness) -> String? {
         guard case .writeAnswer(let answer, _, _) = harness.session.proposal?.proposal.kind else { return nil }
-        return answer
+        return answer.joined(separator: "\n")
     }
 
     // The iPad offered "Tap for 6" for "23 x 2 =": a reading that lost the 2 of 23 still parsed as 3x2.
@@ -266,7 +266,7 @@ struct InkMathSafetyTests {
             Issue.record("no answer offered: \(String(describing: harness.session.proposal?.proposal.kind)), asked \(await recognizer.asked.count) sets")
             return
         }
-        #expect(offered == answer)
+        #expect(offered == [answer])
         let equals = MathPage.equalsBounds(fraction.equals)
         #expect(origin.x > equals.maxX)
         // Digits stand 1.4 x-heights over the baseline; centered on the "=" they straddle it.

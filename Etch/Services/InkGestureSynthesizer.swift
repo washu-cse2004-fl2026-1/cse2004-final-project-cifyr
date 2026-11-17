@@ -34,33 +34,90 @@ enum InkGestureSynthesizer {
         width: CGFloat = 3,
         start: Date = Date()
     ) -> [PKStroke] {
-        var random = SeededGenerator(seed: style.seed &+ UInt64(text.count))
         var cursor: CGFloat = 0
-        var clock: TimeInterval = 0
-        var strokes: [PKStroke] = []
+        var marks: [Mark] = []
         for character in text.lowercased() {
             guard let glyph = glyphs[character] else {
                 cursor += 0.7
                 continue
             }
-            let scale = 1 + CGFloat.random(in: -style.jitter...style.jitter, using: &random) * 2
-            for glyphStroke in glyph.strokes {
-                let points = glyphStroke.map { point -> CGPoint in
+            marks.append(Mark(strokes: glyph.strokes, x: cursor))
+            cursor += glyph.advance + style.letterSpacing
+        }
+        return strokes(for: marks, origin: origin, style: style, seed: style.seed &+ UInt64(text.count), ink: ink, width: width, start: start)
+    }
+
+    // A shape placed in x-height units, y up from the first baseline. MathAnswerWriter lays these out; `handwriting`
+    // places one per character at size 1 on baseline 0.
+    struct Mark: Sendable {
+        var strokes: [[CGPoint]]
+        var x: CGFloat
+        var baseline: CGFloat = 0
+        var size: CGFloat = 1
+        // The baseline the slant leans from, so a raised exponent leans with its line instead of its own baseline.
+        var slantOrigin: CGFloat = 0
+        // Root bars and tall brackets keep their exact length, or they'd stop short of the ink they span.
+        var rigid = false
+    }
+
+    struct GlyphMetrics: Sendable, Equatable {
+        let advance: CGFloat
+        let bottom: CGFloat
+        let top: CGFloat
+    }
+
+    // Case-sensitive, unlike `handwriting`, which lowercases everything; capitals fall back to lowercase.
+    static func glyphStrokes(_ character: Character) -> [[CGPoint]]? {
+        glyph(for: character)?.strokes
+    }
+
+    static func metrics(of character: Character) -> GlyphMetrics? {
+        guard let glyph = glyph(for: character) else { return nil }
+        let ys = glyph.strokes.flatMap { $0 }.map(\.y)
+        return GlyphMetrics(advance: glyph.advance, bottom: ys.min() ?? 0, top: ys.max() ?? 0)
+    }
+
+    private static func glyph(for character: Character) -> Glyph? {
+        glyphs[character] ?? character.lowercased().first.flatMap { glyphs[$0] }
+    }
+
+    // Page points for every stroke, with the hand's slant, size wobble and point jitter, in drawing order.
+    static func paths(for marks: [Mark], origin: CGPoint, style: Style, seed: UInt64) -> [[CGPoint]] {
+        var random = SeededGenerator(seed: seed)
+        var paths: [[CGPoint]] = []
+        for mark in marks {
+            let wobbleScale = 1 + CGFloat.random(in: -style.jitter...style.jitter, using: &random) * 2
+            let scale = mark.rigid ? 1 : wobbleScale
+            for glyphStroke in mark.strokes {
+                paths.append(glyphStroke.map { point -> CGPoint in
                     let wobble = CGPoint(
                         x: CGFloat.random(in: -style.jitter...style.jitter, using: &random),
                         y: CGFloat.random(in: -style.jitter...style.jitter, using: &random)
                     )
-                    let x = cursor + (point.x + wobble.x) * scale + point.y * style.slant
-                    let y = (point.y + wobble.y) * scale
+                    let x = mark.x + (point.x + wobble.x) * scale * mark.size + (point.y * mark.size + mark.baseline - mark.slantOrigin) * style.slant
+                    let y = mark.baseline + (point.y + wobble.y) * scale * mark.size
                     return CGPoint(x: origin.x + x * style.xHeight, y: origin.y - y * style.xHeight)
-                }
-                let stroke = timedStroke(points, startOffset: clock, pointsPerSecond: style.pointsPerSecond)
-                strokes.append(pkStroke(stroke, ink: ink, width: width, start: start))
-                clock += stroke.duration + style.strokeGap
+                })
             }
-            cursor += glyph.advance + style.letterSpacing
         }
-        return strokes
+        return paths
+    }
+
+    static func strokes(
+        for marks: [Mark],
+        origin: CGPoint,
+        style: Style,
+        seed: UInt64,
+        ink: PKInk,
+        width: CGFloat,
+        start: Date
+    ) -> [PKStroke] {
+        var clock: TimeInterval = 0
+        return paths(for: marks, origin: origin, style: style, seed: seed).map { points in
+            let stroke = timedStroke(points, startOffset: clock, pointsPerSecond: style.pointsPerSecond)
+            clock += stroke.duration + style.strokeGap
+            return pkStroke(stroke, ink: ink, width: width, start: start)
+        }
     }
 
     // An irregular, slightly open loop around `rect`, drawn the way a hand circles a word.
@@ -193,7 +250,29 @@ enum InkGestureSynthesizer {
     private static func p(_ x: CGFloat, _ y: CGFloat) -> CGPoint { CGPoint(x: x, y: y) }
 
     private static let bowl = arc(0.42, 0.5, 0.42, 0.5, 0, 360)
+    // PencilKit smooths a path through its control points, so a three-point "V" loses its vertex. A point just either
+    // side of each corner holds it sharp; points along the sides would pick up jitter and wiggle.
+    static func sharp(_ corners: [CGPoint], inset: CGFloat = 0.06) -> [CGPoint] {
+        var points: [CGPoint] = []
+        for (a, b) in zip(corners, corners.dropFirst()) {
+            let length = a.distance(to: b)
+            let t = length > 0 ? min(inset / length, 0.3) : 0
+            points += [a, CGPoint(x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t), CGPoint(x: b.x - (b.x - a.x) * t, y: b.y - (b.y - a.y) * t)]
+        }
+        if let last = corners.last { points.append(last) }
+        return points
+    }
+
+    private static let brace: [CGPoint] = arc(0.45, 1.25, 0.2, 0.2, 90, 180) + arc(0.05, 0.82, 0.2, 0.2, 0, -90)
+        + arc(0.05, 0.42, 0.2, 0.2, 90, 0) + arc(0.45, 0.0, 0.2, 0.2, 180, 270)
     private static func dotStroke(_ x: CGFloat, _ y: CGFloat) -> [CGPoint] { [p(x, y), p(x + 0.03, y - 0.03)] }
+    // One full sine period from x 0.05 to 0.65, for "~" and the two strokes of "≈".
+    private static func wave(_ y: CGFloat) -> [CGPoint] {
+        (0...12).map { step in
+            let t = CGFloat(step) / 12
+            return p(0.05 + 0.6 * t, y + 0.09 * sin(t * 2 * .pi))
+        }
+    }
 
     private static let glyphs: [Character: Glyph] = [
         "a": Glyph(advance: 0.9, strokes: [arc(0.42, 0.5, 0.42, 0.5, 20, 380) + [p(0.86, 1), p(0.86, 0)]]),
@@ -240,10 +319,66 @@ enum InkGestureSynthesizer {
         ";": Glyph(advance: 0.3, strokes: [dotStroke(0.1, 0.75), [p(0.12, 0.1), p(0.02, -0.25)]]),
         ":": Glyph(advance: 0.3, strokes: [dotStroke(0.1, 0.75), dotStroke(0.1, 0.05)]),
         "=": Glyph(advance: 0.75, strokes: [[p(0.05, 0.68), p(0.6, 0.68)], [p(0.05, 0.32), p(0.6, 0.32)]]),
+        "≈": Glyph(advance: 0.75, strokes: [wave(0.7), wave(0.34)]),
+        "~": Glyph(advance: 0.75, strokes: [wave(0.5)]),
         "+": Glyph(advance: 0.8, strokes: [[p(0.05, 0.5), p(0.65, 0.5)], [p(0.35, 0.8), p(0.35, 0.2)]]),
         "-": Glyph(advance: 0.7, strokes: [[p(0.05, 0.5), p(0.55, 0.5)]]),
         "*": Glyph(advance: 0.7, strokes: [[p(0.05, 0.75), p(0.55, 0.25)], [p(0.55, 0.75), p(0.05, 0.25)]]),
         "/": Glyph(advance: 0.6, strokes: [[p(0.5, 1.2), p(0.05, -0.1)]]),
+        // Math answers: brackets reach a little past digit height and below the baseline, like a hand fencing a group.
+        "(": Glyph(advance: 0.45, strokes: [arc(0.5, 0.62, 0.42, 0.88, 118, 242)]),
+        ")": Glyph(advance: 0.45, strokes: [arc(-0.1, 0.62, 0.42, 0.88, 62, -62)]),
+        "[": Glyph(advance: 0.45, strokes: [sharp([p(0.32, 1.45), p(0.05, 1.45), p(0.05, -0.2), p(0.32, -0.2)])]),
+        "]": Glyph(advance: 0.45, strokes: [sharp([p(0, 1.45), p(0.27, 1.45), p(0.27, -0.2), p(0, -0.2)])]),
+        "{": Glyph(advance: 0.55, strokes: [brace]),
+        "}": Glyph(advance: 0.55, strokes: [brace.map { p(0.5 - $0.x, $0.y) }]),
+        "|": Glyph(advance: 0.3, strokes: [[p(0.1, 1.5), p(0.1, -0.25)]]),
+        ",": Glyph(advance: 0.3, strokes: [sharp([p(0.12, 0.1), p(0.13, 0.02), p(0.02, -0.25)])]),
+        "'": Glyph(advance: 0.25, strokes: [[p(0.14, 1.5), p(0.06, 1.1)]]),
+        "!": Glyph(advance: 0.3, strokes: [[p(0.1, 1.45), p(0.1, 0.4)], dotStroke(0.1, 0.03)]),
+        "<": Glyph(advance: 0.75, strokes: [sharp([p(0.6, 0.9), p(0.05, 0.5), p(0.6, 0.1)])]),
+        ">": Glyph(advance: 0.75, strokes: [sharp([p(0.05, 0.9), p(0.6, 0.5), p(0.05, 0.1)])]),
+        "√": Glyph(advance: 1.3, strokes: [sharp([p(0, 0.5), p(0.14, 0.6), p(0.36, -0.1), p(0.64, 1.3), p(1.3, 1.3)])]),
+        "π": Glyph(advance: 1.0, strokes: [
+            sharp([p(0, 0.82), p(0.12, 0.96), p(0.95, 0.98)]),
+            sharp([p(0.28, 0.97), p(0.24, 0.35), p(0.1, 0)]),
+            [p(0.68, 0.97), p(0.66, 0.15)] + arc(0.8, 0.15, 0.14, 0.15, 180, 330)
+        ]),
+        "∫": Glyph(advance: 0.75, strokes: [arc(0.55, 1.5, 0.16, 0.16, 20, 180) + [p(0.35, -0.3)] + arc(0.19, -0.3, 0.16, 0.16, 0, -160)]),
+        // Capitals stand at digit height.
+        "A": Glyph(advance: 1.0, strokes: [sharp([p(0, 0), p(0.45, 1.4), p(0.9, 0)]), [p(0.18, 0.55), p(0.72, 0.55)]]),
+        "B": Glyph(advance: 0.95, strokes: [
+            [p(0, 1.4), p(0, 0)],
+            [p(0, 1.4)] + arc(0.42, 1.05, 0.33, 0.35, 90, -90) + arc(0.45, 0.35, 0.38, 0.35, 90, -90) + [p(0, 0)]
+        ]),
+        "C": Glyph(advance: 1.1, strokes: [arc(0.65, 0.7, 0.62, 0.7, 50, 310)]),
+        "D": Glyph(advance: 1.0, strokes: [[p(0, 1.4), p(0, 0)], [p(0, 1.4), p(0.25, 1.4)] + arc(0.25, 0.7, 0.62, 0.7, 90, -90) + [p(0, 0)]]),
+        "E": Glyph(advance: 0.9, strokes: [sharp([p(0.75, 1.4), p(0, 1.4), p(0, 0), p(0.75, 0)]), [p(0, 0.72), p(0.6, 0.72)]]),
+        "F": Glyph(advance: 0.85, strokes: [sharp([p(0.75, 1.4), p(0, 1.4), p(0, 0)]), [p(0, 0.72), p(0.6, 0.72)]]),
+        "G": Glyph(advance: 1.3, strokes: [arc(0.65, 0.7, 0.62, 0.7, 45, 355) + [p(0.85, 0.64)]]),
+        "H": Glyph(advance: 1.05, strokes: [[p(0, 1.4), p(0, 0)], [p(0.85, 1.4), p(0.85, 0)], [p(0, 0.72), p(0.85, 0.72)]]),
+        "I": Glyph(advance: 0.6, strokes: [[p(0, 1.4), p(0.4, 1.4)], [p(0.2, 1.4), p(0.2, 0)], [p(0, 0), p(0.4, 0)]]),
+        "J": Glyph(advance: 0.95, strokes: [[p(0.75, 1.4), p(0.75, 0.35)] + arc(0.4, 0.35, 0.35, 0.35, 0, -180)]),
+        "K": Glyph(advance: 0.95, strokes: [[p(0, 1.4), p(0, 0)], sharp([p(0.8, 1.4), p(0.02, 0.6), p(0.85, 0)])]),
+        "L": Glyph(advance: 0.85, strokes: [sharp([p(0, 1.4), p(0, 0), p(0.7, 0)])]),
+        "M": Glyph(advance: 1.3, strokes: [sharp([p(0, 0), p(0.05, 1.4), p(0.55, 0.4), p(1.05, 1.4), p(1.1, 0)])]),
+        "N": Glyph(advance: 1.05, strokes: [sharp([p(0, 0), p(0, 1.4), p(0.85, 0), p(0.85, 1.4)])]),
+        "O": Glyph(advance: 1.3, strokes: [arc(0.6, 0.7, 0.6, 0.7, 90, 450)]),
+        "P": Glyph(advance: 0.95, strokes: [[p(0, 1.4), p(0, 0)], [p(0, 1.4)] + arc(0.4, 1.05, 0.35, 0.35, 90, -90) + [p(0, 0.7)]]),
+        "Q": Glyph(advance: 1.3, strokes: [arc(0.6, 0.7, 0.6, 0.7, 90, 450), [p(0.75, 0.3), p(1.15, -0.1)]]),
+        "R": Glyph(advance: 1.0, strokes: [
+            [p(0, 1.4), p(0, 0)],
+            [p(0, 1.4)] + arc(0.4, 1.05, 0.35, 0.35, 90, -90) + [p(0, 0.7)],
+            [p(0.35, 0.7), p(0.85, 0)]
+        ]),
+        "S": Glyph(advance: 0.95, strokes: [arc(0.45, 1.05, 0.38, 0.35, 30, 270) + arc(0.45, 0.35, 0.4, 0.35, 90, -150)]),
+        "T": Glyph(advance: 1.0, strokes: [[p(0, 1.4), p(0.9, 1.4)], [p(0.45, 1.4), p(0.45, 0)]]),
+        "U": Glyph(advance: 1.05, strokes: [[p(0, 1.4), p(0, 0.45)] + arc(0.42, 0.45, 0.42, 0.45, 180, 360) + [p(0.84, 1.4)]]),
+        "V": Glyph(advance: 1.05, strokes: [sharp([p(0, 1.4), p(0.45, 0), p(0.9, 1.4)])]),
+        "W": Glyph(advance: 1.45, strokes: [sharp([p(0, 1.4), p(0.3, 0), p(0.65, 1.1), p(1.0, 0), p(1.3, 1.4)])]),
+        "X": Glyph(advance: 1.0, strokes: [[p(0, 1.4), p(0.85, 0)], [p(0.85, 1.4), p(0, 0)]]),
+        "Y": Glyph(advance: 1.05, strokes: [[p(0, 1.4), p(0.45, 0.7)], sharp([p(0.9, 1.4), p(0.45, 0.7), p(0.45, 0)])]),
+        "Z": Glyph(advance: 1.0, strokes: [sharp([p(0, 1.4), p(0.85, 1.4), p(0, 0), p(0.85, 0)])]),
     ]
 }
 
