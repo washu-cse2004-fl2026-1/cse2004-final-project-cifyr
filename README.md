@@ -46,6 +46,12 @@ xcodebuild -project Etch.xcodeproj -scheme Etch \
 
 `PencilCanvasView` wraps `PKCanvasView`. Its paper or imported source sits in the same fixed page coordinate space as PencilKit ink. `ExportService` uses that coordinate space to draw paper, image, or original PDF page content before adding the saved ink. PDF source pages remain vector content when PDFKit draws them into the export context; PencilKit ink is composited as a transparent image.
 
+## iCloud sync
+
+Off by default; `SyncController` (Etch/Sync) is the switch, stored under the `etch.sync.icloud` defaults key. Each round mirrors the local library to the app's iCloud Drive container (`iCloud.com.cadenwarren.etch`, folder `EtchSync/v1`, one file per folder, notebook, page drawing and asset) and three-way merges against the base saved by the last round. Local files stay the source of truth: an edit beats a delete, ink changed on two iPads keeps both (the other side goes on a "conflicted copy" page), and deletions travel only as explicit records, never as a missing file.
+
+Device builds sign without iCloud until the App ID has the container. To turn it on: in Xcode, Settings > Accounts, sign in to team ZRUFVD5GDT; on developer.apple.com, Certificates, Identifiers & Profiles > Identifiers > + > iCloud Containers, register `iCloud.com.cadenwarren.etch`; open the `com.cadenwarren.etch` identifier, check iCloud, Edit, select that container, Save. Then set `ETCH_ICLOUD_SIGNING: YES` in project.yml, run `xcodegen generate`, and build with `-allowProvisioningUpdates` so Xcode fetches the new profile. Simulator builds always carry the entitlement.
+
 ## Current limits
 
 - Apple Pencil latency, hover, squeeze, and palm rejection need physical-device testing.
@@ -54,4 +60,4 @@ xcodebuild -project Etch.xcodeproj -scheme Etch \
 - Image backgrounds are page-aligned and can't yet be moved or resized.
 - Notebook deletion removes its metadata from the app but keeps its asset directory on disk for recovery. A future recovery browser can expose those files.
 - Circle recognition uses local stroke geometry and needs physical Apple Pencil tuning across writing styles. It only triggers for large closed marks that contain existing ink, and every circle action is also available through controls or Command-K.
-- General shape recognition, scribble-to-erase, continuous scrolling, text OCR, and iCloud sync are deferred.
+- General shape recognition, scribble-to-erase, continuous scrolling, and text OCR are deferred.

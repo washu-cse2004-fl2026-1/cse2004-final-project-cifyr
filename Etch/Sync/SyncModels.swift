@@ -1,0 +1,176 @@
+import CryptoKit
+import Foundation
+import OSLog
+
+enum SyncLog {
+    static let logger = Logger(subsystem: "com.cadenwarren.etch", category: "sync")
+}
+
+// Size and modification date of a file: when both match what the last sync saw, its contents are taken as unchanged
+// without reading it.
+struct FileStamp: Codable, Equatable, Sendable {
+    var size: Int
+    var modified: Date
+
+    init(size: Int, modified: Date) {
+        self.size = size
+        self.modified = modified
+    }
+
+    init?(url: URL) {
+        guard let values = try? url.resourceValues(forKeys: [.fileSizeKey, .contentModificationDateKey]),
+              let size = values.fileSize, let modified = values.contentModificationDate else { return nil }
+        self.init(size: size, modified: modified)
+    }
+}
+
+enum SyncAccountStatus: Equatable, Sendable {
+    case available
+    case noAccount
+    case unavailable(String)
+}
+
+struct RemoteFile: Equatable, Sendable {
+    let path: String
+    let stamp: FileStamp?
+    // False while iCloud holds only a placeholder, or a copy older than the newest one it knows of.
+    let isDownloaded: Bool
+    let hasConflictVersions: Bool
+}
+
+// A notebook as stored in the cloud. `deletedIDs` holds pages and placed images removed on purpose; anything simply
+// missing from `notebook` is never taken as deleted, since a write that lost a race can drop it.
+struct RemoteNotebookDocument: Codable, Equatable, Sendable {
+    var notebook: Notebook
+    var deletedIDs: [UUID: Date] = [:]
+    var savedBy: String = ""
+}
+
+struct SyncTombstone: Codable, Equatable, Sendable {
+    enum Kind: String, Codable, Sendable {
+        case folder
+        case notebook
+    }
+
+    var kind: Kind
+    var id: UUID
+    var deletedAt: Date
+    var deletedBy: String
+}
+
+// Paths inside the sync root, shared by every remote. Notebooks are split per file so two iPads editing different
+// pages never write the same file.
+enum SyncPaths {
+    static func folder(_ id: UUID) -> String { "folders/\(id.uuidString).json" }
+    static func notebookDirectory(_ id: UUID) -> String { "notebooks/\(id.uuidString)/" }
+    static func notebook(_ id: UUID) -> String { "notebooks/\(id.uuidString)/notebook.json" }
+    static func drawing(_ notebookID: UUID, _ pageID: UUID) -> String {
+        "notebooks/\(notebookID.uuidString)/drawings/\(pageID.uuidString).drawing"
+    }
+    static func asset(_ notebookID: UUID, _ filename: String) -> String {
+        "notebooks/\(notebookID.uuidString)/assets/\(filename)"
+    }
+    static func tombstone(_ kind: SyncTombstone.Kind, _ id: UUID) -> String { "tombstones/\(kind.rawValue)-\(id.uuidString).json" }
+
+    static func assetsPrefix(_ notebookID: UUID) -> String { "notebooks/\(notebookID.uuidString)/assets/" }
+
+    // Asset names come from other devices; one with a slash or dot-dot could write outside the notebook's folder.
+    static func isSafeFilename(_ name: String) -> Bool {
+        !name.isEmpty && !name.contains("/") && !name.contains("\\") && name != "." && name != ".." && !name.hasPrefix(".")
+    }
+}
+
+enum SyncHash {
+    static func of(_ data: Data) -> String {
+        SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+    }
+}
+
+enum SyncCoding {
+    static func encoder() -> JSONEncoder {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys]
+        encoder.dateEncodingStrategy = .iso8601
+        return encoder
+    }
+
+    static func decoder() -> JSONDecoder {
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601
+        return decoder
+    }
+}
+
+enum SyncError: LocalizedError {
+    case libraryNotReady
+    case noAccount
+    case iCloudUnavailable(String)
+    case unreadableRemote(path: String, underlying: Error)
+    case notDownloaded(path: String)
+    case tooManyLocalDeletions(missing: Int, synced: Int)
+    case unsafeFilename(String)
+
+    var errorDescription: String? {
+        switch self {
+        case .libraryNotReady:
+            "The library isn't open yet, or couldn't be read, so nothing was synced."
+        case .noAccount:
+            "Sign in to iCloud in Settings to sync notebooks."
+        case .iCloudUnavailable(let reason):
+            reason
+        case .unreadableRemote(let path, let underlying):
+            "Couldn't read \(path) from iCloud: \(underlying.localizedDescription)"
+        case .notDownloaded(let path):
+            "\(path) hasn't downloaded from iCloud yet."
+        case .tooManyLocalDeletions(let missing, let synced):
+            "\(missing) of \(synced) synced notebooks are missing on this iPad. Sync paused rather than delete them from iCloud."
+        case .unsafeFilename(let name):
+            "Skipped a file with an unsafe name: \(name)"
+        }
+    }
+}
+
+// What both sides agreed on after the last sync that touched each item: the base for three-way merges.
+struct SyncState: Codable, Equatable, Sendable {
+    struct Drawing: Codable, Equatable, Sendable {
+        var hash: String
+        var local: FileStamp?
+        var remote: FileStamp?
+    }
+
+    var version = 1
+    var folders: [UUID: NotebookFolder] = [:]
+    var notebooks: [UUID: RemoteNotebookDocument] = [:]
+    // Keyed "notebookID/pageID".
+    var drawings: [String: Drawing] = [:]
+    var lastSyncedAt: Date?
+
+    static func drawingKey(_ notebookID: UUID, _ pageID: UUID) -> String { "\(notebookID.uuidString)/\(pageID.uuidString)" }
+}
+
+actor SyncStateStore {
+    private let url: URL
+
+    init(url: URL) {
+        self.url = url
+    }
+
+    // A state file that can't be read starts from no base: nothing is deleted on either side and differences become
+    // conflicted copies, so losing it costs duplicates, never ink. The unreadable file is kept beside it.
+    func load() -> SyncState {
+        guard FileManager.default.fileExists(atPath: url.path) else { return SyncState() }
+        do {
+            return try SyncCoding.decoder().decode(SyncState.self, from: Data(contentsOf: url))
+        } catch {
+            SyncLog.logger.error("Sync state at \(self.url.path, privacy: .public) is unreadable; starting from no base: \(String(reflecting: error), privacy: .public)")
+            let aside = url.deletingPathExtension().appendingPathExtension("unreadable-\(Int(Date.now.timeIntervalSince1970)).json")
+            try? FileManager.default.moveItem(at: url, to: aside)
+            return SyncState()
+        }
+    }
+
+    func save(_ state: SyncState) throws {
+        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try SyncCoding.encoder().encode(state).write(to: url, options: .atomic)
+    }
+}
