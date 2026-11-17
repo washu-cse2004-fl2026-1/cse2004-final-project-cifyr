@@ -131,7 +131,10 @@ final class InkGestureSession: ObservableObject {
     let tools: InkToolState
     let history: EditorHistoryController
     var environment = Environment()
-    var deferWindow: Duration = .milliseconds(720)
+    var deferWindow: Duration = .milliseconds(560)
+    // How long "||" (or a tip tap) waits for one more bar or tap before it's acted on. Bars used to wait the full
+    // control-pair window, so "||" took 1.3 s to show; a third bar written in a hurry comes within about 300 ms.
+    var barWindow: Duration = .milliseconds(420)
     var recognitionWait: Duration = .milliseconds(1_500)
     // Room to draw the second half of a circle-and-line control; measured pairs on the iPad were up to 1 s apart.
     var controlPairWindow: Duration = .milliseconds(1_300)
@@ -167,7 +170,7 @@ final class InkGestureSession: ObservableObject {
     // The problem behind the answer on offer; writing the answer confirms the reading, so it becomes handwriting
     // samples then.
     private var handwritingLesson: (proposalID: UUID, lesson: MathLesson)?
-    var remoteMathPause: Duration = .milliseconds(700)
+    var remoteMathPause: Duration = .milliseconds(450)
     private var drag: SelectionDrag?
     private var handleDrag: HandleDrag?
     private var shapeEditExpiry: Task<Void, Never>?
@@ -2382,7 +2385,10 @@ final class InkGestureSession: ObservableObject {
         )
         deferred = interaction
         deferredFlushTask?.cancel()
-        let window = Self.couldBeControlPart(handScaled(record)) ? max(deferWindow, controlPairWindow) : deferWindow
+        let window: Duration = switch kind {
+        case .tapOrBar, .tapPair, .colorBars: barWindow
+        default: Self.couldBeControlPart(handScaled(record)) ? max(deferWindow, controlPairWindow) : deferWindow
+        }
         deferredFlushTask = Task { [weak self] in
             try? await Task.sleep(for: window)
             // A proposal takes its marks off the page; doing that under a stroke still being drawn, or one lifted but

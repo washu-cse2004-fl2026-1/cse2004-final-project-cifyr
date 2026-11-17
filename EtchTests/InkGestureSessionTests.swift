@@ -1009,6 +1009,17 @@ struct GestureFalseStartTests {
         #expect(harness.drawing.strokes.isEmpty)
     }
 
+    // Reported on the iPad: "||" took too long to offer the next pen; it waited the 1.3 s meant for circle controls.
+    @Test func twoBarsOfferTheNextColorQuickly() async throws {
+        let harness = GestureHarness()
+        let start = Date()
+        harness.pencil([bar(x: 400, at: start), bar(x: 424, at: start.addingTimeInterval(0.2))])
+        let asked = ContinuousClock.now
+        for _ in 0..<60 where harness.session.proposal?.proposal.kind != .cycleColor { try? await Task.sleep(for: .milliseconds(20)) }
+        #expect(harness.session.proposal?.proposal.kind == .cycleColor)
+        #expect(ContinuousClock.now - asked < .milliseconds(700), "offered within \(ContinuousClock.now - asked)")
+    }
+
     @Test func thetaBesideWritingIsNotADial() async throws {
         let harness = GestureHarness()
         let word = InkGestureSynthesizer.handwriting("sin", origin: CGPoint(x: 100, y: 700))
