@@ -116,7 +116,19 @@ enum MathSolver {
     }
 
     static func judgeDigits(page: String, reading: MathReading, linear: Bool, raisedDots: Bool = false) -> DigitJudgement {
-        guard let issue = linear ? digitVeto(page: page, reading: reading) : missingDigits(page: page, reading: reading) else { return .pass }
+        // A concentration or length written as a decimal must be on the page as written: letters in chemical formulas
+        // ("Na0H") can balance a zero the reading added (the catalog's pOH of 0.0001 M read as 0.00001).
+        if reading.kind == .quantity {
+            let compact = page.replacingOccurrences(of: " ", with: "")
+            for token in reading.latex.matches(of: /\d*\.\d+(?![\d.eE])/).map({ String($0.output) }) where !compact.contains(token) {
+                solverLog.notice("The reading's \(token, privacy: .public) isn't on the page: \(page, privacy: .public)")
+                return .veto("decimal number")
+            }
+        }
+        guard let issue = linear ? digitVeto(page: page, reading: reading) : missingDigits(page: page, reading: reading) else {
+            solverLog.debug("The page's digits agree with the reading: \(page, privacy: .public) vs \(reading.latex, privacy: .public)")
+            return .pass
+        }
         // The recognizer writes a times dot as "."; when every dot on the page stands halfway up, the reading's product
         // may be right, and the model has to read it that way twice.
         if issue == "decimal point lost", raisedDots, reading.latex.range(of: #"\\cdot|\\times|\*"#, options: .regularExpression) != nil {
