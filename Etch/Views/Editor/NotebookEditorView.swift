@@ -632,16 +632,7 @@ struct NotebookEditorView: View {
             isInkInFlight: { PencilActivity.isDown || canvasController.hasInkInFlight },
             isLoaded: { [drawings] pageID in drawings.isLoaded(pageID) },
             hasBackground: { pageID in orderedPages.first(where: { $0.id == pageID })?.backgroundAsset != nil },
-            mathReader: {
-                do {
-                    guard try MathKeyStore().hasKey() else { return nil }
-                } catch {
-                    logger.error("Couldn't read the Anthropic key from the Keychain: \(error.localizedDescription, privacy: .public)")
-                    return nil
-                }
-                let reader = ClaudeMathReader()
-                return { image, hint in try await reader.read(image: image, hint: hint) }
-            }
+            mathReader: { mathReader() }
         )
         canvasController.viewport.isWatched = { [weak session] in
             guard let session else { return false }
@@ -651,6 +642,35 @@ struct NotebookEditorView: View {
         store.setSuspendPreparation(owner: editorID) { [session, drawings, unsavedPages, store, notebookID] in
             Self.settle(session)
             await Self.flush(drawings, unsaved: unsavedPages, session: session, store: store, notebookID: notebookID)
+        }
+    }
+
+    // Nil when the chosen engine isn't set up, so the "=" falls back to sums the iPad can do itself.
+    private func mathReader() -> InkGestureSession.MathRemoteReader? {
+        switch MathEngine.current() {
+        case .claude:
+            do {
+                guard try MathKeyStore().hasKey() else { return nil }
+            } catch {
+                logger.error("Couldn't read the Anthropic key from the Keychain: \(error.localizedDescription, privacy: .public)")
+                return nil
+            }
+            let reader = ClaudeMathReader()
+            return { image, hint in try await reader.read(image: image, hint: hint) }
+        case .ollama:
+            let token: String?
+            do {
+                token = try MathEngine.tokenStore.load()
+            } catch {
+                logger.error("Couldn't read the Ollama token from the Keychain: \(error.localizedDescription, privacy: .public)")
+                return nil
+            }
+            guard let server = MathEngine.ollamaServer(token: token) else {
+                logger.info("Math engine is Ollama but no https address is saved")
+                return nil
+            }
+            let reader = OllamaMathReader(server: server)
+            return { image, hint in try await reader.read(image: image, hint: hint) }
         }
     }
 

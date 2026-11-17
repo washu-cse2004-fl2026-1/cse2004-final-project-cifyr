@@ -370,6 +370,11 @@ final class InkGestureSession: ObservableObject {
             trace.log("math-remote", pageID: pageID, fields: ["error": String(describing: error)])
             stepBack(from: proposalID, status: Self.status(for: error))
             return
+        } catch let error as OllamaMathError {
+            logger.error("Ollama couldn't read the math: \(error.localizedDescription, privacy: .public)")
+            trace.log("math-remote", pageID: pageID, fields: ["error": String(describing: error)])
+            stepBack(from: proposalID, status: Self.status(for: error))
+            return
         } catch {
             logger.error("Math read failed unexpectedly: \(String(reflecting: error), privacy: .public)")
             trace.log("math-remote", pageID: pageID, fields: ["error": String(reflecting: error)])
@@ -424,6 +429,15 @@ final class InkGestureSession: ObservableObject {
         case .billing: "Math: check Anthropic billing"
         case .network: "Math needs a connection"
         case .rateLimited, .overloaded, .server: "Claude is busy; try again"
+        default: "Couldn't read that math"
+        }
+    }
+
+    static func status(for error: OllamaMathError) -> String {
+        switch error {
+        case .offline, .network: "Can't reach Ollama on the Mac"
+        case .unauthorized: "Ollama token rejected"
+        case .modelMissing(let model, _): "Ollama needs \(model)"
         default: "Couldn't read that math"
         }
     }

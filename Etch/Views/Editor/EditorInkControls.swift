@@ -525,28 +525,57 @@ struct EditorControlsSheet: View {
     }
 }
 
-// The Anthropic key that lets an "=" after an integral, a matrix or "x =" be worked out by Claude. Kept only in this
-// iPad's Keychain; never shown again once saved.
+// Where an "=" after an integral, a matrix or "x =" is worked out: Claude with an Anthropic key, or a vision model on
+// the writer's own Ollama through a tunnel. Secrets stay in this iPad's Keychain and are never shown again once saved.
 struct MathKeySection: View {
+    @AppStorage(MathEngine.storageKey) private var engine = MathEngine.claude.rawValue
+    @AppStorage(MathEngine.ollamaURLKey) private var ollamaURL = ""
+    @AppStorage(MathEngine.ollamaModelKey) private var ollamaModel = OllamaMathReader.defaultModel
     @State private var hasKey = false
+    @State private var hasToken = false
     @State private var draft = ""
     @State private var problem: String?
-    private let store = MathKeyStore()
+    private let keyStore = MathKeyStore()
+
+    private var isOllama: Bool { engine == MathEngine.ollama.rawValue }
+    private var store: MathKeyStore { isOllama ? MathEngine.tokenStore : keyStore }
+    private var hasSecret: Bool { isOllama ? hasToken : hasKey }
 
     var body: some View {
         Section {
-            if hasKey {
-                Label("Key saved on this iPad", systemImage: "key")
+            Picker("Worked out by", selection: $engine) {
+                ForEach(MathEngine.allCases) { Text($0.title).tag($0.rawValue) }
+            }
+            .pickerStyle(.segmented)
+            .accessibilityIdentifier("math-engine-picker")
+
+            if isOllama {
+                TextField("Tunnel address (https://…)", text: $ollamaURL)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                    .keyboardType(.URL)
+                    .accessibilityIdentifier("math-ollama-url")
+                TextField("Model", text: $ollamaModel)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                    .accessibilityIdentifier("math-ollama-model")
+                if !ollamaURL.isEmpty, MathEngine.normalizedURL(ollamaURL) == nil {
+                    Text("Use the tunnel's https address.").foregroundStyle(GraphitePalette.pencilRed)
+                }
+            }
+
+            if hasSecret {
+                Label(isOllama ? "Token saved on this iPad" : "Key saved on this iPad", systemImage: "key")
                     .accessibilityIdentifier("math-key-saved")
-                Button("Remove Key", systemImage: "trash", role: .destructive, action: remove)
+                Button(isOllama ? "Remove Token" : "Remove Key", systemImage: "trash", role: .destructive, action: remove)
                     .accessibilityIdentifier("math-key-remove")
             } else {
-                SecureField("Anthropic API key", text: $draft)
+                SecureField(isOllama ? "Tunnel token" : "Anthropic API key", text: $draft)
                     .textInputAutocapitalization(.never)
                     .autocorrectionDisabled()
                     .onSubmit(save)
                     .accessibilityIdentifier("math-key-field")
-                Button("Save Key", systemImage: "key", action: save)
+                Button(isOllama ? "Save Token" : "Save Key", systemImage: "key", action: save)
                     .disabled(draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                     .accessibilityIdentifier("math-key-save")
             }
@@ -556,29 +585,36 @@ struct MathKeySection: View {
         } header: {
             Text("Math")
         } footer: {
-            Text("Sums are worked out on this iPad. With a key, integrals, derivatives, equations and matrices are sent to Anthropic as a picture of just that handwriting, and an answer is offered only after the iPad checks it.")
+            Text(isOllama
+                 ? "Sums are worked out on this iPad. Integrals, derivatives, equations and matrices are sent as a picture of just that handwriting to the Ollama on your Mac, and an answer is offered only after the iPad checks it."
+                 : "Sums are worked out on this iPad. With a key, integrals, derivatives, equations and matrices are sent to Anthropic as a picture of just that handwriting, and an answer is offered only after the iPad checks it.")
         }
         .onAppear(perform: refresh)
+        .onChange(of: engine) {
+            draft = ""
+            problem = nil
+        }
     }
 
     private func refresh() {
         do {
-            hasKey = try store.hasKey()
+            hasKey = try keyStore.hasKey()
+            hasToken = try MathEngine.tokenStore.hasKey()
         } catch {
             problem = "Couldn't read the Keychain: \(error.localizedDescription)"
         }
     }
 
     private func save() {
-        let key = draft.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !key.isEmpty else { return }
+        let secret = draft.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !secret.isEmpty else { return }
         do {
-            try store.save(key)
+            try store.save(secret)
             draft = ""
             problem = nil
-            hasKey = true
+            refresh()
         } catch {
-            problem = "Couldn't save the key: \(error.localizedDescription)"
+            problem = "Couldn't save: \(error.localizedDescription)"
         }
     }
 
@@ -586,9 +622,9 @@ struct MathKeySection: View {
         do {
             try store.delete()
             problem = nil
-            hasKey = false
+            refresh()
         } catch {
-            problem = "Couldn't remove the key: \(error.localizedDescription)"
+            problem = "Couldn't remove: \(error.localizedDescription)"
         }
     }
 }

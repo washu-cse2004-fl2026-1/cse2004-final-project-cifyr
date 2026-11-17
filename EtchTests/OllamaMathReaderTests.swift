@@ -1,0 +1,231 @@
+import Foundation
+import Testing
+import PencilKit
+import UIKit
+@testable import Etch
+
+// Its own stub, not MathStubProtocol: that one's replies are shared state, and the Claude suite runs alongside this one.
+final class OllamaStubProtocol: URLProtocol, @unchecked Sendable {
+    struct Reply {
+        var status = 200
+        var headers: [String: String] = ["content-type": "application/json"]
+        var body = Data()
+        var failure: URLError?
+    }
+
+    private static let lock = NSLock()
+    nonisolated(unsafe) private static var replies: [Reply] = []
+    nonisolated(unsafe) private static var captured: [(request: URLRequest, body: Data)] = []
+
+    static func reset(_ newReplies: [Reply]) {
+        lock.withLock {
+            replies = newReplies
+            captured = []
+        }
+    }
+
+    static var requests: [(request: URLRequest, body: Data)] { lock.withLock { captured } }
+
+    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+
+    override func startLoading() {
+        var body = request.httpBody ?? Data()
+        if body.isEmpty, let stream = request.httpBodyStream {
+            stream.open()
+            var buffer = [UInt8](repeating: 0, count: 64 * 1024)
+            while stream.hasBytesAvailable {
+                let count = stream.read(&buffer, maxLength: buffer.count)
+                guard count > 0 else { break }
+                body.append(buffer, count: count)
+            }
+            stream.close()
+        }
+        let reply: Reply? = Self.lock.withLock {
+            Self.captured.append((request, body))
+            return Self.replies.isEmpty ? nil : Self.replies.removeFirst()
+        }
+        guard let reply else {
+            client?.urlProtocol(self, didFailWithError: URLError(.resourceUnavailable))
+            return
+        }
+        if let failure = reply.failure {
+            client?.urlProtocol(self, didFailWithError: failure)
+            return
+        }
+        let response = HTTPURLResponse(url: request.url!, statusCode: reply.status, httpVersion: "HTTP/1.1", headerFields: reply.headers)!
+        client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+        client?.urlProtocol(self, didLoad: reply.body)
+        client?.urlProtocolDidFinishLoading(self)
+    }
+
+    override func stopLoading() {}
+}
+
+@Suite(.serialized)
+struct OllamaMathReaderTests {
+    static let png: Data = UIGraphicsImageRenderer(size: CGSize(width: 8, height: 8)).pngData { context in
+        UIColor.white.setFill()
+        context.fill(CGRect(x: 0, y: 0, width: 8, height: 8))
+    }
+
+    static let reading = """
+    {"readable":true,"kind":"derivative","latex":"x^2","variable":"x","expression":"x^2","equation":null,"lower":null,\
+    "upper":null,"matrix_operation":null,"matrices":null,\
+    "answer":{"display_lines":["2x"],"values":[],"expression":"2*x","matrix":null}}
+    """
+
+    static func chat(_ content: String, doneReason: String = "stop") -> Data {
+        let escaped = String(decoding: try! JSONSerialization.data(withJSONObject: [content]), as: UTF8.self).dropFirst().dropLast()
+        return Data("""
+        {"model":"qwen3-vl:8b","created_at":"2026-11-16T00:00:00Z","message":{"role":"assistant","content":\(escaped)},\
+        "done":true,"done_reason":"\(doneReason)","total_duration":4200000000,"load_duration":900000000,\
+        "prompt_eval_count":1800,"eval_count":120}
+        """.utf8)
+    }
+
+    private func reader(token: String? = "secret-token") -> OllamaMathReader {
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [OllamaStubProtocol.self]
+        return OllamaMathReader(
+            server: .init(baseURL: URL(string: "https://math.example.ngrok.app")!, model: "qwen3-vl:8b", token: token),
+            session: URLSession(configuration: configuration)
+        )
+    }
+
+    @Test func sendsThePictureSchemaAndTokenToApiChat() async throws {
+        OllamaStubProtocol.reset([.init(body: Self.chat(Self.reading))])
+        let reading = try await reader().read(image: Self.png, hint: .solveFor(variable: "x"))
+        #expect(reading.kind == .derivative)
+        #expect(reading.answer?.displayLines == ["2x"])
+
+        let sent = try #require(OllamaStubProtocol.requests.first)
+        #expect(sent.request.url?.absoluteString == "https://math.example.ngrok.app/api/chat")
+        #expect(sent.request.value(forHTTPHeaderField: "x-etch-token") == "secret-token")
+        #expect(sent.request.value(forHTTPHeaderField: "ngrok-skip-browser-warning") == "1")
+        let body = try #require(try JSONSerialization.jsonObject(with: sent.body) as? [String: Any])
+        #expect(body["model"] as? String == "qwen3-vl:8b")
+        #expect(body["stream"] as? Bool == false)
+        let format = try #require(body["format"] as? [String: Any])
+        #expect((format["required"] as? [String])?.contains("answer") == true, "the reading schema constrains the output")
+        let messages = try #require(body["messages"] as? [[String: Any]])
+        #expect(messages.first?["role"] as? String == "system")
+        #expect(messages.last?["images"] as? [String] == [Self.png.base64EncodedString()])
+        #expect((messages.last?["content"] as? String)?.contains("x =") == true)
+        #expect((messages.last?["content"] as? String)?.contains("\"display_lines\"") == true, "the schema is in the prompt too")
+    }
+
+    @Test func noTokenSendsNoTokenHeader() async throws {
+        OllamaStubProtocol.reset([.init(body: Self.chat(Self.reading))])
+        _ = try await reader(token: nil).read(image: Self.png, hint: .equals)
+        #expect(OllamaStubProtocol.requests.first?.request.value(forHTTPHeaderField: "x-etch-token") == nil)
+    }
+
+    @Test func aRefusedTokenIsUnauthorized() async {
+        OllamaStubProtocol.reset([.init(status: 403, headers: ["content-type": "text/plain"], body: Data("Forbidden".utf8))])
+        await #expect(throws: OllamaMathError.unauthorized(status: 403, message: "Forbidden")) {
+            try await reader().read(image: Self.png, hint: .equals)
+        }
+    }
+
+    @Test func aMissingModelSaysWhichOne() async {
+        OllamaStubProtocol.reset([.init(status: 404, body: Data(#"{"error":"model 'qwen3-vl:8b' not found"}"#.utf8))])
+        await #expect(throws: OllamaMathError.modelMissing(model: "qwen3-vl:8b", message: "model 'qwen3-vl:8b' not found")) {
+            try await reader().read(image: Self.png, hint: .equals)
+        }
+    }
+
+    @Test func aTunnelWithNoAgentIsOffline() async {
+        OllamaStubProtocol.reset([.init(status: 404, headers: ["ngrok-error-code": "ERR_NGROK_3200"], body: Data("endpoint offline".utf8))])
+        await #expect(throws: OllamaMathError.offline("endpoint offline")) {
+            try await reader().read(image: Self.png, hint: .equals)
+        }
+    }
+
+    @Test func anUnreachableHostIsOffline() async {
+        OllamaStubProtocol.reset([.init(failure: URLError(.cannotConnectToHost))])
+        await #expect {
+            try await reader().read(image: Self.png, hint: .equals)
+        } throws: { error in
+            if case OllamaMathError.offline = error { return true }
+            return false
+        }
+    }
+
+    @Test func aReplyWrappedInACodeFenceStillDecodes() async throws {
+        OllamaStubProtocol.reset([.init(body: Self.chat("Here it is:\n```json\n\(Self.reading)\n```"))])
+        let reading = try await reader().read(image: Self.png, hint: .equals)
+        #expect(reading.answer?.expression == "2*x")
+    }
+
+    @Test func aCutOffReplyIsTruncated() async {
+        OllamaStubProtocol.reset([.init(body: Self.chat(#"{"readable":true,"#, doneReason: "length"))])
+        await #expect(throws: OllamaMathError.truncated) {
+            try await reader().read(image: Self.png, hint: .equals)
+        }
+    }
+
+    @Test func jsonThatIsntAReadingIsADecodingError() async {
+        OllamaStubProtocol.reset([.init(body: Self.chat(#"{"answer":"2x"}"#))])
+        await #expect {
+            try await reader().read(image: Self.png, hint: .equals)
+        } throws: { error in
+            if case OllamaMathError.decoding = error { return true }
+            return false
+        }
+    }
+
+    @Test(arguments: [
+        ("https://abc.ngrok-free.app", "https://abc.ngrok-free.app"),
+        ("abc.ngrok-free.app/", "https://abc.ngrok-free.app"),
+        (" https://abc.ngrok-free.app/api/ ", "https://abc.ngrok-free.app"),
+    ])
+    func pastedAddressesAreNormalized(text: String, expected: String) {
+        #expect(MathEngine.normalizedURL(text)?.absoluteString == expected)
+    }
+
+    @Test func plainHttpIsRefused() {
+        #expect(MathEngine.normalizedURL("http://192.168.1.4:11434") == nil)
+    }
+
+    @Test func theServerNeedsAnAddressAndDefaultsTheModel() throws {
+        let defaults = try #require(UserDefaults(suiteName: "OllamaMathReaderTests-\(UUID().uuidString)"))
+        #expect(MathEngine.ollamaServer(defaults, token: nil) == nil)
+        #expect(MathEngine.current(defaults) == .claude)
+        defaults.set("abc.ngrok-free.app", forKey: MathEngine.ollamaURLKey)
+        let server = try #require(MathEngine.ollamaServer(defaults, token: "t"))
+        #expect(server.model == OllamaMathReader.defaultModel)
+        #expect(server.token == "t")
+    }
+}
+
+// Real reads through the writer's tunnel, skipped unless ETCH_OLLAMA_URL is set (pass TEST_RUNNER_ETCH_OLLAMA_URL,
+// TEST_RUNNER_ETCH_OLLAMA_TOKEN and optionally TEST_RUNNER_ETCH_OLLAMA_MODEL to xcodebuild). Problems are written in
+// the synthesized hand, read by the model, then checked by MathVerifier, as on the iPad.
+@MainActor
+struct OllamaMathLiveTests {
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["ETCH_OLLAMA_URL"] != nil), .timeLimit(.minutes(10)))
+    func liveReadsThroughTheTunnel() async throws {
+        let environment = ProcessInfo.processInfo.environment
+        let url = try #require(MathEngine.normalizedURL(environment["ETCH_OLLAMA_URL"] ?? ""))
+        let model = environment["ETCH_OLLAMA_MODEL"].flatMap { $0.isEmpty ? nil : $0 } ?? OllamaMathReader.defaultModel
+        let reader = OllamaMathReader(server: .init(baseURL: url, model: model, token: environment["ETCH_OLLAMA_TOKEN"]))
+        let problems: [(lines: [String], hint: MathHint)] = [
+            (["∫ x^2 dx ="], .equals),
+            (["x^2 - 5x + 6 = 0"], .solveFor(variable: nil)),
+            (["2x + 3 = 7", "x ="], .solveFor(variable: nil)),
+        ]
+        var verified = 0
+        for problem in problems {
+            let strokes = MathAnswerWriter.strokes(lines: problem.lines, origin: CGPoint(x: 40, y: 80), xHeight: 18,
+                                                   ink: PKInk(.pen, color: .black), width: 3)
+            let picture = try #require(MathRegion.picture(of: strokes))
+            let started = ContinuousClock.now
+            let reading = try await reader.read(image: picture, hint: problem.hint)
+            let verdict = MathVerifier.verify(reading)
+            if case .verified = verdict { verified += 1 }
+            print("ETCH-LIVE \(model) \(problem.lines.joined(separator: " / ")) in \(ContinuousClock.now - started): kind \(reading.kind.rawValue), latex \(reading.latex), display \(reading.answer?.displayLines ?? []), verdict \(verdict)")
+        }
+        print("ETCH-LIVE \(model) verified \(verified) of \(problems.count)")
+    }
+}

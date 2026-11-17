@@ -1,0 +1,220 @@
+import Foundation
+import OSLog
+
+enum OllamaMathError: Error, Equatable, LocalizedError {
+    case notConfigured
+    case invalidImage(String)
+    // The tunnel's token check turned the request away.
+    case unauthorized(status: Int, message: String)
+    case modelMissing(model: String, message: String)
+    // Nothing answered at the address: the Mac is asleep, Ollama quit, or the tunnel is down.
+    case offline(String)
+    case http(status: Int, message: String)
+    case network(code: Int, message: String)
+    case truncated
+    case decoding(reason: String, raw: String)
+
+    var errorDescription: String? {
+        switch self {
+        case .notConfigured: "No Ollama server is set up."
+        case .invalidImage(let reason): "The math picture can't be sent: \(reason)"
+        case .unauthorized(let status, let message): "The Ollama tunnel refused the token (HTTP \(status)): \(message)"
+        case .modelMissing(let model, let message): "Ollama doesn't have the model \(model): \(message)"
+        case .offline(let message): "The Ollama server isn't reachable: \(message)"
+        case .http(let status, let message): "Ollama answered HTTP \(status): \(message)"
+        case .network(let code, let message): "Couldn't reach Ollama (URLError \(code)): \(message)"
+        case .truncated: "Ollama stopped before finishing the JSON."
+        case .decoding(let reason, let raw): "Couldn't decode Ollama's reply: \(reason). Raw: \(raw.prefix(2000))"
+        }
+    }
+}
+
+// Reads handwritten math with a vision model on the writer's own Ollama, reached through a tunnel that checks a token
+// header. Same prompt and schema as ClaudeMathReader, so MathVerifier treats both the same.
+struct OllamaMathReader: Sendable {
+    struct Server: Equatable, Sendable {
+        let baseURL: URL
+        let model: String
+        let token: String?
+    }
+
+    static let tokenHeader = "x-etch-token"
+    static let defaultModel = "qwen3-vl:8b"
+    private static let logger = Logger(subsystem: "com.cadenwarren.etch", category: "math-ollama")
+
+    let server: Server
+    let session: URLSession
+    // A cold model loads into memory before it reads, which can take most of a minute on the first request.
+    let timeout: TimeInterval
+
+    init(server: Server, session: URLSession = .shared, timeout: TimeInterval = 180) {
+        self.server = server
+        self.session = session
+        self.timeout = timeout
+    }
+
+    func read(image: Data, hint: MathHint) async throws -> MathReading {
+        let started = ContinuousClock.now
+        Self.logger.info("Ollama math read starting: \(server.model, privacy: .public) at \(server.baseURL.host() ?? "?", privacy: .public), hint \(String(describing: hint), privacy: .public), \(image.count) PNG bytes")
+        do {
+            try ClaudeMathReader.validatePNG(image)
+        } catch let ClaudeMathError.invalidImage(reason) {
+            throw OllamaMathError.invalidImage(reason)
+        }
+        let request = makeRequest(image: image, hint: hint)
+        let data: Data
+        let response: URLResponse
+        do {
+            (data, response) = try await session.data(for: request)
+        } catch let error as URLError {
+            Self.logger.error("Network failure talking to Ollama: URLError \(error.code.rawValue) \(error.localizedDescription, privacy: .public)")
+            switch error.code {
+            case .cannotConnectToHost, .cannotFindHost, .dnsLookupFailed:
+                throw OllamaMathError.offline(error.localizedDescription)
+            default:
+                throw OllamaMathError.network(code: error.code.rawValue, message: error.localizedDescription)
+            }
+        }
+        guard let http = response as? HTTPURLResponse else {
+            throw OllamaMathError.decoding(reason: "the response wasn't HTTP", raw: String(decoding: data, as: UTF8.self))
+        }
+        Self.logger.info("Ollama answered HTTP \(http.statusCode) in \(String(describing: ContinuousClock.now - started), privacy: .public), \(data.count) bytes")
+        guard http.statusCode == 200 else {
+            throw Self.httpError(status: http.statusCode, body: data, ngrokError: http.value(forHTTPHeaderField: "ngrok-error-code"), model: server.model)
+        }
+        let reading = try Self.decodeReading(from: data)
+        Self.logger.info("Ollama math read finished in \(String(describing: ContinuousClock.now - started), privacy: .public): readable \(reading.readable), kind \(reading.kind.rawValue, privacy: .public)")
+        return reading
+    }
+
+    func makeRequest(image: Data, hint: MathHint) -> URLRequest {
+        let body = Self.requestBody(image: image, hint: hint, model: server.model).serialized()
+        var request = URLRequest(url: server.baseURL.appending(path: "api/chat"), timeoutInterval: timeout)
+        request.httpMethod = "POST"
+        request.setValue("application/json", forHTTPHeaderField: "content-type")
+        if let token = server.token, !token.isEmpty { request.setValue(token, forHTTPHeaderField: Self.tokenHeader) }
+        // ngrok's free endpoints put a browser warning page in front of requests that don't send this.
+        request.setValue("1", forHTTPHeaderField: "ngrok-skip-browser-warning")
+        request.httpBody = body
+        Self.logger.debug("Built Ollama request: \(body.count) body bytes, timeout \(timeout, privacy: .public) s")
+        return request
+    }
+
+    static func requestBody(image: Data, hint: MathHint, model: String) -> JSONValue {
+        .object([
+            ("model", .string(model)),
+            ("stream", .bool(false)),
+            ("messages", .array([
+                .object([("role", .string("system")), ("content", .string(ClaudeMathPrompt.system))]),
+                .object([
+                    ("role", .string("user")),
+                    ("content", .string(ClaudeMathPrompt.request(for: hint) + schemaInstruction)),
+                    ("images", .array([.string(image.base64EncodedString())])),
+                ]),
+            ])),
+            ("format", ClaudeMathSchema.reading),
+            ("options", .object([("temperature", .int(0)), ("num_ctx", .int(8192))])),
+            // Kept in memory between problems written a few minutes apart, so only the first read pays the load.
+            ("keep_alive", .string("30m")),
+        ])
+    }
+
+    // Cloud models served through Ollama may ignore `format`, so the schema is spelled out in the request as well.
+    static var schemaInstruction: String {
+        "\n\nReply with only a JSON object, no prose and no code fence, matching this JSON schema exactly:\n"
+            + String(decoding: ClaudeMathSchema.reading.serialized(), as: UTF8.self)
+    }
+
+    // The outermost {...} of a reply, for models that wrap the JSON in a code fence or a sentence.
+    static func jsonObject(in text: String) -> String {
+        guard let open = text.firstIndex(of: "{"), let close = text.lastIndex(of: "}"), open < close else { return text }
+        return String(text[open...close])
+    }
+
+    static func httpError(status: Int, body: Data, ngrokError: String?, model: String) -> OllamaMathError {
+        struct Envelope: Decodable { let error: String? }
+        let raw = String(decoding: body, as: UTF8.self)
+        let message = (try? JSONDecoder().decode(Envelope.self, from: body))?.error
+            ?? (raw.isEmpty ? HTTPURLResponse.localizedString(forStatusCode: status) : String(raw.prefix(500)))
+        logger.error("Ollama HTTP \(status), ngrok error \(ngrokError ?? "none", privacy: .public): \(message, privacy: .public)")
+        // ERR_NGROK_3200: the tunnel's address exists but no agent is connected to serve it.
+        if ngrokError == "ERR_NGROK_3200" || status == 502 || status == 503 || status == 504 { return .offline(message) }
+        switch status {
+        case 401, 403: return .unauthorized(status: status, message: message)
+        case 404 where message.localizedCaseInsensitiveContains("model"): return .modelMissing(model: model, message: message)
+        default: return .http(status: status, message: message)
+        }
+    }
+
+    private struct ChatResponse: Decodable {
+        struct Message: Decodable {
+            let content: String
+            let thinking: String?
+        }
+        let model: String?
+        let message: Message
+        let done_reason: String?
+        let total_duration: Int?
+        let load_duration: Int?
+        let prompt_eval_count: Int?
+        let eval_count: Int?
+    }
+
+    static func decodeReading(from data: Data) throws -> MathReading {
+        let raw = String(decoding: data, as: UTF8.self)
+        let chat: ChatResponse
+        do {
+            chat = try JSONDecoder().decode(ChatResponse.self, from: data)
+        } catch {
+            logger.error("Couldn't decode Ollama's chat envelope: \(String(describing: error), privacy: .public)")
+            throw OllamaMathError.decoding(reason: "chat envelope: \(error)", raw: raw)
+        }
+        let ms = { (nanoseconds: Int?) in nanoseconds.map { "\($0 / 1_000_000) ms" } ?? "?" }
+        logger.info("Ollama \(chat.model ?? "?", privacy: .public): done \(chat.done_reason ?? "nil", privacy: .public), total \(ms(chat.total_duration), privacy: .public), load \(ms(chat.load_duration), privacy: .public), tokens in \(chat.prompt_eval_count ?? -1) out \(chat.eval_count ?? -1)")
+        if chat.done_reason == "length" { throw OllamaMathError.truncated }
+        logger.debug("Ollama's reading JSON: \(chat.message.content)")
+        do {
+            let reading = try JSONDecoder().decode(MathReading.self, from: Data(jsonObject(in: chat.message.content).utf8))
+            logger.info("Decoded reading: readable \(reading.readable), kind \(reading.kind.rawValue, privacy: .public), \(reading.answer?.displayLines.count ?? 0) display line(s)")
+            return reading
+        } catch {
+            logger.error("Ollama's JSON didn't decode into MathReading: \(String(describing: error), privacy: .public)")
+            throw OllamaMathError.decoding(reason: String(describing: error), raw: chat.message.content)
+        }
+    }
+}
+
+// Which reader the "=" uses for math the device can't do, and where the writer's Ollama is. The tunnel token is a
+// secret and lives in the Keychain; the address and model are plain settings.
+enum MathEngine: String, CaseIterable, Identifiable, Sendable {
+    case claude, ollama
+
+    var id: String { rawValue }
+    var title: String { self == .claude ? "Claude" : "Ollama" }
+
+    static let storageKey = "mathEngine"
+    static let ollamaURLKey = "mathOllamaURL"
+    static let ollamaModelKey = "mathOllamaModel"
+    static let tokenStore = MathKeyStore(service: "com.cadenwarren.etch.ollama", account: "tunnel-token")
+
+    static func current(_ defaults: UserDefaults = .standard) -> MathEngine {
+        defaults.string(forKey: storageKey).flatMap(MathEngine.init(rawValue:)) ?? .claude
+    }
+
+    // Nil until an https address is saved; the address may be pasted with or without a trailing slash or /api.
+    static func ollamaServer(_ defaults: UserDefaults = .standard, token: String?) -> OllamaMathReader.Server? {
+        guard let text = defaults.string(forKey: ollamaURLKey), let url = normalizedURL(text) else { return nil }
+        let model = defaults.string(forKey: ollamaModelKey)?.trimmingCharacters(in: .whitespaces)
+        return OllamaMathReader.Server(baseURL: url, model: model?.isEmpty == false ? model! : OllamaMathReader.defaultModel, token: token)
+    }
+
+    static func normalizedURL(_ text: String) -> URL? {
+        var trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        while trimmed.hasSuffix("/") { trimmed.removeLast() }
+        if trimmed.hasSuffix("/api") { trimmed.removeLast(4) }
+        if !trimmed.contains("://") { trimmed = "https://" + trimmed }
+        // https only: App Transport Security blocks plain http, and the tunnel serves https anyway.
+        guard let url = URL(string: trimmed), url.scheme == "https", url.host() != nil else { return nil }
+        return url
+    }
+}

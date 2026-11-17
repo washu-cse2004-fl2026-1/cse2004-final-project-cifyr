@@ -13,6 +13,7 @@
 		05B0F282CF699CD2D468B489 /* ipad-trace-scratch-outs.json in Resources */ = {isa = PBXBuildFile; fileRef = 67385F5E571A5FB58D3C02EF /* ipad-trace-scratch-outs.json */; };
 		064B4BF8EE912E623B5F3E3C /* PaperBackgroundView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 87FE9A4AA350B77FE12B5232 /* PaperBackgroundView.swift */; };
 		072BC718ABB908C2903D5755 /* GraphiteIcons.swift in Sources */ = {isa = PBXBuildFile; fileRef = 07F22B39EC281301741F05F0 /* GraphiteIcons.swift */; };
+		092AF962C3FF154088E0C739 /* OllamaMathReader.swift in Sources */ = {isa = PBXBuildFile; fileRef = 485058CA80DA4343366EF632 /* OllamaMathReader.swift */; };
 		0AF9C1E1D1C1007BE4167985 /* TextRecognitionTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C70D85119C6091E71472876B /* TextRecognitionTests.swift */; };
 		0B418C1A7B8BC71D114B7CEE /* PencilTouchObservers.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9B9DB2EA2CA99A3AF2E1F4EB /* PencilTouchObservers.swift */; };
 		0C26C9A2700D97F4C8685635 /* LibrarySheets.swift in Sources */ = {isa = PBXBuildFile; fileRef = CDF72AC8A19C52D03E31F642 /* LibrarySheets.swift */; };
@@ -21,6 +22,7 @@
 		152BD258FB5497FCEDB0F293 /* GestureTour.swift in Sources */ = {isa = PBXBuildFile; fileRef = DAA3BA03F7074F29A84866FB /* GestureTour.swift */; };
 		16342A07E84B55473E91C93E /* PagedNotebookCanvasContainerView+Scrolling.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8394B72C6AE8E344731DDEFA /* PagedNotebookCanvasContainerView+Scrolling.swift */; };
 		1C7B98B6777740F9E725C168 /* IslandInkFan.swift in Sources */ = {isa = PBXBuildFile; fileRef = E93965F6D0457C4B5B2CD314 /* IslandInkFan.swift */; };
+		1C888CA939BFE983BCD3C0B6 /* OllamaMathReaderTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 510400CC644F6507BBD9E4C7 /* OllamaMathReaderTests.swift */; };
 		1C9B6E49A818A056D11120F0 /* MathKeyStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6C3C4F7C8FC0F34C1CDF83C2 /* MathKeyStore.swift */; };
 		1D5F7EDD4DF9A082542A63BA /* CanvasStrokeCommitTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = B80372534979B22A0409EDF1 /* CanvasStrokeCommitTests.swift */; };
 		2297492AAC10E25039B72AA9 /* MathRegionTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2B4148EACA9540555EA1EE65 /* MathRegionTests.swift */; };
@@ -163,8 +165,10 @@
 		3B0770290C23EC36448EF47B /* PagedNotebookCanvasContainerView+Gestures.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "PagedNotebookCanvasContainerView+Gestures.swift"; sourceTree = "<group>"; };
 		4423F7472A77670C2A1F893A /* ShareSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ShareSheet.swift; sourceTree = "<group>"; };
 		443F99BC54D884BA06535C92 /* ArchitectsDaughter-Regular.ttf */ = {isa = PBXFileReference; lastKnownFileType = file; path = "ArchitectsDaughter-Regular.ttf"; sourceTree = "<group>"; };
+		485058CA80DA4343366EF632 /* OllamaMathReader.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OllamaMathReader.swift; sourceTree = "<group>"; };
 		4ACACA58FF19FFFED4C865CB /* NewNotebookFormTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NewNotebookFormTests.swift; sourceTree = "<group>"; };
 		4EA35D5CBD8C3D6BBF0B9A4A /* BinderIndexTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BinderIndexTests.swift; sourceTree = "<group>"; };
+		510400CC644F6507BBD9E4C7 /* OllamaMathReaderTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OllamaMathReaderTests.swift; sourceTree = "<group>"; };
 		5255211D47CB54F87565BCCF /* PagedNotebookCanvasContainerView+Shapes.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "PagedNotebookCanvasContainerView+Shapes.swift"; sourceTree = "<group>"; };
 		527A40A543A64354DD25B520 /* GraphiteSketchTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GraphiteSketchTests.swift; sourceTree = "<group>"; };
 		56A2BE471096E9E623A65DB0 /* PlacedImagesView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PlacedImagesView.swift; sourceTree = "<group>"; };
@@ -345,6 +349,7 @@
 				DE6798A1E615A8AAAF45A6E1 /* MathReading.swift */,
 				07E1E3CACEE2B148265EB34A /* MathRegion.swift */,
 				DA7ADC9769A72325B327EFF7 /* MathVerifier.swift */,
+				485058CA80DA4343366EF632 /* OllamaMathReader.swift */,
 			);
 			path = Math;
 			sourceTree = "<group>";
@@ -512,6 +517,7 @@
 				4ACACA58FF19FFFED4C865CB /* NewNotebookFormTests.swift */,
 				F7E146BFB9EAA8A2DFACD659 /* NotebookExportTests.swift */,
 				24BA25C1CDF67C72307D0A16 /* NoteRepositoryTests.swift */,
+				510400CC644F6507BBD9E4C7 /* OllamaMathReaderTests.swift */,
 				96ECCA2D7785FEAD4CD73021 /* PagedNotebookCanvasLayoutTests.swift */,
 				8A92ECF831DD2085016D372E /* PageImageTests.swift */,
 				21A01F2C24F5B083CD460E2D /* PaperBackgroundTests.swift */,
@@ -712,6 +718,7 @@
 				D64C43F17B4BD751CCAB4111 /* NotebookExportSheet.swift in Sources */,
 				57B8F645D618AFC680550EC8 /* NotebookPageSurfaceView.swift in Sources */,
 				AAC0BA353B56234D35E6364A /* NotebookSwitcherView.swift in Sources */,
+				092AF962C3FF154088E0C739 /* OllamaMathReader.swift in Sources */,
 				539F462E99DDF792FD7434F2 /* PagedNotebookCanvasContainerView+AutoScroll.swift in Sources */,
 				DC3BF66305B2016234D8B7C1 /* PagedNotebookCanvasContainerView+Commit.swift in Sources */,
 				7AD79FA6203A7E2AF112EB4B /* PagedNotebookCanvasContainerView+Gestures.swift in Sources */,
@@ -758,6 +765,7 @@
 				DA0D2D45431FB8EF779245F6 /* NewNotebookFormTests.swift in Sources */,
 				932F9EE54BA9A782B72ECC6C /* NoteRepositoryTests.swift in Sources */,
 				CC46161FB6464C3A74986283 /* NotebookExportTests.swift in Sources */,
+				1C888CA939BFE983BCD3C0B6 /* OllamaMathReaderTests.swift in Sources */,
 				5D49DE13C19EECEE7DF52F96 /* PDFImportTests.swift in Sources */,
 				8D165AA229BF0513EC29C55B /* PageImageTests.swift in Sources */,
 				047D1FEF6C967B239FF2CE63 /* PagedNotebookCanvasLayoutTests.swift in Sources */,
