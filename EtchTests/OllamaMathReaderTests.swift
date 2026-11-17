@@ -224,6 +224,7 @@ struct OllamaMathLiveTests {
             let reading = try await reader.read(image: picture, hint: problem.hint)
             let verdict = MathVerifier.verify(reading)
             if case .verified = verdict { verified += 1 }
+            print("ETCH-LIVE-JSON \(String(decoding: try JSONEncoder().encode(reading), as: UTF8.self))")
             print("ETCH-LIVE \(model) \(problem.lines.joined(separator: " / ")) in \(ContinuousClock.now - started): kind \(reading.kind.rawValue), latex \(reading.latex), display \(reading.answer?.displayLines ?? []), verdict \(verdict)")
         }
         print("ETCH-LIVE \(model) verified \(verified) of \(problems.count)")

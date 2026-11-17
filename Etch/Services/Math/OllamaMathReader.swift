@@ -39,7 +39,7 @@ struct OllamaMathReader: Sendable {
     }
 
     static let tokenHeader = "x-etch-token"
-    static let defaultModel = "qwen3-vl:8b"
+    static let defaultModel = "qwen3-vl:8b-instruct"
     private static let logger = Logger(subsystem: "com.cadenwarren.etch", category: "math-ollama")
 
     let server: Server
@@ -113,6 +113,8 @@ struct OllamaMathReader: Sendable {
                 ]),
             ])),
             ("format", ClaudeMathSchema.reading),
+            // Thinking models (qwen3-vl's default) spend a minute reasoning first; the verifier checks the answer instead.
+            ("think", .bool(false)),
             ("options", .object([("temperature", .int(0)), ("num_ctx", .int(8192))])),
             // Kept in memory between problems written a few minutes apart, so only the first read pays the load.
             ("keep_alive", .string("30m")),
@@ -172,6 +174,7 @@ struct OllamaMathReader: Sendable {
         let ms = { (nanoseconds: Int?) in nanoseconds.map { "\($0 / 1_000_000) ms" } ?? "?" }
         logger.info("Ollama \(chat.model ?? "?", privacy: .public): done \(chat.done_reason ?? "nil", privacy: .public), total \(ms(chat.total_duration), privacy: .public), load \(ms(chat.load_duration), privacy: .public), tokens in \(chat.prompt_eval_count ?? -1) out \(chat.eval_count ?? -1)")
         if chat.done_reason == "length" { throw OllamaMathError.truncated }
+        logger.info("Ollama wrote \(chat.message.content.count) characters of JSON and \(chat.message.thinking?.count ?? 0) of thinking")
         logger.debug("Ollama's reading JSON: \(chat.message.content)")
         do {
             let reading = try JSONDecoder().decode(MathReading.self, from: Data(jsonObject(in: chat.message.content).utf8))
