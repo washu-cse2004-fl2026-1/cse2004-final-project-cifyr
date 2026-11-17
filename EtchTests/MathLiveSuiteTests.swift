@@ -334,6 +334,11 @@ struct MathLiveSuiteTests {
 
     static func same(_ a: String, _ b: String) -> Bool {
         if a.replacingOccurrences(of: " ", with: "") == b.replacingOccurrences(of: " ", with: "") { return true }
+        // "λ = 3" against a bare "3": a single named value answers it.
+        if a.contains("=") != b.contains("="), let named = [a, b].first(where: { $0.contains("=") }), let bare = [a, b].first(where: { !$0.contains("=") }) {
+            let parts = named.split(separator: "=", maxSplits: 1).map { $0.trimmingCharacters(in: .whitespaces) }
+            if parts.count == 2, parts[0].count <= 2, parts[0].allSatisfy(\.isLetter) { return same(parts[1], bare) }
+        }
         // "y = 1" against "y = 1": the names must agree, the values by value.
         if let ae = a.firstIndex(of: "="), let be = b.firstIndex(of: "=") {
             return a[..<ae].trimmingCharacters(in: .whitespaces) == b[..<be].trimmingCharacters(in: .whitespaces)

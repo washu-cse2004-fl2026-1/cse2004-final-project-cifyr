@@ -251,6 +251,18 @@ struct MathSessionTests {
         #expect(MathSolver.missingDigits(page: "En=1^j n²+lon+24", reading: right) == nil)
     }
 
+    @Test func recognizerSwapsAskForASecondLookAndRealMisreadsAreRefused() {
+        func reading(_ latex: String, kind: MathReading.Kind = .arithmetic) -> MathReading {
+            MathReading(readable: true, kind: kind, latex: latex, variable: nil, expression: latex, equation: nil,
+                        lower: nil, upper: nil, matrixOperation: nil, matrices: nil, answer: nil)
+        }
+        #expect(MathSolver.judgeDigits(page: "23-91", reading: reading("23 - 41"), linear: true) == .doubt("digits"), "the recognizer often reads a 4 as a 9")
+        #expect(MathSolver.judgeDigits(page: "14°", reading: reading("14^2"), linear: true) == .pass, "° stands in for a raised digit")
+        #expect(MathSolver.judgeDigits(page: "(12V)1(4 ohm)", reading: reading("(12 V)/(4 ohm)", kind: .quantity), linear: true) == .doubt("digits"))
+        #expect(MathSolver.judgeDigits(page: "1/1000000", reading: reading("1/1600000"), linear: true) == .veto("digits"), "a 0 isn't a 6")
+        #expect(MathSolver.judgeDigits(page: "3√3+√2", reading: reading("3\\sqrt{3}+5\\sqrt{2}"), linear: true) == .veto("digits"), "a 5 from nowhere")
+    }
+
     @Test func answersThatOnlyLookAlikeDisagree() {
         #expect(!MathEquivalence.same(["[1 2]", "[3 4]"], ["[3 4]", "[1 2]"]), "matrix rows are ordered")
         #expect(!MathEquivalence.same(["sqrt(x^2)"], ["x"]), "they differ for negative x")

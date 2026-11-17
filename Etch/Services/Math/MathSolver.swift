@@ -39,19 +39,25 @@ enum MathSolver {
         }
         // Whether the device's own recognizer vouches for every digit, in which case a second look adds nothing: on
         // real handwriting the misreadings the looks shared were exactly the ones the digit check catches.
-        var vouched = false
+        var vouched = false, doubted = false
         if let transcribe, reading.kind != .matrix, let page = await transcribe(problemStrokes) {
             // Sums, integrals and the like are laid out in two dimensions, where the recognizer misses digits but
             // rarely invents them: there, every digit it saw must be in the reading.
             let linear = digitChecked.contains(reading.kind) && !hasCalculus(reading)
-            let veto = linear ? digitVeto(page: page, reading: reading) : missingDigits(page: page, reading: reading)
-            if let veto {
-                note("math-digits", ["page": page, "latex": reading.latex, "issue": veto])
+            switch judgeDigits(page: page, reading: reading, linear: linear) {
+            case .veto(let why):
+                note("math-digits", ["page": page, "latex": reading.latex, "issue": why])
                 return .noAnswer(status: "Not sure I read that right", reading: reading)
+            case .doubt(let why):
+                // A disagreement the recognizer often causes itself: the model has to read it the same way twice.
+                note("math-digits", ["page": page, "latex": reading.latex, "issue": why, "settled by": "second look"])
+                doubted = true
+            case .pass:
+                vouched = linear && !digits(page).isEmpty
             }
-            vouched = linear && !digits(page).isEmpty
         }
-        if secondLook, !vouched, !(await confirmed(display, strokes: strokes, region: region, reader: reader, note: note)) {
+        if (secondLook && !vouched) || doubted,
+           !(await confirmed(display, strokes: strokes, region: region, reader: reader, note: note)) {
             return .noAnswer(status: "Not sure I read that right", reading: reading)
         }
         // After "x =" the answer continues the writer's line, so it must be the letter they wrote. The device's
@@ -99,6 +105,47 @@ enum MathSolver {
             return "decimal point lost"
         }
         return nil
+    }
+
+    enum DigitJudgement: Equatable {
+        case pass
+        // The disagreement is one the recognizer makes on its own (a 4 for a 9, a "/" for a 1, scientific notation),
+        // so a second reading by the model decides.
+        case doubt(String)
+        case veto(String)
+    }
+
+    static func judgeDigits(page: String, reading: MathReading, linear: Bool) -> DigitJudgement {
+        guard let issue = linear ? digitVeto(page: page, reading: reading) : missingDigits(page: page, reading: reading) else { return .pass }
+        if reading.kind == .quantity { return .doubt(issue) }
+        if issue.hasPrefix("decimal") { return .veto(issue) }
+        let fractions = reading.latex.filter { $0 == "/" }.count + reading.latex.components(separatedBy: "\\frac").count - 1
+        return confusable(page: digits(page), reading: digits(reading.latex), slashes: fractions, standIns: standIns(in: page))
+            ? .doubt(issue) : .veto(issue)
+    }
+
+    // Whether the page's extra digits are all the recognizer's usual swaps for the reading's (4 and 9, 1 and 7) or a
+    // fraction slash read as a 1, with whatever the reading has beyond that covered by stand-ins. A 6 where the page has
+    // a 0 is not among them: that was a real misreading (1000000 as 1600000).
+    static func confusable(page: [Character: Int], reading: [Character: Int], slashes: Int, standIns: Int) -> Bool {
+        var pageExtra: [Character] = [], readingExtra: [Character] = []
+        for digit in Set(page.keys).union(reading.keys).sorted() {
+            let difference = page[digit, default: 0] - reading[digit, default: 0]
+            if difference > 0 { pageExtra += Array(repeating: digit, count: difference) }
+            if difference < 0 { readingExtra += Array(repeating: digit, count: -difference) }
+        }
+        var slashOnes = slashes
+        pageExtra.removeAll { digit in
+            guard digit == "1", slashOnes > 0 else { return false }
+            slashOnes -= 1
+            return true
+        }
+        let swaps: [Character: Character] = ["4": "9", "9": "4", "1": "7", "7": "1"]
+        for digit in pageExtra {
+            guard let partner = swaps[digit], let index = readingExtra.firstIndex(of: partner) else { return false }
+            readingExtra.remove(at: index)
+        }
+        return readingExtra.count <= standIns
     }
 
     static func missingDigits(page: String, reading: MathReading) -> String? {
@@ -158,7 +205,8 @@ enum MathSolver {
         // Function names are letters the writer meant as letters, not digits the recognizer missed.
         var text = page
         for name in ["sqrt", "sin", "cos", "tan", "log", "exp", "ln"] { text = text.replacingOccurrences(of: name, with: "") }
-        return text.filter { "OoUuDIlZzSsbGBgq|".contains($0) }.count
+        // "°", "?" and "'" are how it writes a raised digit it couldn't read.
+        return text.filter { "OoUuDIlZzSsbGBgq|°?'".contains($0) }.count
     }
 
     // Every digit the recognizer saw is in the reading, and the reading's other digits are no more than its stand-ins.
