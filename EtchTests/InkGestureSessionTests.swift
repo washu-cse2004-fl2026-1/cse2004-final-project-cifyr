@@ -810,6 +810,28 @@ struct InkMenuGestureTests {
         #expect(Set(harness.drawing.strokes.map(\.id)) == words, "one undo goes back to the words before the circle, like any circled command")
     }
 
+    @Test func aConfirmedCircledReadingTeachesTheHandWithoutALesson() async throws {
+        let harness = GestureHarness(recognizer: DelayedRecognizer(text: "30 mph to km/h", delay: .milliseconds(10)))
+        let store = HandwritingStore(url: nil)
+        harness.session.environment.handwriting = store
+        _ = await harness.writeAndCircle("30 mph to km/h")
+        await harness.tapProposal()
+        for _ in 0..<200 where store.profile.sampleCount == 0 { try? await Task.sleep(for: .milliseconds(25)) }
+        #expect(store.profile.glyphs["3"]?.contains { $0.source == .confirmed } == true, "digits come from confirmed readings")
+        #expect(store.profile.glyphs["k"] != nil)
+    }
+
+    @Test func aFuzzyMatchTeachesNothing() async throws {
+        let harness = GestureHarness(recognizer: DelayedRecognizer(text: "graen", delay: .milliseconds(10)))
+        let store = HandwritingStore(url: nil)
+        harness.session.environment.handwriting = store
+        let proposal = await harness.writeAndCircle("green")
+        #expect(proposal?.proposal.kind == .semantic(.color(InkColorCatalog.color(named: "green")!)))
+        await harness.tapProposal()
+        try? await Task.sleep(for: .milliseconds(500))
+        #expect(store.profile.sampleCount == 0, "graen was read as green, so its letters aren't known")
+    }
+
     @Test func circledMenuWordOpensTheMenu() async throws {
         let harness = GestureHarness()
         let proposal = await harness.writeAndCircle("menu")

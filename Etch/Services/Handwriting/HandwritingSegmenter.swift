@@ -65,7 +65,9 @@ enum HandwritingSegmenter {
         let wanted = text.filter { !$0.isWhitespace }.count
         // A lesson asks for space between characters, so its widest gaps are the character boundaries: pieces of one
         // character (a "d"'s bowl and stem, the strokes of an "H") merge across the narrowest gaps until they match.
-        if source == .lesson, groups.count > wanted, wanted > 0 {
+        // A confirmed reading's text is certain too, and a pen lift inside an "m" or "k" leaves its pieces nearer each
+        // other than letters are; a few extra marks merge the same way, many mean the text isn't this ink's.
+        if source == .lesson || (source == .confirmed && groups.count * 2 <= wanted * 3), groups.count > wanted, wanted > 0 {
             groups = mergedAcrossNarrowestGaps(groups, inks: inks, to: wanted)
         }
         for variant in variants(of: text) {

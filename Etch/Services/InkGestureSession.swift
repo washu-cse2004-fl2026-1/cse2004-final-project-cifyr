@@ -1610,6 +1610,7 @@ final class InkGestureSession: ObservableObject {
     // MARK: Actions
 
     private func confirmSemantic(_ action: InkGestureSemanticAction, proposal: InkGestureActiveProposal) {
+        learnConfirmedWriting(proposal)
         if case .convert(let conversion) = action {
             confirmConversion(conversion, proposal: proposal)
             return
@@ -1627,6 +1628,17 @@ final class InkGestureSession: ObservableObject {
         }
         reach(.command(action))
         apply(action, pageID: proposal.pageID, before: proposal.beforeGesture, after: cleaned, anchor: proposal.proposal.bounds)
+    }
+
+    // Tapping what a circled reading proposed confirms the reading, so the words become samples of the writer's hand
+    // with no lesson: over time every command and conversion they circle teaches its letters, digits and symbols.
+    private func learnConfirmedWriting(_ proposal: InkGestureActiveProposal) {
+        guard let store = environment.handwriting, let text = proposal.recognizedText,
+              InkGestureSemanticParser.isLiteral(text) else { return }
+        let words = proposal.drawingWithGesture.strokes.filter { proposal.selectedStrokeIDs.contains($0.id) }
+        guard !words.isEmpty else { return }
+        logger.info("Learning the writer's hand from \(words.count) confirmed strokes")
+        store.teach(strokes: words, text: text, source: .confirmed)
     }
 
     // The circled words stay as they were written; only the circle goes, and the result follows them on their line in

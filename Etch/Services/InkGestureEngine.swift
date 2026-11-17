@@ -128,6 +128,14 @@ enum InkGestureSemanticParser {
         return String(describing: action)
     }
 
+    // Whether the reading is the command exactly as spelled, not a near miss fixed by fuzzy matching: only then does a
+    // confirmed command say what each written character was.
+    static func isLiteral(_ recognizedText: String) -> Bool {
+        if UnitConversion.parse(recognizedText) != nil { return true }
+        let token = normalize(recognizedText)
+        return keywords[token] != nil || InkColorCatalog.color(named: token) != nil
+    }
+
     static func parse(_ recognizedText: String) -> InkGestureSemanticAction? {
         if case .action(let action, _) = evaluate(recognizedText) { return action }
         return nil

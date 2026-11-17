@@ -67,6 +67,8 @@ struct HandwritingLine: Sendable {
         case verifiedMath
         case transcription
         case explicit
+        // Circled words whose reading the writer confirmed by tapping what it proposed ("red", "30 mph to km/h").
+        case confirmed
         // Copied from a prompt in the handwriting lesson: labels are certain, spacing is the lesson's, not the hand's.
         case lesson
     }
