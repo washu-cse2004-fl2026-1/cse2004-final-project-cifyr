@@ -15,7 +15,7 @@ struct InkMenuView: View {
     // Ten 44 pt items, two dividers and the padding; placement uses it to keep the menu clear of the rail.
     static let size = CGSize(width: 480, height: 120)
     // Fine pen first; 3.5 is the default.
-    private static let widths: [CGFloat] = [2, 3.5, 6, 12]
+    static let widths: [CGFloat] = [2, 3.5, 6, 12]
     private static let logger = Logger(subsystem: "com.cadenwarren.etch", category: "ink-menu")
     private static let glyphSize: CGFloat = 28
 

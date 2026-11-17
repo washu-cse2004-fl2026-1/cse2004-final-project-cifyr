@@ -6,6 +6,7 @@ struct InkGestureOverlay: View {
     @ObservedObject var session: InkGestureSession
     @ObservedObject var viewport: NotebookCanvasViewport
     @ObservedObject var dragState: SelectionDragState
+    @ObservedObject var shapeEdit: ShapeEditState
     let canvasController: NotebookCanvasController
     let showsDiagnostics: Bool
     @AppStorage(WritingHand.storageKey) private var writingHand = ""
@@ -120,10 +121,14 @@ struct InkGestureOverlay: View {
                     .accessibilityLabel("Selected ink, drag to move, pinch to resize or turn")
 
                 // While the loop is still being read it may turn out to be a command, so the buttons wait for that.
-                if !dragging, session.proposal?.isReading != true {
+                if !dragging, shapeEdit.preview == nil, session.proposal?.isReading != true {
                     let fillable = session.fillableSelection
-                    SelectionActionPalette(
-                        isArea: session.selection?.isArea == true,
+                    let style = session.selectionStyle
+                    let isArea = session.selection?.isArea == true
+                    let width = SelectionActionBar.width(isArea: isArea, restyles: style != nil, fillable: fillable != nil)
+                    let position = palettePosition(for: frame, width: width)
+                    SelectionActionBar(
+                        isArea: isArea,
                         onCopy: {
                             act {
                                 if let adopted = session.selection, adopted.strokeIDs.isEmpty {
@@ -133,24 +138,29 @@ struct InkGestureOverlay: View {
                                 }
                             }
                         },
-                        onDuplicate: { act(session.duplicateSelection) },
                         onDelete: { act(session.deleteSelection) },
-                        onCapture: {
+                        onFan: { action in
                             act {
-                                if let adopted = session.selection { onCapture(adopted) }
+                                switch action {
+                                case .duplicate: session.duplicateSelection()
+                                case .picture: if let adopted = session.selection { onCapture(adopted) }
+                                case .share: if let adopted = session.selection { onShare(adopted) }
+                                }
                             }
                         },
-                        onShare: {
-                            act {
-                                if let adopted = session.selection { onShare(adopted) }
-                            }
-                        },
-                        fill: fillable.map { target in (target.ink, { ink in act { session.fillSelection(with: ink) } }) }
+                        ink: style.map { style in (style.ink, { ink in act { session.recolorSelection(to: ink) } }) },
+                        weight: style.map { _ in { step in act { session.reweightSelection(by: step) } } },
+                        fill: fillable.map { target in (target.ink, { ink in act { session.fillSelection(with: ink) } }) },
+                        // Room above for the fan's captions, or it opens below.
+                        fansDown: position.y - SelectionActionBar.height / 2 < 150
                     )
                     .graphiteSketchIn(from: .top, seed: "selection-palette")
-                    .position(palettePosition(for: frame, fillable: fillable != nil))
+                    .position(position)
                 }
             }
+
+            ShapeHandles(session: session, shapeEdit: shapeEdit, dragging: dragState.transform != nil, canvasController: canvasController,
+                         revision: viewport.revision)
 
             if let menu = session.menu, let pageID = menu.pageID ?? activePageID() {
                 let currentPaper = activePageID().flatMap(paper)
@@ -228,15 +238,15 @@ struct InkGestureOverlay: View {
 
     // Above the selection; below when there's no room. Always fully on screen and
     // off the tool rail.
-    private func palettePosition(for frame: CGRect, fillable: Bool) -> CGPoint {
+    private func palettePosition(for frame: CGRect, width: CGFloat) -> CGPoint {
         let viewport = canvasController.viewportSize
-        let half = SelectionActionPalette.width(fillable: fillable) / 2
+        let half = width / 2
         let railInset: CGFloat = 82
         let minX = (writingHand == WritingHand.left.rawValue ? 16 : railInset) + half
         let maxX = viewport.width - (writingHand == WritingHand.left.rawValue ? railInset : 16) - half
         let x = min(max(frame.midX, minX), max(minX, maxX))
         let above = frame.minY - 58
-        let y = above - SelectionActionPalette.height / 2 >= 72 ? above : min(frame.maxY + 58, viewport.height - 40)
+        let y = above - SelectionActionBar.height / 2 >= 72 ? above : min(frame.maxY + 58, viewport.height - 40)
         return CGPoint(x: x, y: y)
     }
 
@@ -283,6 +293,47 @@ struct InkGestureOverlay: View {
         case .action, .selection: GraphitePalette.pencilBlue
         case .destructive: GraphitePalette.pencilRed
         }
+    }
+}
+
+// Small rings on a clean shape's ends and corners while the Pencil can drag them, and the shape as a drag would leave
+// it, drawn in its own ink while the stroke itself is off the page.
+private struct ShapeHandles: View {
+    @ObservedObject var session: InkGestureSession
+    @ObservedObject var shapeEdit: ShapeEditState
+    let dragging: Bool
+    let canvasController: NotebookCanvasController
+    // Changes as the page scrolls or zooms, so the handles are placed again.
+    let revision: UInt64
+
+    var body: some View {
+        if let preview = shapeEdit.preview {
+            let zoom = canvasController.zoomScale
+            Path(MarchingInk.path(canvasController.viewPaths(for: [preview.shape.outline()], on: preview.pageID)))
+                .stroke(Color(uiColor: preview.color), style: StrokeStyle(lineWidth: max(1, preview.width * zoom), lineCap: .round, lineJoin: .round))
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
+            rings(preview.shape.handles, on: preview.pageID, active: preview.handle)
+        } else if !dragging, let target = session.editableShape {
+            rings(target.shape.handles, on: target.pageID, active: nil)
+        }
+    }
+
+    private func rings(_ handles: [CGPoint], on pageID: UUID, active: Int?) -> some View {
+        let points = canvasController.viewPaths(for: [handles], on: pageID).first ?? []
+        return ZStack {
+            ForEach(points.indices, id: \.self) { index in
+                Circle()
+                    .fill(index == active ? GraphitePalette.pencilBlue : GraphitePalette.sheet)
+                    .overlay { Circle().stroke(GraphitePalette.pencilBlue, lineWidth: 1.6) }
+                    .frame(width: 11, height: 11)
+                    .position(points[index])
+                    .accessibilityElement(children: .ignore)
+                    .accessibilityLabel("Shape handle \(index + 1), drag with the Pencil")
+                    .accessibilityIdentifier("shape-handle-\(index)")
+            }
+        }
+        .allowsHitTesting(false)
     }
 }
 

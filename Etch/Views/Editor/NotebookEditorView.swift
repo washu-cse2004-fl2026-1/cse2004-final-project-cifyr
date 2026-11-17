@@ -79,6 +79,9 @@ struct NotebookEditorView: View {
                 onDrawingChanged: drawingChanged,
                 onStrokeCommitted: strokeCommitted,
                 onShapePlaced: { pageID, name in session.shapePlaced(name, pageID: pageID) },
+                onShapeHandleBegan: { pageID, point, reach in session.beginShapeHandleDrag(pageID: pageID, at: point, radius: reach) },
+                onShapeHandleMoved: { point in session.moveShapeHandle(to: point) },
+                onShapeHandleEnded: { cancelled in session.endShapeHandleDrag(cancelled: cancelled) },
                 onRequestNextPage: requestNextPage,
                 onActivePageChanged: setActivePage,
                 onPencilAction: handlePencilAction,
@@ -400,6 +403,7 @@ struct NotebookEditorView: View {
             session: session,
             viewport: canvasController.viewport,
             dragState: session.dragState,
+            shapeEdit: session.shapeEdit,
             canvasController: canvasController,
             showsDiagnostics: gestureDiagnostics,
             // Read when the menu shows, so scrolling to another page doesn't re-render the editor.
@@ -644,7 +648,7 @@ struct NotebookEditorView: View {
         canvasController.viewport.isWatched = { [weak session] in
             guard let session else { return false }
             return session.proposal != nil || session.selection != nil || session.pendingSelection != nil || session.menu != nil
-                || session.isDictating
+                || session.isDictating || session.shapeEdit.target != nil
         }
         // Captures only references: the store outlives this view and must not keep it alive.
         store.setSuspendPreparation(owner: editorID) { [session, drawings, unsavedPages, store, notebookID] in
@@ -1224,14 +1228,14 @@ struct NotebookEditorView: View {
             session.flushDeferred()
             return
         }
-        if words == "@square" {
-            // Centered on screen so a UI test can tap it without knowing the page layout.
+        if words == "@square" || words == "@heldsquare" {
+            // Centered on screen so a UI test can tap it without knowing the page layout. Held, it snaps clean.
             let visible = canvasController.visibleRect(on: pageID) ?? CGRect(x: 0, y: 0, width: 800, height: 800)
             let box = CGRect(x: visible.midX - 120, y: visible.midY - 120, width: 240, height: 240)
             injectSyntheticStroke(InkGestureSynthesizer.polyline([
                 CGPoint(x: box.minX, y: box.minY), CGPoint(x: box.maxX, y: box.minY),
                 CGPoint(x: box.maxX, y: box.maxY), CGPoint(x: box.minX, y: box.maxY), CGPoint(x: box.minX, y: box.minY + 2)
-            ]), pageID: pageID)
+            ], hold: words == "@heldsquare" ? 0.4 : 0), pageID: pageID)
             session.flushDeferred()
             session.dismissProposal(reason: "test shape")
             return

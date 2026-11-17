@@ -113,7 +113,11 @@ final class InkGestureSession: ObservableObject {
     private(set) var pendingSelection: InkGestureSelection?
     // Kept apart from the published state so a drag redraws only the overlay, not the whole editor, every frame.
     let dragState = SelectionDragState()
-    @Published private(set) var selection: InkGestureSelection?
+    // The clean shape whose handles the Pencil can drag, and the shape a drag would leave; only the overlay watches it.
+    let shapeEdit = ShapeEditState()
+    @Published private(set) var selection: InkGestureSelection? {
+        didSet { if oldValue != selection { refreshSelectedShapeEdit() } }
+    }
     @Published private(set) var lastRejection: String?
     // Only the tour's hints and the diagnostics overlay read rejections; publishing one per stroke otherwise would
     // re-render the editor for nothing.
@@ -165,6 +169,8 @@ final class InkGestureSession: ObservableObject {
     private var handwritingLesson: (proposalID: UUID, lesson: MathLesson)?
     var remoteMathPause: Duration = .milliseconds(700)
     private var drag: SelectionDrag?
+    private var handleDrag: HandleDrag?
+    private var shapeEditExpiry: Task<Void, Never>?
     // The page whose selected ink is off it for a drag; persistableDrawing puts that ink back for saves.
     var liftedPageID: UUID? { drag?.pageID }
     private var recordCache: [UUID: InkGestureStrokeRecord] = [:]
@@ -184,6 +190,18 @@ final class InkGestureSession: ObservableObject {
         let outline: [CGPoint]?
         let reshapes: Bool
         var transform: CGAffineTransform = .identity
+    }
+
+    // A shape's handle under the Pencil. The stroke (and its fill) leave the page while the overlay draws the shape the
+    // drag would leave; lifting lands it as one undo step.
+    private struct HandleDrag {
+        let target: InkShapeEditTarget
+        let handle: Int
+        let original: PKStroke
+        let fill: (stroke: PKStroke, ink: InkNamedColor)?
+        let pageBefore: PKDrawing
+        var shape: InkShape
+        var magnetized = false
     }
 
     private struct DeferredInteraction {
@@ -230,6 +248,8 @@ final class InkGestureSession: ObservableObject {
         guard !commit.addedStrokes.isEmpty || !commit.removedStrokeIDs.isEmpty else { return }
         // A tap on a line opens the menu only while that line is the last thing written.
         recentLine = nil
+        // Writing on ends the moment a snapped shape can be reshaped; a selected one stays until the selection ends.
+        if let target = shapeEdit.target, !target.isSelected { endShapeEdit(reason: "new stroke") }
         if commit.addedStrokes.isEmpty, environment.now() < revertErasuresUntil {
             logger.info("Restoring \(commit.removedStrokeIDs.count) strokes erased by the taps that switched back to the pen")
             environment.applyDrawing(commit.before, commit.pageID)
@@ -631,10 +651,24 @@ final class InkGestureSession: ObservableObject {
         reach(.shapeCleaned)
         trace.log("shape", pageID: commit.pageID, fields: ["shape": shape.name])
         environment.feedback()
-        // The clean shape still counts as a loop or line, so circling words with it works the same.
         let snapped = NotebookStrokeCommit(pageID: commit.pageID, before: commit.before, after: after)
-        processSingleInteraction(snapped, records: [Self.record(for: clean)])
+        if Self.isSettledByHold(shape) {
+            recordDrawingChange(pageID: commit.pageID, before: commit.before, after: after, name: "Write")
+        } else {
+            // A clean closed shape still counts as a loop, so circling words with it works the same.
+            processSingleInteraction(snapped, records: [Self.record(for: clean)])
+        }
+        offerShapeEdit(clean, shape: shape, pageID: commit.pageID)
         return true
+    }
+
+    // A held line or arrow was asked to be a line or arrow: not the menu bar or the start of a two-stroke command a bare
+    // line could be.
+    static func isSettledByHold(_ shape: InkShape) -> Bool {
+        switch shape {
+        case .line, .arrow, .polyline: true
+        case .polygon, .ellipse: false
+        }
     }
 
     // The canvas snapped a held stroke while the Pencil was down and committed the clean shape as the stroke written.
@@ -642,6 +676,18 @@ final class InkGestureSession: ObservableObject {
         logger.info("Held stroke landed as a \(name, privacy: .public)")
         reach(.shapeCleaned)
         trace.log("shape", pageID: pageID, fields: ["shape": name, "live": "1"])
+        // The commit went through as ordinary ink; it's the page's newest stroke unless a proposal took it off the page.
+        guard let stroke = environment.drawing(pageID).strokes.last, let shape = Self.cleanShape(of: stroke) else {
+            logger.debug("The placed \(name, privacy: .public) isn't on the page as a clean shape; nothing to reshape")
+            return
+        }
+        if Self.isSettledByHold(shape), let waiting = deferred, waiting.record.id == stroke.id {
+            logger.info("Held \(shape.name, privacy: .public) settles as ink instead of waiting to be a command")
+            deferredFlushTask?.cancel()
+            deferred = nil
+            recordDrawingChange(pageID: waiting.pageID, before: waiting.before, after: waiting.after, name: "Write")
+        }
+        offerShapeEdit(stroke, shape: shape, pageID: pageID)
     }
 
     // Erases the ink a scribble or a pile of loops crosses out (see InkShapeRecognizer.scratchOut).
@@ -1036,6 +1082,7 @@ final class InkGestureSession: ObservableObject {
         mathOfferTask = nil
         if proposal != nil { dismissProposal(reason: "undo or redo") }
         if selection != nil { endSelection() }
+        endShapeEdit(reason: "undo or redo")
         closeMenu()
     }
 
@@ -1128,6 +1175,109 @@ final class InkGestureSession: ObservableObject {
         trace.log("fill", pageID: selection.pageID, fields: ["ink": target.ink == ink ? "none" : ink.key])
         self.selection = Self.selection(of: ids, in: updated, pageID: selection.pageID) ?? selection
         environment.feedback()
+    }
+
+    // Pen widths the selection steps through, as the ink menu offers them.
+    static let restyleWidths: [CGFloat] = InkMenuView.widths
+
+    // The palette ink and the width the selected ink shares, for the bar to mark; nil for a mix, or with no ink selected.
+    // A loop still waiting counts: its bar shows at once.
+    var selectionStyle: (ink: InkNamedColor?, width: CGFloat?)? {
+        guard let selection = selection ?? pendingSelection, !selection.strokeIDs.isEmpty else { return nil }
+        let strokes = environment.drawing(selection.pageID).strokes.filter { selection.strokeIDs.contains($0.id) && !ShapeFill.isFill($0) }
+        guard !strokes.isEmpty else { return nil }
+        let inks = Set(strokes.map { Self.paletteInk(of: $0)?.key ?? "" })
+        let ink = inks.count == 1 ? Self.paletteInk(of: strokes[0]) : nil
+        let widths = strokes.map(Self.typicalWidth(of:))
+        let width = widths.allSatisfy({ abs($0 - widths[0]) < 0.25 }) ? widths[0] : nil
+        return (ink, width)
+    }
+
+    // Recolors the selected ink, keeping each stroke's pen and its see-through highlighter; one undo step. Fills keep
+    // their tint (the fill dots change those).
+    func recolorSelection(to ink: InkNamedColor) {
+        finishDrag()
+        guard let selection, !selection.strokeIDs.isEmpty else { return }
+        let drawing = environment.drawing(selection.pageID)
+        var renamed: [UUID: UUID] = [:]
+        let strokes = drawing.strokes.map { stroke -> PKStroke in
+            guard selection.strokeIDs.contains(stroke.id), !ShapeFill.isFill(stroke), Self.paletteInk(of: stroke) != ink else { return stroke }
+            var alpha: CGFloat = 1
+            stroke.ink.color.getRed(nil, green: nil, blue: nil, alpha: &alpha)
+            // A fresh ID: PencilKit doesn't redraw a stroke changed under the same one.
+            let recolored = PKStroke(ink: PKInk(stroke.ink.inkType, color: ink.uiColor.withAlphaComponent(alpha)), path: stroke.path,
+                                     transform: stroke.transform, mask: stroke.mask, randomSeed: stroke.randomSeed, id: UUID())
+            renamed[stroke.id] = recolored.id
+            return recolored
+        }
+        guard !renamed.isEmpty else {
+            logger.debug("Selected ink is already \(ink.name, privacy: .public); nothing to recolor")
+            environment.showStatus(ink.title)
+            return
+        }
+        applyRestyle(PKDrawing(strokes: strokes), renamed: renamed, selection: selection, before: drawing, name: "Recolor")
+        logger.info("Recolored \(renamed.count) selected strokes \(ink.name, privacy: .public)")
+        trace.log("recolor", pageID: selection.pageID, fields: ["ink": ink.key, "strokes": "\(renamed.count)"])
+        environment.showStatus(ink.title)
+    }
+
+    // Steps the selected ink one pen width thinner (-1) or thicker (+1) along the ink menu's widths. Every point's width
+    // scales alike, so pressure still shows; one undo step.
+    func reweightSelection(by step: Int) {
+        finishDrag()
+        guard let selection, !selection.strokeIDs.isEmpty, step != 0 else { return }
+        let drawing = environment.drawing(selection.pageID)
+        let targets = drawing.strokes.filter { selection.strokeIDs.contains($0.id) && !ShapeFill.isFill($0) }
+        guard !targets.isEmpty else { return }
+        let widths = targets.map(Self.typicalWidth(of:)).sorted()
+        let current = widths[widths.count / 2]
+        let steps = Self.restyleWidths
+        // Past the current width by more than rounding, so a step always shows.
+        let next = step > 0 ? steps.first { $0 > current * 1.05 } : steps.last { $0 < current / 1.05 }
+        guard let next, current > 0 else {
+            logger.debug("Selected ink at \(current) pt has no width step \(step > 0 ? "above" : "below", privacy: .public) it")
+            environment.showStatus(step > 0 ? "Already the thickest" : "Already the thinnest")
+            return
+        }
+        let factor = next / current
+        var renamed: [UUID: UUID] = [:]
+        let strokes = drawing.strokes.map { stroke -> PKStroke in
+            guard selection.strokeIDs.contains(stroke.id), !ShapeFill.isFill(stroke) else { return stroke }
+            let points = stroke.path.map { point in
+                PKStrokePoint(location: point.location, timeOffset: point.timeOffset,
+                              size: CGSize(width: point.size.width * factor, height: point.size.height * factor),
+                              opacity: point.opacity, force: point.force, azimuth: point.azimuth, altitude: point.altitude)
+            }
+            let reweighted = PKStroke(ink: stroke.ink, path: PKStrokePath(controlPoints: points, creationDate: stroke.path.creationDate),
+                                      transform: stroke.transform, mask: stroke.mask, randomSeed: stroke.randomSeed, id: UUID())
+            renamed[stroke.id] = reweighted.id
+            return reweighted
+        }
+        applyRestyle(PKDrawing(strokes: strokes), renamed: renamed, selection: selection, before: drawing, name: step > 0 ? "Thicker" : "Thinner")
+        logger.info("Reweighted \(renamed.count) selected strokes from \(current) to \(next) pt")
+        trace.log("reweight", pageID: selection.pageID, fields: ["from": String(format: "%.2f", current), "to": String(format: "%.2f", next)])
+        environment.showStatus("\(inkWidthLabel(next)) point")
+    }
+
+    // The restyled page goes in as one undo step and the selection follows the strokes to their new IDs.
+    private func applyRestyle(_ updated: PKDrawing, renamed: [UUID: UUID], selection: InkGestureSelection, before drawing: PKDrawing, name: String) {
+        environment.applyDrawing(updated, selection.pageID)
+        recordDrawingChange(pageID: selection.pageID, before: drawing, after: updated, name: name)
+        var moved = selection
+        moved.strokeIDs = Set(selection.strokeIDs.map { renamed[$0] ?? $0 })
+        moved.bounds = Self.selection(of: moved.strokeIDs, images: selection.imageIDs, in: updated,
+                                      placed: environment.images(selection.pageID), pageID: selection.pageID)?.bounds ?? selection.bounds
+        self.selection = moved
+        environment.feedback()
+    }
+
+    // The palette ink a stroke is written in, whatever its transparency.
+    static func paletteInk(of stroke: PKStroke) -> InkNamedColor? {
+        var red: CGFloat = 0, green: CGFloat = 0, blue: CGFloat = 0, alpha: CGFloat = 0
+        guard stroke.ink.color.getRed(&red, green: &green, blue: &blue, alpha: &alpha) else { return nil }
+        return (IslandInkFan.inks + InkNamedColor.palette).first {
+            abs($0.red - red) < 0.02 && abs($0.green - green) < 0.02 && abs($0.blue - blue) < 0.02
+        }
     }
 
     // Puts a captured picture on the page, selected, so one drag takes it wherever it should go.
@@ -1322,6 +1472,162 @@ final class InkGestureSession: ObservableObject {
             if inkChanged { self?.environment.applyDrawing(after, pageID) }
             if imagesChanged { self?.environment.setImages(imagesAfter, pageID, true) }
         }
+    }
+
+    // MARK: Shape editing
+
+    // How long a freshly snapped shape keeps its handles; once anything else is written they go at once.
+    var shapeEditWindow: Duration = .seconds(5)
+
+    // The shape's handles, unless a proposal has taken the shape off the page to show it as dashes.
+    var editableShape: InkShapeEditTarget? {
+        guard let target = shapeEdit.target else { return nil }
+        if let current = proposal, current.pageID == target.pageID, current.proposal.triggerStrokeIDs.contains(target.strokeID) { return nil }
+        return target
+    }
+
+    // The clean shape a stroke traces, if Etch drew it; handwriting and fills have none.
+    static func cleanShape(of stroke: PKStroke) -> InkShape? {
+        guard !ShapeFill.isFill(stroke), stroke.path.count >= 4 else { return nil }
+        return InkShape.recovered(from: stroke.path.map { $0.location.applying(stroke.transform) })
+    }
+
+    // The stroke's width as the pen drew most of it.
+    static func typicalWidth(of stroke: PKStroke) -> CGFloat {
+        let sizes = stroke.path.map(\.size.width).sorted()
+        return sizes.isEmpty ? 0 : sizes[sizes.count / 2]
+    }
+
+    // A shape that just snapped keeps handles for a moment, so the Pencil can drag an end or corner right after.
+    private func offerShapeEdit(_ stroke: PKStroke, shape: InkShape, pageID: UUID) {
+        guard selection == nil else { return }
+        logger.debug("Offering handles on the snapped \(shape.name, privacy: .public) for \(self.shapeEditWindow, privacy: .public)")
+        shapeEdit.target = InkShapeEditTarget(pageID: pageID, strokeID: stroke.id, shape: shape, isSelected: false)
+        scheduleShapeEditExpiry()
+    }
+
+    private func scheduleShapeEditExpiry() {
+        shapeEditExpiry?.cancel()
+        let window = shapeEditWindow
+        shapeEditExpiry = Task { [weak self] in
+            try? await Task.sleep(for: window)
+            guard !Task.isCancelled, let self else { return }
+            // A drag under way keeps its handles until the Pencil lifts.
+            guard self.handleDrag == nil, self.shapeEdit.target?.isSelected == false else { return }
+            self.endShapeEdit(reason: "window passed")
+        }
+    }
+
+    private func endShapeEdit(reason: String) {
+        shapeEditExpiry?.cancel()
+        shapeEditExpiry = nil
+        if handleDrag != nil { endShapeHandleDrag() }
+        guard shapeEdit.target != nil else { return }
+        logger.debug("Shape handles gone: \(reason, privacy: .public)")
+        shapeEdit.target = nil
+    }
+
+    // One shape selected on its own shows its handles for as long as it stays selected.
+    private func refreshSelectedShapeEdit() {
+        guard handleDrag == nil else { return }
+        guard let selection, selection.imageIDs.isEmpty, (1...2).contains(selection.strokeIDs.count) else {
+            if shapeEdit.target?.isSelected == true { endShapeEdit(reason: "selection changed") }
+            return
+        }
+        let strokes = environment.drawing(selection.pageID).strokes.filter { selection.strokeIDs.contains($0.id) && !ShapeFill.isFill($0) }
+        guard strokes.count == 1, let stroke = strokes.first, let shape = Self.cleanShape(of: stroke) else {
+            if shapeEdit.target?.isSelected == true { endShapeEdit(reason: "selection isn't one shape") }
+            return
+        }
+        shapeEditExpiry?.cancel()
+        let target = InkShapeEditTarget(pageID: selection.pageID, strokeID: stroke.id, shape: shape, isSelected: true)
+        if shapeEdit.target != target { shapeEdit.target = target }
+    }
+
+    // The handle within `radius` page points of where the Pencil came down, if a shape is offering handles there.
+    func shapeHandle(at point: CGPoint, pageID: UUID, radius: CGFloat) -> Int? {
+        guard tools.tool != .eraser, let target = editableShape, target.pageID == pageID else { return nil }
+        let handles = target.shape.handles
+        guard let nearest = handles.indices.min(by: { handles[$0].distance(to: point) < handles[$1].distance(to: point) }),
+              handles[nearest].distance(to: point) <= radius else { return nil }
+        return nearest
+    }
+
+    // The Pencil came down at `point`: on a handle it takes the touch from the page and starts reshaping. False leaves
+    // the touch to write as usual.
+    func beginShapeHandleDrag(pageID: UUID, at point: CGPoint, radius: CGFloat) -> Bool {
+        guard handleDrag == nil, let handle = shapeHandle(at: point, pageID: pageID, radius: radius), let target = shapeEdit.target else { return false }
+        // Whatever waits on the page settles first; a proposal showing the shape as dashes puts it back as ink.
+        flushDeferred()
+        if proposal != nil { dismissProposal(reason: "shape handle grabbed") }
+        if menu != nil { closeMenu() }
+        finishDrag()
+        let drawing = environment.drawing(pageID)
+        guard let original = drawing.strokes.first(where: { $0.id == target.strokeID }) else {
+            logger.notice("The \(target.shape.name, privacy: .public) offering handles is no longer on the page")
+            endShapeEdit(reason: "shape gone")
+            return false
+        }
+        let fill = ShapeFill.fill(of: original, among: drawing.strokes).flatMap { fill in ShapeFill.ink(of: fill).map { (stroke: fill, ink: $0) } }
+        handleDrag = HandleDrag(target: target, handle: handle, original: original, fill: fill, pageBefore: drawing, shape: target.shape)
+        shapeEditExpiry?.cancel()
+        environment.applyDrawing(removing(Set([original.id, fill?.stroke.id].compactMap { $0 }), from: drawing), pageID)
+        shapeEdit.preview = InkShapeEditPreview(pageID: pageID, shape: target.shape, color: original.ink.color,
+                                                width: Self.typicalWidth(of: original), handle: handle)
+        logger.info("Pencil took handle \(handle) of the \(target.shape.name, privacy: .public) at \(Self.describe(point), privacy: .public)")
+        trace.log("shape-handle", pageID: pageID, fields: ["shape": target.shape.name, "handle": "\(handle)", "phase": "began"])
+        return true
+    }
+
+    // `point` is in page points.
+    func moveShapeHandle(to point: CGPoint) {
+        guard var drag = handleDrag else { return }
+        let (shape, magnetized) = drag.target.shape.movingHandle(drag.handle, to: point)
+        if magnetized, !drag.magnetized { environment.feedback() }
+        drag.shape = shape
+        drag.magnetized = magnetized
+        handleDrag = drag
+        if let preview = shapeEdit.preview {
+            shapeEdit.preview = InkShapeEditPreview(pageID: preview.pageID, shape: shape, color: preview.color, width: preview.width, handle: preview.handle)
+        }
+    }
+
+    // Lands the reshaped stroke where the original sat, in its ink and width, as one undo step. Cancelled, or never
+    // moved, the original goes back as it was.
+    func endShapeHandleDrag(cancelled: Bool = false) {
+        guard let drag = handleDrag else { return }
+        handleDrag = nil
+        shapeEdit.preview = nil
+        let pageID = drag.target.pageID
+        let current = environment.drawing(pageID)
+        let originals = [drag.original] + (drag.fill.map { [$0.stroke] } ?? [])
+        let restored = Self.merging(originals, into: current, order: drag.pageBefore)
+        guard !cancelled, drag.shape != drag.target.shape else {
+            environment.applyDrawing(restored, pageID)
+            logger.info("Shape handle let go \(cancelled ? "cancelled" : "where it started", privacy: .public); the \(drag.target.shape.name, privacy: .public) is unchanged")
+            if drag.target.isSelected { refreshSelectedShapeEdit() } else { scheduleShapeEditExpiry() }
+            return
+        }
+        let reshaped = Self.stroke(for: drag.shape, like: drag.original)
+        var placed = [reshaped]
+        var order = drag.pageBefore.strokes.map { $0.id == drag.original.id ? reshaped : $0 }
+        if let fill = drag.fill, let outline = ShapeFill.outline(of: reshaped) {
+            let refilled = ShapeFill.stroke(inside: outline, ink: fill.ink)
+            placed.append(refilled)
+            order = order.map { $0.id == fill.stroke.id ? refilled : $0 }
+        }
+        let after = Self.merging(placed, into: current, order: PKDrawing(strokes: order))
+        environment.applyDrawing(after, pageID)
+        recordDrawingChange(pageID: pageID, before: restored, after: after, name: "Reshape")
+        logger.info("Reshaped the \(drag.target.shape.name, privacy: .public) into a \(drag.shape.name, privacy: .public) by handle \(drag.handle)")
+        trace.log("shape-handle", pageID: pageID, fields: ["shape": drag.shape.name, "handle": "\(drag.handle)", "phase": "ended"])
+        shapeEdit.target = InkShapeEditTarget(pageID: pageID, strokeID: reshaped.id, shape: drag.shape, isSelected: drag.target.isSelected)
+        if drag.target.isSelected, let selection {
+            self.selection = Self.selection(of: Set(placed.map(\.id)), in: after, pageID: pageID) ?? selection
+        } else {
+            scheduleShapeEditExpiry()
+        }
+        reach(.shapeCleaned)
     }
 
     // MARK: Recognition
