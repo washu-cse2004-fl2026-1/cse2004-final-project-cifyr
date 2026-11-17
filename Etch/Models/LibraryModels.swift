@@ -33,7 +33,6 @@ struct Notebook: Identifiable, Codable, Equatable, Sendable {
     var name: String
     var folderID: UUID?
     var kind: NotebookKind
-    var cover: CoverStyle
     var layoutMode: NotebookLayoutMode
     var pages: [NotePage]
     var sourcePDFFile: String?
@@ -42,12 +41,12 @@ struct Notebook: Identifiable, Codable, Equatable, Sendable {
     var updatedAt: Date
     var lastOpenedAt: Date?
 
+    // Notebooks saved before the spine color was dropped still carry a "cover" key; it isn't a key here, so it's skipped.
     private enum CodingKeys: String, CodingKey {
         case id
         case name
         case folderID
         case kind
-        case cover
         case layoutMode
         case pages
         case sourcePDFFile
@@ -62,7 +61,6 @@ struct Notebook: Identifiable, Codable, Equatable, Sendable {
         name: String,
         folderID: UUID?,
         kind: NotebookKind,
-        cover: CoverStyle,
         layoutMode: NotebookLayoutMode,
         pages: [NotePage],
         sourcePDFFile: String?,
@@ -75,7 +73,6 @@ struct Notebook: Identifiable, Codable, Equatable, Sendable {
         self.name = name
         self.folderID = folderID
         self.kind = kind
-        self.cover = cover
         self.layoutMode = layoutMode
         self.pages = pages
         self.sourcePDFFile = sourcePDFFile
@@ -91,7 +88,6 @@ struct Notebook: Identifiable, Codable, Equatable, Sendable {
         name = try container.decode(String.self, forKey: .name)
         folderID = try container.decodeIfPresent(UUID.self, forKey: .folderID)
         kind = try container.decode(NotebookKind.self, forKey: .kind)
-        cover = try container.decode(CoverStyle.self, forKey: .cover)
         layoutMode = try container.decodeIfPresent(NotebookLayoutMode.self, forKey: .layoutMode) ?? .pages
         pages = try container.decode([NotePage].self, forKey: .pages)
         sourcePDFFile = try container.decodeIfPresent(String.self, forKey: .sourcePDFFile)
@@ -221,22 +217,11 @@ enum PaperStyle: String, Codable, CaseIterable, Identifiable, Sendable {
     }
 }
 
-enum CoverStyle: String, Codable, CaseIterable, Identifiable, Sendable {
-    case clay
-    case moss
-    case ink
-    case sand
-    case plum
-
-    var id: String { rawValue }
-}
-
 extension Notebook {
     static func make(
         name: String,
         folderID: UUID? = nil,
         paper: PaperStyle = .blank,
-        cover: CoverStyle = .clay,
         layoutMode: NotebookLayoutMode = .pages,
         isQuickNote: Bool = false,
         now: Date = .now
@@ -246,7 +231,6 @@ extension Notebook {
             name: name,
             folderID: folderID,
             kind: .notebook,
-            cover: cover,
             layoutMode: layoutMode,
             pages: [.make(order: 0, paper: paper, now: now)],
             sourcePDFFile: nil,

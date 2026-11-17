@@ -14,7 +14,6 @@ struct NewNotebookForm: Equatable {
     var newFolderName = ""
     var layoutMode = NotebookLayoutMode.pages
     var paper = PaperStyle.blank
-    var cover = CoverStyle.clay
     let suggestedName: String
 
     // Starts in the folder in view (when it still exists) so filing a notebook where you are is one tap.
@@ -76,11 +75,7 @@ struct NewNotebookSheet: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: EtchTheme.Space.lg) {
                     HStack(alignment: .bottom, spacing: EtchTheme.Space.lg) {
-                        // The spine sits on the page itself, so it follows the page as the type changes its shape.
                         PaperSample(style: form.paper)
-                            .overlay(alignment: .leading) {
-                                EtchTheme.coverColor(form.cover).frame(width: 5)
-                            }
                             .clipShape(RoundedRectangle(cornerRadius: EtchTheme.Radius.control, style: .continuous))
                             .frame(width: form.layoutMode == .canvas ? 112 : 66, height: 86)
                             .shadow(color: .black.opacity(0.1), radius: 10, y: 4)
@@ -110,13 +105,6 @@ struct NewNotebookSheet: View {
                     field("Section") { folderPicker }
 
                     field("Paper") { paperPicker }
-
-                    // Label and swatches share one line, so the whole sheet fits without scrolling.
-                    HStack {
-                        Text("spine").font(.graphiteLabel(size: 17)).foregroundStyle(GraphitePalette.graphiteSoft)
-                        Spacer(minLength: EtchTheme.Space.md)
-                        spinePicker
-                    }
                 }
                 .padding(EtchTheme.Space.xl)
             }
@@ -230,26 +218,6 @@ struct NewNotebookSheet: View {
                 }
                 .buttonStyle(.plain)
                 .accessibilityValue(form.paper == style ? "Selected" : "")
-            }
-        }
-    }
-
-    private var spinePicker: some View {
-        HStack(spacing: EtchTheme.Space.md) {
-            ForEach(CoverStyle.allCases) { style in
-                Button {
-                    form.cover = style
-                } label: {
-                    Circle()
-                        .fill(EtchTheme.coverColor(style))
-                        .frame(width: 38, height: 38)
-                        .overlay { if form.cover == style { Circle().stroke(.white, lineWidth: 3).padding(4) } }
-                        // Ink is light in dark mode, so the ring keeps the black spine visible on a dark sheet.
-                        .overlay { Circle().strokeBorder(EtchTheme.ink.opacity(0.25), lineWidth: 1) }
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel(style.rawValue.capitalized + " cover")
-                .accessibilityValue(form.cover == style ? "Selected" : "")
             }
         }
     }
