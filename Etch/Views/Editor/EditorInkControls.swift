@@ -516,6 +516,7 @@ struct EditorControlsSheet: View {
                     Text("Shows why a loop or command was not recognized and records each attempt for tuning.")
                 }
             }
+            .accessibilityIdentifier("controls-form")
             .navigationTitle(notebookName)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {

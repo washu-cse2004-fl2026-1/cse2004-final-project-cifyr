@@ -179,9 +179,9 @@ final class EtchUITests: XCTestCase {
         menu.buttons["More settings"].tap()
 
         let teach = app.buttons["handwriting-teach"]
-        let form = app.collectionViews.firstMatch
+        let form = app.collectionViews["controls-form"]
         XCTAssertTrue(form.waitForExistence(timeout: 3), "More settings opens its list")
-        for _ in 0..<10 where !(teach.exists && teach.isHittable) { form.swipeUp() }
+        for _ in 0..<15 where !(teach.exists && teach.isHittable) { form.swipeUp() }
         XCTAssertTrue(teach.waitForExistence(timeout: 3), "the Handwriting section offers the lesson")
         keepScreenshot(of: app, named: "Etch Handwriting Section")
         teach.tap()
