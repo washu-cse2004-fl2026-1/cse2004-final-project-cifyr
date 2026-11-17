@@ -7,7 +7,7 @@ import Testing
 // linear algebra and differential equations are written in the synthesized hand, cut out by MathRegion from the "="
 // like on the page, drawn as the PNG the iPad sends, read by the model, checked, and graded against the known answer.
 // An offered answer that grades wrong is the failure that matters; a refusal is only a miss. Pictures land in the
-// simulator's tmp/etch-live/. ETCH_LIVE_ONLY=<text> runs the problems whose level or name contains it.
+// simulator's tmp/etch-live/. ETCH_LIVE_ONLY=<text>|<text> runs the problems whose level or name contains one of them.
 @MainActor
 struct MathLiveSuiteTests {
     struct Problem {
@@ -242,7 +242,7 @@ struct MathLiveSuiteTests {
         let only = environment["ETCH_LIVE_ONLY"]
         var right = 0, wrong: [String] = [], refused = 0, tried = 0, unitless: [String] = []
         for (index, problem) in Self.problems.enumerated()
-        where only == nil || problem.name.contains(only!) || problem.level.contains(only!) {
+        where only.map({ $0.split(separator: "|").contains { problem.name.contains($0) || problem.level.contains($0) } }) ?? true {
             tried += 1
             let records = problem.strokes.map(InkGestureSession.record(for:))
             let equals = Array(records.suffix(2))
