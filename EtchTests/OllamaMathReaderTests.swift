@@ -143,13 +143,31 @@ struct OllamaMathReaderTests {
     }
 
     @Test func anUnreachableHostIsOffline() async {
-        OllamaStubProtocol.reset([.init(failure: URLError(.cannotConnectToHost))])
+        OllamaStubProtocol.reset([.init(failure: URLError(.cannotConnectToHost)), .init(failure: URLError(.cannotConnectToHost))])
         await #expect {
             try await reader().read(image: Self.png, hint: .equals)
         } throws: { error in
             if case OllamaMathError.offline = error { return true }
             return false
         }
+        #expect(OllamaStubProtocol.requests.count == 2, "tried once more before giving up")
+    }
+
+    // Seen on the iPad as "can't reach the Mac": ngrok reconnecting, or a dropped connection a second try gets past.
+    @Test func aDroppedConnectionOrReconnectingTunnelIsTriedOnceMore() async throws {
+        OllamaStubProtocol.reset([.init(failure: URLError(.networkConnectionLost)), .init(body: Self.chat(Self.reading))])
+        _ = try await reader().read(image: Self.png, hint: .equals)
+        OllamaStubProtocol.reset([.init(status: 502, body: Data("reconnecting".utf8)), .init(body: Self.chat(Self.reading))])
+        _ = try await reader().read(image: Self.png, hint: .equals)
+        #expect(OllamaStubProtocol.requests.count == 2)
+    }
+
+    @Test func theUnreachableHintNamesTheRoute() {
+        let defaults = UserDefaults(suiteName: "etch-reach-\(UUID().uuidString)")!
+        defaults.set("cadens-macbook-pro.tail104c7c.ts.net", forKey: MathEngine.ollamaURLKey)
+        #expect(MathEngine.unreachableHint(defaults).contains("Tailscale on here"))
+        defaults.set("https://958b.ngrok-free.app", forKey: MathEngine.ollamaURLKey)
+        #expect(MathEngine.unreachableHint(defaults).contains("block ngrok"))
     }
 
     @Test func aReplyWrappedInACodeFenceStillDecodes() async throws {

@@ -62,10 +62,25 @@ struct OllamaMathReader: Sendable {
             throw OllamaMathError.invalidImage(reason)
         }
         let request = makeRequest(image: image, hint: hint)
-        let data: Data
-        let response: URLResponse
+        var data = Data()
+        var response: URLResponse = URLResponse()
         do {
-            (data, response) = try await session.data(for: request)
+            // One retry for a connection that dropped or a tunnel reconnecting (ngrok drops its session now and then,
+            // and Wi-Fi hands over): seen on the iPad as "can't reach the Mac" when a second try would have worked.
+            for attempt in 1...2 {
+                do {
+                    (data, response) = try await session.data(for: request)
+                    if attempt == 1, let http = response as? HTTPURLResponse, [502, 503, 504].contains(http.statusCode) {
+                        Self.logger.notice("Ollama route answered HTTP \(http.statusCode); trying once more")
+                        try await Task.sleep(for: Self.retryPause)
+                        continue
+                    }
+                    break
+                } catch let error as URLError where attempt == 1 && Self.transient.contains(error.code) {
+                    Self.logger.notice("Connection to Ollama dropped (URLError \(error.code.rawValue)); trying once more")
+                    try await Task.sleep(for: Self.retryPause)
+                }
+            }
         } catch let error as URLError {
             Self.logger.error("Network failure talking to Ollama: URLError \(error.code.rawValue) \(error.localizedDescription, privacy: .public)")
             switch error.code {
@@ -86,6 +101,9 @@ struct OllamaMathReader: Sendable {
         Self.logger.info("Ollama math read finished in \(String(describing: ContinuousClock.now - started), privacy: .public): readable \(reading.readable), kind \(reading.kind.rawValue, privacy: .public)")
         return reading
     }
+
+    static let retryPause: Duration = .seconds(1)
+    static let transient: Set<URLError.Code> = [.networkConnectionLost, .cannotConnectToHost, .secureConnectionFailed, .notConnectedToInternet]
 
     func makeRequest(image: Data, hint: MathHint) -> URLRequest {
         let body = Self.requestBody(image: image, hint: hint, model: server.model).serialized()
@@ -555,6 +573,14 @@ enum MathEngine: String, CaseIterable, Identifiable, Sendable {
         guard let text = defaults.string(forKey: ollamaURLKey), let url = normalizedURL(text) else { return nil }
         let model = defaults.string(forKey: ollamaModelKey)?.trimmingCharacters(in: .whitespaces)
         return OllamaMathReader.Server(baseURL: url, model: model?.isEmpty == false ? model! : OllamaMathReader.defaultModel, token: token)
+    }
+
+    // What to do when the Mac can't be reached, for the address in settings: the route decides the likely cause.
+    static func unreachableHint(_ defaults: UserDefaults = .standard) -> String {
+        let host = defaults.string(forKey: ollamaURLKey).flatMap(normalizedURL)?.host() ?? ""
+        if isTailnet(host) { return "Can't reach the Mac: is Tailscale on here, and the Mac awake?" }
+        if host.contains("ngrok") { return "Can't reach the Mac: this network may block ngrok; use Tailscale" }
+        return "Can't reach Ollama on the Mac"
     }
 
     static func normalizedURL(_ text: String) -> URL? {

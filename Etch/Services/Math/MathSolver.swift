@@ -366,7 +366,7 @@ enum MathSolver {
 
     static func status(for error: OllamaMathError) -> String {
         switch error {
-        case .offline, .network: "Can't reach Ollama on the Mac"
+        case .offline, .network: MathEngine.unreachableHint()
         case .unauthorized: "Ollama token rejected"
         case .modelMissing(let model, _): "Ollama needs \(model)"
         default: "Couldn't read that math"
