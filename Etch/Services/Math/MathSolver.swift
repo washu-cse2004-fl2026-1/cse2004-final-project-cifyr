@@ -86,7 +86,7 @@ enum MathSolver {
     static func digitVeto(page: String, reading: MathReading) -> String? {
         let seen = digits(page)
         guard !seen.isEmpty else { return nil }
-        let slack = standIns(in: page)
+        let slack = standIns(in: page, reading: reading.latex)
         let fields = [reading.latex, reading.expression, reading.equation.map { "\($0.left)=\($0.right)" }]
             + (reading.equations ?? []).map { "\($0.left)=\($0.right)" }
         for field in fields.compactMap({ $0 }) where !field.isEmpty {
@@ -117,7 +117,6 @@ enum MathSolver {
 
     static func judgeDigits(page: String, reading: MathReading, linear: Bool, raisedDots: Bool = false) -> DigitJudgement {
         guard let issue = linear ? digitVeto(page: page, reading: reading) : missingDigits(page: page, reading: reading) else { return .pass }
-        if reading.kind == .quantity { return .doubt(issue) }
         // The recognizer writes a times dot as "."; when every dot on the page stands halfway up, the reading's product
         // may be right, and the model has to read it that way twice.
         if issue == "decimal point lost", raisedDots, reading.latex.range(of: #"\\cdot|\\times|\*"#, options: .regularExpression) != nil {
@@ -132,7 +131,7 @@ enum MathSolver {
             signs += Array(repeating: Set(lookalikes), count: reading.latex.components(separatedBy: sign).count - 1)
         }
         return confusable(page: digits(page), reading: digits(reading.latex), slashes: fractions,
-                          standIns: standIns(in: page), signs: signs, exponents: exponentDigits(in: reading.latex))
+                          standIns: standIns(in: page, reading: reading.latex), signs: signs, exponents: exponentDigits(in: reading.latex))
             ? .doubt(issue) : .veto(issue)
     }
 
@@ -240,13 +239,18 @@ enum MathSolver {
     }()
 
     // Letters the recognizer puts where a handwritten digit is ("lon" for "10n", "U" for "0"): each may be any digit.
-    static func standIns(in page: String) -> Int {
+    static func standIns(in page: String, reading: String = "") -> Int {
         // Function names are letters the writer meant as letters, not digits the recognizer missed.
         var text = page
         for name in ["sqrt", "sin", "cos", "tan", "log", "exp", "ln"] { text = text.replacingOccurrences(of: name, with: "") }
+        // So is a word the reading has too: the O's of "pOH of NaOH" don't excuse a zero the reading added.
+        for word in Set(page.matches(of: /[A-Za-z]{2,}/).map { String($0.output) }) where reading.contains(word) {
+            text = text.replacingOccurrences(of: word, with: "")
+        }
         // "°", "?" and "'" are how it writes a raised digit it couldn't read.
         return text.filter { "OoUuDIlZzSsbGBgq|°?'".contains($0) }.count
     }
+
 
     // Every digit the recognizer saw is in the reading, and the reading's other digits are no more than its stand-ins.
     static func agree(page: [Character: Int], standIns: Int, reading: [Character: Int]) -> Bool {

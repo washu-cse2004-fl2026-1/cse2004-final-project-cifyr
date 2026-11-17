@@ -299,6 +299,11 @@ struct MathSessionTests {
         #expect(MathSolver.digitVeto(page: "2.5×4", reading: reading(latex: "25 \\times 4", expression: "25*4")) != nil, "a decimal point was lost")
         #expect(MathSolver.digitVeto(page: "12+35", reading: reading(latex: "12+35", expression: "12+35")) == nil)
         #expect(MathSolver.standIns(in: "ln(20)+sin(3)") == 0, "letters in function names stand in for no digit")
+        #expect(MathSolver.standIns(in: "pOH of 0.0001 M NaOH", reading: "pOH\\ of\\ 0.00001\\ M\\ NaOH") == 0)
+        // The live catalog offered 5 for this: the reading added a zero and the words' O's excused it.
+        let pOH = MathReading(readable: true, kind: .quantity, latex: "pOH\\ of\\ 0.00001\\ M\\ NaOH", variable: nil,
+                              expression: "pOH(0.00001)", equation: nil, lower: nil, upper: nil, matrixOperation: nil, matrices: nil, answer: nil)
+        #expect(MathSolver.judgeDigits(page: "pOH of 0.0001 M NaOH", reading: pOH, linear: true) == .veto("digits"))
     }
 
     // "5+2²=": the flat reader keeps one row and drops the raised 2, so it would answer 7. The crop sees the 2.
