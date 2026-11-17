@@ -62,7 +62,10 @@ enum MathVerifier {
         case .simplify: try checkSimplify(reading, answer, display)
         case .matrix: try checkMatrix(reading, answer, display)
         case .system: try checkSystem(reading, answer, display)
-        case .limit, .other:
+        case .quantity: try checkQuantity(reading, answer, display)
+        case .limit: try checkLimit(reading, answer, display)
+        case .differentialEquation: try checkDifferentialEquation(reading, answer, display)
+        case .other:
             throw Stop.unverifiable("\(reading.kind.rawValue) answers can't be checked on the device")
         }
         return display
@@ -1028,6 +1031,305 @@ enum MathVerifier {
                             what: "the displayed entry (\(i + 1), \(j + 1)) \"\(entry)\"")
             }
         }
+    }
+
+    // MARK: - Quantities with units
+
+    private static func checkQuantity(_ reading: MathReading, _ answer: MathReading.Answer, _ display: [String]) throws {
+        guard let text = reading.expression, !text.trimmingCharacters(in: .whitespaces).isEmpty else {
+            throw Stop.rejected("expression is missing")
+        }
+        let truth: Quantity
+        do {
+            truth = try MathQuantity.evaluate(text)
+        } catch {
+            throw Stop.unverifiable("the problem can't be evaluated with its units: \(error)")
+        }
+        guard truth.value.isFinite else { throw Stop.unverifiable("the problem's value isn't finite") }
+        logger.debug("Quantity \(text) = \(truth.value) \(truth.dimension.description, privacy: .public)")
+        guard answer.values.count == 1 else { throw Stop.rejected("expected one answer value, got \(answer.values.count)") }
+        try requireQuantity(answer.values[0], matches: truth, what: "the answer")
+        guard display.count == 1 else { throw Stop.rejected("expected one display line, got \(display.count)") }
+        try requireQuantity(display[0], matches: truth, what: "the display")
+    }
+
+    // Same dimension, and the same value to the precision written: half a unit in the last place of a decimal (converted
+    // to SI by the unit written), plus 0.05% for constants and atomic weights that tables give to different digits.
+    private static func requireQuantity(_ text: String, matches truth: Quantity, what: String) throws {
+        let claimed: Quantity
+        do {
+            claimed = try MathQuantity.evaluate(text)
+        } catch {
+            throw Stop.rejected("\(what) \"\(text)\": \(error)")
+        }
+        guard claimed.dimension.matches(truth.dimension) else {
+            throw Stop.rejected("\(what) \"\(text)\" is in \(claimed.dimension) but the problem works out in \(truth.dimension)")
+        }
+        var slack = 1e-9 * abs(truth.value)
+        if let prepared = try? MathQuantity.prepare(text),
+           let match = prepared.trimmingCharacters(in: .whitespaces).firstMatch(of: try! Regex(#"^[+-]?(\d+\.?\d*|\.\d+)([eE][+-]?\d+)?"#)),
+           let written = SignificantNumber(String(match.output[0].substring ?? "")),
+           let number = Double(String(match.output[0].substring ?? "")), number != 0,
+           // A whole number ("3 km/h") claims to be exact; only a decimal or an exponent states its rounding.
+           String(match.output[0].substring ?? "").contains(where: { $0 == "." || $0 == "e" || $0 == "E" }) {
+            slack = written.halfUnit * abs(claimed.value / number)
+        }
+        let tolerance = slack + 5e-4 * abs(truth.value)
+        guard abs(claimed.value - truth.value) <= tolerance else {
+            throw Stop.rejected("\(what) \"\(text)\" doesn't match the computed \(format(truth.value)) \(truth.dimension) (SI)")
+        }
+    }
+
+    // MARK: - Limits
+
+    enum LimitEstimate: Equatable, Sendable {
+        case value(Double, uncertainty: Double)
+        // Each side settles, on different values: the two-sided limit doesn't exist.
+        case sidesDiffer(Double, Double)
+        case unsettled
+    }
+
+    // f at the point plus or minus 10^-k (scaled to the point), or at 10^k for a limit at infinity, k = 1...14. A side
+    // settles when its successive differences shrink at least twofold twice running and the run ends under 1e-6 of
+    // the value; rounding noise past that point (1 - cos(x) near 0) is ignored.
+    static func limitEstimate(_ f: MathExpression, _ variable: String, at point: Double) -> LimitEstimate {
+        enum Side { case settled(Double, Double), undefined, unsettled }
+        func side(_ place: (Double) -> Double) -> Side {
+            let values = (1...14).map { k in (try? f.evaluate([variable: place(Double(k))])) ?? .nan }
+            if values.allSatisfy({ !$0.isFinite }) { return .undefined }
+            let differences = zip(values, values.dropFirst()).map { abs($1 - $0) }
+            // The first run of differences that keeps at least halving, followed to its end; past it lies rounding noise,
+            // where a small difference can turn up by chance.
+            func shrinks(_ i: Int) -> Bool {
+                differences[i].isFinite && differences[i - 1].isFinite && differences[i] <= 0.5 * differences[i - 1]
+            }
+            guard let start = (1..<(differences.count - 1)).first(where: { shrinks($0) && shrinks($0 + 1) }) else {
+                return .unsettled
+            }
+            var best = start + 1
+            while best + 1 < differences.count, shrinks(best + 1) { best += 1 }
+            let value = values[best + 1]
+            let uncertainty = max(differences[best], 0.01 * differences[best - 1]) + 4 * value.ulp
+            guard uncertainty <= 1e-6 * max(1, abs(value)) else { return .unsettled }
+            return .settled(value, uncertainty)
+        }
+        if point.isInfinite {
+            let sign: Double = point > 0 ? 1 : -1
+            guard case .settled(let value, let uncertainty) = side({ sign * pow(10, $0) }) else { return .unsettled }
+            return .value(value, uncertainty: uncertainty)
+        }
+        let scale = max(1, abs(point))
+        switch (side { point + scale * pow(10, -$0) }, side { point - scale * pow(10, -$0) }) {
+        case (.settled(let r, let ur), .settled(let l, let ul)):
+            if abs(r - l) <= ur + ul + 1e-12 * max(1, abs(r)) {
+                return .value((r + l) / 2, uncertainty: max(ur, ul) + abs(r - l))
+            }
+            let gap = abs(r - l)
+            return gap > 100 * (ur + ul) && gap > 1e-6 * max(1, abs(r)) ? .sidesDiffer(r, l) : .unsettled
+        // Defined on one side only (sqrt(x) at 0): the limit is that side's.
+        case (.settled(let r, let ur), .undefined): return .value(r, uncertainty: ur)
+        case (.undefined, .settled(let l, let ul)): return .value(l, uncertainty: ul)
+        default: return .unsettled
+        }
+    }
+
+    private static func checkLimit(_ reading: MathReading, _ answer: MathReading.Answer, _ display: [String]) throws {
+        let function = try parse(reading.expression, "expression")
+        let variable = try resolveVariable(reading.variable, function.variables)
+        guard function.variables.isSubset(of: [variable]) else {
+            throw Stop.unverifiable("the limit has other variables: \(function.variables.subtracting([variable]).sorted())")
+        }
+        let point = try constant(try parse(reading.lower, "lower"), "the limit point").value
+        guard !point.isNaN else { throw Stop.rejected("the limit point isn't a number") }
+        let estimate = limitEstimate(function, variable, at: point)
+        logger.debug("Limit of \(function.description) as \(variable) -> \(point): \(String(describing: estimate))")
+
+        if answer.values.isEmpty {
+            try requireUndefinedDisplay(display)
+            switch estimate {
+            case .sidesDiffer: return
+            case .value(let value, _):
+                throw Stop.rejected("the display says the limit doesn't exist, but it is \(format(value))")
+            case .unsettled:
+                throw Stop.unverifiable("the values near the point don't settle, so neither a limit nor its absence is clear")
+            }
+        }
+        guard case .value(let limit, let uncertainty) = estimate else {
+            throw Stop.unverifiable("the values near the point don't settle to one number")
+        }
+        let (claimText, claim) = try singleValue(answer)
+        func limitAgreement(_ text: String, _ expression: MathExpression, approximate: Bool) throws -> Agreement {
+            let value = try constant(expression, "the limit \(text)").value
+            guard value.isFinite else { return .undecidable }
+            let literal = DecimalLiteral(text)
+            let slack = (approximate || literal?.isApproximation == true) ? (literal?.halfUnit ?? 0) : 0
+            let difference = abs(value - limit)
+            if difference <= uncertainty + slack + 1e-9 * max(1, abs(limit)) { return .agrees }
+            if difference > 100 * (uncertainty + slack) + 1e-6 * max(1, abs(limit)) { return .disagrees }
+            return .undecidable
+        }
+        try require(try limitAgreement(claimText, claim, approximate: false), what: "the limit")
+        guard display.count == 1, !isUndefinedLine(display[0]) else {
+            throw Stop.rejected("expected one display line with the limit, got \(display)")
+        }
+        for part in try valueParts(display[0]) {
+            if part.approximate, DecimalLiteral(part.text) == nil {
+                throw Stop.rejected("\"\(part.text)\" after ≈ isn't a decimal")
+            }
+            try require(try limitAgreement(part.text, try parseDisplay(part.text, line: display[0]), approximate: part.approximate),
+                        what: "the display \"\(display[0])\"")
+        }
+    }
+
+    // MARK: - Differential equations
+
+    // y', y'' and dy/dx written into calculator syntax as the variables y_1 and y_2 (y the dependent variable).
+    static func derivativeNames(_ text: String, dependent: String = "y") -> String {
+        var out = text.replacingOccurrences(of: "′", with: "'").replacingOccurrences(of: "″", with: "''")
+        let d = NSRegularExpression.escapedPattern(for: dependent)
+        out = out.replacingOccurrences(of: #"d\^?2\s*"# + d + #"\s*/\s*d[a-z]\s*\^?\s*2"#, with: dependent + "''",
+                                       options: .regularExpression)
+        out = out.replacingOccurrences(of: #"d\s*"# + d + #"\s*/\s*d[a-z]"#, with: dependent + "'", options: .regularExpression)
+        for (marks, order) in [("'''", 3), ("''", 2), ("'", 1)] {
+            out = out.replacingOccurrences(of: dependent + marks, with: "\(dependent)_\(order)")
+        }
+        return out
+    }
+
+    // The proposed solution, substituted with its derivatives (central differences) into the equation at sample points
+    // and random values of its constants, must leave it at 0. With no initial conditions the answer must be the general
+    // solution: as many constants as the order, independent of each other. With conditions it must meet them and have no
+    // constants left; a particular solution with no conditions is never verified.
+    private static func checkDifferentialEquation(_ reading: MathReading, _ answer: MathReading.Answer,
+                                                  _ display: [String]) throws {
+        guard let equation = reading.equation else { throw Stop.rejected("the differential equation is missing") }
+        let y = reading.variables?.first ?? "y"
+        let left = try parse(derivativeNames(equation.left, dependent: y), "equation.left")
+        let right = try parse(derivativeNames(equation.right, dependent: y), "equation.right")
+        let ode = MathExpression(source: "(\(left.source)) - (\(right.source))", root: .binary(.subtract, left.root, right.root))
+        let names = (1...3).map { "\(y)_\($0)" }
+        guard let order = (1...3).reversed().first(where: { ode.variables.contains(names[$0 - 1]) }) else {
+            throw Stop.rejected("the equation has no derivative of \(y), so it isn't a differential equation")
+        }
+        guard order <= 2 else { throw Stop.unverifiable("third-order and higher equations aren't checked on the device") }
+        let x = reading.variable.flatMap { $0.isEmpty ? nil : $0 } ?? "x"
+        let solution = try parse(answer.expression, "answer.expression")
+        guard !solution.variables.contains(y) else { throw Stop.rejected("the solution still contains \(y)") }
+        let known = Set([x, y] + names)
+        let parameters = ode.variables.subtracting(known)
+        let constants = solution.variables.subtracting([x]).subtracting(parameters).sorted()
+        let conditions = reading.equations ?? []
+        logger.debug("ODE \(ode.description) of order \(order); solution \(solution.description); constants \(constants)")
+
+        func derivatives(_ point: Double, _ binding: [String: Double]) -> [Double]? {
+            func f(_ t: Double) -> Double? {
+                var full = binding
+                full[x] = t
+                guard let value = try? solution.evaluate(full), value.isFinite else { return nil }
+                return value
+            }
+            let h = 1e-2 * max(1, abs(point))
+            guard let y0 = f(point), let p1 = f(point + h), let m1 = f(point - h), let p2 = f(point + 2 * h),
+                  let m2 = f(point - 2 * h) else { return nil }
+            let first = (m2 - 8 * m1 + 8 * p1 - p2) / (12 * h)
+            let second = (-p2 + 16 * p1 - 30 * y0 + 16 * m1 - m2) / (12 * h * h)
+            return [y0, first, second]
+        }
+
+        var generator = SplitMix64(seed: 0x0DE5)
+        var checked = 0
+        for attempt in 0..<200 where checked < 8 {
+            var binding: [String: Double] = [:]
+            for name in constants + parameters.sorted() {
+                binding[name] = generator.uniform(0.5, 2.5) * (attempt % 2 == 0 ? 1 : -1)
+            }
+            let point = samplePoint(attempt, &generator)
+            guard let values = derivatives(point, binding) else { continue }
+            var full = binding
+            full[x] = point
+            full[y] = values[0]
+            full[names[0]] = values[1]
+            full[names[1]] = values[2]
+            guard let residual = try? ode.evaluateDetailed(full), residual.value.isFinite else { continue }
+            let scale = max(residual.magnitude, values.map(abs).max() ?? 0, 1e-300)
+            guard abs(residual.value) <= 1e-6 * scale else {
+                throw Stop.rejected("at \(x) = \(format(point)) the solution leaves the equation off by \(format(residual.value))")
+            }
+            checked += 1
+        }
+        guard checked >= 4 else { throw Stop.unverifiable("the solution was defined at only \(checked) sample points") }
+
+        if conditions.isEmpty {
+            guard !constants.isEmpty else {
+                throw Stop.unverifiable("a particular solution can't be checked without initial conditions")
+            }
+            guard constants.count == order else {
+                throw Stop.rejected("an order-\(order) equation's general solution has \(order) constant(s), not \(constants.count)")
+            }
+            try requireIndependentConstants(constants, order: order, derivatives: derivatives)
+        } else {
+            guard constants.isEmpty else {
+                throw Stop.rejected("initial conditions were given but \(constants.joined(separator: ", ")) is left free")
+            }
+            for condition in conditions {
+                try checkInitialCondition(condition, dependent: y, x: x, derivatives: derivatives)
+            }
+        }
+        try checkSolutionDisplay(display, dependent: y, solution: solution)
+    }
+
+    // The constants must move (y, y', ...) at a point independently, or the family is smaller than it claims.
+    private static func requireIndependentConstants(_ constants: [String], order: Int,
+                                                    derivatives: (Double, [String: Double]) -> [Double]?) throws {
+        let point = 0.37
+        let base = Dictionary(uniqueKeysWithValues: constants.map { ($0, 1.3) })
+        guard let center = derivatives(point, base) else { throw Stop.unverifiable("the solution isn't defined at the test point") }
+        var columns: [[Double]] = []
+        for name in constants {
+            var moved = base
+            moved[name] = 1.3 + 1e-3
+            guard let shifted = derivatives(point, moved) else { throw Stop.unverifiable("the solution isn't defined at the test point") }
+            columns.append((0..<order).map { (shifted[$0] - center[$0]) / 1e-3 })
+        }
+        let scale = columns.flatMap { $0 }.map(abs).max() ?? 0
+        let determinant = order == 1 ? columns[0][0] : columns[0][0] * columns[1][1] - columns[1][0] * columns[0][1]
+        guard scale > 0, abs(determinant) > 1e-6 * pow(scale, Double(order)) else {
+            throw Stop.rejected("the constants \(constants.joined(separator: ", ")) aren't independent, so this isn't the general solution")
+        }
+    }
+
+    private static func checkInitialCondition(_ condition: MathReading.Equation, dependent y: String, x: String,
+                                              derivatives: (Double, [String: Double]) -> [Double]?) throws {
+        let text = condition.left.replacingOccurrences(of: " ", with: "").replacingOccurrences(of: "′", with: "'")
+        guard text.hasPrefix(y), text.hasSuffix(")"), let open = text.firstIndex(of: "(") else {
+            throw Stop.rejected("the condition \(condition.left) = \(condition.right) should read \(y)(a) = b")
+        }
+        let marks = text[text.index(text.startIndex, offsetBy: y.count)..<open]
+        guard marks.allSatisfy({ $0 == "'" }), marks.count <= 1 else {
+            throw Stop.unverifiable("the condition \(condition.left) can't be checked")
+        }
+        let inside = String(text[text.index(after: open)..<text.index(before: text.endIndex)])
+        let at = try constant(try parse(inside, "the condition point"), "the condition point").value
+        let wanted = try constant(try parse(condition.right, "the condition value"), "the condition value").value
+        guard let values = derivatives(at, [:]) else { throw Stop.rejected("the solution isn't defined at \(x) = \(format(at))") }
+        let tolerance = (marks.isEmpty ? 1e-9 : 1e-6) * max(1, abs(wanted))
+        guard abs(values[marks.count] - wanted) <= tolerance else {
+            throw Stop.rejected("the solution gives \(condition.left) = \(format(values[marks.count])), not \(condition.right)")
+        }
+    }
+
+    // "y = C*e^(2x)" (or the expression alone), equal to the answer at sample points with its constants.
+    private static func checkSolutionDisplay(_ display: [String], dependent y: String, solution: MathExpression) throws {
+        var text = display.joined(separator: " ").trimmingCharacters(in: .whitespaces)
+        if let equals = text.firstIndex(of: "="), text[..<equals].trimmingCharacters(in: .whitespaces) == y {
+            text = String(text[text.index(after: equals)...]).trimmingCharacters(in: .whitespaces)
+        }
+        let shown = try parseDisplay(text, line: display.joined(separator: " "))
+        let unknown = shown.variables.subtracting(solution.variables)
+        guard unknown.isEmpty else {
+            throw Stop.rejected("the display uses \(unknown.sorted().joined(separator: ", ")), which the answer doesn't")
+        }
+        try compareExpressions(solution, shown, labels: ("the answer", "the display"), seed: 0x0DE6)
     }
 
     // MARK: - Eigenvalues, gradients and tuples

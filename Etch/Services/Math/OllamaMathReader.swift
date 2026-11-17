@@ -105,7 +105,7 @@ struct OllamaMathReader: Sendable {
             ("model", .string(model)),
             ("stream", .bool(false)),
             ("messages", .array([
-                .object([("role", .string("system")), ("content", .string(ClaudeMathPrompt.system))]),
+                .object([("role", .string("system")), ("content", .string(OllamaMathPrompt.system))]),
                 .object([
                     ("role", .string("user")),
                     ("content", .string(ClaudeMathPrompt.request(for: hint) + schemaInstruction)),
@@ -121,55 +121,9 @@ struct OllamaMathReader: Sendable {
         ])
     }
 
-    // Cloud models served through Ollama may ignore `format`, so the schema is spelled out in the request as well. Small
-    // local models put the answer where the problem belongs unless shown, so worked examples follow.
-    static var schemaInstruction: String {
-        "\n\nReply with only a JSON object, no prose and no code fence, matching this JSON schema exactly:\n"
-            + String(decoding: ClaudeMathSchema.reading.serialized(), as: UTF8.self)
-            + """
-
-
-            Field rules:
-            - "expression" is always the problem as written: the integrand inside an integral, the function being \
-            differentiated. Never put the answer there.
-            - For derivative, indefinite_integral and simplify, "answer.expression" is required and holds the result.
-            - Include every key; use null where a field doesn't apply.
-            - Small marks written just above and below an integral sign are its limits: that is a definite_integral, \
-            even when they are tiny or touch the sign.
-            - A small raised character right after a number or letter is an exponent (14^2, x^3), never a variable.
-            - When no differential (dx, dt) is written, the variable is x. Use another variable only when it is written \
-            in a differential or in the expression itself.
-            - An integral, sum or derivative that is part of a larger expression, a double integral, or a Σ is written \
-            int(f, x, a, b), sum(f, n, a, b) (b may be inf) or diff(f, x): (∫ from 0 to 3 of x^3 dx)/x is kind simplify \
-            with expression "int(x^3, x, 0, 3)/x"; Σ from n=1 to 10 of n is kind evaluate with "sum(n, n, 1, 10)".
-
-            Examples:
-            ∫ 2x dx = gives
-            {"readable":true,"kind":"indefinite_integral","latex":"\\int 2x\\,dx","variable":"x","variables":null,"expression":"2x",\
-            "equation":null,"equations":null,"lower":null,"upper":null,"matrix_operation":null,"matrices":null,\
-            "answer":{"display_lines":["x^2 + C"],"values":[],"expression":"x^2","matrix":null}}
-            d/dx sin(2x) = gives
-            {"readable":true,"kind":"derivative","latex":"\\frac{d}{dx}\\sin(2x)","variable":"x","variables":null,"expression":"sin(2x)",\
-            "equation":null,"equations":null,"lower":null,"upper":null,"matrix_operation":null,"matrices":null,\
-            "answer":{"display_lines":["2cos(2x)"],"values":[],"expression":"2cos(2x)","matrix":null}}
-            ∫ from 0 to 1 of x^2 dx = gives
-            {"readable":true,"kind":"definite_integral","latex":"\\int_0^1 x^2\\,dx","variable":"x","variables":null,"expression":"x^2",\
-            "equation":null,"equations":null,"lower":"0","upper":"1","matrix_operation":null,"matrices":null,\
-            "answer":{"display_lines":["1/3"],"values":["1/3"],"expression":null,"matrix":null}}
-            Two 2x2 matrices side by side, rows [1 2] over [3 4] and [5 6] over [7 8], then = gives
-            {"readable":true,"kind":"matrix","latex":"\\begin{bmatrix}1&2\\\\3&4\\end{bmatrix}\\begin{bmatrix}5&6\\\\7&8\\end{bmatrix}",\
-            "variable":null,"variables":null,"expression":null,"equation":null,"equations":null,"lower":null,"upper":null,\
-            "matrix_operation":"multiply",\
-            "matrices":[[["1","2"],["3","4"]],[["5","6"],["7","8"]]],\
-            "answer":{"display_lines":["[19 22]","[43 50]"],"values":[],"expression":null,"matrix":[["19","22"],["43","50"]]}}
-            2x + y = 7 written above x - y = 2, then x = gives (two or more equations together are one system; keep \
-            every equation)
-            {"readable":true,"kind":"system","latex":"2x+y=7, x-y=2","variable":null,"variables":["x","y"],\
-            "expression":null,"equation":null,"equations":[{"left":"2x+y","right":"7"},{"left":"x-y","right":"2"}],\
-            "lower":null,"upper":null,"matrix_operation":null,"matrices":null,\
-            "answer":{"display_lines":["x = 3","y = 1"],"values":["3","1"],"expression":null,"matrix":null}}
-            """
-    }
+    // Worked examples after the request: small local models put the answer where the problem belongs unless shown, and
+    // they copy the key layout, so every example carries every key. `format` holds the schema itself.
+    static var schemaInstruction: String { OllamaMathPrompt.examples }
 
     // A result the model wrote only as a display line is taken from that line. Safe: MathVerifier checks the result
     // against the problem, and the display against the result.
@@ -282,6 +236,73 @@ struct OllamaMathReader: Sendable {
             throw OllamaMathError.decoding(reason: String(describing: error), raw: chat.message.content)
         }
     }
+}
+
+// A short system prompt for local models: each request pays for every prompt token on the writer's Mac, so this keeps
+// only what changed live results (reading rules, field roles, calculator syntax, display formats). Claude keeps the
+// full ClaudeMathPrompt.system, whose bytes stay fixed for its prompt cache.
+enum OllamaMathPrompt {
+    static let system = """
+    Read the one handwritten math problem in the picture from an iPad notebook and reply with JSON only. The writer \
+    wrote "=" (or "x =") after it. Copy the problem exactly; the iPad redoes the arithmetic and checks every answer, so \
+    a misread is worse than nothing: set readable to false when a symbol could be read two ways.
+
+    kind: arithmetic; evaluate (a number from functions, int, sum, prod); solve (one equation); system (stacked \
+    equations: keep every one); derivative (d/dx, and ∂/∂y with other letters constant); gradient (∇f); \
+    indefinite_integral; definite_integral (∫ with marks above and below it, however small); simplify; limit; matrix; \
+    differential_equation (has y', y'' or dy/dx); quantity (physics or chemistry with units: each unit right after its \
+    number, "(2e-6 C)*(3e-6 C)/(0.05 m)^2"; μ is u, Ω is ohm; constants k_e q_e N_A R c g_n; molar_mass(H2SO4); the \
+    answer and display carry the unit, "21.6 N"); other.
+
+    Fields: include every key, null when unused. expression is the problem as written, never the answer: the integrand, \
+    the function differentiated, the limit's function (lower is its point, inf for ∞). equation {left, right} for solve \
+    and differential_equation; equations for system, or a differential equation's conditions y(0) = 1. variables for \
+    system and gradient. matrices: each operand as rows; rows stacked in one pair of brackets are ONE matrix; a vector \
+    (1, 2, 3) is one row. matrix_operation: multiply, add, subtract, determinant, inverse, transpose, trace, rank, \
+    eigenvalues, dot, cross, scale (number first as [["3"]]), power (exponent second as [["3"]]).
+
+    Calculator syntax in every field but latex: 2x, 3(x+1), 2sin(x), but x*y and x*sin(x); functions always with \
+    parentheses; (sin(x))^2; e^(2x); pi, e, inf; ln|x|. A dot at mid-height between numbers is multiplication (write \
+    *); a decimal point sits on the baseline; if unsure, readable is false. A small raised character is an exponent. \
+    No dx means x. A tall \
+    S is an integral; a capital sigma Σ is a sum. Inside a larger expression, or nested, write int(f, x, a, b), \
+    sum(f, n, a, b), prod(f, n, a, b), diff(f, x); ∫∫ is int(int(f, y, c, d), x, a, b); Σ alone is kind evaluate.
+
+    answer: values (every real solution; one per variable for system; else the single value), expression (derivative, \
+    indefinite_integral without + C, simplify, the y of a differential_equation), matrix (matrix results; 1x1 for \
+    determinant, trace, rank, dot), display_lines (what is written: "x = 2" per solution, "[19 22]" per row, \
+    "(0, 0, 1)" for a vector, "x^3/3 + C", "y = C*e^(2x)", "undefined", "no real solution").
+    """
+
+    static let examples = """
+
+
+    Examples:
+    ∫ with 0 below and 9 above, 2x^2 dx = gives
+    {"readable":true,"kind":"definite_integral","latex":"\\\\int_0^9 2x^2\\\\,dx","variable":"x","variables":null,\
+    "expression":"2x^2","equation":null,"equations":null,"lower":"0","upper":"9","matrix_operation":null,"matrices":null,\
+    "answer":{"display_lines":["486"],"values":["486"],"expression":null,"matrix":null}}
+    ∫ 2x dx = gives
+    {"readable":true,"kind":"indefinite_integral","latex":"\\\\int 2x\\\\,dx","variable":"x","variables":null,\
+    "expression":"2x","equation":null,"equations":null,"lower":null,"upper":null,"matrix_operation":null,"matrices":null,\
+    "answer":{"display_lines":["x^2 + C"],"values":[],"expression":"x^2","matrix":null}}
+    (∫ from 0 to 3 of x^3 dx) / x = gives
+    {"readable":true,"kind":"simplify","latex":"\\\\frac{\\\\int_0^3 x^3\\\\,dx}{x}","variable":"x","variables":null,\
+    "expression":"int(x^3, x, 0, 3)/x","equation":null,"equations":null,"lower":null,"upper":null,\
+    "matrix_operation":null,"matrices":null,"answer":{"display_lines":["81/(4x)"],"values":[],"expression":"81/(4x)","matrix":null}}
+    [1 2] stacked over [3 4] inside one pair of brackets, then [5 6] over [7 8], then = gives
+    {"readable":true,"kind":"matrix","latex":"AB","variable":null,"variables":null,"expression":null,"equation":null,\
+    "equations":null,"lower":null,"upper":null,"matrix_operation":"multiply","matrices":[[["1","2"],["3","4"]],[["5","6"],["7","8"]]],\
+    "answer":{"display_lines":["[19 22]","[43 50]"],"values":[],"expression":null,"matrix":[["19","22"],["43","50"]]}}
+    Σ with n=6 below and 9 above, then 35 + 2n, then = gives
+    {"readable":true,"kind":"evaluate","latex":"\\\\sum_{n=6}^{9} (35+2n)","variable":null,"variables":null,\
+    "expression":"sum(35 + 2n, n, 6, 9)","equation":null,"equations":null,"lower":null,"upper":null,\
+    "matrix_operation":null,"matrices":null,"answer":{"display_lines":["200"],"values":["200"],"expression":null,"matrix":null}}
+    2x + y = 7 above x - y = 2, then x = gives
+    {"readable":true,"kind":"system","latex":"2x+y=7, x-y=2","variable":null,"variables":["x","y"],"expression":null,\
+    "equation":null,"equations":[{"left":"2x+y","right":"7"},{"left":"x-y","right":"2"}],"lower":null,"upper":null,\
+    "matrix_operation":null,"matrices":null,"answer":{"display_lines":["x = 3","y = 1"],"values":["3","1"],"expression":null,"matrix":null}}
+    """
 }
 
 // Which reader the "=" uses for math the device can't do, and where the writer's Ollama is. The tunnel token is a

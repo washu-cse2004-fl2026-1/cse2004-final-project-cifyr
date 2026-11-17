@@ -35,8 +35,9 @@ extension MathReading {
         case .solve: return deviceSolve()
         case .matrix: return deviceMatrix()
         case .system: return deviceSystem()
+        case .quantity: return deviceQuantity()
         case .simplify: return deviceSimplify()
-        case .derivative, .gradient, .indefiniteIntegral, .limit, .other: return nil
+        case .derivative, .gradient, .indefiniteIntegral, .differentialEquation, .limit, .other: return nil
         }
     }
 
@@ -53,6 +54,33 @@ extension MathReading {
             return Answer(displayLines: ["undefined"], values: [], expression: nil, matrix: nil)
         }
         guard let shown = MathFormat.number(evaluation.value) else { return nil }
+        return Answer(displayLines: [shown], values: [shown], expression: nil, matrix: nil)
+    }
+
+    // Written in the reader's unit when it has the right dimension, else a standard one, to the problem's significant
+    // figures (at least 3).
+    private func deviceQuantity() -> Answer? {
+        guard let text = expression, let truth = try? MathQuantity.evaluate(text), truth.value.isFinite else { return nil }
+        let figures = max(3, MathQuantity.significantFigures(of: text))
+        var chosen: (unit: String, factor: Double)?
+        for candidate in [answer?.values.first, answer?.displayLines.first].compactMap({ $0 }) {
+            if let unit = MathQuantity.unit(of: candidate), let one = try? MathQuantity.evaluate("1 " + unit),
+               one.dimension.matches(truth.dimension), one.value > 0 {
+                chosen = (unit, one.value)
+                break
+            }
+        }
+        if chosen == nil {
+            if truth.dimension.isNone {
+                chosen = ("", 1)
+            } else if let unit = MathQuantity.defaultUnits.first(where: { $0.1.matches(truth.dimension) })?.0,
+                      let one = try? MathQuantity.evaluate("1 " + unit) {
+                chosen = (unit, one.value)
+            }
+        }
+        guard let chosen else { return nil }
+        let number = MathQuantity.format(truth.value / chosen.factor, figures: figures)
+        let shown = chosen.unit.isEmpty ? number : number + " " + chosen.unit
         return Answer(displayLines: [shown], values: [shown], expression: nil, matrix: nil)
     }
 

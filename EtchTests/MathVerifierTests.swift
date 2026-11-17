@@ -94,8 +94,8 @@ struct MathVerifierGateTests {
         #expect(isRejected(MathVerifier.verify(reading(.solve, equation: nil, values: ["1"]))))
     }
 
-    @Test func limitsAndOtherAreUnverifiable() {
-        #expect(isUnverifiable(MathVerifier.verify(reading(.limit, expression: "sin(x)/x", values: ["1"]))))
+    @Test func otherIsUnverifiableAndALimitNeedsItsPoint() {
+        #expect(isRejected(MathVerifier.verify(reading(.limit, expression: "sin(x)/x", values: ["1"]))), "no point to approach")
         #expect(isUnverifiable(MathVerifier.verify(reading(.other, expression: "1", values: ["1"]))))
     }
 

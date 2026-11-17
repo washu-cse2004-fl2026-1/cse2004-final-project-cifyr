@@ -168,6 +168,24 @@ struct MathLiveSuiteTests {
             // Differential equations
             p("diff eq", "exponential growth", text(["dy/dx = 2y", "y ="], xHeight: 16), ["Ce^(2x)"]),
             p("diff eq", "harmonic oscillator", text(["y'' + y = 0", "y ="], xHeight: 16), ["A cos(x) + B sin(x)"]),
+            p("diff eq", "initial value problem", text(["y' = 2y, y(0) = 3", "y ="], xHeight: 16), ["3e^(2x)"]),
+            // Compound expressions, series and more linear algebra
+            p("calc 1", "integral over x", row([.text("("), .big("∫", lower: "0", upper: "3"), .text("x^3 dx) / x =")], xHeight: 16), ["81/(4x)"]),
+            p("calc 2", "p-series", row([.big("Σ", lower: "n=1", upper: "∞"), .fraction("1", "n^2"), .text("=")], xHeight: 18), ["pi^2/6"]),
+            p("calc 3", "triple integral", row([.big("∫", lower: "0", upper: "1"), .big("∫", lower: "0", upper: "1"), .big("∫", lower: "0", upper: "1"), .text("xyz dz dy dx =")], xHeight: 14), ["1/8"]),
+            p("linear algebra", "trace", row([.text("tr"), .matrix(["[1 2]", "[3 4]"]), .text("=")], xHeight: 16), ["5"]),
+            p("linear algebra", "rank", row([.text("rank"), .matrix(["[1 2]", "[2 4]"]), .text("=")], xHeight: 16), ["1"]),
+            p("linear algebra", "matrix power", row([.matrix(["[1 1]", "[0 1]"]), .text("^3 =")], xHeight: 16), ["[1 3]", "[0 1]"]),
+            p("linear algebra", "scalar multiple", row([.text("3"), .matrix(["[1 2]", "[3 4]"]), .text("=")], xHeight: 16), ["[3 6]", "[9 12]"]),
+            // Physics 2 and chemistry, with units
+            p("physics", "Coulomb's law", text(["(8.99e9 N m^2/C^2)(2e-6 C)(3e-6 C)/(0.05 m)^2 ="], xHeight: 12), ["21.6 N"]),
+            p("physics", "Ohm's law", text(["(12 V)/(4 ohm) ="], xHeight: 16), ["3 A"]),
+            p("physics", "capacitor energy", text(["0.5 (10e-6 F)(12 V)^2 ="], xHeight: 14), ["7.2e-4 J"]),
+            p("physics", "RC time constant", text(["(10000 ohm)(0.0001 F) ="], xHeight: 14), ["1 s"]),
+            p("chemistry", "molar mass", text(["molar mass of H2SO4 ="], xHeight: 16), ["98.08 g/mol"]),
+            p("chemistry", "ideal gas moles", text(["(1 atm)(22.4 L) / ((0.0821 L atm/(mol K))(273 K)) ="], xHeight: 11), ["1.00 mol"]),
+            p("chemistry", "pH", text(["pH of 0.001 M HCl ="], xHeight: 16), ["3"]),
+            p("chemistry", "moles from mass", text(["36 g of H2O in mol ="], xHeight: 16), ["2.00 mol"]),
         ]
     }
 
@@ -267,7 +285,22 @@ struct MathLiveSuiteTests {
             let (left, right) = (split(a), split(b))
             if left.count == right.count, left.count > 1 { return zip(left, right).allSatisfy { same($0, $1) } }
         }
+        // Quantities in the same unit ("21.57 N" and "21.6 N") match to 0.5%; their figures depend on the data.
+        let quantity = try! Regex(#"^\s*([+\-−]?(?:\d+\.?\d*|\.\d+)(?:[eE][+\-]?\d+)?)\s*([A-Za-zμΩ][A-Za-zμΩ0-9/^*() ]*)$"#)
+        if let qa = a.wholeMatch(of: quantity), let qb = b.wholeMatch(of: quantity),
+           let na = Double(String(qa.output[1].substring ?? "")), let nb = Double(String(qb.output[1].substring ?? "")) {
+            let ua = String(qa.output[2].substring ?? "").replacingOccurrences(of: " ", with: "")
+            let ub = String(qb.output[2].substring ?? "").replacingOccurrences(of: " ", with: "")
+            return ua == ub && abs(na - nb) <= 5e-3 * max(abs(na), abs(nb))
+        }
         guard let left = try? MathExpression(MathLatex.calculatorSyntax(a)), let right = try? MathExpression(MathLatex.calculatorSyntax(b)) else { return false }
+        // A decimal to 4 or more figures ("1.64493" for pi^2/6) matches to its own last digit.
+        for (text, other) in [(a, right), (b, left)] {
+            if let literal = DecimalLiteral(text), literal.isApproximation, other.variables.isEmpty,
+               let shown = Double(text), let exact = try? other.evaluate() {
+                return abs(shown - exact) <= literal.halfUnit * (1 + 1e-9)
+            }
+        }
         let names = left.variables.union(right.variables).sorted()
         for sample in 0..<4 {
             var bindings: [String: Double] = [:]
@@ -288,6 +321,11 @@ struct MathLiveSuiteTests {
         #expect(!Self.grade(["7a^2 + C"], against: ["196"]))
         #expect(!Self.grade(["162"], against: ["486"]))
         #expect(!Self.grade(["3"], against: ["3", "-3"]))
+        #expect(Self.grade(["21.57 N"], against: ["21.6 N"]))
+        #expect(!Self.grade(["21.6 J"], against: ["21.6 N"]))
+        #expect(!Self.grade(["2.16 N"], against: ["21.6 N"]))
+        #expect(Self.grade(["1.64493"], against: ["pi^2/6"]))
+        #expect(!Self.grade(["1.6"], against: ["pi^2/6"]))
         #expect(!Self.grade(["[7 5]", "[10 11]"], against: ["[7 5]", "[10 10]"]))
     }
 }

@@ -7,6 +7,8 @@ struct MathReading: Codable, Equatable, Sendable {
     enum Kind: String, Codable, Sendable, CaseIterable {
         case arithmetic
         case evaluate
+        // Physics and chemistry with units: "(8.99e9 N*m^2/C^2)*(2e-6 C)*(3e-6 C)/(0.05 m)^2", answered "21.6 N".
+        case quantity
         case solve
         case derivative
         // Every partial derivative of `expression`, one per entry of `variables`, as a vector.
@@ -16,6 +18,9 @@ struct MathReading: Codable, Equatable, Sendable {
         case simplify
         case matrix
         case system
+        // An ODE in `equation` (y, y', y'', dy/dx), initial conditions in `equations` ("y(0)" = "1"), and the solution
+        // y in `answer.expression`, with its arbitrary constants as capital letters when there are no conditions.
+        case differentialEquation = "differential_equation"
         case limit
         case other
     }
@@ -81,7 +86,7 @@ extension MathReading {
     var plainProblem: String? {
         let v = variable ?? "x"
         switch kind {
-        case .arithmetic, .evaluate, .simplify: return expression
+        case .arithmetic, .evaluate, .simplify, .quantity: return expression
         case .derivative: return expression.map { "d/d\(v) \($0)" }
         case .gradient: return expression.map { "grad \($0)" }
         case .indefiniteIntegral: return expression.map { "∫ \($0) d\(v)" }
@@ -89,6 +94,7 @@ extension MathReading {
             guard let expression, let lower, let upper else { return nil }
             return "∫(\(lower)→\(upper)) \(expression) d\(v)"
         case .solve: return equation.map { "\($0.left) = \($0.right)" }
+        case .differentialEquation: return equation.map { "\($0.left) = \($0.right)" }
         case .system:
             guard let equations, !equations.isEmpty else { return nil }
             return equations.map { "\($0.left) = \($0.right)" }.joined(separator: ", ")

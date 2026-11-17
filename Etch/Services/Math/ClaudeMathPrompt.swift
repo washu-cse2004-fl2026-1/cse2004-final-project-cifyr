@@ -32,8 +32,20 @@ enum ClaudeMathPrompt {
       - derivative (including a partial derivative ∂/∂y: variable is y and every other letter is a constant), \
     indefinite_integral, definite_integral, limit, simplify (simplify, expand or factor), matrix (matrices and vectors).
       - gradient: ∇f or grad f, every partial derivative of expression; variables lists the letters in order.
+      - quantity: a physics or chemistry calculation with units. expression puts each unit right after its number, \
+    with * between units: (8.99e9 N*m^2/C^2)*(2e-6 C)*(3e-6 C)/(0.05 m)^2. Units: kg g mg m cm mm km nm s ms min h A \
+    mA K mol mmol N kN J kJ eV cal kcal W kW Pa kPa atm bar mmHg torr C uC nC pC V kV mV ohm kohm F uF nF pF T mT Wb H \
+    mH Hz kHz L mL M (mol/L); write μ as u and Ω as ohm. Constants: k_e q_e N_A R c g_n eps_0 mu_0 k_B h_P m_e m_p. A \
+    molar mass is molar_mass(H2SO4). values holds the answer with its unit, "21.6 N", and the display line is the \
+    same, to the significant figures the problem's data support.
+      - differential_equation: an equation with y', y'' or dy/dx. equation holds it as written with y' and y''; \
+    equations holds initial conditions such as {"left": "y(0)", "right": "1"} (null if none); variable is x. \
+    answer.expression is the solution y: the general solution with constants C, or A and B, when there are no \
+    initial conditions, else the particular one. Display "y = C*e^(2x)".
     - Read the symbols carefully: a tall S (∫) is an integral; a capital sigma (Σ) is a sum, written with sum(...) \
-    and kind evaluate, never an integral.
+    and kind evaluate, never an integral: Σ from n=6 to 9 of 35 + 2n is sum(35 + 2n, n, 6, 9). A dot at mid-height \
+    between numbers is multiplication (write *); a decimal point sits on the baseline; when you can't tell which, \
+    set readable to false.
       - other: anything else; give answer.display_lines and leave answer.values empty.
     - variable: the variable solved for, differentiated or integrated with respect to, or that the limit is taken in. \
     Otherwise null; null for system.
@@ -41,10 +53,10 @@ enum ClaudeMathPrompt {
     Otherwise null.
     - expression: the expression for arithmetic, evaluate, simplify, limit, the function being differentiated, and the \
     integrand of an integral (without dx). Null for solve and matrix.
-    - equation: solve only, the two sides as written, as {left, right}. Otherwise null.
+    - equation: solve and differential_equation only, the two sides as written, as {left, right}. Otherwise null.
     - equations: system only, every equation as {left, right}, in the order written. Never drop one. Otherwise null.
-    - lower, upper: the limits of a definite integral. For a limit, lower is the point the variable approaches and \
-    upper is null. Otherwise both null.
+    - lower, upper: the limits of a definite integral. For a limit, lower is the point the variable approaches (inf or \
+    -inf at infinity) and upper is null; expression is the function. Otherwise both null.
     - matrix_operation and matrices: matrix only. matrices lists the operands in the order written, each as rows of \
     entries. Rows stacked inside one pair of tall brackets are ONE matrix with several rows. A vector (1, 2, 3) is a \
     matrix with one row. Operations: multiply, add, subtract, determinant, inverse, transpose, trace, rank, \
@@ -125,14 +137,15 @@ enum ClaudeMathPrompt {
             The writer wrote "\(variable) =" below an equation. Solve the equation written above it for \(variable), \
             listing every real solution. The "\(variable) =" line is the request, not part of the equation. If two \
             or more equations are written above it, they are one system: read every equation and solve for all the \
-            unknowns.
+            unknowns. If it has y', y'' or dy/dx, it is a differential_equation.
             """
         case .solveFor(nil):
             return """
             The writer wrote a single letter followed by "=" below an equation. Solve the equation written above it for \
             that letter, listing every real solution. The letter and "=" are the request, not part of the equation. If \
             two or more equations are written above it, they are one system: read every equation and solve for all the \
-            unknowns. If you can't tell which letter it is, set readable to false.
+            unknowns. If it has y', y'' or dy/dx, it is a differential_equation. If you can't tell which letter it is, \
+            set readable to false.
             """
         }
     }
