@@ -474,82 +474,27 @@ final class InkGestureSession: ObservableObject {
         let drawing = environment.drawing(job.pageID)
         let ids = Set(region.strokes.map(\.id))
         let strokes = drawing.strokes.filter { ids.contains($0.id) }
-        guard let picture = MathRegion.picture(of: strokes) else {
-            logger.error("Couldn't draw \(strokes.count) strokes of math as a PNG at \(Self.describe(region.bounds), privacy: .public)")
-            return .noAnswer(status: "Couldn't read that")
-        }
-        let hint: MathHint = region.request == .solveFor ? .solveFor(variable: nil) : .equals
-        let first = await readAndCheck(picture, hint: hint, region: region, job: job, reader: reader)
-        guard case .answer(let lines, _, _, _, _) = first, environment.mathSecondLook() else { return first }
-        // A small model can misread a symbol and the device then answers that other problem faithfully. A second look
-        // at a slightly different rendering has to reach the same answer; a third settles a second look that failed.
-        guard let second = MathRegion.picture(of: strokes, margin: 44, longestSide: 1000) else { return first }
-        for attempt in 2...3 {
-            let check = await readAndCheck(second, hint: hint, region: region, job: job, reader: reader)
-            switch check {
-            case .answer(let other, _, _, _, _):
-                if MathEquivalence.same(lines, other) {
-                    logger.info("Look \(attempt) agrees: \(other.joined(separator: " | "), privacy: .public)")
-                    return first
-                }
-                logger.notice("Two readings disagree: \(lines.joined(separator: " | "), privacy: .public) vs \(other.joined(separator: " | "), privacy: .public)")
-                trace.log("math-disagree", pageID: job.pageID, fields: ["first": lines.joined(separator: " | "), "second": other.joined(separator: " | ")])
-                return .noAnswer(status: "Not sure I read that right")
-            case .noAnswer:
-                logger.info("Look \(attempt) gave no answer\(attempt == 2 ? "; one more look" : "")")
-                continue
-            }
-        }
-        return .noAnswer(status: "Not sure I read that right")
-    }
-
-    private func readAndCheck(
-        _ picture: Data,
-        hint: MathHint,
-        region: MathRegion.Region,
-        job: MathJob,
-        reader: @escaping MathRemoteReader
-    ) async -> MathOutcome {
-        logger.info("Sending a \(picture.count)-byte PNG to the reader as \(String(describing: hint), privacy: .public)")
-        trace.log("math-remote", pageID: job.pageID, fields: ["bytes": "\(picture.count)", "hint": String(describing: hint)])
-        let reading: MathReading
-        do {
-            reading = try await reader(picture, hint)
-        } catch is CancellationError {
-            logger.debug("Math read cancelled")
-            return .noAnswer(status: nil)
-        } catch let error as ClaudeMathError {
-            logger.error("Claude couldn't read the math: \(error.localizedDescription, privacy: .public)")
-            trace.log("math-remote", pageID: job.pageID, fields: ["error": String(describing: error)])
-            return .noAnswer(status: Self.status(for: error))
-        } catch let error as OllamaMathError {
-            logger.error("Ollama couldn't read the math: \(error.localizedDescription, privacy: .public)")
-            trace.log("math-remote", pageID: job.pageID, fields: ["error": String(describing: error)])
-            return .noAnswer(status: Self.status(for: error))
-        } catch {
-            logger.error("Math read failed unexpectedly: \(String(reflecting: error), privacy: .public)")
-            trace.log("math-remote", pageID: job.pageID, fields: ["error": String(reflecting: error)])
-            return .noAnswer(status: "Couldn't read that math")
-        }
-        let verdict = MathRegion.conflict(between: reading, and: region).map { MathVerifier.Verdict.rejected(reason: $0) }
-            ?? MathVerifier.verify(reading.recomputingOnDevice())
-        switch verdict {
-        case .verified(let display):
-            let lines = MathRegion.answerLines(display, request: region.request)
-            let frame = MathAnswerWriter.frame(lines: lines, origin: .zero, xHeight: job.xHeight, hand: environment.handwriting?.hand)
+        let trace = trace
+        let pageID = job.pageID
+        let result = await MathSolver.solve(
+            strokes: strokes,
+            region: region,
+            reader: reader,
+            secondLook: environment.mathSecondLook(),
+            note: { event, fields in trace.log(event, pageID: pageID, fields: fields) }
+        )
+        switch result {
+        case .answer(let lines, let reading):
+            let hand = environment.handwriting?.hand
+            let frame = MathAnswerWriter.frame(lines: lines, origin: .zero, xHeight: job.xHeight, hand: hand)
             // The answer block starts just right of the "=" and centres on it, so a matrix stands level with the problem.
             let origin = CGPoint(x: job.equals.maxX + job.xHeight * 0.45 - frame.minX, y: job.equals.midY - frame.midY)
-            logger.info("Verified \(reading.latex, privacy: .public); offering \(lines.joined(separator: " | "), privacy: .public)")
-            trace.log("math-remote", pageID: job.pageID, fields: ["latex": reading.latex, "answer": lines.joined(separator: " | ")])
             // Only kinds whose plain text is exactly what's written: "∫", "d/dx" and limits add marks the page doesn't have.
             let lessonText = [.arithmetic, .evaluate, .simplify, .solve].contains(reading.kind) ? reading.plainProblem : nil
             let lesson = lessonText.map { MathLesson(strokeIDs: Set(region.problem.map(\.id)), text: $0) }
             return .answer(lines: lines, origin: origin, xHeight: job.xHeight, problem: reading.plainProblem, lesson: lesson)
-        case .rejected(let reason), .unverifiable(let reason):
-            logger.notice("Not offering the reader's answer to \(reading.latex, privacy: .public): \(reason, privacy: .public)")
-            trace.log("math-remote", pageID: job.pageID, fields: ["latex": reading.latex, "unchecked": reason])
-            // An unreadable picture is usually an "=" in prose, not a problem.
-            return .noAnswer(status: reading.readable ? "No answer I could check" : nil)
+        case .noAnswer(let status, _):
+            return .noAnswer(status: status)
         }
     }
 
@@ -561,24 +506,6 @@ final class InkGestureSession: ObservableObject {
         return "Read \(problem) · tap to write"
     }
 
-    static func status(for error: ClaudeMathError) -> String {
-        switch error {
-        case .missingKey, .badKey: "Math: API key rejected"
-        case .billing: "Math: check Anthropic billing"
-        case .network: "Math needs a connection"
-        case .rateLimited, .overloaded, .server: "Claude is busy; try again"
-        default: "Couldn't read that math"
-        }
-    }
-
-    static func status(for error: OllamaMathError) -> String {
-        switch error {
-        case .offline, .network: "Can't reach Ollama on the Mac"
-        case .unauthorized: "Ollama token rejected"
-        case .modelMissing(let model, _): "Ollama needs \(model)"
-        default: "Couldn't read that math"
-        }
-    }
 
     // A stroke drawn onto a waiting proposal can turn it into a bigger gesture: a line through a circled word makes the
     // circle a tool dial, and a third bar after "||" steps back through the colors instead of forward.

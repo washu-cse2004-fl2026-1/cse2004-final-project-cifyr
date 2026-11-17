@@ -375,24 +375,25 @@ struct MathHandwritingBenchmarkTests {
             try picture.write(to: folder.appending(path: "\(sample.id).png"))
             let hint: MathHint = region.request == .solveFor ? .solveFor(variable: nil) : .equals
             let started = ContinuousClock.now
+            _ = hint
             do {
-                let reading = try await reader.read(image: picture, hint: hint)
+                // Exactly the notebook's path, second look included unless ETCH_SECOND_LOOK=0.
+                let result = await MathSolver.solve(
+                    strokes: all.filter { ids.contains(InkGestureSession.record(for: $0).id) },
+                    region: region,
+                    reader: { try await reader.read(image: $0, hint: $1) },
+                    secondLook: environment["ETCH_SECOND_LOOK"] != "0"
+                )
                 let context = "\(name) (\(outside) outside the crop, \(ContinuousClock.now - started))"
-                let verdict = MathRegion.conflict(between: reading, and: region).map { MathVerifier.Verdict.rejected(reason: $0) }
-                    ?? MathVerifier.verify(reading.recomputingOnDevice())
-                let read = reading.plainProblem ?? reading.latex
-                guard case .verified(let display) = verdict else {
-                    let reason: String
-                    switch verdict {
-                    case .rejected(let why): reason = "rejected: \(why)"
-                    case .unverifiable(let why): reason = "unverifiable: \(why)"
-                    case .verified: reason = "verified"
+                guard case .answer(let offered, let reading) = result else {
+                    if case .noAnswer(let status, let reading) = result {
+                        let reason = status ?? "quiet"
+                        miss(sample.category, reading.map { "\($0.kind.rawValue) \(reason)" } ?? reason)
+                        print("ETCH-BENCH MISS  \(context) read \(reading.map { $0.plainProblem ?? $0.latex } ?? "-") -> \(reason)")
                     }
-                    miss(sample.category, reading.readable ? "\(reading.kind.rawValue) \(reason)" : "unreadable \(reason)")
-                    print("ETCH-BENCH MISS  \(context) read \(read) [\(reading.kind.rawValue)] -> \(reason)")
                     continue
                 }
-                let offered = MathRegion.answerLines(display, request: region.request)
+                let read = reading.plainProblem ?? reading.latex
                 switch Self.grade(offered, against: Self.expected(for: sample)) {
                 case .right:
                     right += 1
@@ -406,9 +407,6 @@ struct MathHandwritingBenchmarkTests {
                     ungraded.append(sample.id)
                     print("ETCH-BENCH UNGRADED \(context) read \(read) -> \(offered.joined(separator: "; ")): \(why)")
                 }
-            } catch {
-                miss(sample.category, "read failed")
-                print("ETCH-BENCH MISS  \(name) (\(outside) outside the crop): read failed: \(error.localizedDescription)")
             }
         }
         for (category, counts) in byCategory.sorted(by: { $0.key < $1.key }) {

@@ -218,14 +218,18 @@ struct MathLiveSuiteTests {
             let hint: MathHint = region.request == .solveFor ? .solveFor(variable: nil) : .equals
             let started = ContinuousClock.now
             var context = "[\(problem.level)] \(problem.name) (\(missed) strokes outside the crop)"
+            _ = hint
             do {
-                let reading = try await reader.read(image: picture, hint: hint)
+                // Exactly the notebook's path, second look included unless ETCH_SECOND_LOOK=0.
+                let result = await MathSolver.solve(
+                    strokes: problem.strokes.filter { ids.contains(InkGestureSession.record(for: $0).id) },
+                    region: region,
+                    reader: { try await reader.read(image: $0, hint: $1) },
+                    secondLook: environment["ETCH_SECOND_LOOK"] != "0"
+                )
                 context = "[\(problem.level)] \(problem.name) (\(missed) strokes outside the crop, \(ContinuousClock.now - started))"
-                let verdict = MathRegion.conflict(between: reading, and: region).map { MathVerifier.Verdict.rejected(reason: $0) }
-                    ?? MathVerifier.verify(Self.prepared(reading))
-                let read = reading.plainProblem ?? reading.latex
-                if case .verified(let display) = verdict {
-                    let offered = MathRegion.answerLines(display, request: region.request)
+                if case .answer(let offered, let reading) = result {
+                    let read = reading.plainProblem ?? reading.latex
                     if Self.grade(offered, against: problem.expected) {
                         right += 1
                         print("ETCH-SUITE RIGHT \(context) read \(read) -> \(offered.joined(separator: "; "))")
@@ -233,13 +237,10 @@ struct MathLiveSuiteTests {
                         wrong.append(problem.name)
                         print("ETCH-SUITE WRONG \(context) read \(read) -> \(offered.joined(separator: "; ")) but expected \(problem.expected.joined(separator: "; "))")
                     }
-                } else {
+                } else if case .noAnswer(let status, let reading) = result {
                     refused += 1
-                    print("ETCH-SUITE MISS  \(context) read \(read) [\(reading.kind.rawValue)] -> \(verdict)")
+                    print("ETCH-SUITE MISS  \(context) read \(reading.map { $0.plainProblem ?? $0.latex } ?? "-") [\(reading?.kind.rawValue ?? "-")] -> \(status ?? "quiet")")
                 }
-            } catch {
-                refused += 1
-                print("ETCH-SUITE MISS  \(context): read failed: \(error.localizedDescription)")
             }
         }
         print("ETCH-SUITE \(model): \(right) right, \(wrong.count) WRONG \(wrong), \(refused) refused, of \(tried)")
