@@ -303,6 +303,39 @@ struct QuickWiggleEraseTests {
     }
 }
 
+// "Way to delete pages? (delete) can undo it".
+@MainActor
+struct DeleteWordTests {
+    @Test(arguments: ["delete", "Delete", "delete.", "delete page", "remove page"])
+    func deleteAloneAsksToDeleteThePage(_ text: String) {
+        #expect(InkGestureSemanticParser.parse(text) == .deletePage)
+    }
+
+    @Test(arguments: ["deleted page", "delta", "deck", "red", "lines"])
+    func otherWordsDontDeletePages(_ text: String) {
+        #expect(InkGestureSemanticParser.parse(text) != .deletePage)
+    }
+
+    @Test func circledDeleteGlowsDestructiveAndDeletesOnTap() async throws {
+        let harness = GestureHarness(recognizer: DelayedRecognizer(text: "delete", delay: .milliseconds(10)))
+        var deleted: [UUID] = []
+        harness.session.environment.deletePage = { deleted.append($0) }
+        let note = InkGestureSynthesizer.handwriting("keep this", origin: CGPoint(x: 120, y: 600))
+        harness.pencil(note)
+        harness.session.flushDeferred()
+        let proposal = await harness.writeAndCircle("delete")
+        #expect(proposal?.proposal.kind == .semantic(.deletePage))
+        #expect(proposal?.proposal.glow == .destructive)
+        #expect(proposal?.label == "Tap to delete this page")
+        await harness.tapProposal()
+        #expect(deleted == [harness.pageID])
+        #expect(harness.drawing.strokes.map(\.id) == note.map(\.id), "only the command ink leaves the page")
+        // The editor's own step brings the page back; the session's step under it brings back the circled word.
+        harness.history.undo()
+        #expect(harness.drawing.strokes.count == note.count + InkGestureSynthesizer.handwriting("delete", origin: .zero).count)
+    }
+}
+
 // "Draw ∩ too, not only ⊓": a held round arch snaps to a clean arc the way a held square one snaps to corners.
 @MainActor
 struct HeldArchTests {

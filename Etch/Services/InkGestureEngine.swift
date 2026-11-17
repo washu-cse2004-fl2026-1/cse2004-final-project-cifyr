@@ -102,7 +102,8 @@ enum InkGestureSemanticParser {
         "dot": .paper(.dotted), "dots": .paper(.dotted), "dotted": .paper(.dotted),
         "paste": .paste, "undo": .undo, "redo": .redo,
         "new page": .newPage, "add page": .newPage, "next page": .newPage,
-        "delete page": .deletePage, "remove page": .deletePage, "delete this page": .deletePage,
+        // "delete" alone deletes the page too: the glow reads destructive and undo brings the page back.
+        "delete": .deletePage, "delete page": .deletePage, "remove page": .deletePage, "delete this page": .deletePage,
         "menu": .menu, "tools": .menu,
         "dictate": .dictate, "dictation": .dictate, "listen": .dictate
     ]
