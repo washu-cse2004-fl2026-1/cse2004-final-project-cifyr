@@ -345,6 +345,8 @@ struct OllamaMathReaderTests {
         let growth = OllamaMathReader.reclassified(Self.loose(.differentialEquation, latex: "\\frac{dy}{dx} = 2y", expression: nil, display: ["y = Ce^{2x}"]), hint: .equals)
         #expect(growth.equation != nil, "the equation is in the LaTeX")
         #expect(OllamaMathReader.matrixExponent("[[1, 1], [0, 1]]^3") == "3")
+        #expect(OllamaMathReader.matrixExponent("[[4, 0], [0, 9]]^{1/2}") == nil)
+        #expect(OllamaMathReader.matrixExponent("[[4, 0], [0, 9]]^2.5") == nil)
         let triple = OllamaMathReader.reclassified(Self.loose(.definiteIntegral, latex: "\\int_0^1\\int_0^1\\int_0^1 xyz\\,dz\\,dy\\,dx",
                                                               expression: "int(int(int(x*y*z, z, 0, 1), y, 0, 1), x, 0, 1)", display: ["1/8"]), hint: .equals)
         #expect(triple.kind == .evaluate)

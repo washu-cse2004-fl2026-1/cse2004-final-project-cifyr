@@ -293,7 +293,9 @@ struct OllamaMathReader: Sendable {
 
     // "\begin{bmatrix}1&1\\0&1\end{bmatrix}^3": the power written outside the brackets.
     static func matrixExponent(_ latex: String) -> String? {
-        latex.firstMatch(of: /(?:\\end\{[a-z]*matrix\}|\]\s*\])\s*\^\s*\{?\s*(-?\d+)\s*\}?/).map { String($0.output.1) }
+        // A whole-number power only: "^{1/2}" or "^{2.5}" is not "^1" or "^2".
+        latex.firstMatch(of: /(?:\\end\{[a-z]*matrix\}|\]\s*\])\s*\^\s*(?:\{\s*(-?\d+)\s*\}|(-?\d)(?![\d.\/]))/)
+            .map { String($0.output.1 ?? $0.output.2 ?? "") }
     }
 
     // "3\begin{bmatrix}...": the number written before the brackets.

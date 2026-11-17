@@ -724,6 +724,7 @@ struct MathVerifierDisplayTests {
             Issue.record("362 V is not 359.6 V rounded"); return
         }
         guard case .rejected = MathVerifier.verify(quantity("(3.4 V)", "3 V")) else { Issue.record("a one-digit whole number stays exact"); return }
+        guard case .rejected = MathVerifier.verify(quantity("(201 N)/2", "100 N")) else { Issue.record("exact numbers aren't rounded"); return }
     }
 
 }

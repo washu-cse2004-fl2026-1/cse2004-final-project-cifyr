@@ -267,8 +267,9 @@ struct MathSessionTests {
         #expect(MathSolver.judgeDigits(page: "23.3.5", reading: reading("2^3 \\cdot 3 \\cdot 5"), linear: true, raisedDots: true) == .doubt("decimal point lost"))
         #expect(MathSolver.judgeDigits(page: "23.3.5", reading: reading("2^3 \\cdot 3 \\cdot 5"), linear: true) == .veto("decimal point lost"), "a dot on the baseline is a decimal point")
         #expect(MathSolver.judgeDigits(page: "2^5", reading: reading("2^3"), linear: true) == .veto("digits"), "exponents excuse missing digits, not different ones")
-        #expect(MathSolver.exponentDigits(in: "1^3+2^{10}") == 3)
-        #expect(MathSolver.exponentDigits(in: "\\sum_{n=1}^{3} n^2") == 1, "the 3 is a bound, not an exponent")
+        #expect(MathSolver.exponentDigits(in: "1^3+2^{10}") == ["3": 1, "1": 1, "0": 1])
+        #expect(MathSolver.exponentDigits(in: "\\sum_{n=1}^{3} n^2") == ["2": 1], "the 3 is a bound, not an exponent")
+        #expect(MathSolver.judgeDigits(page: "x2", reading: reading("x^{2}+5"), linear: true) == .veto("digits"), "a 5 isn't an exponent")
         // Read on the benchmark as 1 to 3 of n^2+10n+2, for 1 to 5 of n^2+10n+24: the lost 4 and the bound both count.
         #expect(MathSolver.judgeDigits(page: "En=1^j n²+lon+24", reading: reading("\\sum_{n=1}^{3} n^2+10n+2", kind: .evaluate), linear: false) == .veto("digits missing"))
     }
@@ -466,6 +467,8 @@ struct MathSessionTests {
         }
         #expect(MathSolver.judgeDigits(page: "9_n=1^10 n", reading: reading("\\sum_{n=1}^{10} n", kind: .evaluate), linear: false) == .doubt("digits missing"))
         #expect(MathSolver.judgeDigits(page: "2/2y(x²y³)", reading: reading("\\frac{\\partial}{\\partial y}(x^2 y^3)", kind: .derivative), linear: false) == .doubt("digits missing"))
+        #expect(MathSolver.judgeDigits(page: "Σ_i=1^10 9i", reading: reading("\\sum_{i=1}^{10} i", kind: .evaluate), linear: false) == .veto("digits missing"),
+                "the page drew its sigma, so the 9 is a coefficient the reading lost")
         #expect(MathSolver.judgeDigits(page: "9_n=1^10 5n", reading: reading("\\sum_{n=1}^{10} n", kind: .evaluate), linear: false) == .veto("digits missing"), "a 5 the reading lost")
     }
 

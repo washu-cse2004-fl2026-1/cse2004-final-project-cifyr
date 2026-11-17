@@ -1048,14 +1048,16 @@ enum MathVerifier {
         guard truth.value.isFinite else { throw Stop.unverifiable("the problem's value isn't finite") }
         logger.debug("Quantity \(text) = \(truth.value) \(truth.dimension.description, privacy: .public)")
         guard answer.values.count == 1 else { throw Stop.rejected("expected one answer value, got \(answer.values.count)") }
-        try requireQuantity(answer.values[0], matches: truth, what: "the answer")
+        // Only a problem with measured numbers (a decimal or an exponent) has an answer that may be rounded.
+        let measured = text.range(of: #"\d\.\d|\d[eE][+\-]?\d"#, options: .regularExpression) != nil
+        try requireQuantity(answer.values[0], matches: truth, what: "the answer", measured: measured)
         guard display.count == 1 else { throw Stop.rejected("expected one display line, got \(display.count)") }
-        try requireQuantity(display[0], matches: truth, what: "the display")
+        try requireQuantity(display[0], matches: truth, what: "the display", measured: measured)
     }
 
     // Same dimension, and the same value to the precision written: half a unit in the last place of a decimal (converted
     // to SI by the unit written), plus 0.05% for constants and atomic weights that tables give to different digits.
-    private static func requireQuantity(_ text: String, matches truth: Quantity, what: String) throws {
+    private static func requireQuantity(_ text: String, matches truth: Quantity, what: String, measured: Bool) throws {
         let claimed: Quantity
         do {
             claimed = try MathQuantity.evaluate(text)
@@ -1073,7 +1075,7 @@ enum MathVerifier {
            // A whole number ("3 km/h") claims to be exact; only a decimal or an exponent states its rounding.
            String(match.output[0].substring ?? "").contains(where: { $0 == "." || $0 == "e" || $0 == "E" }) {
             slack = written.halfUnit * abs(claimed.value / number)
-        } else if let prepared = try? MathQuantity.prepare(text),
+        } else if measured, let prepared = try? MathQuantity.prepare(text),
                   let match = prepared.trimmingCharacters(in: .whitespaces).firstMatch(of: /^[+-]?(\d+)(?![\d.eE])/),
                   let number = Double(match.output.1), number >= 100 {
             // "360 V" for 359.6 V: a whole number of three or more digits is rounded to its last place, under 0.5%.

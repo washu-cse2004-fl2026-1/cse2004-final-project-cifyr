@@ -296,10 +296,13 @@ enum MathQuantity {
                 Range(found.range(at: index), in: text).map { String(text[$0]) } ?? ""
             }
         }
-        if let parts = match(#"p(H|OH)\s*(?:of|for|=|:)?\s*(?:an?\s+)?"# + number + #"\s*(?:M|mol/L)?\s*"# + formula + "?") {
+        if let parts = match(#"p(H|OH)\s*(?:of|for|=|:)?\s*(?:an?\s+)?"# + number + #"\s*(M|mol/L)?\s*"# + formula + "?") {
             let wantsOH = parts[1].uppercased() == "OH", value = parts[2].replacingOccurrences(of: "−", with: "-")
-            switch parts[3] {
-            case "": return wantsOH ? "pOH(\(value))" : "pH(\(value))"
+            // Below about 1e-6 M water's own ions matter, and -log(c) is no longer the answer.
+            guard let concentration = Double(value), concentration >= 1e-6 else { return nil }
+            switch parts[4] {
+            // "pH of 3" may say the pH is 3: a bare number needs its M.
+            case "": return parts[3].isEmpty ? nil : wantsOH ? "pOH(\(value))" : "pH(\(value))"
             case let acid where strongAcids.contains(acid): return wantsOH ? "14 - pH(\(value))" : "pH(\(value))"
             case let base where strongBases.contains(base): return wantsOH ? "pOH(\(value))" : "14 - pOH(\(value))"
             default: return nil

@@ -125,30 +125,35 @@ enum MathSolver {
         }
         if issue.hasPrefix("decimal") { return .veto(issue) }
         let fractions = reading.latex.filter { $0 == "/" }.count + reading.latex.components(separatedBy: "\\frac").count - 1
-        // Signs the recognizer reads as a digit of their own, as seen on real pages: a sigma as a 9, a ∂ as a 2.
+        // Signs the recognizer reads as a digit of their own, as seen on real pages: a sigma as a 9, a ∂ as a 2. Only
+        // when the page shows no other mark for that sign, or a 9 the reading dropped would hide behind it.
         var signs: [Set<Character>] = []
-        for (sign, lookalikes) in [("\\sum", "9"), ("\\partial", "2")] {
+        for (sign, lookalikes, drawn) in [("\\sum", "9", "Σ∑E"), ("\\partial", "2", "∂")] where !page.contains(where: drawn.contains) {
             signs += Array(repeating: Set(lookalikes), count: reading.latex.components(separatedBy: sign).count - 1)
         }
         return confusable(page: digits(page), reading: digits(reading.latex), slashes: fractions,
-                          standIns: standIns(in: page) + exponentDigits(in: reading.latex), signs: signs)
+                          standIns: standIns(in: page), signs: signs, exponents: exponentDigits(in: reading.latex))
             ? .doubt(issue) : .veto(issue)
     }
 
     // The recognizer drops or garbles raised digits ("1^3+2^3" as "P°+23"): the reading's exponent digits may be
     // missing from its text.
     // A sum's or integral's bounds are not exponents: a misread bound must still be caught.
-    static func exponentDigits(in latex: String) -> Int {
+    static func exponentDigits(in latex: String) -> [Character: Int] {
         let unbounded = latex.replacing(/\\(?:sum|prod|int)\s*_\s*(?:\{[^}]*\}|\S)\s*\^\s*(?:\{[^}]*\}|\S)/, with: "")
-        var count = 0
-        for match in unbounded.matches(of: /\^(\{[^}]*\}|\d)/) { count += match.output.1.filter(\.isNumber).count }
-        return count
+        var counts: [Character: Int] = [:]
+        for match in unbounded.matches(of: /\^(\{[^}]*\}|\d)/) {
+            for digit in match.output.1 where digit.isNumber { counts[digit, default: 0] += 1 }
+        }
+        return counts
     }
+
 
     // Whether the page's extra digits are all the recognizer's usual swaps for the reading's (4 and 9, 1 and 7) or a
     // fraction slash read as a 1, with whatever the reading has beyond that covered by stand-ins. A 6 where the page has
     // a 0 is not among them: that was a real misreading (1000000 as 1600000).
-    static func confusable(page: [Character: Int], reading: [Character: Int], slashes: Int, standIns: Int, signs: [Set<Character>] = []) -> Bool {
+    static func confusable(page: [Character: Int], reading: [Character: Int], slashes: Int, standIns: Int, signs: [Set<Character>] = [],
+                           exponents: [Character: Int] = [:]) -> Bool {
         var pageExtra: [Character] = [], readingExtra: [Character] = []
         for digit in Set(page.keys).union(reading.keys).sorted() {
             let difference = page[digit, default: 0] - reading[digit, default: 0]
@@ -168,6 +173,13 @@ enum MathSolver {
         for digit in pageExtra {
             guard let partner = swaps[digit], let index = readingExtra.firstIndex(of: partner) else { return false }
             readingExtra.remove(at: index)
+        }
+        // A digit the page lacks is excused as a dropped exponent only if the reading has that digit in an exponent.
+        var raised = exponents
+        readingExtra.removeAll { digit in
+            guard raised[digit, default: 0] > 0 else { return false }
+            raised[digit, default: 0] -= 1
+            return true
         }
         return readingExtra.count <= standIns
     }
