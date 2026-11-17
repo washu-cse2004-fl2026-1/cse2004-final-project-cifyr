@@ -53,14 +53,16 @@ struct IslandInkFanView: View {
             ForEach(IslandInkFan.inks.indices, id: \.self) { index in
                 let ink = IslandInkFan.inks[index]
                 let lit = fan.highlighted == index
-                Circle()
-                    .fill(Color(uiColor: ink.uiColor))
+                // A scrap of paper with the ink scribbled on it; the ink in use is circled in blue pencil.
+                PencilSwatch(color: ink.uiColor, seed: "fan-\(ink.key)", diameter: IslandInkFan.swatch - 16)
                     .frame(width: IslandInkFan.swatch, height: IslandInkFan.swatch)
-                    .overlay { Circle().stroke(Color.white, lineWidth: ink == current ? 3.5 : 2) }
-                    .shadow(color: .black.opacity(0.22), radius: 6, y: 2)
+                    .background(GraphitePalette.sheet, in: Circle())
+                    .overlay { SketchCircle(seed: "fan-edge-\(ink.key)", lineWidth: lit ? 1.6 : 1.3, ink: lit ? .graphite : .graphiteSoft) }
+                    .graphiteCircled(ink == current, seed: "fan-current-\(ink.key)", lineWidth: 1.7)
                     .scaleEffect(lit ? 1.3 : 1)
                     .position(shown ? fan.position(of: index) : fan.center)
                     .opacity(shown ? 1 : 0)
+                    .accessibilityElement(children: .ignore)
                     .accessibilityLabel(ink.title)
                     .accessibilityIdentifier("ink-fan-\(ink.key)")
             }

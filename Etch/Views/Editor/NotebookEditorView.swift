@@ -5,6 +5,7 @@ import UniformTypeIdentifiers
 
 struct NotebookEditorView: View {
     @EnvironmentObject private var store: AppStore
+    @EnvironmentObject private var inkblot: InkblotTransitionController
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let notebookID: UUID
 
@@ -33,6 +34,7 @@ struct NotebookEditorView: View {
     @State private var isAddingPage = false
     @State private var statusMessage: String?
     @State private var showingSwitcher = false
+    @State private var switcherFromKeyboard = false
     @State private var tourHint: String?
     @State private var railToolFrame: CGRect = .zero
     @State private var inkFan: IslandInkFan?
@@ -112,9 +114,11 @@ struct NotebookEditorView: View {
             gestureOverlay
             .environment(\.colorScheme, .light)
             .ignoresSafeArea()
-            // Paper is always light, so chrome that floats on it stays light too.
+            // Paper is always light, so chrome that floats on it stays light too. Above the index's wash, since the
+            // island's notebooks button is also how the index closes.
             minimalChrome
                 .environment(\.colorScheme, .light)
+                .zIndex(2)
 
 
             if let statusMessage {
@@ -124,38 +128,42 @@ struct NotebookEditorView: View {
                     .transition(.move(edge: .bottom).combined(with: .opacity))
             }
 
+            binderMarks
+                .environment(\.colorScheme, .light)
+
             if showingSwitcher {
-                Color.black.opacity(0.12)
+                // The page fades back under the index rather than going dark.
+                GraphitePalette.wash
                     .ignoresSafeArea()
                     .onTapGesture { setSwitcher(visible: false) }
                     .accessibilityHidden(true)
                     .transition(.opacity)
-                NotebookSwitcherView(
-                    currentNotebookID: notebookID,
-                    onSwitch: switchNotebook,
-                    onLibrary: {
-                        settleGestures()
-                        Task {
-                            await flushAllDrawings()
-                            store.closeNotebook()
-                        }
-                    },
-                    onClose: { setSwitcher(visible: false) },
-                    prepareExport: flushAllDrawings
-                )
-                .padding(.leading, 12)
-                .padding(.vertical, 12)
-                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
-                .gesture(
-                    DragGesture(minimumDistance: 20).onEnded { value in
-                        if value.translation.width < -60 { setSwitcher(visible: false) }
-                    }
-                )
-                .transition(.move(edge: .leading).combined(with: .opacity))
+                GeometryReader { proxy in
+                    NotebookSwitcherView(
+                        currentNotebookID: notebookID,
+                        onSwitch: switchNotebook,
+                        onClose: { setSwitcher(visible: false) },
+                        prepareExport: flushAllDrawings,
+                        // Room left for the search line, crumb and footer, with the page still showing below.
+                        maxListHeight: max(200, proxy.size.height - 260),
+                        focusesSearch: switcherFromKeyboard
+                    )
+                    .environment(\.colorScheme, .light)
+                    .padding(.top, 20)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+                }
+                .padding(.horizontal, 16)
+                .transition(.move(edge: .top).combined(with: .opacity))
             }
+
+            // Above the index, so the corner that opened it also closes it.
+            BinderDogEar(indexOpen: showingSwitcher) { setSwitcher(visible: !showingSwitcher) }
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
+                .environment(\.colorScheme, .light)
 
             // Above the notebook list, so the last tour step can be finished with the list open.
             onboardingLayer
+                .zIndex(3)
 
             if isExporting {
                 ProgressView("Preparing export")
@@ -179,6 +187,7 @@ struct NotebookEditorView: View {
         #if DEBUG
         .task { await runSyntheticGestureScriptIfRequested() }
         .task { await runAutoScrollIfRequested() }
+        .task { await showSwitcherIfRequested() }
         #endif
         .sheet(isPresented: $showingControls) {
             EditorControlsSheet(
@@ -460,7 +469,7 @@ struct NotebookEditorView: View {
         let layout = islandEdge.isVertical ? AnyLayout(VStackLayout(spacing: 2)) : AnyLayout(HStackLayout(spacing: 2))
         return layout {
             FingerOnlyButton(action: { setSwitcher(visible: !showingSwitcher) }, selected: showingSwitcher, name: "Notebooks") {
-                Image(systemName: "sidebar.left")
+                GraphiteIcon(.notebooks, size: 30, seed: "island-notebooks")
             }
             .accessibilityLabel("Notebooks")
             .accessibilityHint("Shows every notebook to switch to, and the library")
@@ -468,20 +477,24 @@ struct NotebookEditorView: View {
             // Only the notebooks button carries the island, so a slip off undo or a hold on the pen never moves it.
             // Measured on screen, since the button moves with the finger.
             .simultaneousGesture(
-                DragGesture(minimumDistance: 12, coordinateSpace: .global)
+                // A long drag, so a hurried tap that slides a little still opens the index instead of throwing the island.
+                DragGesture(minimumDistance: 28, coordinateSpace: .global)
                     .onChanged { value in islandDrag = value.translation }
                     .onEnded { value in throwIsland(from: center, by: value, in: area) }
             )
 
             FingerOnlyButton(action: toggleToolMenu, selected: session.menu?.beside == true, name: "Pens and paper", pressSlide: inkFanSlide) {
                 ZStack(alignment: .bottomTrailing) {
-                    Image(systemName: tools.tool.symbol)
-                        .contentTransition(.symbolEffect(.replace.downUp))
+                    GraphiteIcon(tools.tool.graphiteIcon, size: 30, seed: "island-tool-\(tools.tool.rawValue)")
+                        .id(tools.tool)
+                        .transition(.opacity)
+                    // The ink in use, scribbled on like a swatch.
+                    // The ink in use, as a solid swatch: a thin ring is too small to tell blue from black.
                     Circle()
                         .fill(Color(uiColor: tools.color))
-                        .frame(width: 11, height: 11)
-                        .overlay { Circle().stroke(Color.white, lineWidth: 1.5) }
-                        .offset(x: 4, y: 4)
+                        .frame(width: 12, height: 12)
+                        .overlay { Circle().stroke(GraphitePalette.sheet, lineWidth: 1.5) }
+                        .offset(x: 3, y: 3)
                 }
                 .animation(reduceMotion ? nil : .snappy(duration: 0.25), value: tools.tool)
                 .animation(reduceMotion ? nil : .easeInOut(duration: 0.25), value: tools.colorName)
@@ -493,25 +506,34 @@ struct NotebookEditorView: View {
             // An endless canvas is easy to get lost on; this flies back to the ink.
             if canvasMode == .canvas {
                 FingerOnlyButton(action: { canvasController.recenter() }, name: "Recenter") {
-                    Image(systemName: "scope")
+                    GraphiteIcon(.recenter, size: 30, seed: "island-recenter")
                 }
                 .accessibilityLabel("Recenter")
                 .accessibilityHint("Shows all the ink on the canvas")
                 .accessibilityIdentifier("recenter")
             }
 
-            Capsule()
-                .fill(EtchTheme.line)
-                .frame(width: islandEdge.isVertical ? 24 : 1, height: islandEdge.isVertical ? 1 : 24)
+            SketchLine(from: islandEdge.isVertical ? .leading : .top, to: islandEdge.isVertical ? .trailing : .bottom,
+                       seed: "island-divider", lineWidth: 1, ink: .faint, roughness: 0.4)
+                .frame(width: islandEdge.isVertical ? 24 : 6, height: islandEdge.isVertical ? 6 : 24)
                 .padding(islandEdge.isVertical ? .vertical : .horizontal, 3)
                 .accessibilityHidden(true)
 
-            IslandUndoButton(pendingInk: session.pendingInk, canUndo: history.canUndo) { session.undo() }
+            IslandUndoButton(pendingInk: session.pendingInk, canUndo: history.canUndo) {
+                // Said out loud, since an undo of something off screen otherwise looks like nothing happened.
+                let name = history.newestName
+                session.undo()
+                showStatus(name.map { "Undid \($0.lowercased())" } ?? "Undone")
+            }
 
             // Redo appears only after an undo; most of the time there's nothing to redo, and it would sit greyed out.
             if history.canRedo {
-                FingerOnlyButton(action: { session.redo() }, name: "Redo") {
-                    Image(systemName: "arrow.uturn.forward")
+                FingerOnlyButton(action: {
+                    let name = history.newestRedoName
+                    session.redo()
+                    showStatus(name.map { "Redid \($0.lowercased())" } ?? "Redone")
+                }, name: "Redo") {
+                    GraphiteIcon(.redo, size: 30, seed: "island-redo")
                 }
                 .accessibilityLabel("Redo")
                 .accessibilityIdentifier("redo")
@@ -520,13 +542,18 @@ struct NotebookEditorView: View {
         }
         .animation(reduceMotion ? nil : .snappy(duration: 0.22), value: history.canRedo)
         .padding(5)
-        .etchFloating(Capsule())
+        .etchFloating(Capsule(), seed: "island")
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("tool-rail")
     }
 
     private func pencilActivity(_ down: Bool) {
         writing.pencil(down: down)
+        // Writing straight away after a switch shouldn't wait for the ink to finish crossing the page.
+        if down, inkblot.isActive {
+            logger.debug("Pencil down during the inkblot; finishing it now")
+            inkblot.cancel()
+        }
     }
 
     private func local(_ point: CGPoint) -> CGPoint {
@@ -604,7 +631,11 @@ struct NotebookEditorView: View {
             dropLiftedInk: { canvasController.dropLiftedInk() },
             isInkInFlight: { PencilActivity.isDown || canvasController.hasInkInFlight },
             isLoaded: { [drawings] pageID in drawings.isLoaded(pageID) },
-            hasBackground: { pageID in orderedPages.first(where: { $0.id == pageID })?.backgroundAsset != nil }
+            hasBackground: { pageID in orderedPages.first(where: { $0.id == pageID })?.backgroundAsset != nil },
+            mathReader: { mathReader() },
+            prefetchesMath: { MathEngine.current() == .ollama },
+            mathSecondLook: { MathEngine.current() == .ollama },
+            handwriting: .shared
         )
         canvasController.viewport.isWatched = { [weak session] in
             guard let session else { return false }
@@ -614,6 +645,35 @@ struct NotebookEditorView: View {
         store.setSuspendPreparation(owner: editorID) { [session, drawings, unsavedPages, store, notebookID] in
             Self.settle(session)
             await Self.flush(drawings, unsaved: unsavedPages, session: session, store: store, notebookID: notebookID)
+        }
+    }
+
+    // Nil when the chosen engine isn't set up, so the "=" falls back to sums the iPad can do itself.
+    private func mathReader() -> InkGestureSession.MathRemoteReader? {
+        switch MathEngine.current() {
+        case .claude:
+            do {
+                guard try MathKeyStore().hasKey() else { return nil }
+            } catch {
+                logger.error("Couldn't read the Anthropic key from the Keychain: \(error.localizedDescription, privacy: .public)")
+                return nil
+            }
+            let reader = ClaudeMathReader()
+            return { image, hint in try await reader.read(image: image, hint: hint) }
+        case .ollama:
+            let token: String?
+            do {
+                token = try MathEngine.tokenStore.load()
+            } catch {
+                logger.error("Couldn't read the Ollama token from the Keychain: \(error.localizedDescription, privacy: .public)")
+                return nil
+            }
+            guard let server = MathEngine.ollamaServer(token: token) else {
+                logger.info("Math engine is Ollama but no https address is saved")
+                return nil
+            }
+            let reader = OllamaMathReader(server: server)
+            return { image, hint in try await reader.read(image: image, hint: hint) }
         }
     }
 
@@ -660,8 +720,9 @@ struct NotebookEditorView: View {
         )
     }
 
-    private func setSwitcher(visible: Bool) {
+    private func setSwitcher(visible: Bool, fromKeyboard: Bool = false) {
         if visible {
+            switcherFromKeyboard = fromKeyboard
             settleGestures()
             // The list shows this notebook's preview; saves while writing leave it for later.
             Task { await store.recordSavedPages() }
@@ -715,11 +776,52 @@ struct NotebookEditorView: View {
     }
 
     // Saves this notebook's ink before the editor is replaced by the next one.
+    private var binderMarks: some View {
+        BinderMarks(
+            section: notebook?.folderID.flatMap { id in store.library.folders.contains { $0.id == id } ? store.library.folderPath(id) : nil },
+            title: notebook?.name ?? "",
+            indexOpen: showingSwitcher,
+            onOpenIndex: { setSwitcher(visible: true) }
+        )
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+        .overlay(alignment: .bottomTrailing) {
+            if canvasMode == .pages, orderedPages.count > 1 {
+                PagePositionMark(activePage: activePage, pageIDs: orderedPages.map(\.id))
+            }
+        }
+        .background {
+            // A keyboard's Cmd-K opens and closes the index from anywhere in the notebook; Cmd-0 goes home.
+            Button("Notebooks") { setSwitcher(visible: !showingSwitcher, fromKeyboard: true) }
+                .keyboardShortcut("k", modifiers: .command)
+                .opacity(0)
+                .accessibilityHidden(true)
+            Button("Quick Notes", action: openQuickNotes)
+                .keyboardShortcut("0", modifiers: .command)
+                .opacity(0)
+                .accessibilityHidden(true)
+        }
+    }
+
+    private func openQuickNotes() {
+        logger.info("Going back to Quick Notes from \(notebookID.uuidString, privacy: .public)")
+        if showingSwitcher { setSwitcher(visible: false) }
+        settleGestures()
+        // The ink starts from the corner at once; saving and opening happen under it.
+        Task {
+            await inkblot.sweep {
+                await flushAllDrawings()
+                await store.openQuickNote()
+            }
+        }
+    }
+
     private func switchNotebook(to id: UUID) {
         settleGestures()
         Task {
-            await flushAllDrawings()
-            await store.openNotebook(id: id)
+            await inkblot.sweep {
+                await flushAllDrawings()
+                await store.openNotebook(id: id)
+            }
         }
     }
 
@@ -1075,6 +1177,24 @@ struct NotebookEditorView: View {
     }
 
     #if DEBUG
+    // Screenshot runs pass -EtchShowSwitcher YES (or a section name) to open the index on launch.
+    private func showSwitcherIfRequested() async {
+        if let name = UserDefaults.standard.string(forKey: "EtchSwitchTo"), notebook?.name.localizedStandardContains(name) != true,
+           let target = store.library.notebooks.first(where: { $0.name.localizedStandardContains(name) }) {
+            try? await Task.sleep(for: .milliseconds(2500))
+            switchNotebook(to: target.id)
+            return
+        }
+        if UserDefaults.standard.object(forKey: "EtchOpenInkMenu") != nil {
+            try? await Task.sleep(for: .milliseconds(600))
+            toggleToolMenu()
+            return
+        }
+        guard UserDefaults.standard.object(forKey: "EtchShowSwitcher") != nil else { return }
+        try? await Task.sleep(for: .milliseconds(600))
+        setSwitcher(visible: true)
+    }
+
     // UI tests pass -EtchSyntheticGesture "<words>" to write and circle synthesized handwriting through the real session and canvas.
     private func runAutoScrollIfRequested() async {
         guard UserDefaults.standard.bool(forKey: "EtchAutoScroll") else { return }

@@ -1,3 +1,4 @@
+import OSLog
 import SwiftUI
 
 struct InkGestureGuide: View {
@@ -288,40 +289,50 @@ struct SelectionActionPalette: View {
     // Set when one closed shape is selected: its fill inks follow the buttons, the current one marked.
     var fill: (current: InkNamedColor?, pick: (InkNamedColor) -> Void)?
 
-    // Five 44 pt icons and the padding, plus the fill inks: the overlay keeps the whole bar on screen and off the island.
-    static func width(fillable: Bool) -> CGFloat { 236 + (fillable ? 13 + CGFloat(ShapeFill.inks.count) * 36 : 0) }
-    static let height: CGFloat = 50
+    // Five 60 pt captioned buttons and the padding, plus the fill inks: the overlay keeps the whole bar on screen and
+    // off the island.
+    static func width(fillable: Bool) -> CGFloat { 316 + (fillable ? 13 + CGFloat(ShapeFill.inks.count) * 36 : 0) }
+    static let height: CGFloat = 64
 
     var body: some View {
         HStack(spacing: 2) {
-            paletteButton("Copy", symbol: "doc.on.doc", action: onCopy)
-            if !isArea { paletteButton("Duplicate", symbol: "plus.square.on.square", action: onDuplicate) }
-            paletteButton("Capture", symbol: "photo.badge.plus", action: onCapture)
-            paletteButton("Share", symbol: "square.and.arrow.up", action: onShare)
-            if !isArea { paletteButton("Delete", symbol: "trash", role: .destructive, action: onDelete) }
+            paletteButton("Copy", caption: "copy", action: onCopy) { ChromeGlyph(.copy, size: 24, seed: "selection-copy") }
+            if !isArea {
+                paletteButton("Duplicate", caption: "duplicate", action: onDuplicate) { ChromeGlyph(.duplicate, size: 24, seed: "selection-duplicate") }
+            }
+            paletteButton("Capture", caption: "picture", action: onCapture) { ChromeGlyph(.capture, size: 24, seed: "selection-capture") }
+            paletteButton("Share", caption: "share", action: onShare) { GraphiteIcon(.share, size: 24, seed: "selection-share") }
+            if !isArea {
+                paletteButton("Delete", caption: "delete", role: .destructive, action: onDelete) {
+                    GraphiteIcon(.trash, size: 24, ink: .pencilRed, seed: "selection-delete")
+                }
+            }
             if let fill {
-                Rectangle()
-                    .fill(EtchTheme.ink.opacity(0.12))
-                    .frame(width: 1, height: 26)
-                    .padding(.horizontal, 6)
+                SketchLine(from: .top, to: .bottom, seed: "selection-divider", lineWidth: 1, ink: .faint, roughness: 0.4)
+                    .frame(width: 6, height: 26)
+                    .padding(.horizontal, 3.5)
+                    .accessibilityHidden(true)
                 ForEach(ShapeFill.inks, id: \.key) { ink in
                     fillDot(ink, current: fill.current == ink) { fill.pick(ink) }
                 }
             }
         }
-        .padding(4)
-        .etchFloating(Capsule())
+        .padding(.horizontal, 8)
+        .padding(.vertical, 3)
+        .etchFloating(RoundedRectangle(cornerRadius: EtchTheme.Radius.card, style: .continuous), seed: "selection-bar")
     }
 
-    // A tinted dot ringed in its ink, the way the fill will look; the shape's current fill wears a thicker ring.
+    // A pencil circle scribbled in its ink as faintly as the fill will lie; the shape's current fill is circled in blue.
     private func fillDot(_ ink: InkNamedColor, current: Bool, action: @escaping () -> Void) -> some View {
-        let color = Color(uiColor: ink.uiColor)
         let title = current ? "Clear fill" : "Fill \(ink.name)"
         return Button(action: action) {
-            Circle()
-                .fill(color.opacity(ShapeFill.opacity))
-                .overlay { Circle().stroke(color, lineWidth: current ? 3 : 1.5) }
-                .frame(width: 24, height: 24)
+            PencilSwatch(color: ink.uiColor, seed: "fill-\(ink.key)", diameter: 20, fillOpacity: ShapeFill.opacity + 0.25)
+                .frame(width: 26, height: 26)
+                // Tighter than graphiteCircled's overhang: the fill inks sit only 34 pt apart.
+                .overlay {
+                    GraphiteCircleMark(isDrawn: current, seed: "fill-current-\(ink.key)", lineWidth: 1.6)
+                        .padding(-4)
+                }
                 .frame(width: 34, height: 42)
                 .contentShape(Rectangle())
         }
@@ -332,24 +343,38 @@ struct SelectionActionPalette: View {
         .namedOnHold(title, action: action)
     }
 
-    private func paletteButton(
+    private func paletteButton<Glyph: View>(
         _ title: String,
-        symbol: String,
+        caption: String,
         role: ButtonRole? = nil,
-        action: @escaping () -> Void
+        action: @escaping () -> Void,
+        @ViewBuilder glyph: () -> Glyph
     ) -> some View {
-        // Icons only; holding one shows its name. The Pencil can tap them too: the bar only shows once ink is selected.
-        Button(role: role, action: action) {
-            Image(systemName: symbol)
-                .font(.system(size: 17, weight: .medium))
-                .frame(width: 44, height: 42)
-                .contentShape(Capsule())
+        let tapped = {
+            Self.logger.debug("Selection bar: \(title, privacy: .public)")
+            action()
+        }
+        // Each icon says what it does underneath: drawn glyphs alone left copy and duplicate looking alike.
+        // The Pencil can tap them too: the bar only shows once ink is selected.
+        return Button(role: role, action: tapped) {
+            VStack(spacing: 1) {
+                glyph()
+                    .frame(width: 30, height: 30)
+                Text(caption)
+                    .font(.graphiteLabel(size: 14))
+                    .foregroundStyle(role == .destructive ? GraphitePalette.pencilRed : GraphitePalette.graphiteSoft)
+                    .lineLimit(1)
+                    .fixedSize()
+            }
+            .frame(width: 60, height: 56)
+            .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .foregroundStyle(role == .destructive ? EtchTheme.destructive : EtchTheme.ink)
         .accessibilityLabel(title)
-        .namedOnHold(title, action: action)
+        .namedOnHold(title, action: tapped)
     }
+
+    private static let logger = Logger(subsystem: "com.cadenwarren.etch", category: "selection")
 }
 
 struct EditorControlsSheet: View {
@@ -375,6 +400,7 @@ struct EditorControlsSheet: View {
     var onShareGestureTrace: () -> Void = {}
     @AppStorage(InkGestureTrace.enabledKey) private var gestureDiagnostics = false
     @AppStorage(WritingHand.storageKey) private var writingHand = WritingHand.right.rawValue
+    @State private var showingHandwritingLesson = false
 
     private let colors = InkNamedColor.palette
 
@@ -474,6 +500,10 @@ struct EditorControlsSheet: View {
                     Text("Tools, undo and redo sit on the side of your other hand.")
                 }
 
+                MathKeySection()
+
+                HandwritingSection(store: .shared, lessonOpen: $showingHandwritingLesson)
+
                 Section {
                     Toggle("Record gesture diagnostics", isOn: $gestureDiagnostics)
                         .accessibilityIdentifier("gesture-diagnostics-toggle")
@@ -486,6 +516,7 @@ struct EditorControlsSheet: View {
                     Text("Shows why a loop or command was not recognized and records each attempt for tuning.")
                 }
             }
+            .accessibilityIdentifier("controls-form")
             .navigationTitle(notebookName)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -495,27 +526,130 @@ struct EditorControlsSheet: View {
             }
         }
         .presentationDetents([.medium, .large])
+        .sheet(isPresented: $showingHandwritingLesson) { HandwritingLessonView(store: .shared) }
     }
 }
 
-// The short confirmation after an action. Color names show their ink as a swatch.
+// Where an "=" after an integral, a matrix or "x =" is worked out: Claude with an Anthropic key, or a vision model on
+// the writer's own Ollama through a tunnel. Secrets stay in this iPad's Keychain and are never shown again once saved.
+struct MathKeySection: View {
+    @AppStorage(MathEngine.storageKey) private var engine = MathEngine.claude.rawValue
+    @AppStorage(MathEngine.ollamaURLKey) private var ollamaURL = ""
+    @AppStorage(MathEngine.ollamaModelKey) private var ollamaModel = OllamaMathReader.defaultModel
+    @State private var hasKey = false
+    @State private var hasToken = false
+    @State private var draft = ""
+    @State private var problem: String?
+    private let keyStore = MathKeyStore()
+
+    private var isOllama: Bool { engine == MathEngine.ollama.rawValue }
+    private var store: MathKeyStore { isOllama ? MathEngine.tokenStore : keyStore }
+    private var hasSecret: Bool { isOllama ? hasToken : hasKey }
+
+    var body: some View {
+        Section {
+            Picker("Worked out by", selection: $engine) {
+                ForEach(MathEngine.allCases) { Text($0.title).tag($0.rawValue) }
+            }
+            .pickerStyle(.segmented)
+            .accessibilityIdentifier("math-engine-picker")
+
+            if isOllama {
+                TextField("Tunnel address (https://…)", text: $ollamaURL)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                    .keyboardType(.URL)
+                    .accessibilityIdentifier("math-ollama-url")
+                TextField("Model", text: $ollamaModel)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                    .accessibilityIdentifier("math-ollama-model")
+                if !ollamaURL.isEmpty, MathEngine.normalizedURL(ollamaURL) == nil {
+                    Text("Use the tunnel's https address.").foregroundStyle(GraphitePalette.pencilRed)
+                }
+            }
+
+            if hasSecret {
+                Label(isOllama ? "Token saved on this iPad" : "Key saved on this iPad", systemImage: "key")
+                    .accessibilityIdentifier("math-key-saved")
+                Button(isOllama ? "Remove Token" : "Remove Key", systemImage: "trash", role: .destructive, action: remove)
+                    .accessibilityIdentifier("math-key-remove")
+            } else {
+                SecureField(isOllama ? "Tunnel token" : "Anthropic API key", text: $draft)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                    .onSubmit(save)
+                    .accessibilityIdentifier("math-key-field")
+                Button(isOllama ? "Save Token" : "Save Key", systemImage: "key", action: save)
+                    .disabled(draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    .accessibilityIdentifier("math-key-save")
+            }
+            if let problem {
+                Text(problem).foregroundStyle(GraphitePalette.pencilRed)
+            }
+        } header: {
+            Text("Math")
+        } footer: {
+            Text(isOllama
+                 ? "Sums are worked out on this iPad. Integrals, derivatives, equations and matrices are sent as a picture of just that handwriting to the Ollama on your Mac, and an answer is offered only after the iPad checks it."
+                 : "Sums are worked out on this iPad. With a key, integrals, derivatives, equations and matrices are sent to Anthropic as a picture of just that handwriting, and an answer is offered only after the iPad checks it.")
+        }
+        .onAppear(perform: refresh)
+        .onChange(of: engine) {
+            draft = ""
+            problem = nil
+        }
+    }
+
+    private func refresh() {
+        do {
+            hasKey = try keyStore.hasKey()
+            hasToken = try MathEngine.tokenStore.hasKey()
+        } catch {
+            problem = "Couldn't read the Keychain: \(error.localizedDescription)"
+        }
+    }
+
+    private func save() {
+        let secret = draft.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !secret.isEmpty else { return }
+        do {
+            try store.save(secret)
+            draft = ""
+            problem = nil
+            refresh()
+        } catch {
+            problem = "Couldn't save: \(error.localizedDescription)"
+        }
+    }
+
+    private func remove() {
+        do {
+            try store.delete()
+            problem = nil
+            refresh()
+        } catch {
+            problem = "Couldn't remove: \(error.localizedDescription)"
+        }
+    }
+}
+
+// The short confirmation after an action, lettered on a paper scrap. Color names show their ink as a pencil swatch.
 struct StatusPill: View {
     let message: String
 
     var body: some View {
         HStack(spacing: 8) {
             if let color = InkColorCatalog.color(named: message) {
-                Circle()
-                    .fill(Color(uiColor: color.uiColor))
-                    .frame(width: 10, height: 10)
-                    .overlay { Circle().strokeBorder(Color.black.opacity(0.12), lineWidth: 0.5) }
+                PencilSwatch(color: color.uiColor, seed: "status-\(color.key)", diameter: 13)
+                    .frame(width: 16, height: 16)
             }
             Text(message)
-                .font(.system(size: 15, weight: .semibold))
-                .foregroundStyle(EtchTheme.ink)
+                .font(.graphiteLabel(size: 17, relativeTo: .subheadline))
+                .foregroundStyle(GraphitePalette.graphite)
         }
         .padding(.horizontal, 18)
         .frame(height: 44)
-        .etchFloating(Capsule())
+        .etchFloating(Capsule(), seed: "status-pill")
     }
 }

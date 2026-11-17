@@ -196,7 +196,7 @@ extension PagedNotebookCanvasContainerView {
 
         let wasAtFit = appliedMinimumZoom.map { abs(scrollView.zoomScale - $0) < 0.01 } ?? true
         scrollView.minimumZoomScale = minimum * NotebookCanvasLayout.pageOverviewZoom
-        scrollView.maximumZoomScale = max(4, minimum)
+        scrollView.maximumZoomScale = max(NotebookCanvasLayout.pageMaximumZoom, minimum)
         if wasAtFit || scrollView.zoomScale < scrollView.minimumZoomScale {
             scrollView.zoomScale = minimum
         }
@@ -240,8 +240,8 @@ extension PagedNotebookCanvasContainerView {
         updatePictureDetail()
     }
 
-    // Picture backgrounds near the screen get pixels for the current zoom; far ones let go of theirs. Page ink near the
-    // screen takes the settled zoom (NotebookCanvasLayout.pageTakesRenderZoom).
+    // Picture backgrounds near the screen get pixels for the current zoom; far ones keep a small stand-in. Page ink near
+    // the screen takes the settled zoom (NotebookCanvasLayout.pageTakesRenderZoom).
     private func updatePictureDetail() {
         let zoom = scrollView.zoomScale
         guard zoom > 0 else { return }
@@ -252,13 +252,10 @@ extension PagedNotebookCanvasContainerView {
             width: scrollView.bounds.width / zoom,
             height: scrollView.bounds.height / zoom
         )
-        let near = visible.insetBy(dx: 0, dy: -visible.height)
-        let kept = visible.insetBy(dx: 0, dy: -visible.height * 4)
-        let detail: CGFloat = zoom * screenScale > 1.25 ? 2 : 1
         // Re-zooming PencilKit's canvas under a live stroke drops ink; pages catch up after the lift.
         let rendersInk = mode == .pages && !isPencilDown
         for surface in pageViews.values {
-            surface.paperView.pictureScale = surface.frame.intersects(near) ? detail : (surface.frame.intersects(kept) ? 1 : 0)
+            surface.paperView.pictureScale = NotebookCanvasLayout.pictureScale(pageFrame: surface.frame, visible: visible, zoom: zoom, screenScale: screenScale)
             if rendersInk, NotebookCanvasLayout.pageTakesRenderZoom(pageFrame: surface.frame, visible: visible, current: surface.requestedRenderZoom, target: targetRenderZoom) {
                 surface.setRenderZoom(targetRenderZoom)
             }
@@ -280,39 +277,24 @@ extension PagedNotebookCanvasContainerView {
             topInset: scrollView.contentInset.top,
             bottomInset: scrollView.contentInset.bottom
         )
-        if (progress >= 1) != (pageCreationPullProgress >= 1) {
-            logger.debug("Page pull progress \(progress) offsetY=\(self.scrollView.contentOffset.y) contentH=\(self.scrollView.contentSize.height) viewportH=\(self.scrollView.bounds.height) insetTop=\(self.scrollView.contentInset.top) insetBottom=\(self.scrollView.contentInset.bottom)")
+        let wasArmed = pageCreationPull.isArmed
+        let armed = pageCreationPull.update(progress: progress)
+        if armed {
+            logger.debug("Page pull armed at offsetY=\(self.scrollView.contentOffset.y) contentH=\(self.scrollView.contentSize.height) viewportH=\(self.scrollView.bounds.height) insetTop=\(self.scrollView.contentInset.top) insetBottom=\(self.scrollView.contentInset.bottom)")
+            UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+        } else if wasArmed, !pageCreationPull.isArmed {
+            logger.debug("Page pull disarmed: eased back to \(progress)")
         }
-        pageCreationPullProgress = progress
-        pageCreationIndicator.update(progress: progress, armed: isPageCreationArmed)
-        if progress >= 1, !isPageCreationArmed, pageCreationArmTask == nil {
-            pageCreationArmTask = Task { @MainActor [weak self] in
-                do {
-                    try await Task.sleep(for: .milliseconds(320))
-                } catch {
-                    return
-                }
-                guard let self,
-                      self.scrollView.isDragging,
-                      self.pageCreationPullProgress >= 1 else { return }
-                self.pageCreationArmTask = nil
-                self.isPageCreationArmed = true
-                self.pageCreationIndicator.update(progress: 1, armed: true)
-                UIImpactFeedbackGenerator(style: .medium).impactOccurred()
-            }
-        } else if progress < 0.72 {
-            pageCreationArmTask?.cancel()
-            pageCreationArmTask = nil
-            isPageCreationArmed = false
-        }
+        pageCreationIndicator.update(progress: progress, armed: pageCreationPull.isArmed)
     }
 
     private func finishPageCreationPull() {
         defer { resetPageCreationPull() }
-        logger.info("Page pull released: armed=\(self.isPageCreationArmed) progress=\(self.pageCreationPullProgress) offsetY=\(self.scrollView.contentOffset.y)")
+        let pull = pageCreationPull
+        let adds = pull.addsPage(releaseVelocity: pageCreationReleaseVelocity)
+        logger.info("Page pull released: armed=\(pull.isArmed) progress=\(pull.progress) velocity=\(self.pageCreationReleaseVelocity) pt/ms offsetY=\(self.scrollView.contentOffset.y) adds=\(adds)")
         guard mode == .pages,
-              isPageCreationArmed,
-              pageCreationPullProgress >= 1,
+              adds,
               let terminalID = orderedPageIDs.last,
               lastRequestedTerminalPageID != terminalID else { return }
         lastRequestedTerminalPageID = terminalID
@@ -320,10 +302,7 @@ extension PagedNotebookCanvasContainerView {
     }
 
     private func resetPageCreationPull() {
-        pageCreationArmTask?.cancel()
-        pageCreationArmTask = nil
-        pageCreationPullProgress = 0
-        isPageCreationArmed = false
+        pageCreationPull = PageCreationPull()
         pageCreationIndicator.update(progress: 0, armed: false)
     }
 
@@ -337,15 +316,15 @@ extension PagedNotebookCanvasContainerView {
         let insets = UIEdgeInsets(top: vertical, left: horizontal, bottom: vertical, right: horizontal)
         guard scrollView.contentInset != insets else { return }
         scrollView.contentInset = insets
-        scrollView.scrollIndicatorInsets = insets
+        // Sideways insets would float the indicator beside a narrow, zoomed-out column; it belongs at the screen edge.
+        scrollView.scrollIndicatorInsets = UIEdgeInsets(top: vertical, left: 0, bottom: vertical, right: 0)
     }
 
+    // Measured on the scroll view, which keeps the old size until layout resizes it, so a rotation anchors on what was
+    // on screen before it.
     func visibleContentCenter(zoomScale: CGFloat) -> CGPoint? {
         guard currentLayout != nil, zoomScale > 0 else { return nil }
-        return CGPoint(
-            x: (scrollView.contentOffset.x + bounds.midX) / zoomScale,
-            y: (scrollView.contentOffset.y + bounds.midY) / zoomScale
-        )
+        return CGPoint(x: scrollView.bounds.midX / zoomScale, y: scrollView.bounds.midY / zoomScale)
     }
 
     func restoreVisibleCenter(_ center: CGPoint?, zoomScale: CGFloat) {
@@ -370,7 +349,8 @@ extension PagedNotebookCanvasContainerView {
         )
     }
 
-    private func clampNonPageCreationOverscroll() {
+    // A pinch can carry the offset past the content's edge, which UIKit then jumps back from; a drag rubber-bands.
+    private func clampZoomOverscroll() {
         let minimumX = -scrollView.contentInset.left
         let maximumX = max(
             minimumX,
@@ -439,8 +419,8 @@ extension PagedNotebookCanvasContainerView: UIScrollViewDelegate {
         guard scrollView === self.scrollView else { return }
         if mode == .canvas {
             updateCanvasExtent()
-        } else {
-            clampNonPageCreationOverscroll()
+        } else if scrollView.isZooming || scrollView.isZoomBouncing {
+            clampZoomOverscroll()
         }
         updateActivePage()
         updatePictureDetail()
@@ -470,6 +450,23 @@ extension PagedNotebookCanvasContainerView: UIScrollViewDelegate {
     func scrollViewWillBeginZooming(_ scrollView: UIScrollView, with view: UIView?) {
         guard scrollView === self.scrollView else { return }
         cancelCanvasFlight()
+    }
+
+    func scrollViewWillEndDragging(_ scrollView: UIScrollView, withVelocity velocity: CGPoint, targetContentOffset: UnsafeMutablePointer<CGPoint>) {
+        guard scrollView === self.scrollView else { return }
+        pageCreationReleaseVelocity = velocity.y
+        guard velocity != .zero, abs(Self.decelerationRate - UIScrollView.DecelerationRate.normal.rawValue) > 0.0001 else { return }
+        let inset = scrollView.contentInset
+        let minimum = CGPoint(x: -inset.left, y: -inset.top)
+        let maximum = CGPoint(
+            x: max(minimum.x, scrollView.contentSize.width - scrollView.bounds.width + inset.right),
+            y: max(minimum.y, scrollView.contentSize.height - scrollView.bounds.height + inset.bottom)
+        )
+        guard let target = NotebookCanvasLayout.projectedScrollTarget(
+            offset: scrollView.contentOffset, velocity: velocity, rate: Self.decelerationRate, minimum: minimum, maximum: maximum
+        ) else { return }
+        logger.debug("Throw at \(velocity.debugDescription, privacy: .public) pt/ms from \(scrollView.contentOffset.debugDescription, privacy: .public): UIKit aimed for \(targetContentOffset.pointee.debugDescription, privacy: .public), rate \(Self.decelerationRate) stops at \(target.debugDescription, privacy: .public)")
+        targetContentOffset.pointee = target
     }
 
     func scrollViewDidEndDragging(_ scrollView: UIScrollView, willDecelerate decelerate: Bool) {

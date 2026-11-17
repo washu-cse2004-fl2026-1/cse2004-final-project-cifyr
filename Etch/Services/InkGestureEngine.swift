@@ -66,6 +66,7 @@ enum InkGestureMilestone: Equatable, Sendable {
     case resized
     case menuDrawn
     case colorCycled
+    case answerShown
     case answerWritten
     case undone
     case redone
@@ -477,8 +478,9 @@ enum InkGestureProposalKind: Equatable, Sendable {
     case togglePenEraser
     case cycleColor
     case previousColor
-    // The answer to handwritten arithmetic, written at `origin` (its baseline start) in letters `xHeight` tall.
-    case writeAnswer(String, origin: CGPoint, xHeight: CGFloat)
+    // The answer to handwritten math, one entry per written line, starting at `origin` (the first line's baseline start)
+    // in letters `xHeight` tall. Empty while Claude is still working it out.
+    case writeAnswer([String], origin: CGPoint, xHeight: CGFloat)
     case undo
     case redo
 }

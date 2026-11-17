@@ -40,18 +40,19 @@ final class EtchUITests: XCTestCase {
     }
 
     @MainActor
-    func testLibraryPreviewAndNotebookFormatSelection() throws {
+    func testIndexMakesANotebookAndChoosesItsFormat() throws {
         XCUIDevice.shared.orientation = .portrait
         let app = launchApp(hasCompletedInkGuide: true)
+        XCTAssertTrue(app.otherElements["notebook-pages-workspace"].waitForExistence(timeout: 5))
 
-        openLibrary(in: app)
-        XCTAssertTrue(app.buttons["notebook-card"].firstMatch.exists)
-        XCTAssertTrue(app.descendants(matching: .any)["notebook-preview"].firstMatch.waitForExistence(timeout: 2))
+        openIndex(in: app)
         XCTAssertFalse(app.otherElements["CommandCenter"].exists)
-        keepScreenshot(of: app, named: "Etch Library With Previews")
+        keepScreenshot(of: app, named: "Etch Notebook Index")
 
-        app.buttons["New Notebook"].firstMatch.tap()
-        XCTAssertTrue(app.navigationBars["New Notebook"].waitForExistence(timeout: 2))
+        let new = app.buttons["switcher-new-notebook"]
+        XCTAssertEqual(new.label, "New notebook")
+        new.tap()
+        XCTAssertTrue(app.navigationBars["New Notebook"].waitForExistence(timeout: 3))
 
         let pages = app.buttons["notebook-layout-pages"]
         let canvas = app.buttons["notebook-layout-canvas"]
@@ -73,20 +74,27 @@ final class EtchUITests: XCTestCase {
         XCTAssertTrue(app.otherElements["notebook-canvas-workspace"].waitForExistence(timeout: 5))
         XCTAssertFalse(app.otherElements["notebook-pages-workspace"].exists)
         XCTAssertFalse(app.otherElements["CommandCenter"].exists)
+        XCTAssertTrue(waitForLabel(binderTitle("Canvas Notes"), of: app.buttons["binder-title"], timeout: 5))
         keepScreenshot(of: app, named: "Etch Canvas Notebook")
+
+        // The new canvas is in the loose sheets.
+        openIndex(in: app)
+        sectionRow("Loose sheets", in: app).tap()
+        XCTAssertTrue(notebookRow("Canvas Notes", in: app).waitForExistence(timeout: 3))
+        XCTAssertTrue(app.buttons["switcher-back"].exists)
     }
 
     @MainActor
     func testPagesNotebookAndLandscapeEditor() throws {
         XCUIDevice.shared.orientation = .landscapeLeft
         let app = launchApp(hasCompletedInkGuide: true)
+        XCTAssertTrue(app.otherElements["notebook-pages-workspace"].waitForExistence(timeout: 5))
 
-        openLibrary(in: app)
-        XCTAssertTrue(app.descendants(matching: .any)["notebook-preview"].firstMatch.waitForExistence(timeout: 2))
-        keepScreenshot(of: app, named: "Etch Library Landscape")
+        openIndex(in: app)
+        keepScreenshot(of: app, named: "Etch Notebook Index Landscape")
 
-        app.buttons["New Notebook"].firstMatch.tap()
-        XCTAssertTrue(app.navigationBars["New Notebook"].waitForExistence(timeout: 2))
+        app.buttons["switcher-new-notebook"].firstMatch.tap()
+        XCTAssertTrue(app.navigationBars["New Notebook"].waitForExistence(timeout: 3))
         XCTAssertEqual(app.buttons["notebook-layout-pages"].value as? String, "Selected")
 
         let name = app.textFields["new-notebook-name"]
@@ -157,6 +165,34 @@ final class EtchUITests: XCTestCase {
         keepScreenshot(of: app, named: "Etch Moved Selection")
         selection.tap()
         XCTAssertTrue(selection.waitForNonExistence(timeout: 2), "tapping the selection lets it go")
+    }
+
+    @MainActor
+    func testHandwritingLessonOpensFromMoreSettings() throws {
+        XCUIDevice.shared.orientation = .portrait
+        let app = launchApp(hasCompletedInkGuide: true, syntheticGesture: "@line")
+        let label = app.buttons["ink-proposal"]
+        XCTAssertTrue(label.waitForExistence(timeout: 8))
+        tapCenter(of: app.descendants(matching: .any)["ink-proposal-glow"], in: app)
+        let menu = app.descendants(matching: .any)["ink-menu"]
+        XCTAssertTrue(menu.waitForExistence(timeout: 3))
+        menu.buttons["More settings"].tap()
+
+        let teach = app.buttons["handwriting-teach"]
+        let form = app.collectionViews["controls-form"]
+        XCTAssertTrue(form.waitForExistence(timeout: 3), "More settings opens its list")
+        for _ in 0..<15 where !(teach.exists && teach.isHittable) { form.swipeUp() }
+        XCTAssertTrue(teach.waitForExistence(timeout: 3), "the Handwriting section offers the lesson")
+        keepScreenshot(of: app, named: "Etch Handwriting Section")
+        teach.tap()
+
+        let prompt = app.staticTexts["handwriting-lesson-prompt"]
+        XCTAssertTrue(prompt.waitForExistence(timeout: 3))
+        XCTAssertEqual(prompt.label, "0 1 2 3 4 5 6 7 8 9")
+        XCTAssertFalse(app.buttons["handwriting-lesson-next"].isEnabled, "nothing to learn until something is written")
+        keepScreenshot(of: app, named: "Etch Handwriting Lesson")
+        app.buttons["Skip"].tap()
+        XCTAssertTrue(waitForLabel("a b c d e f g h i j k l m", of: prompt, timeout: 3), "Skip moves to the next prompt")
     }
 
     @MainActor
@@ -232,32 +268,95 @@ final class EtchUITests: XCTestCase {
     }
 
     @MainActor
+    func testFreshLaunchLandsInQuickNotes() throws {
+        XCUIDevice.shared.orientation = .portrait
+        let app = launchApp(hasCompletedInkGuide: true)
+        XCTAssertTrue(app.otherElements["notebook-pages-workspace"].waitForExistence(timeout: 5))
+        XCTAssertTrue(waitForLabel(binderTitle("Quick Notes"), of: app.buttons["binder-title"], timeout: 5))
+        XCTAssertFalse(app.staticTexts["Library"].exists, "there is no library screen")
+        XCTAssertTrue(app.buttons["binder-dog-ear"].exists, "the dog-ear is on every page, Quick Notes too")
+        keepScreenshot(of: app, named: "Etch Quick Notes Launch")
+
+        // A fresh binder holds only Quick Notes: no starter notebook, no sections.
+        let index = openIndex(in: app, using: "binder-dog-ear")
+        XCTAssertTrue(app.buttons["switcher-quick-notes"].exists)
+        XCTAssertEqual(app.buttons.matching(identifier: "switcher-notebook").count, 0)
+        XCTAssertEqual(app.buttons.matching(identifier: "switcher-folder").count, 0)
+        XCTAssertFalse(app.staticTexts["Recent"].exists)
+        XCTAssertEqual(app.buttons["switcher-new-notebook"].label, "New notebook")
+        XCTAssertFalse(app.buttons["switcher-back"].exists, "the front of the index has no crumb")
+        XCTAssertTrue(app.buttons["switcher-import-pdf"].exists)
+        XCTAssertTrue(app.buttons["switcher-new-folder"].exists)
+
+        // Choosing the open notebook just closes the index.
+        app.buttons["switcher-quick-notes"].tap()
+        XCTAssertTrue(index.waitForNonExistence(timeout: 3))
+        openIndex(in: app, using: "binder-title")
+        app.buttons["switcher-quick-notes"].tap()
+        XCTAssertTrue(index.waitForNonExistence(timeout: 3))
+        XCTAssertTrue(app.otherElements["notebook-pages-workspace"].exists)
+    }
+
+    @MainActor
+    func testDogEarOpensAndClosesTheIndex() throws {
+        XCUIDevice.shared.orientation = .portrait
+        let app = launchApp(hasCompletedInkGuide: true)
+        let title = app.buttons["binder-title"]
+        let dogEar = app.buttons["binder-dog-ear"]
+        createNotebook(named: "Errands", in: app)
+        XCTAssertTrue(waitForLabel(binderTitle("Errands"), of: title, timeout: 5))
+
+        // The corner opens the index, and stays above it so the same corner closes it.
+        let index = openIndex(in: app, using: "binder-dog-ear")
+        XCTAssertEqual(dogEar.label, "Close the notebook index")
+        keepScreenshot(of: app, named: "Etch Dog-Ear Index")
+        dogEar.tap()
+        XCTAssertTrue(index.waitForNonExistence(timeout: 3))
+
+        // Quick Notes is the index's first row, and from there the notebook just left is the first recent one.
+        openIndex(in: app, using: "binder-dog-ear")
+        app.buttons["switcher-quick-notes"].tap()
+        XCTAssertTrue(index.waitForNonExistence(timeout: 3))
+        XCTAssertTrue(waitForLabel(binderTitle("Quick Notes"), of: title, timeout: 5))
+        openIndex(in: app, using: "binder-dog-ear")
+        XCTAssertTrue(app.staticTexts["Recent"].exists)
+        notebookRow("Errands", in: app).tap()
+        XCTAssertTrue(index.waitForNonExistence(timeout: 3))
+        XCTAssertTrue(waitForLabel(binderTitle("Errands"), of: title, timeout: 5))
+    }
+
+    @MainActor
     func testSidebarSwitchesNotebooksWithoutTheLibrary() throws {
         XCUIDevice.shared.orientation = .portrait
         let app = launchApp(hasCompletedInkGuide: true)
         let workspace = app.otherElements["notebook-pages-workspace"]
         XCTAssertTrue(workspace.waitForExistence(timeout: 5))
 
-        app.buttons["open-switcher"].tap()
-        let switcher = app.descendants(matching: .any)["notebook-switcher"]
-        XCTAssertTrue(switcher.waitForExistence(timeout: 3))
-        let rows = app.buttons.matching(identifier: "switcher-notebook")
-        let before = rows.count
+        let switcher = openIndex(in: app)
         app.buttons["switcher-new-notebook"].tap()
-        // The sidebar asks the same questions as the library: Pages and no folder are already chosen.
+        // Pages and no folder are already chosen, so Create works straight away.
         XCTAssertTrue(app.navigationBars["New Notebook"].waitForExistence(timeout: 3))
         XCTAssertEqual(app.buttons["notebook-layout-pages"].value as? String, "Selected")
+        XCTAssertEqual(app.buttons["new-notebook-folder"].value as? String, "Loose sheets")
         app.buttons["new-notebook-create"].tap()
         XCTAssertTrue(switcher.waitForNonExistence(timeout: 3))
         XCTAssertTrue(workspace.waitForExistence(timeout: 5))
+        XCTAssertTrue(waitForLabel(binderTitle("Notebook 1"), of: app.buttons["binder-title"], timeout: 5))
 
-        app.buttons["open-switcher"].tap()
-        XCTAssertTrue(switcher.waitForExistence(timeout: 3))
-        XCTAssertEqual(rows.count, before + 1)
-        keepScreenshot(of: app, named: "Etch Notebook Sidebar")
-        rows.element(boundBy: 1).tap()
+        // The index opens on its front; the new notebook is in the loose sheets, which hold only their own notebooks.
+        openIndex(in: app)
+        sectionRow("Loose sheets", in: app).tap()
+        XCTAssertTrue(notebookRow("Notebook 1", in: app).waitForExistence(timeout: 3))
+        XCTAssertFalse(app.buttons["switcher-quick-notes"].exists, "a section shows only its own notebooks")
+        keepScreenshot(of: app, named: "Etch Notebook Index Loose Sheets")
+        app.buttons["switcher-back"].tap()
+        let quickNotes = app.buttons["switcher-quick-notes"]
+        XCTAssertTrue(quickNotes.waitForExistence(timeout: 3))
+        XCTAssertTrue(sectionRow("Loose sheets", in: app).exists)
+        quickNotes.tap()
         XCTAssertTrue(switcher.waitForNonExistence(timeout: 3))
         XCTAssertTrue(workspace.waitForExistence(timeout: 5))
+        XCTAssertTrue(waitForLabel(binderTitle("Quick Notes"), of: app.buttons["binder-title"], timeout: 5))
         XCTAssertFalse(app.staticTexts["Library"].exists)
     }
 
@@ -274,36 +373,104 @@ final class EtchUITests: XCTestCase {
         importButton.tap()
         let workspace = app.otherElements["notebook-pages-workspace"]
         XCTAssertTrue(workspace.waitForExistence(timeout: 8))
+        XCTAssertTrue(waitForLabel(binderTitle("Cell Biology Slides"), of: app.buttons["binder-title"], timeout: 8))
 
-        app.buttons["open-switcher"].tap()
-        XCTAssertTrue(app.descendants(matching: .any)["notebook-switcher"].waitForExistence(timeout: 3))
-        let folders = app.buttons.matching(identifier: "switcher-folder")
-        let biology = folders["Folder Biology, 1 notebook"]
-        XCTAssertTrue(biology.exists, "headers: \(folders.allElementsBoundByIndex.map(\.label))")
-        XCTAssertEqual(biology.value as? String, "expanded", "the current notebook's folder starts open")
-        let unfiled = folders["Not in a folder, 1 notebook"]
-        XCTAssertTrue(unfiled.exists)
-        // Recent only lists what no open folder shows; the unfiled group's state is remembered per device.
-        XCTAssertEqual(app.staticTexts["Recent"].exists, unfiled.value as? String == "collapsed")
-        sleep(1)
-        keepScreenshot(of: app, named: "Etch Notebook Sidebar Folders")
-
-        // The unfiled group's state is remembered per device, so only check that a tap flips it.
+        // A section holds only what's filed there.
+        let switcher = openIndex(in: app)
         let rows = app.buttons.matching(identifier: "switcher-notebook")
-        let wasExpanded = unfiled.value as? String == "expanded"
-        let before = rows.count
-        unfiled.tap()
-        XCTAssertEqual(unfiled.value as? String, wasExpanded ? "collapsed" : "expanded")
-        // The notebook moves between its folder and Recent rather than showing twice or vanishing.
-        XCTAssertEqual(rows.count, before)
-        XCTAssertEqual(app.staticTexts["Recent"].exists, wasExpanded)
-        if wasExpanded { unfiled.tap() }
+        sectionRow("Biology", in: app).tap()
+        XCTAssertTrue(app.buttons["switcher-back"].waitForExistence(timeout: 3))
+        XCTAssertEqual(rows.allElementsBoundByIndex.map(\.label), ["Cell Biology Slides"])
+        XCTAssertEqual(app.buttons["switcher-new-notebook"].label, "New notebook in Biology")
+        XCTAssertFalse(app.buttons["switcher-quick-notes"].exists, "a section shows only its own notebooks")
         sleep(1)
-        keepScreenshot(of: app, named: "Etch Notebook Sidebar Folders Expanded")
+        keepScreenshot(of: app, named: "Etch Notebook Index Section")
 
-        rows["My First Notebook"].firstMatch.tap()
-        XCTAssertTrue(app.descendants(matching: .any)["notebook-switcher"].waitForNonExistence(timeout: 3))
-        XCTAssertTrue(workspace.waitForExistence(timeout: 5))
+        // The front: Quick Notes, then sections. The open notebook isn't repeated under Recent, and with
+        // nothing loose there's no loose-sheets section.
+        app.buttons["switcher-back"].tap()
+        XCTAssertTrue(app.buttons["switcher-quick-notes"].waitForExistence(timeout: 3))
+        XCTAssertEqual(rows.count, 0, "rows: \(rows.allElementsBoundByIndex.map(\.label))")
+        XCTAssertFalse(app.staticTexts["Recent"].exists)
+        let folders = app.buttons.matching(identifier: "switcher-folder")
+        XCTAssertEqual(folders.allElementsBoundByIndex.map(\.label), ["Section Biology, 1 notebook"])
+        XCTAssertEqual(app.buttons["switcher-new-notebook"].label, "New notebook")
+        sleep(1)
+        keepScreenshot(of: app, named: "Etch Notebook Index Front")
+
+        app.buttons["switcher-quick-notes"].tap()
+        XCTAssertTrue(switcher.waitForNonExistence(timeout: 3))
+        XCTAssertTrue(waitForLabel(binderTitle("Quick Notes"), of: app.buttons["binder-title"], timeout: 5))
+
+        // From Quick Notes the slides are recent, and also inside their section, which steps in on a tap.
+        openIndex(in: app)
+        XCTAssertTrue(app.staticTexts["Recent"].exists)
+        XCTAssertEqual(rows.allElementsBoundByIndex.map(\.label), ["Cell Biology Slides"])
+        sectionRow("Biology", in: app).tap()
+        XCTAssertTrue(app.buttons["switcher-back"].waitForExistence(timeout: 3))
+        XCTAssertFalse(app.staticTexts["Recent"].exists)
+        XCTAssertFalse(app.buttons["switcher-quick-notes"].exists)
+        XCTAssertEqual(rows.allElementsBoundByIndex.map(\.label), ["Cell Biology Slides"])
+        XCTAssertEqual(app.buttons["switcher-new-notebook"].label, "New notebook in Biology")
+
+        notebookRow("Cell Biology Slides", in: app).tap()
+        XCTAssertTrue(switcher.waitForNonExistence(timeout: 3))
+        XCTAssertTrue(waitForLabel(binderTitle("Cell Biology Slides"), of: app.buttons["binder-title"], timeout: 5))
+    }
+
+    @MainActor
+    func testIndexSearchListsAtMostSixRows() throws {
+        XCUIDevice.shared.orientation = .portrait
+        let app = launchApp(hasCompletedInkGuide: true)
+        XCTAssertTrue(app.otherElements["notebook-pages-workspace"].waitForExistence(timeout: 5))
+        // Seven notebooks, all named "Notebook N" by the sheet's suggestion.
+        for number in 1...7 {
+            createNotebook(named: nil, in: app)
+            XCTAssertTrue(waitForLabel(binderTitle("Notebook \(number)"), of: app.buttons["binder-title"], timeout: 5))
+        }
+
+        openIndex(in: app)
+        let search = app.textFields["switcher-search"]
+        search.tap()
+        search.typeText("Notebook")
+        let rows = app.buttons.matching(NSPredicate(format: "identifier IN %@", ["switcher-notebook", "switcher-quick-notes", "switcher-folder"]))
+        XCTAssertTrue(predicateWait { rows.count == 6 }, "rows: \(rows.allElementsBoundByIndex.map(\.label))")
+        XCTAssertTrue(app.staticTexts["Found"].exists)
+        XCTAssertFalse(app.buttons["switcher-new-notebook"].exists, "a search lists matches only")
+        keepScreenshot(of: app, named: "Etch Index Search")
+
+        search.typeText(" 3")
+        XCTAssertTrue(predicateWait { rows.count == 1 }, "rows: \(rows.allElementsBoundByIndex.map(\.label))")
+        XCTAssertTrue(notebookRow("Notebook 3", in: app).exists)
+        notebookRow("Notebook 3", in: app).tap()
+        XCTAssertTrue(waitForLabel(binderTitle("Notebook 3"), of: app.buttons["binder-title"], timeout: 5))
+    }
+
+    // Escape (clear, then close) isn't tested: XCUITest's typeKey(.escape) has no effect in the simulator, not even on
+    // a sheet's Cancel, while Cmd-K and Cmd-. arrive.
+    @MainActor
+    func testCommandKOpensAndClosesTheIndex() throws {
+        XCUIDevice.shared.orientation = .portrait
+        let app = launchApp(hasCompletedInkGuide: true)
+        XCTAssertTrue(app.otherElements["notebook-pages-workspace"].waitForExistence(timeout: 5))
+        sleep(1)
+        let index = app.descendants(matching: .any)["notebook-switcher"]
+        app.typeKey("k", modifierFlags: .command)
+        XCTAssertTrue(index.waitForExistence(timeout: 3), "Cmd-K opens the index")
+
+        let search = app.textFields["switcher-search"]
+        search.tap()
+        search.typeText("zzz")
+        XCTAssertTrue(app.staticTexts["Nothing called “zzz” yet"].waitForExistence(timeout: 3))
+        XCTAssertEqual(app.buttons["switcher-new-notebook"].label, "New notebook “zzz”", "a search that finds nothing offers to start it")
+        XCTAssertFalse(app.buttons["switcher-quick-notes"].exists)
+        app.typeKey("k", modifierFlags: .command)
+        XCTAssertTrue(index.waitForNonExistence(timeout: 3), "Cmd-K closes it, even while typing in the search")
+
+        // Opened again, the old search is gone.
+        app.typeKey("k", modifierFlags: .command)
+        XCTAssertTrue(index.waitForExistence(timeout: 3))
+        XCTAssertTrue(app.buttons["switcher-quick-notes"].waitForExistence(timeout: 3))
     }
 
     @MainActor
@@ -312,10 +479,15 @@ final class EtchUITests: XCTestCase {
         let app = launchApp(hasCompletedInkGuide: true, syntheticGesture: "@write:12+7=")
         let workspace = app.otherElements["notebook-pages-workspace"]
         let label = app.buttons["ink-proposal"]
-        XCTAssertTrue(label.waitForExistence(timeout: 10), "an = after a sum should offer the answer")
-        XCTAssertTrue(waitForValue("Tap for 19", of: label), "offered \(label.value ?? "nil")")
+        XCTAssertTrue(label.waitForExistence(timeout: 10), "an = after a sum should be offered for solving")
+        XCTAssertTrue(waitForValue("Tap to solve", of: label), "offered \(label.value ?? "nil")")
         XCTAssertTrue(waitForValue(containing: "7 strokes", of: workspace), "the sum and the = stay on the page")
-        keepScreenshot(of: app, named: "Etch Math Answer Offered")
+        keepScreenshot(of: app, named: "Etch Math Offered")
+
+        label.tap()
+        XCTAssertTrue(waitForValue("Tap to write", of: label), "asked, the answer previews: \(label.value ?? "nil")")
+        XCTAssertTrue(waitForValue(containing: "7 strokes", of: workspace), "the preview isn't ink yet")
+        keepScreenshot(of: app, named: "Etch Math Answer Previewed")
 
         label.tap()
         XCTAssertTrue(waitForValue(containing: "9 strokes", of: workspace), "1 and 9 are written after the =")
@@ -453,7 +625,9 @@ final class EtchUITests: XCTestCase {
         let undo = app.buttons["undo"]
         app.buttons["Writing controls"].tap()
         XCTAssertTrue(app.descendants(matching: .any)["ink-menu"].waitForExistence(timeout: 3), "buttons still work after a throw")
-        XCTAssertGreaterThan(app.descendants(matching: .any)["ink-menu"].frame.minY, island.frame.maxY, "the menu opens below a top island")
+        // Measured against the buttons: the island's pencil outline is drawn a few points past its edge.
+        let buttonsBottom = max(app.buttons["Writing controls"].frame.maxY, app.buttons["open-switcher"].frame.maxY)
+        XCTAssertGreaterThan(app.descendants(matching: .any)["ink-menu"].frame.minY, buttonsBottom + 5, "the menu opens below a top island")
         XCTAssertTrue(undo.exists)
     }
 
@@ -540,19 +714,12 @@ final class EtchUITests: XCTestCase {
         XCUIDevice.shared.orientation = .portrait
         let root = "EtchUITests-\(UUID().uuidString)"
         let first = launchApp(hasCompletedInkGuide: true, root: root, fingerDrawing: true)
-        XCTAssertTrue(first.otherElements["notebook-pages-workspace"].waitForExistence(timeout: 5))
-        openLibrary(in: first)
-        first.buttons["New Notebook"].firstMatch.tap()
-        first.buttons["notebook-layout-canvas"].tap()
-        let name = first.textFields["new-notebook-name"]
-        name.tap()
-        name.typeText("Zoomed Canvas")
-        first.buttons["Create"].tap()
-        XCTAssertTrue(first.otherElements["notebook-canvas-workspace"].waitForExistence(timeout: 5))
-        sleep(1)
+        createCanvasNotebook(named: "Zoomed Canvas", in: first)
         first.terminate()
 
+        // Every launch opens Quick Notes; the test zoom is applied again when the canvas opens from the index.
         let app = launchApp(hasCompletedInkGuide: true, root: root, fingerDrawing: true, zoom: 3)
+        openNotebook(named: "Zoomed Canvas", in: app)
         let workspace = app.otherElements["notebook-canvas-workspace"]
         XCTAssertTrue(workspace.waitForExistence(timeout: 8))
         sleep(2)
@@ -590,6 +757,7 @@ final class EtchUITests: XCTestCase {
         first.terminate()
 
         let app = launchApp(hasCompletedInkGuide: true, root: root, fingerDrawing: true, canvasCenter: "-2500,-3000")
+        openNotebook(named: "Endless Canvas", in: app)
         let workspace = app.otherElements["notebook-canvas-workspace"]
         XCTAssertTrue(workspace.waitForExistence(timeout: 8))
         sleep(2)
@@ -623,6 +791,7 @@ final class EtchUITests: XCTestCase {
 
         // Opened again at the sheet, the ink is out of sight; Recenter brings it back.
         let reopened = launchApp(hasCompletedInkGuide: true, root: root, fingerDrawing: true)
+        openNotebook(named: "Endless Canvas", in: reopened)
         let again = reopened.otherElements["notebook-canvas-workspace"]
         XCTAssertTrue(again.waitForExistence(timeout: 8))
         XCTAssertTrue(waitForValue(containing: "2 strokes", of: again), "value: \(again.value ?? "nil")")
@@ -654,6 +823,7 @@ final class EtchUITests: XCTestCase {
 
         // Far off to the right and above, nothing is in view until Recenter.
         let app = launchApp(hasCompletedInkGuide: true, root: root, fingerDrawing: true, canvasCenter: "30000,-20000")
+        openNotebook(named: "Recenter Canvas", in: app)
         let away = app.otherElements["notebook-canvas-workspace"]
         XCTAssertTrue(away.waitForExistence(timeout: 8))
         XCTAssertTrue(waitForValue(containing: "2 strokes", of: away), "value: \(away.value ?? "nil")")
@@ -667,6 +837,7 @@ final class EtchUITests: XCTestCase {
 
         // Zoomed all the way out the paper still fills the screen, and Recenter comes back in to the ink.
         let far = launchApp(hasCompletedInkGuide: true, root: root, fingerDrawing: true, zoom: 0.05)
+        openNotebook(named: "Recenter Canvas", in: far)
         let farWorkspace = far.otherElements["notebook-canvas-workspace"]
         XCTAssertTrue(farWorkspace.waitForExistence(timeout: 8))
         sleep(2)
@@ -740,9 +911,14 @@ final class EtchUITests: XCTestCase {
         app.buttons["tour-end"].tap()
         XCTAssertTrue(app.descendants(matching: .any)["gesture-tour"].waitForNonExistence(timeout: 3))
 
-        openLibrary(in: app)
-        let tourCard = app.buttons.matching(identifier: "notebook-card").matching(NSPredicate(format: "label BEGINSWITH 'Tour'")).firstMatch
-        XCTAssertTrue(tourCard.waitForExistence(timeout: 5), "the tour ran in its own notebook")
+        // Ending the tour goes back to Quick Notes; the tour's notebook is still there to find.
+        XCTAssertTrue(waitForLabel(binderTitle("Quick Notes"), of: app.buttons["binder-title"], timeout: 5))
+        openIndex(in: app)
+        let search = app.textFields["switcher-search"]
+        search.tap()
+        search.typeText("Tour")
+        let tourRow = app.buttons.matching(identifier: "switcher-notebook").matching(NSPredicate(format: "label BEGINSWITH 'Tour'")).firstMatch
+        XCTAssertTrue(tourRow.waitForExistence(timeout: 5), "the tour ran in its own notebook")
     }
 
     @MainActor
@@ -760,7 +936,7 @@ final class EtchUITests: XCTestCase {
         XCTAssertTrue(waitForLabel("Switch notebooks", of: title, timeout: 2))
         keepScreenshot(of: app, named: "Etch Tour Last Step")
 
-        app.buttons["Notebooks"].tap()
+        app.buttons["open-switcher"].tap()
         XCTAssertTrue(app.descendants(matching: .any)["notebook-switcher"].waitForExistence(timeout: 3))
         XCTAssertTrue(waitForLabel("You're set", of: title, timeout: 4), "title: \(title.label)")
         let done = app.buttons["tour-done"]
@@ -794,9 +970,13 @@ final class EtchUITests: XCTestCase {
         sleep(1)
         keepScreenshot(of: app, named: "Etch Imported PDF")
 
-        openLibrary(in: app)
-        XCTAssertTrue(app.staticTexts["Cell Biology Slides"].waitForExistence(timeout: 5))
-        XCTAssertTrue(folderRow("Biology", in: app).exists, "the folder was created")
+        // The import was filed in the new section.
+        openIndex(in: app)
+        let biology = sectionRow("Biology", in: app)
+        XCTAssertTrue(biology.waitForExistence(timeout: 3), "the folder was created")
+        XCTAssertEqual(biology.label, "Section Biology, 1 notebook")
+        biology.tap()
+        XCTAssertTrue(notebookRow("Cell Biology Slides", in: app).waitForExistence(timeout: 5))
     }
 
     @MainActor
@@ -812,8 +992,10 @@ final class EtchUITests: XCTestCase {
         sleep(1)
         keepScreenshot(of: app, named: "Etch Practice Page")
 
-        openLibrary(in: app)
-        XCTAssertTrue(app.staticTexts["Practice"].waitForExistence(timeout: 5), "the practice notebook is in the library")
+        XCTAssertTrue(waitForLabel(binderTitle("Practice"), of: app.buttons["binder-title"], timeout: 5))
+        openIndex(in: app)
+        sectionRow("Loose sheets", in: app).tap()
+        XCTAssertTrue(notebookRow("Practice", in: app).waitForExistence(timeout: 5), "the practice notebook is in the index")
     }
 
     @MainActor
@@ -941,9 +1123,10 @@ final class EtchUITests: XCTestCase {
         Thread.sleep(forTimeInterval: 1)
         XCTAssertTrue(waitForValue(containing: "of 1", of: workspace), "a short pull must not add a page: \(workspace.value ?? "nil")")
 
+        // Arming needs no hold at the end of the pull; a brief stop just keeps the release from reading as a flick.
         for expected in 2...3 {
             let bottom = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.85))
-            bottom.press(forDuration: 0.05, thenDragTo: bottom.withOffset(CGVector(dx: 0, dy: -620)), withVelocity: 600, thenHoldForDuration: 1.0)
+            bottom.press(forDuration: 0.05, thenDragTo: bottom.withOffset(CGVector(dx: 0, dy: -620)), withVelocity: 600, thenHoldForDuration: 0.15)
             XCTAssertTrue(
                 waitForValue(containing: "Page \(expected) of \(expected)", of: workspace),
                 "after pull \(expected - 1): \(workspace.value ?? "nil")"
@@ -994,15 +1177,8 @@ final class EtchUITests: XCTestCase {
     func testCircledCommandWorksInCanvasNotebook() throws {
         XCUIDevice.shared.orientation = .portrait
         let app = launchApp(hasCompletedInkGuide: true, syntheticGesture: "blue")
-        // The first notebook also receives the synthetic ink; leaving it keeps that loop as plain ink.
-        openLibrary(in: app)
-        app.buttons["New Notebook"].firstMatch.tap()
-        app.buttons["notebook-layout-canvas"].tap()
-        let name = app.textFields["new-notebook-name"]
-        name.tap()
-        name.typeText("Canvas Gestures")
-        app.buttons["Create"].tap()
-        XCTAssertTrue(app.otherElements["notebook-canvas-workspace"].waitForExistence(timeout: 5))
+        // Quick Notes also receives the synthetic ink; leaving it keeps that loop as plain ink.
+        createCanvasNotebook(named: "Canvas Gestures", in: app)
 
         let label = app.buttons["ink-proposal"]
         XCTAssertTrue(label.waitForExistence(timeout: 8))
@@ -1017,71 +1193,94 @@ final class EtchUITests: XCTestCase {
         XCUIDevice.shared.orientation = .landscapeLeft
         defer { XCUIDevice.shared.orientation = .portrait }
         let app = launchApp(hasCompletedInkGuide: true)
-        openLibrary(in: app)
+        let title = app.buttons["binder-title"]
+        createNotebook(named: "Draft", in: app)
+        XCTAssertTrue(waitForLabel(binderTitle("Draft"), of: title, timeout: 5))
 
-        app.buttons["New Folder"].tap()
-        let folderName = app.textFields["Folder name"]
+        let index = openIndex(in: app)
+        app.buttons["switcher-new-folder"].tap()
+        XCTAssertTrue(app.navigationBars["New Section"].waitForExistence(timeout: 3))
+        let folderName = app.textFields["Section name, like MTX"]
         XCTAssertTrue(folderName.waitForExistence(timeout: 3))
+        folderName.tap()
         folderName.typeText("Physics")
         app.buttons["Save"].tap()
-        let physics = folderRow("Physics", in: app)
+        // A new section opens at once, empty but ready for a notebook.
+        XCTAssertTrue(waitForLabel("New notebook in Physics", of: app.buttons["switcher-new-notebook"], timeout: 3))
+        app.buttons["switcher-back"].tap()
+        let physics = sectionRow("Physics", in: app)
         XCTAssertTrue(physics.waitForExistence(timeout: 3))
-        XCTAssertEqual(physics.value as? String, "0 notebooks")
+        XCTAssertEqual(physics.label, "Section Physics, 0 notebooks")
 
-        let card = app.buttons["notebook-card"].firstMatch
-        XCTAssertTrue(card.waitForExistence(timeout: 3))
-        card.press(forDuration: 1.0)
+        let loose = sectionRow("Loose sheets", in: app)
+        XCTAssertEqual(loose.label, "Section Loose sheets, 1 notebook")
+        loose.tap()
+        let draft = notebookRow("Draft", in: app)
+        XCTAssertTrue(draft.waitForExistence(timeout: 3))
+        draft.press(forDuration: 1.0)
         app.buttons["Rename"].tap()
         let notebookName = app.textFields["Notebook name"]
         XCTAssertTrue(notebookName.waitForExistence(timeout: 3))
         notebookName.clearAndType("Lab Notes")
         app.buttons["Save"].tap()
-        XCTAssertTrue(app.staticTexts["Lab Notes"].waitForExistence(timeout: 3))
+        let lab = notebookRow("Lab Notes", in: app)
+        XCTAssertTrue(lab.waitForExistence(timeout: 3))
+        XCTAssertTrue(waitForLabel(binderTitle("Lab Notes"), of: title, timeout: 3), "the page's title follows the rename")
 
-        card.press(forDuration: 1.0)
-        app.buttons["Move to Folder"].tap()
-        app.buttons["Physics"].firstMatch.tap()
+        lab.press(forDuration: 1.0)
+        app.buttons["Move to Section"].tap()
+        let destination = app.buttons["Physics"].firstMatch
+        XCTAssertTrue(destination.waitForExistence(timeout: 3))
+        destination.tap()
+        XCTAssertTrue(lab.waitForNonExistence(timeout: 3), "a moved notebook leaves the loose sheets")
+        app.buttons["switcher-back"].tap()
+        XCTAssertTrue(waitForLabel("Section Physics, 1 notebook", of: physics, timeout: 3))
+        XCTAssertFalse(loose.exists, "with nothing loose, there's no loose-sheets section")
         physics.tap()
-        XCTAssertTrue(app.staticTexts["Lab Notes"].waitForExistence(timeout: 3), "moved notebook shows inside its folder")
-        XCTAssertEqual(physics.value as? String, "1 notebook")
+        XCTAssertTrue(lab.waitForExistence(timeout: 3), "moved notebook shows inside its section")
+        app.buttons["switcher-back"].tap()
 
-        app.buttons["folder-options"].tap()
-        app.buttons["Rename Folder"].tap()
-        let renamed = app.textFields["Folder name"]
+        physics.press(forDuration: 1.0)
+        app.buttons["Rename"].tap()
+        let renamed = app.textFields["Section name"]
         XCTAssertTrue(renamed.waitForExistence(timeout: 3))
         renamed.clearAndType("Mechanics")
         app.buttons["Save"].tap()
-        let mechanics = folderRow("Mechanics", in: app)
+        let mechanics = sectionRow("Mechanics", in: app)
         XCTAssertTrue(mechanics.waitForExistence(timeout: 3))
-        XCTAssertTrue(app.staticTexts["Mechanics"].exists, "the folder's title follows the rename")
+        XCTAssertFalse(physics.exists)
+        keepScreenshot(of: app, named: "Etch Index Sections")
 
-        // Deleting a folder keeps what was in it.
-        let library = app.buttons["library-all"]
-        let before = library.value as? String
+        // Deleting a section keeps what was in it, as loose sheets.
         mechanics.press(forDuration: 1.0)
-        app.buttons["Delete Folder"].firstMatch.tap()
-        XCTAssertTrue(app.staticTexts["Its notebook stays in your library. Nothing inside is deleted."].waitForExistence(timeout: 3), "deleting a folder asks first")
-        app.buttons["Delete Folder"].firstMatch.tap()
+        app.buttons["Delete Section"].firstMatch.tap()
+        XCTAssertTrue(app.staticTexts["Its notebooks stay, as loose sheets. Nothing inside is deleted."].waitForExistence(timeout: 3), "deleting a section asks first")
+        app.buttons["Delete Section"].firstMatch.tap()
         XCTAssertTrue(mechanics.waitForNonExistence(timeout: 3))
-        XCTAssertEqual(library.value as? String, before, "no notebook went with the folder")
-        XCTAssertTrue(app.staticTexts["Library"].waitForExistence(timeout: 3), "the view leaves the deleted folder")
+        XCTAssertTrue(waitForLabel("Section Loose sheets, 1 notebook", of: loose, timeout: 3), "no notebook went with the section")
 
-        let search = app.searchFields.firstMatch
+        let search = app.textFields["switcher-search"]
         search.tap()
         search.typeText("zzz")
-        XCTAssertFalse(app.buttons["notebook-card"].firstMatch.waitForExistence(timeout: 1))
-        search.buttons.firstMatch.tap()
+        XCTAssertTrue(app.staticTexts["Nothing called “zzz” yet"].waitForExistence(timeout: 3))
+        XCTAssertEqual(app.buttons.matching(identifier: "switcher-notebook").count, 0)
+        app.buttons["Clear search"].tap()
         search.tap()
         search.typeText("lab")
-        XCTAssertTrue(app.buttons["notebook-card"].firstMatch.waitForExistence(timeout: 2))
-        keepScreenshot(of: app, named: "Etch Library Search")
+        XCTAssertTrue(lab.waitForExistence(timeout: 2))
+        keepScreenshot(of: app, named: "Etch Index Search Landscape")
 
-        app.buttons["notebook-card"].firstMatch.press(forDuration: 1.0)
+        // Deleting the open notebook asks first, then lands back in Quick Notes.
+        lab.press(forDuration: 1.0)
         app.buttons["Delete"].tap()
         let confirm = app.buttons["Delete Notebook"]
         XCTAssertTrue(confirm.waitForExistence(timeout: 3), "delete must ask first")
         confirm.tap()
-        XCTAssertTrue(app.buttons["notebook-card"].firstMatch.waitForNonExistence(timeout: 3))
+        XCTAssertTrue(index.waitForNonExistence(timeout: 5))
+        XCTAssertTrue(waitForLabel(binderTitle("Quick Notes"), of: title, timeout: 5))
+        openIndex(in: app)
+        XCTAssertEqual(app.buttons.matching(identifier: "switcher-notebook").count, 0)
+        XCTAssertEqual(app.buttons.matching(identifier: "switcher-folder").count, 0)
     }
 
     @MainActor
@@ -1166,23 +1365,34 @@ final class EtchUITests: XCTestCase {
     @MainActor
     @discardableResult
     private func createCanvasNotebook(named title: String, paper: String? = nil, in app: XCUIApplication) -> XCUIElement {
-        XCTAssertTrue(app.otherElements["notebook-pages-workspace"].waitForExistence(timeout: 5))
-        openLibrary(in: app)
-        app.buttons["New Notebook"].firstMatch.tap()
-        app.buttons["notebook-layout-canvas"].tap()
+        createNotebook(named: title, canvas: true, paper: paper, in: app)
+        let workspace = app.otherElements["notebook-canvas-workspace"]
+        XCTAssertTrue(workspace.waitForExistence(timeout: 5))
+        sleep(1)
+        return workspace
+    }
+
+    // Makes a notebook through the index's New notebook row; a nil name keeps the sheet's suggestion.
+    @MainActor
+    private func createNotebook(named title: String?, canvas: Bool = false, paper: String? = nil, in app: XCUIApplication) {
+        let workspace = app.otherElements.matching(NSPredicate(format: "identifier IN %@", ["notebook-pages-workspace", "notebook-canvas-workspace"]))
+        XCTAssertTrue(workspace.firstMatch.waitForExistence(timeout: 5))
+        let index = openIndex(in: app)
+        app.buttons.matching(identifier: "switcher-new-notebook").firstMatch.tap()
+        XCTAssertTrue(app.navigationBars["New Notebook"].waitForExistence(timeout: 3))
+        if canvas { app.buttons["notebook-layout-canvas"].tap() }
         if let paper {
             let style = app.buttons[paper].firstMatch
             XCTAssertTrue(style.waitForExistence(timeout: 3), "\(paper) paper choice")
             style.tap()
         }
-        let name = app.textFields["new-notebook-name"]
-        name.tap()
-        name.typeText(title)
-        app.buttons["Create"].tap()
-        let workspace = app.otherElements["notebook-canvas-workspace"]
-        XCTAssertTrue(workspace.waitForExistence(timeout: 5))
-        sleep(1)
-        return workspace
+        if let title {
+            let name = app.textFields["new-notebook-name"]
+            name.tap()
+            name.typeText(title)
+        }
+        app.buttons["new-notebook-create"].tap()
+        XCTAssertTrue(index.waitForNonExistence(timeout: 5), "making a notebook opens it")
     }
 
     // Finds the cream paper along the middle row of a screenshot and returns the empty margin on each side in pixels.
@@ -1205,8 +1415,12 @@ final class EtchUITests: XCTestCase {
             return true
         }
         guard drawn else { return nil }
+        // Paper averages about 242 and the desk about 229; both carry grain, so each column is judged by the median of
+        // its neighbours rather than by one speck.
+        let luminance = (0..<width).map { x in (Int(row[x * 4]) + Int(row[x * 4 + 1]) + Int(row[x * 4 + 2])) / 3 }
         let paper = (0..<width).filter { x in
-            row[x * 4] > 245 && row[x * 4 + 1] > 240 && row[x * 4 + 2] > 228
+            let window = luminance[max(0, x - 2)...min(width - 1, x + 2)].sorted()
+            return window[window.count / 2] > 236
         }
         guard let first = paper.first, let last = paper.last else { return nil }
         return (first, width - 1 - last)
@@ -1257,18 +1471,43 @@ final class EtchUITests: XCTestCase {
         item.tap()
     }
 
-    private func folderRow(_ name: String, in app: XCUIApplication) -> XCUIElement {
-        app.buttons.matching(identifier: "library-folder").matching(NSPredicate(format: "label == %@", name)).firstMatch
+    private func binderTitle(_ notebook: String) -> String {
+        "\(notebook). Open the notebook index"
     }
 
-    private func openLibrary(in app: XCUIApplication) {
-        let notebooks = app.buttons["open-switcher"]
-        XCTAssertTrue(notebooks.waitForExistence(timeout: 5))
-        notebooks.tap()
-        let library = app.buttons["switcher-library"]
-        XCTAssertTrue(library.waitForExistence(timeout: 3))
-        library.tap()
-        XCTAssertTrue(app.staticTexts["Library"].waitForExistence(timeout: 5))
+    private func notebookRow(_ name: String, in app: XCUIApplication) -> XCUIElement {
+        app.buttons.matching(identifier: "switcher-notebook").matching(NSPredicate(format: "label == %@", name)).firstMatch
+    }
+
+    private func sectionRow(_ name: String, in app: XCUIApplication) -> XCUIElement {
+        app.buttons.matching(identifier: "switcher-folder").matching(NSPredicate(format: "label BEGINSWITH %@", "Section \(name),")).firstMatch
+    }
+
+    @MainActor
+    @discardableResult
+    private func openIndex(in app: XCUIApplication, using opener: String = "open-switcher") -> XCUIElement {
+        let button = app.buttons[opener]
+        XCTAssertTrue(button.waitForExistence(timeout: 5))
+        button.tap()
+        let index = app.descendants(matching: .any)["notebook-switcher"]
+        XCTAssertTrue(index.waitForExistence(timeout: 3), "\(opener) opens the index")
+        return index
+    }
+
+    @MainActor
+    private func openNotebook(named name: String, in app: XCUIApplication) {
+        XCTAssertTrue(app.otherElements["notebook-pages-workspace"].waitForExistence(timeout: 8))
+        let index = openIndex(in: app)
+        let row = notebookRow(name, in: app)
+        if !row.waitForExistence(timeout: 1) {
+            let search = app.textFields["switcher-search"]
+            search.tap()
+            search.typeText(name)
+        }
+        XCTAssertTrue(row.waitForExistence(timeout: 3), "\(name) is in the index")
+        row.tap()
+        XCTAssertTrue(index.waitForNonExistence(timeout: 5))
+        XCTAssertTrue(waitForLabel(binderTitle(name), of: app.buttons["binder-title"], timeout: 5))
     }
 
     @MainActor

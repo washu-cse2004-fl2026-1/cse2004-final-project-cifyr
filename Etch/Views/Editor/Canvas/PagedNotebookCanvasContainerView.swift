@@ -38,9 +38,9 @@ final class PagedNotebookCanvasContainerView: UIView {
     var pageFitZoom: CGFloat { appliedMinimumZoom ?? scrollView.minimumZoomScale }
     var lastRequestedTerminalPageID: UUID?
     var previousActivePageID: UUID?
-    var pageCreationPullProgress: CGFloat = 0
-    var isPageCreationArmed = false
-    var pageCreationArmTask: Task<Void, Never>?
+    var pageCreationPull = PageCreationPull()
+    // Flick speed at the last lift, in points per millisecond toward the pull.
+    var pageCreationReleaseVelocity: CGFloat = 0
     let pageCreationIndicator = PageCreationPullIndicatorView()
     let logger = Logger(subsystem: "com.cadenwarren.etch", category: "canvas")
     var lastPencilTouch: PencilTouchObserver.Touch?
@@ -86,8 +86,13 @@ final class PagedNotebookCanvasContainerView: UIView {
     // The largest touch each tap recognizer has taken for the tap now on the glass.
     var fingerTouchRadius: [ObjectIdentifier: CGFloat] = [:]
     var isPencilDown = false
+    var isPencilHovering = false
     var lastPencilLiftAt: TimeInterval = -.infinity
-    var scrollUnlockTask: Task<Void, Never>?
+    var renderAfterLiftTask: Task<Void, Never>?
+    // The scroll indicator sits under the writing palm, so it stays hidden while writing and a moment after.
+    var hidesIndicatorForWriting = false
+    var indicatorReturnTask: Task<Void, Never>?
+    let edgeSwipe = UIScreenEdgePanGestureRecognizer()
     var holdPreviewTimeout: Task<Void, Never>?
     let palmTouches = PalmTouchObserver()
     // Re-zooming PencilKit's canvas while a stroke is live drops ink, so a zoom change waits for the lift.
@@ -107,7 +112,7 @@ final class PagedNotebookCanvasContainerView: UIView {
 
     override init(frame: CGRect) {
         super.init(frame: frame)
-        backgroundColor = UIColor(EtchTheme.shell)
+        backgroundColor = GraphitePaper.toothedColor(UIColor(EtchTheme.shell))
         clipsToBounds = true
 
         scrollView.delegate = self
@@ -116,13 +121,18 @@ final class PagedNotebookCanvasContainerView: UIView {
         scrollView.alwaysBounceVertical = true
         scrollView.bounces = true
         scrollView.bouncesZoom = false
+        // UIKit snaps any rate to .normal (0.998) or .fast (0.99), so a throw keeps .normal's curve and is shortened
+        // to the rate's distance in scrollViewWillEndDragging.
         scrollView.decelerationRate = .normal
+        logger.info("Scroll deceleration rate \(Self.decelerationRate) (throws projected; UIKit runs .normal)")
+        // A mostly vertical drag on a zoomed page stays vertical instead of wobbling sideways.
+        scrollView.isDirectionalLockEnabled = true
         scrollView.delaysContentTouches = false
         scrollView.canCancelContentTouches = true
         scrollView.showsHorizontalScrollIndicator = false
         scrollView.showsVerticalScrollIndicator = true
         scrollView.contentInsetAdjustmentBehavior = .never
-        scrollView.maximumZoomScale = 4
+        scrollView.maximumZoomScale = NotebookCanvasLayout.pageMaximumZoom
         scrollView.panGestureRecognizer.allowedTouchTypes = [
             NSNumber(value: UITouch.TouchType.direct.rawValue),
             NSNumber(value: UITouch.TouchType.indirectPointer.rawValue)
@@ -174,7 +184,7 @@ final class PagedNotebookCanvasContainerView: UIView {
             addGestureRecognizer(recognizer)
         }
 
-        let edgeSwipe = UIScreenEdgePanGestureRecognizer(target: self, action: #selector(handleEdgeSwipe(_:)))
+        edgeSwipe.addTarget(self, action: #selector(handleEdgeSwipe(_:)))
         edgeSwipe.edges = .left
         edgeSwipe.allowedTouchTypes = [NSNumber(value: UITouch.TouchType.direct.rawValue)]
         edgeSwipe.delegate = self
@@ -197,10 +207,34 @@ final class PagedNotebookCanvasContainerView: UIView {
         palmTouches.delegate = self
         addGestureRecognizer(palmTouches)
         scrollView.panBelongsToPalm = { [weak self] in
-            guard let self, self.palmTouches.isPalmDown else { return false }
-            return self.isPencilDown || ProcessInfo.processInfo.systemUptime - self.lastPencilLiftAt < 3
+            guard let self else { return false }
+            return Self.panBelongsToPalm(
+                palmDown: self.palmTouches.isPalmDown,
+                fingertipDown: self.palmTouches.isFingertipDown,
+                pencilDown: self.isPencilDown,
+                now: ProcessInfo.processInfo.systemUptime,
+                lastPencilLiftAt: self.lastPencilLiftAt
+            )
         }
+        scrollView.pencilHoldsScroll = { [weak self] in
+            guard let self else { return nil }
+            if self.isPencilDown { return "the Pencil is down" }
+            return self.isPencilHovering ? "the Pencil is hovering" : nil
+        }
+
+        // Pencil hover comes before the palm lands, so scrolling is locked before the hand can drag the page.
+        let hover = UIHoverGestureRecognizer(target: self, action: #selector(handlePencilHover(_:)))
+        hover.allowedTouchTypes = [NSNumber(value: UITouch.TouchType.pencil.rawValue)]
+        hover.delegate = self
+        addGestureRecognizer(hover)
     }
+
+    // UIKit's normal glide: the owner tried a shorter throw on the iPad and preferred this. -EtchDecelerationRate
+    // overrides it for comparisons.
+    static let decelerationRate: CGFloat = {
+        let override = UserDefaults.standard.double(forKey: "EtchDecelerationRate")
+        return override > 0.9 && override < 1 ? override : UIScrollView.DecelerationRate.normal.rawValue
+    }()
 
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
@@ -209,7 +243,9 @@ final class PagedNotebookCanvasContainerView: UIView {
     // on a control as the writing hand.
     override func willMove(toWindow newWindow: UIWindow?) {
         super.willMove(toWindow: newWindow)
-        guard newWindow == nil, isPencilDown else { return }
+        guard newWindow == nil else { return }
+        isPencilHovering = false
+        guard isPencilDown else { return }
         let now = ProcessInfo.processInfo.systemUptime
         logger.info("Canvas left the window with the Pencil down; ending its touch")
         isPencilDown = false
@@ -284,8 +320,7 @@ final class PagedNotebookCanvasContainerView: UIView {
         self.configuration = configuration
         pageSizes = pages.map { $0.page.size.cgSize }
         scrollView.alwaysBounceVertical = mode == .pages
-        // An endless canvas has no length for an indicator to show.
-        scrollView.showsVerticalScrollIndicator = mode == .pages
+        updateScrollIndicator()
         configureFingerInput()
         layoutPageSurfaces(items: pages)
 
@@ -339,6 +374,12 @@ final class PagedNotebookCanvasContainerView: UIView {
     #endif
 
     // Each surface sets its own drawing policy when its configuration changes (surface.update).
+    // An endless canvas has no length for an indicator to show.
+    func updateScrollIndicator() {
+        let shows = mode == .pages && !hidesIndicatorForWriting
+        if scrollView.showsVerticalScrollIndicator != shows { scrollView.showsVerticalScrollIndicator = shows }
+    }
+
     private func configureFingerInput() {
         let touches = configuration.fingerDrawing ? 2 : 1
         if scrollView.panGestureRecognizer.minimumNumberOfTouches != touches {

@@ -1282,6 +1282,7 @@ final class GestureHarness {
             setPaper: { [unowned self] updated, _ in paper = updated },
             now: { [unowned self] in now }
         )
+        session.remoteMathPause = .zero
     }
 
     func pencil(_ strokes: [PKStroke]) {
@@ -1307,6 +1308,15 @@ final class GestureHarness {
         for _ in 0..<200 where session.proposal?.isReading == true {
             try? await Task.sleep(for: .milliseconds(25))
         }
+    }
+
+    // Waits for an "=" to be offered, taps it, and waits for its answer or failure to show; returns at once if nothing
+    // is offered in time.
+    func askForAnswer(polls: Int = 160) async {
+        for _ in 0..<polls where session.proposal?.mathStage != .offered { try? await Task.sleep(for: .milliseconds(25)) }
+        guard session.proposal?.mathStage == .offered else { return }
+        await tapProposal()
+        for _ in 0..<polls where session.proposal?.mathStage == .working { try? await Task.sleep(for: .milliseconds(25)) }
     }
 
     func tapProposal() async {

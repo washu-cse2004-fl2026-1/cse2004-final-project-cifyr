@@ -53,6 +53,7 @@ final class EditorHistoryController: ObservableObject {
     }
 
     var newestName: String? { undoEntries.last?.name }
+    var newestRedoName: String? { redoEntries.last?.name }
 
     func undo() {
         guard let entry = undoEntries.popLast() else { return }

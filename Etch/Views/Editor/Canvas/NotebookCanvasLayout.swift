@@ -63,11 +63,15 @@ struct NotebookCanvasLayout: Equatable {
     static let textureLimit: CGFloat = 16_384 - 64
     #endif
 
-    static let horizontalPadding: CGFloat = 56
-    static let verticalPadding: CGFloat = 56
-    static let pageGap: CGFloat = 44
-    static let pageFitMargin: CGFloat = 28
-    static let pageCreationPullThreshold: CGFloat = 96
+    // No wider than the fit margin: at the fit (never above 1) the padded content is then no wider than the screen, so
+    // a vertical drag can't slide the page sideways.
+    static let horizontalPadding: CGFloat = pageFitMargin
+    static let verticalPadding: CGFloat = 36
+    static let pageGap: CGFloat = 20
+    static let pageFitMargin: CGFloat = 14
+    static let pageCreationPullThreshold: CGFloat = 72
+    // Page ink renders no sharper than this zoom (NotebookPageSurfaceView.setRenderZoom), so pages zoom no closer.
+    static let pageMaximumZoom: CGFloat = 3
 
     static func pages(sizes: [CGSize]) -> NotebookCanvasLayout {
         guard !sizes.isEmpty else { return NotebookCanvasLayout(pageFrames: [], contentSize: .zero) }
@@ -224,10 +228,34 @@ struct NotebookCanvasLayout: Equatable {
     // Pages zoom out past the fit to see several at once, down to this share of it.
     static let pageOverviewZoom: CGFloat = 0.3
 
-    // A pinch let go near the fit settles on it, so the page wants to sit full screen; further out it stays put.
+    // A pinch let go just off the fit settles on it, so the page wants to sit full screen; a deliberate zoom stays put.
     static func settledPageZoom(_ scale: CGFloat, fit: CGFloat) -> CGFloat {
         guard fit > 0 else { return scale }
-        return scale >= fit * 0.75 && scale <= fit * 1.08 ? fit : scale
+        return scale >= fit * 0.9 && scale <= fit * 1.06 ? fit : scale
+    }
+
+    // Where a throw at `velocity` (points per millisecond) comes to rest at `rate`, held inside the content; nil when
+    // the page is already past an edge, which UIKit bounces back from on its own.
+    static func projectedScrollTarget(offset: CGPoint, velocity: CGPoint, rate: CGFloat, minimum: CGPoint, maximum: CGPoint) -> CGPoint? {
+        guard rate > 0, rate < 1,
+              offset.x >= minimum.x - 0.5, offset.x <= maximum.x + 0.5,
+              offset.y >= minimum.y - 0.5, offset.y <= maximum.y + 0.5 else { return nil }
+        let reach = rate / (1 - rate)
+        return CGPoint(
+            x: min(maximum.x, max(minimum.x, offset.x + velocity.x * reach)),
+            y: min(maximum.y, max(minimum.y, offset.y + velocity.y * reach))
+        )
+    }
+
+    // Picture pixels per page point. Pages on or near the screen get enough for the zoom; ones a few screens off keep 1;
+    // far ones a stand-in about 256 px on its long side, so a fast scroll shows a blurred page instead of a blank one.
+    static let pictureStandInPixels: CGFloat = 256
+
+    static func pictureScale(pageFrame: CGRect, visible: CGRect, zoom: CGFloat, screenScale: CGFloat) -> CGFloat {
+        if pageFrame.intersects(visible.insetBy(dx: 0, dy: -visible.height)) { return zoom * screenScale > 1.25 ? 2 : 1 }
+        if pageFrame.intersects(visible.insetBy(dx: 0, dy: -visible.height * 4)) { return 1 }
+        let longest = max(pageFrame.width, pageFrame.height)
+        return longest > 0 ? min(1, pictureStandInPixels / longest) : 1
     }
 
     static func pageCreationPullProgress(
@@ -245,5 +273,31 @@ struct NotebookCanvasLayout: Equatable {
         )
         let distance = max(0, contentOffsetY - maximumOffsetY)
         return min(1, distance / threshold)
+    }
+}
+
+// Pulling past the last page adds one. Reaching the threshold arms it at once; easing back below 60% disarms it. Let
+// go armed and not flicking, and the page is added.
+struct PageCreationPull: Equatable {
+    static let keepsArmedFrom: CGFloat = 0.6
+    // Points per millisecond toward the pull; a release this fast is a flick that ran into the end, not a pull.
+    static let flickVelocity: CGFloat = 1
+
+    private(set) var progress: CGFloat = 0
+    private(set) var isArmed = false
+
+    // True when this step armed it.
+    mutating func update(progress: CGFloat) -> Bool {
+        self.progress = progress
+        if !isArmed, progress >= 1 {
+            isArmed = true
+            return true
+        }
+        if isArmed, progress < Self.keepsArmedFrom { isArmed = false }
+        return false
+    }
+
+    func addsPage(releaseVelocity: CGFloat) -> Bool {
+        isArmed && progress >= Self.keepsArmedFrom && releaseVelocity < Self.flickVelocity
     }
 }

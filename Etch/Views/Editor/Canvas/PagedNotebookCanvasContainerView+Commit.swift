@@ -65,15 +65,16 @@ extension PagedNotebookCanvasContainerView: PKCanvasViewDelegate {
         }
     }
 
-    // The scroll view stops listening while the Pencil writes, so the resting hand can't drag the page.
+    // The page's pan and pinch won't begin while the Pencil is down (NotebookScrollView), so the resting hand can't
+    // drag the page. They stay enabled: a recognizer switched back on ignores fingers already on the glass.
     func pencilTouchBegan() {
         isPencilDown = true
         PencilActivity.began()
         onPencilActivity(true)
-        scrollUnlockTask?.cancel()
+        renderAfterLiftTask?.cancel()
         holdPreviewTimeout?.cancel()
-        scrollView.panGestureRecognizer.isEnabled = false
-        scrollView.pinchGestureRecognizer?.isEnabled = false
+        hideScrollIndicatorForWriting()
+        cancelRunningScrollGestures(reason: "the Pencil touched down")
         // A fling or a recenter still moving would slide the page under the tip; disabling the pan doesn't stop either.
         cancelCanvasFlight()
         // So would a zoom settling on the page fit or an animated scroll to a page.
@@ -91,15 +92,16 @@ extension PagedNotebookCanvasContainerView: PKCanvasViewDelegate {
         PencilActivity.ended(at: touch.endedAt)
         onPencilActivity(false)
         lastPencilLiftAt = touch.endedAt
-        scrollUnlockTask?.cancel()
-        // The stroke lands after the lift on an iPad; a zoom that waited re-renders once it has.
-        scrollUnlockTask = Task { @MainActor [weak self] in
-            try? await Task.sleep(for: .milliseconds(250))
-            guard let self, !Task.isCancelled, !self.isPencilDown else { return }
-            self.scrollView.panGestureRecognizer.isEnabled = true
-            self.scrollView.pinchGestureRecognizer?.isEnabled = true
-            if self.renderScaleWaitsForLift { self.updateRenderScale() }
+        renderAfterLiftTask?.cancel()
+        // The stroke lands after the lift on an iPad; a zoom that waited re-renders once it has. Scrolling doesn't wait.
+        if renderScaleWaitsForLift {
+            renderAfterLiftTask = Task { @MainActor [weak self] in
+                try? await Task.sleep(for: .milliseconds(250))
+                guard let self, !Task.isCancelled, !self.isPencilDown, self.renderScaleWaitsForLift else { return }
+                self.updateRenderScale()
+            }
         }
+        showScrollIndicatorAfterWriting()
         lastPencilTouch = touch
         // The commit replaces the preview; this only catches a stroke that never commits. The next touch cancels it,
         // so it can't clear that touch's own preview.
@@ -116,6 +118,24 @@ extension PagedNotebookCanvasContainerView: PKCanvasViewDelegate {
         let page = pageViews.values.first { $0.bounds.contains($0.convert(touch.location, from: self)) }
             .map { InkGestureSession.EraserTapPage(pageID: $0.pageID, point: $0.convert(touch.location, from: self)) }
         onEraserTap(touch.endedAt, touch.endedAt - touch.duration, touch.location, page)
+    }
+
+    private func hideScrollIndicatorForWriting() {
+        indicatorReturnTask?.cancel()
+        indicatorReturnTask = nil
+        guard !hidesIndicatorForWriting else { return }
+        hidesIndicatorForWriting = true
+        updateScrollIndicator()
+    }
+
+    private func showScrollIndicatorAfterWriting() {
+        indicatorReturnTask?.cancel()
+        indicatorReturnTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .seconds(1))
+            guard let self, !Task.isCancelled, !self.isPencilDown else { return }
+            self.hidesIndicatorForWriting = false
+            self.updateScrollIndicator()
+        }
     }
 
     private func expireUnlandedInkTouches(on page: NotebookPageSurfaceView) {

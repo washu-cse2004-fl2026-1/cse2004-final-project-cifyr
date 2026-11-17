@@ -239,10 +239,14 @@ final class NotebookPageSurfaceView: UIView, UIPencilInteractionDelegate {
         paperView.assetURL = assetURL
         if appliedChrome != showsPageChrome {
             appliedChrome = showsPageChrome
-            paperView.layer.shadowColor = showsPageChrome ? UIColor.black.cgColor : UIColor.clear.cgColor
-            paperView.layer.shadowOpacity = showsPageChrome ? 0.13 : 0
-            paperView.layer.shadowRadius = showsPageChrome ? 18 : 0
-            paperView.layer.shadowOffset = showsPageChrome ? CGSize(width: 0, height: 7) : .zero
+            // A sheet on the pad, not a card: a hard pencil-grey edge offset below it, never a blur.
+            paperView.layer.shadowColor = showsPageChrome ? UIColor(GraphitePalette.graphite).cgColor : UIColor.clear.cgColor
+            paperView.layer.shadowOpacity = showsPageChrome ? 0.16 : 0
+            paperView.layer.shadowRadius = 0
+            paperView.layer.shadowOffset = showsPageChrome ? CGSize(width: 1.5, height: 2.5) : .zero
+            // A drawn edge too: on a bright screen the paper and the desk alone are too close to tell apart.
+            paperView.layer.borderColor = UIColor(red: 0.722, green: 0.741, blue: 0.761, alpha: 1).cgColor
+            paperView.layer.borderWidth = showsPageChrome ? 1 : 0
         }
 
         if canvasView.isUserInteractionEnabled != isLoaded {
@@ -363,7 +367,7 @@ final class NotebookPageSurfaceView: UIView, UIPencilInteractionDelegate {
         requestedRenderZoom = zoom
         let clamped = isEndless
             ? min(max(zoom, NotebookCanvasLayout.canvasMinimumZoom), NotebookCanvasLayout.canvasMaximumZoom)
-            : min(max(zoom, 0.25), 3)
+            : min(max(zoom, 0.25), NotebookCanvasLayout.pageMaximumZoom)
         guard abs(clamped - renderZoom) > (isEndless ? renderZoom * 0.01 : 0.01) else { return }
         renderZoom = clamped
         setNeedsLayout()

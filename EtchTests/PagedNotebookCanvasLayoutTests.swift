@@ -245,8 +245,9 @@ struct PagedNotebookCanvasLayoutTests {
             pageSize: CGSize(width: 1_536, height: 2_048)
         )
 
-        #expect(abs(portrait - 0.5065104167) < 0.0001)
-        #expect(abs(landscape - 0.3798828125) < 0.0001)
+        // The limiting side, less the fit margin on both ends: (834 - 28) / 1536 and (834 - 28) / 2048.
+        #expect(abs(portrait - 0.5247395833) < 0.0001)
+        #expect(abs(landscape - 0.3935546875) < 0.0001)
     }
 
     @Test func minimumZoomFitsTheLargestMixedPage() {
@@ -258,7 +259,7 @@ struct PagedNotebookCanvasLayoutTests {
             ]
         )
 
-        #expect(abs(scale - 0.3798828125) < 0.0001)
+        #expect(abs(scale - 0.3935546875) < 0.0001)
     }
 
     @Test func pageCreationRequiresDeliberateOverscroll() {
@@ -270,14 +271,14 @@ struct PagedNotebookCanvasLayoutTests {
             bottomInset: 0
         )
         let halfway = NotebookCanvasLayout.pageCreationPullProgress(
-            contentOffsetY: 1_048,
+            contentOffsetY: 1_036,
             viewportHeight: 1_000,
             scaledContentHeight: 2_000,
             topInset: 0,
             bottomInset: 0
         )
         let armed = NotebookCanvasLayout.pageCreationPullProgress(
-            contentOffsetY: 1_110,
+            contentOffsetY: 1_072,
             viewportHeight: 1_000,
             scaledContentHeight: 2_000,
             topInset: 0,
@@ -298,7 +299,7 @@ struct PagedNotebookCanvasLayoutTests {
             bottomInset: 120
         )
         let pulled = NotebookCanvasLayout.pageCreationPullProgress(
-            contentOffsetY: -72,
+            contentOffsetY: -84,
             viewportHeight: 1_000,
             scaledContentHeight: 760,
             topInset: 120,
@@ -321,10 +322,157 @@ struct PagedNotebookCanvasLayoutTests {
     @Test func pagesZoomOutPastTheFitButSettleOnItWhenClose() {
         let fit: CGFloat = 0.5
         #expect(NotebookCanvasLayout.pageOverviewZoom < 0.5, "several pages fit on screen zoomed out")
-        #expect(NotebookCanvasLayout.settledPageZoom(0.42, fit: fit) == fit, "a little past the fit springs back")
-        #expect(NotebookCanvasLayout.settledPageZoom(0.53, fit: fit) == fit)
+        #expect(NotebookCanvasLayout.settledPageZoom(0.46, fit: fit) == fit, "a little past the fit springs back")
+        #expect(NotebookCanvasLayout.settledPageZoom(0.45, fit: fit) == fit, "0.9 of the fit is the edge of the band")
+        #expect(NotebookCanvasLayout.settledPageZoom(0.53, fit: fit) == fit, "1.06 of the fit is the other edge")
+        #expect(NotebookCanvasLayout.settledPageZoom(0.42, fit: fit) == 0.42, "a deliberate zoom out stays")
+        #expect(NotebookCanvasLayout.settledPageZoom(0.54, fit: fit) == 0.54, "a deliberate zoom in stays")
         #expect(NotebookCanvasLayout.settledPageZoom(0.25, fit: fit) == 0.25, "far out stays out")
         #expect(NotebookCanvasLayout.settledPageZoom(1.2, fit: fit) == 1.2, "zoomed in stays in")
+    }
+
+    // Wobble came from content a few points wider than the screen at the fit.
+    @Test(arguments: [
+        CGSize(width: 834, height: 1_194), CGSize(width: 1_194, height: 834),
+        CGSize(width: 1_032, height: 1_376), CGSize(width: 1_376, height: 1_032),
+        CGSize(width: 1_366, height: 1_024), CGSize(width: 2_400, height: 1_600)
+    ])
+    func pagesAtTheFitHaveNoSidewaysSlack(viewport: CGSize) {
+        for sizes in [[CGSize(width: 1_536, height: 2_048)], [CGSize(width: 1_536, height: 1_988), CGSize(width: 2_048, height: 1_536)], [CGSize(width: 600, height: 800)]] {
+            let layout = NotebookCanvasLayout.pages(sizes: sizes)
+            let fit = NotebookCanvasLayout.minimumZoomScale(viewportSize: viewport, pageSizes: sizes)
+            #expect(layout.contentSize.width * fit <= viewport.width + 0.001, "\(sizes) on \(viewport): \(layout.contentSize.width * fit) wide")
+        }
+    }
+
+    @MainActor
+    @Test func pagesZoomNoCloserThanInkRenders() throws {
+        #expect(NotebookCanvasLayout.pageMaximumZoom == 3)
+        let page = NotePage.make(order: 0)
+        let container = PagedNotebookCanvasContainerView(frame: CGRect(x: 0, y: 0, width: 1_032, height: 1_376))
+        container.update(
+            pages: [NotebookCanvasPage(page: page, drawing: PKDrawing(), assetURL: nil)],
+            mode: .pages,
+            configuration: DrawingToolConfiguration(kind: .pen, color: .black, width: 4, fingerDrawing: false)
+        )
+        container.layoutIfNeeded()
+        #expect(container.scrollView.maximumZoomScale == NotebookCanvasLayout.pageMaximumZoom)
+        let surface = try #require(container.pageViews[page.id])
+        surface.setRenderZoom(container.scrollView.maximumZoomScale + 1)
+        #expect(surface.renderZoom == container.scrollView.maximumZoomScale, "ink renders as sharp as the closest zoom")
+        #expect(container.scrollView.isDirectionalLockEnabled)
+        #expect(PagedNotebookCanvasContainerView.decelerationRate == UIScrollView.DecelerationRate.normal.rawValue, "the normal glide, as before")
+    }
+
+    // The sideways scroll-indicator inset would float the bar beside a zoomed-out column of pages.
+    @MainActor
+    @Test func scrollIndicatorKeepsToTheScreenEdge() {
+        let page = NotePage.make(order: 0)
+        let container = PagedNotebookCanvasContainerView(frame: CGRect(x: 0, y: 0, width: 1_032, height: 1_376))
+        container.update(
+            pages: [NotebookCanvasPage(page: page, drawing: PKDrawing(), assetURL: nil)],
+            mode: .pages,
+            configuration: DrawingToolConfiguration(kind: .pen, color: .black, width: 4, fingerDrawing: false)
+        )
+        container.layoutIfNeeded()
+        container.scrollView.setZoomScale(container.scrollView.minimumZoomScale, animated: false)
+        container.centerZoomedContent()
+        #expect(container.scrollView.contentInset.left > 100, "the zoomed-out column is centered")
+        #expect(container.scrollView.verticalScrollIndicatorInsets.left == 0 && container.scrollView.verticalScrollIndicatorInsets.right == 0)
+        #expect(container.scrollView.verticalScrollIndicatorInsets.top == container.scrollView.contentInset.top)
+        #expect(container.scrollView.showsVerticalScrollIndicator)
+
+        container.pencilTouchBegan()
+        #expect(!container.scrollView.showsVerticalScrollIndicator, "hidden under the writing hand")
+        #expect(container.scrollView.panGestureRecognizer.isEnabled, "the pan stays enabled; it just won't begin")
+        container.willMove(toWindow: nil)
+    }
+
+    // A rotation while zoomed in keeps the same spot in the middle of the screen.
+    @MainActor
+    @Test func resizingWhileZoomedKeepsTheCenterInView() {
+        let page = NotePage.make(order: 0)
+        let container = PagedNotebookCanvasContainerView(frame: CGRect(x: 0, y: 0, width: 1_032, height: 1_376))
+        container.update(
+            pages: [NotebookCanvasPage(page: page, drawing: PKDrawing(), assetURL: nil)],
+            mode: .pages,
+            configuration: DrawingToolConfiguration(kind: .pen, color: .black, width: 4, fingerDrawing: false)
+        )
+        container.layoutIfNeeded()
+        let zoom = container.pageFitZoom * 2
+        container.scrollView.setZoomScale(zoom, animated: false)
+        container.centerZoomedContent()
+        container.scrollView.contentOffset = CGPoint(x: 300, y: 900)
+        let before = CGPoint(x: (300 + 1_032 / 2) / zoom, y: (900 + 1_376 / 2) / zoom)
+
+        container.frame = CGRect(x: 0, y: 0, width: 1_376, height: 1_032)
+        container.layoutIfNeeded()
+        let after = container.visibleContentCenter(zoomScale: container.scrollView.zoomScale)
+        #expect(container.scrollView.zoomScale == zoom)
+        #expect(abs((after?.x ?? 0) - before.x) < 1 && abs((after?.y ?? 0) - before.y) < 1, "center moved from \(before) to \(String(describing: after))")
+    }
+
+    @Test func pullArmsAtTheThresholdWithoutAHold() {
+        var pull = PageCreationPull()
+        let partway = pull.update(progress: 0.5)
+        #expect(!partway && !pull.isArmed)
+        let reached = pull.update(progress: 1)
+        #expect(reached, "arms the moment it reaches the threshold")
+        #expect(pull.isArmed)
+        let again = pull.update(progress: 1)
+        #expect(!again, "arms once")
+        #expect(pull.addsPage(releaseVelocity: 0))
+    }
+
+    @Test func armedPullAddsWhenLetGoAboveSixtyPercent() {
+        var pull = PageCreationPull()
+        _ = pull.update(progress: 1)
+        _ = pull.update(progress: 0.65)
+        #expect(pull.isArmed)
+        #expect(pull.addsPage(releaseVelocity: 0.2), "eased back a little, still adds")
+        _ = pull.update(progress: 0.55)
+        #expect(!pull.isArmed, "eased back below 60% disarms")
+        #expect(!pull.addsPage(releaseVelocity: 0))
+        _ = pull.update(progress: 0.9)
+        #expect(!pull.addsPage(releaseVelocity: 0), "pulling partway again doesn't re-arm")
+
+        var short = PageCreationPull()
+        _ = short.update(progress: 0.95)
+        #expect(!short.addsPage(releaseVelocity: 0), "never armed")
+    }
+
+    @Test func aFlickIntoTheEndDoesNotAddAPage() {
+        var pull = PageCreationPull()
+        _ = pull.update(progress: 1)
+        #expect(!pull.addsPage(releaseVelocity: 2.5))
+        #expect(!pull.addsPage(releaseVelocity: PageCreationPull.flickVelocity))
+        #expect(pull.addsPage(releaseVelocity: -0.5), "moving back toward the page at release still adds")
+    }
+
+    // UIKit only runs 0.998 or 0.99, so a throw is aimed where 0.994 would stop it: a third as far as UIKit's normal.
+    @Test func throwsStopWhereTheChosenRateWould() throws {
+        let minimum = CGPoint(x: -14, y: -40), maximum = CGPoint(x: -14, y: 20_000)
+        let target = try #require(NotebookCanvasLayout.projectedScrollTarget(offset: CGPoint(x: -14, y: 5_000), velocity: CGPoint(x: 0, y: 3), rate: 0.994, minimum: minimum, maximum: maximum))
+        #expect(abs(target.y - (5_000 + 3 * 0.994 / 0.006)) < 0.01)
+        #expect(target.x == -14)
+        let normal = try #require(NotebookCanvasLayout.projectedScrollTarget(offset: CGPoint(x: -14, y: 5_000), velocity: CGPoint(x: 0, y: 3), rate: 0.998, minimum: minimum, maximum: maximum))
+        #expect(abs((normal.y - 5_000) / (target.y - 5_000) - 3.01) < 0.01, "about a third of UIKit's normal throw")
+        let up = try #require(NotebookCanvasLayout.projectedScrollTarget(offset: CGPoint(x: -14, y: 300), velocity: CGPoint(x: 0, y: -8), rate: 0.994, minimum: minimum, maximum: maximum))
+        #expect(up.y == -40, "held at the top")
+        #expect(NotebookCanvasLayout.projectedScrollTarget(offset: CGPoint(x: -14, y: 20_090), velocity: CGPoint(x: 0, y: 1), rate: 0.994, minimum: minimum, maximum: maximum) == nil, "pulled past the end bounces as UIKit does")
+    }
+
+    @Test func farPagesKeepAStandInPicture() {
+        let visible = CGRect(x: 0, y: 2_000, width: 1_600, height: 1_200)
+        let onScreen = CGRect(x: 14, y: 2_100, width: 1_536, height: 1_988)
+        let fewScreensOff = CGRect(x: 14, y: 6_000, width: 1_536, height: 1_988)
+        let far = CGRect(x: 14, y: 40_000, width: 1_536, height: 1_988)
+        #expect(NotebookCanvasLayout.pictureScale(pageFrame: onScreen, visible: visible, zoom: 0.6, screenScale: 2) == 1)
+        #expect(NotebookCanvasLayout.pictureScale(pageFrame: onScreen, visible: visible, zoom: 1.5, screenScale: 2) == 2)
+        #expect(NotebookCanvasLayout.pictureScale(pageFrame: fewScreensOff, visible: visible, zoom: 1.5, screenScale: 2) == 1)
+        let standIn = NotebookCanvasLayout.pictureScale(pageFrame: far, visible: visible, zoom: 1.5, screenScale: 2)
+        #expect(standIn > 0, "never blank")
+        #expect(abs(far.height * standIn - NotebookCanvasLayout.pictureStandInPixels) < 0.5)
     }
 
     @Test func inkFanOpensTowardThePageAndPicksTheSliceTheFingerIsIn() {
@@ -391,6 +539,28 @@ struct WritingHandTests {
     }
 
     // A pinch with one finger off the selection zooms the page, even when the fingers' midpoint is on it.
+    // Within a second of writing a resting palm holds the page, unless a fingertip (the other hand) is down too.
+    @Test func restingPalmHoldsThePageOnlyWhileWritingAndAlone() {
+        let lift: TimeInterval = 100
+        func palm(_ fingertip: Bool = false, pencil: Bool = false, at now: TimeInterval) -> Bool {
+            PagedNotebookCanvasContainerView.panBelongsToPalm(palmDown: true, fingertipDown: fingertip, pencilDown: pencil, now: now, lastPencilLiftAt: lift)
+        }
+        #expect(palm(pencil: true, at: lift + 30))
+        #expect(palm(at: lift + 0.5))
+        #expect(!palm(at: lift + 1.1), "a second after the lift the page scrolls again")
+        #expect(!palm(true, at: lift + 0.5), "the other hand's fingertip scrolls while the palm rests")
+        #expect(!palm(true, pencil: true, at: lift + 0.5))
+        #expect(!PagedNotebookCanvasContainerView.panBelongsToPalm(palmDown: false, fingertipDown: false, pencilDown: true, now: lift, lastPencilLiftAt: lift))
+        #expect(PagedNotebookCanvasContainerView.palmWindow == 1)
+    }
+
+    @Test func edgeSwipeOpensTheListOnlyWhenThePageCannotScrollLeft() {
+        #expect(PagedNotebookCanvasContainerView.edgeSwipeOpensList(mode: .pages, contentOffsetX: -14, leftInset: 14), "at the fit")
+        #expect(PagedNotebookCanvasContainerView.edgeSwipeOpensList(mode: .pages, contentOffsetX: 0, leftInset: 0), "zoomed in, at the left edge")
+        #expect(!PagedNotebookCanvasContainerView.edgeSwipeOpensList(mode: .pages, contentOffsetX: 220, leftInset: 0), "zoomed in, scrolled right")
+        #expect(PagedNotebookCanvasContainerView.edgeSwipeOpensList(mode: .canvas, contentOffsetX: 220, leftInset: 5_000))
+    }
+
     @Test func pinchBegunOffTheSelectionZoomsThePage() {
         let selection = CGRect(x: 100, y: 100, width: 200, height: 200)
         let on = CGPoint(x: 150, y: 150), off = CGPoint(x: 330, y: 150)

@@ -21,6 +21,7 @@ final class AppStore: ObservableObject {
     static let practiceVersionKey = "Etch.PracticeSheetVersion"
     static let tourNotebookKey = "Etch.TourNotebookID"
     static let lastImportFolderKey = "Etch.LastImportFolderID"
+    static let quickNotesName = "Quick Notes"
     @Published private(set) var library = LibrarySnapshot()
     @Published private(set) var notebookPreviews: [UUID: UIImage] = [:]
     @Published var selectedFolderID: UUID?
@@ -92,21 +93,18 @@ final class AppStore: ObservableObject {
         defer { isLoaded = true }
         do {
             library = try await repository.loadLibrary()
-            var starterNotebookID: UUID?
-            if library.notebooks.isEmpty {
-                var starter = Notebook.make(name: "My First Notebook", paper: .ruled, cover: .clay)
-                starter.lastOpenedAt = .now
-                library.notebooks = [starter]
-                starterNotebookID = starter.id
+            // There is no home screen: every launch opens on Quick Notes, made on first launch.
+            if !library.notebooks.contains(where: \.isQuickNote) {
+                var quickNote = Notebook.make(name: Self.quickNotesName, paper: .dotted, cover: .ink, isQuickNote: true)
+                quickNote.lastOpenedAt = .now
+                library.notebooks.append(quickNote)
+                logger.info("Made Quick Notes \(quickNote.id.uuidString, privacy: .public) for a library of \(self.library.notebooks.count - 1) notebooks")
                 try await repository.saveLibrary(library)
             }
-            if let rawID = UserDefaults.standard.string(forKey: Self.lastNotebookKey),
-               let id = UUID(uuidString: rawID),
-               library.notebooks.contains(where: { $0.id == id }) {
-                selectedNotebookID = id
-            } else if let starterNotebookID {
-                selectedNotebookID = starterNotebookID
-                UserDefaults.standard.set(starterNotebookID.uuidString, forKey: Self.lastNotebookKey)
+            if let quickNote = library.notebooks.first(where: \.isQuickNote) {
+                selectedNotebookID = quickNote.id
+                UserDefaults.standard.set(quickNote.id.uuidString, forKey: Self.lastNotebookKey)
+                logger.info("Launching into Quick Notes \(quickNote.id.uuidString, privacy: .public)")
             }
             await loadLibraryPreviews()
             logger.info("Library ready with \(self.library.notebooks.count) notebooks")
@@ -239,6 +237,11 @@ final class AppStore: ObservableObject {
     }
 
     func deleteNotebook(id: UUID) async {
+        // Quick Notes is where the binder opens; it can be emptied but not thrown away.
+        guard library.notebooks.first(where: { $0.id == id })?.isQuickNote != true else {
+            logger.info("Kept Quick Notes \(id.uuidString, privacy: .public): it can't be deleted")
+            return
+        }
         for key in Array(unsavedDrawings.keys) where key.notebookID == id {
             saveTasks[key]?.cancel()
             unsavedDrawings[key] = nil
@@ -247,8 +250,11 @@ final class AppStore: ObservableObject {
         library.notebooks.removeAll { $0.id == id }
         notebookPreviews[id] = nil
         UserDefaults.standard.removeObject(forKey: Self.lastPageKeyPrefix + id.uuidString)
-        if selectedNotebookID == id { closeNotebook() }
         await persistLibrary(operation: "delete notebook \(id.uuidString)")
+        if selectedNotebookID == id {
+            logger.info("Deleted the open notebook \(id.uuidString, privacy: .public); going back to Quick Notes")
+            await openQuickNote()
+        }
     }
 
     func openNotebook(id: UUID) async {
@@ -284,7 +290,7 @@ final class AppStore: ObservableObject {
     func openQuickNote() async {
         if let quickNote = library.notebooks.first(where: \.isQuickNote) {
             await openNotebook(id: quickNote.id)
-        } else if let id = await createNotebook(name: "Quick Notes", paper: .dotted, cover: .ink, isQuickNote: true) {
+        } else if let id = await createNotebook(name: Self.quickNotesName, paper: .dotted, cover: .ink, isQuickNote: true) {
             await openNotebook(id: id)
         }
     }
@@ -863,7 +869,8 @@ final class AppStore: ObservableObject {
             var pages: [NotePage] = []
             for pageIndex in 0..<document.pageCount {
                 guard let pdfPage = document.page(at: pageIndex) else { continue }
-                let bounds = pdfPage.bounds(for: .mediaBox)
+                // The crop box is what's shown and what the page picture draws (PaperPictureCache.drawPDFPage).
+                let bounds = pdfPage.bounds(for: .cropBox)
                 let width = 1536.0
                 let height = width * bounds.height / max(bounds.width, 1)
                 pages.append(.make(

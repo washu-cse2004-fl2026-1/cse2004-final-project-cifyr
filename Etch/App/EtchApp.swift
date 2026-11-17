@@ -37,7 +37,8 @@ struct EtchApp: App {
 
 struct RootView: View {
     @EnvironmentObject private var store: AppStore
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    // Notebooks change under a sweep of ink from the top-right corner, where the dog-ear is.
+    @StateObject private var inkblot = InkblotTransitionController()
 
     private var pendingImport: Binding<PendingPDFImport?> {
         Binding(get: { store.pendingImport }, set: { if $0 == nil { store.cancelPendingImport() } })
@@ -49,20 +50,35 @@ struct RootView: View {
             if let notebook = store.selectedNotebook {
                 NotebookEditorView(notebookID: notebook.id)
                     .id(notebook.id)
-                    // Notebooks come forward from slightly behind, like picking one up off a desk.
-                    .transition(.asymmetric(
-                        insertion: .opacity.combined(with: .scale(scale: 0.97)),
-                        removal: .opacity.combined(with: .scale(scale: 1.01))
-                    ))
             } else if store.isLoaded {
-                LibraryView()
-                    .transition(.opacity)
-            } else {
-                ProgressView("Opening your library")
-                    .tint(EtchTheme.accent)
+                // There's no library screen to fall back to; with nothing open the binder opens on Quick Notes.
+                Color.clear
+                    .task { await store.openQuickNote() }
+            }
+            #if DEBUG
+            if GraphiteGallery.isRequested { GraphiteGallery().zIndex(10) }
+            #endif
+        }
+        .environmentObject(inkblot)
+        .inkblotTransition(inkblot)
+        // The page runs to the top edge like a sheet of paper; the clock and battery would sit on the index tab.
+        .statusBarHidden(true)
+        .persistentSystemOverlays(.hidden)
+        // A palm sliding off the bottom edge mid-stroke shouldn't send the app home.
+        .defersSystemGestures(on: .bottom)
+        #if DEBUG
+        .overlay { if InkblotDemo.isEnabled { InkblotDemoView() } }
+        // Screenshot runs pass -EtchOrientation landscape, since the simulator can't be turned from a script.
+        .task {
+            guard UserDefaults.standard.string(forKey: "EtchOrientation") == "landscape" else { return }
+            try? await Task.sleep(for: .milliseconds(800))
+            guard let scene = UIApplication.shared.connectedScenes.first as? UIWindowScene else { return }
+            print("ETCH-DEBUG turning to landscape from \(scene.effectiveGeometry.interfaceOrientation.rawValue)")
+            scene.requestGeometryUpdate(.iOS(interfaceOrientations: .landscapeLeft)) { error in
+                print("ETCH-DEBUG could not turn to landscape: \(error)")
             }
         }
-        .animation(reduceMotion ? nil : .spring(response: 0.34, dampingFraction: 0.9), value: store.selectedNotebookID)
+        #endif
         // PDFs shared from Safari or opened from Files arrive here as a copy in Documents/Inbox.
         .onOpenURL { url in
             store.preparePDFImport(url, ownsFile: url.pathComponents.contains("Inbox"))

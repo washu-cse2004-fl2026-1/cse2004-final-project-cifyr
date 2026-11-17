@@ -1,0 +1,375 @@
+import Foundation
+import OSLog
+import PencilKit
+
+private let solverLog = Logger(subsystem: "com.cadenwarren.etch", category: "math-solver")
+
+// Reads the strokes of a problem with a remote reader and decides what, if anything, may be offered: the device works
+// out what it can, MathVerifier checks the rest, and with a second look two readings of different renderings must reach
+// the same answer. The notebook and the live tests both run this, so the tests measure what the writer sees. Runs off
+// the main actor: checking a nested integral can take a while.
+enum MathSolver {
+    typealias Reader = @Sendable (Data, MathHint) async throws -> MathReading
+    // A trace event and its fields, for the gesture trace.
+    typealias Note = @Sendable (String, [String: String]) -> Void
+    // The device's own handwriting recognizer, a reader independent of the model.
+    typealias Transcriber = @Sendable ([PKStroke]) async -> String?
+
+    enum Result: Sendable {
+        case answer(lines: [String], reading: MathReading)
+        // nil status: nothing worth telling the writer (prose before an "=", a cancelled read).
+        case noAnswer(status: String?, reading: MathReading?)
+    }
+
+    static func solve(
+        strokes: [PKStroke],
+        region: MathRegion.Region,
+        reader: Reader,
+        secondLook: Bool,
+        transcribe: Transcriber? = nil,
+        note: Note = { _, _ in }
+    ) async -> Result {
+        let result = await read(strokes: strokes, region: region, reader: reader, note: note)
+        guard case .answer(let display, let reading) = result else { return result }
+        let problemIDs = Set(region.problem.map(\.id))
+        let problemStrokes = strokes.filter { problemIDs.contains($0.id) }
+        if let veto = dotVeto(problem: region.problem, reading: reading) {
+            note("math-digits", ["latex": reading.latex, "issue": veto])
+            return .noAnswer(status: "Not sure I read that right", reading: reading)
+        }
+        // Whether the device's own recognizer vouches for every digit, in which case a second look adds nothing: on
+        // real handwriting the misreadings the looks shared were exactly the ones the digit check catches.
+        var vouched = false, doubted = false
+        if let transcribe, reading.kind != .matrix, let page = await transcribe(problemStrokes) {
+            // Sums, integrals and the like are laid out in two dimensions, where the recognizer misses digits but
+            // rarely invents them: there, every digit it saw must be in the reading.
+            let linear = digitChecked.contains(reading.kind) && !hasCalculus(reading)
+            switch judgeDigits(page: page, reading: reading, linear: linear, raisedDots: dotsRaised(region.problem) ?? false) {
+            case .veto(let why):
+                note("math-digits", ["page": page, "latex": reading.latex, "issue": why])
+                return .noAnswer(status: "Not sure I read that right", reading: reading)
+            case .doubt(let why):
+                // A disagreement the recognizer often causes itself: the model has to read it the same way twice.
+                note("math-digits", ["page": page, "latex": reading.latex, "issue": why, "settled by": "second look"])
+                doubted = true
+            case .pass:
+                vouched = linear && !digits(page).isEmpty
+            }
+        }
+        if (secondLook && !vouched) || doubted,
+           !(await confirmed(display, strokes: strokes, region: region, reader: reader, note: note)) {
+            return .noAnswer(status: "Not sure I read that right", reading: reading)
+        }
+        // After "x =" the answer continues the writer's line, so it must be the letter they wrote. The device's
+        // recognizer reads that letter itself; a digit there ("4 =" under an equation) asks for nothing.
+        var written = reading.variable
+        if region.request == .solveFor, let transcribe, let text = await transcribe(problemStrokes) {
+            let mark = text.trimmingCharacters(in: .whitespacesAndNewlines).replacingOccurrences(of: "×", with: "x")
+            if !mark.isEmpty, mark.allSatisfy(\.isNumber) {
+                solverLog.notice("The mark before the = reads as \(mark, privacy: .public), a number, not a letter to solve for")
+                return .noAnswer(status: "Not sure I read that right", reading: reading)
+            }
+            if (1...2).contains(mark.count), mark.allSatisfy(\.isLetter) { written = mark }
+        }
+        guard let lines = MathRegion.answerLines(display, request: region.request, written: written) else {
+            solverLog.notice("The answer names \(display.joined(separator: " | "), privacy: .public) but the writer asked for \(written ?? "?", privacy: .public)")
+            note("math-variable", ["display": display.joined(separator: " | "), "written": written ?? "?"])
+            return .noAnswer(status: "Not sure I read that right", reading: reading)
+        }
+        return .answer(lines: lines, reading: reading)
+    }
+
+    // Both looks come from one model and can share a misreading (a 0 taken for a 6, a times dot for a decimal point).
+    // The device's recognizer reads the same strokes on its own: the digits on the page must be the reading's digits,
+    // in any order (so stacked fractions and exponents still compare), in its LaTeX and in the fields the device
+    // computes from. Returns why it vetoes, or nil.
+    static func digitVeto(page: String, reading: MathReading) -> String? {
+        let seen = digits(page)
+        guard !seen.isEmpty else { return nil }
+        let slack = standIns(in: page, reading: reading.latex)
+        let fields = [reading.latex, reading.expression, reading.equation.map { "\($0.left)=\($0.right)" }]
+            + (reading.equations ?? []).map { "\($0.left)=\($0.right)" }
+        for field in fields.compactMap({ $0 }) where !field.isEmpty {
+            let read = digits(field)
+            if !agree(page: seen, standIns: slack, reading: read) {
+                solverLog.notice("The page's digits \(describe(seen), privacy: .public) (\(page, privacy: .public)) aren't the reading's \(describe(read), privacy: .public) (\(field, privacy: .public))")
+                return "digits"
+            }
+        }
+        if dottedProduct(page: page, latex: reading.latex) {
+            solverLog.notice("The reading has a decimal point the page's recognizer didn't see: \(page, privacy: .public) vs \(reading.latex, privacy: .public)")
+            return "decimal point added"
+        }
+        if dottedProduct(page: reading.latex, latex: page) {
+            solverLog.notice("The page has a decimal point the reading lost: \(page, privacy: .public) vs \(reading.latex, privacy: .public)")
+            return "decimal point lost"
+        }
+        return nil
+    }
+
+    enum DigitJudgement: Equatable {
+        case pass
+        // The disagreement is one the recognizer makes on its own (a 4 for a 9, a "/" for a 1, scientific notation),
+        // so a second reading by the model decides.
+        case doubt(String)
+        case veto(String)
+    }
+
+    static func judgeDigits(page: String, reading: MathReading, linear: Bool, raisedDots: Bool = false) -> DigitJudgement {
+        // A concentration or length written as a decimal must be on the page as written: letters in chemical formulas
+        // ("Na0H") can balance a zero the reading added (the catalog's pOH of 0.0001 M read as 0.00001).
+        if reading.kind == .quantity {
+            let compact = page.replacingOccurrences(of: " ", with: "")
+            for token in reading.latex.matches(of: /\d*\.\d+(?![\d.eE])/).map({ String($0.output) }) where !compact.contains(token) {
+                solverLog.notice("The reading's \(token, privacy: .public) isn't on the page: \(page, privacy: .public)")
+                return .veto("decimal number")
+            }
+        }
+        guard let issue = linear ? digitVeto(page: page, reading: reading) : missingDigits(page: page, reading: reading) else {
+            solverLog.debug("The page's digits agree with the reading: \(page, privacy: .public) vs \(reading.latex, privacy: .public)")
+            return .pass
+        }
+        // The recognizer writes a times dot as "."; when every dot on the page stands halfway up, the reading's product
+        // may be right, and the model has to read it that way twice.
+        if issue == "decimal point lost", raisedDots, reading.latex.range(of: #"\\cdot|\\times|\*"#, options: .regularExpression) != nil {
+            return .doubt(issue)
+        }
+        if issue.hasPrefix("decimal") { return .veto(issue) }
+        let fractions = reading.latex.filter { $0 == "/" }.count + reading.latex.components(separatedBy: "\\frac").count - 1
+        // Signs the recognizer reads as a digit of their own, as seen on real pages: a sigma as a 9, a ∂ as a 2. Only
+        // when the page shows no other mark for that sign, or a 9 the reading dropped would hide behind it.
+        var signs: [Set<Character>] = []
+        for (sign, lookalikes, drawn) in [("\\sum", "9", "Σ∑E"), ("\\partial", "2", "∂")] where !page.contains(where: drawn.contains) {
+            signs += Array(repeating: Set(lookalikes), count: reading.latex.components(separatedBy: sign).count - 1)
+        }
+        return confusable(page: digits(page), reading: digits(reading.latex), slashes: fractions,
+                          standIns: standIns(in: page, reading: reading.latex), signs: signs, exponents: exponentDigits(in: reading.latex))
+            ? .doubt(issue) : .veto(issue)
+    }
+
+    // The recognizer drops or garbles raised digits ("1^3+2^3" as "P°+23"): the reading's exponent digits may be
+    // missing from its text.
+    // A sum's or integral's bounds are not exponents: a misread bound must still be caught.
+    static func exponentDigits(in latex: String) -> [Character: Int] {
+        let unbounded = latex.replacing(/\\(?:sum|prod|int)\s*_\s*(?:\{[^}]*\}|\S)\s*\^\s*(?:\{[^}]*\}|\S)/, with: "")
+        var counts: [Character: Int] = [:]
+        for match in unbounded.matches(of: /\^(\{[^}]*\}|\d)/) {
+            for digit in match.output.1 where digit.isNumber { counts[digit, default: 0] += 1 }
+        }
+        return counts
+    }
+
+
+    // Whether the page's extra digits are all the recognizer's usual swaps for the reading's (4 and 9, 1 and 7) or a
+    // fraction slash read as a 1, with whatever the reading has beyond that covered by stand-ins. A 6 where the page has
+    // a 0 is not among them: that was a real misreading (1000000 as 1600000).
+    static func confusable(page: [Character: Int], reading: [Character: Int], slashes: Int, standIns: Int, signs: [Set<Character>] = [],
+                           exponents: [Character: Int] = [:]) -> Bool {
+        var pageExtra: [Character] = [], readingExtra: [Character] = []
+        for digit in Set(page.keys).union(reading.keys).sorted() {
+            let difference = page[digit, default: 0] - reading[digit, default: 0]
+            if difference > 0 { pageExtra += Array(repeating: digit, count: difference) }
+            if difference < 0 { readingExtra += Array(repeating: digit, count: -difference) }
+        }
+        var slashOnes = slashes
+        pageExtra.removeAll { digit in
+            guard digit == "1", slashOnes > 0 else { return false }
+            slashOnes -= 1
+            return true
+        }
+        for lookalikes in signs {
+            if let index = pageExtra.firstIndex(where: lookalikes.contains) { pageExtra.remove(at: index) }
+        }
+        let swaps: [Character: Character] = ["4": "9", "9": "4", "1": "7", "7": "1"]
+        for digit in pageExtra {
+            guard let partner = swaps[digit], let index = readingExtra.firstIndex(of: partner) else { return false }
+            readingExtra.remove(at: index)
+        }
+        // A digit the page lacks is excused as a dropped exponent only if the reading has that digit in an exponent.
+        var raised = exponents
+        readingExtra.removeAll { digit in
+            guard raised[digit, default: 0] > 0 else { return false }
+            raised[digit, default: 0] -= 1
+            return true
+        }
+        return readingExtra.count <= standIns
+    }
+
+    static func missingDigits(page: String, reading: MathReading) -> String? {
+        let seen = digits(page), read = digits(reading.latex)
+        guard seen.contains(where: { digit, count in read[digit, default: 0] < count }) else { return nil }
+        solverLog.notice("The page has digits the reading lacks: \(describe(seen), privacy: .public) (\(page, privacy: .public)) vs \(describe(read), privacy: .public) (\(reading.latex, privacy: .public))")
+        return "digits missing"
+    }
+
+    // A decimal point sits on the baseline, a times dot halfway up the digits. The strokes say which the page has; a
+    // reading with a decimal point where the page has only raised dots read a product as a decimal.
+    static func dotVeto(problem: [InkGestureStrokeRecord], reading: MathReading) -> String? {
+        guard reading.latex.range(of: #"\d\.\d"#, options: .regularExpression) != nil, dotsRaised(problem) == true else { return nil }
+        solverLog.notice("The reading has a decimal point but every dot on the page stands halfway up: \(reading.latex, privacy: .public)")
+        return "times dot read as a decimal point"
+    }
+
+    // Whether every dot on the page stands halfway up the digits; nil when there are no dots to judge.
+    static func dotsRaised(_ problem: [InkGestureStrokeRecord]) -> Bool? {
+        let heights = problem.map(\.bounds.height).sorted()
+        guard !heights.isEmpty else { return nil }
+        let typical = heights[heights.count / 2]
+        guard typical > 0 else { return nil }
+        let digits = problem.filter { $0.bounds.height >= typical * 0.6 }
+        let feet = digits.map(\.bounds.maxY).sorted()
+        guard !feet.isEmpty else { return nil }
+        let baseline = feet[feet.count / 2]
+        let dots = problem.filter { max($0.bounds.width, $0.bounds.height) <= typical * 0.25 }
+        guard !dots.isEmpty else { return nil }
+        return dots.allSatisfy { baseline - $0.bounds.midY > typical * 0.3 }
+    }
+
+    // Problems written as one run of symbols, where the recognizer reads digits well; not integrals or matrices.
+    static let digitChecked: Set<MathReading.Kind> = [.arithmetic, .evaluate, .simplify, .quantity]
+
+    private static func describe(_ counts: [Character: Int]) -> String {
+        counts.keys.sorted().map { "\($0)x\(counts[$0] ?? 0)" }.joined(separator: " ")
+    }
+
+    // Raised and lowered digits count as digits: the recognizer writes an exponent 2 as "²".
+    static func digits(_ text: String) -> [Character: Int] {
+        text.reduce(into: [:]) { counts, character in
+            if character.isASCII, character.isNumber {
+                counts[character, default: 0] += 1
+            } else if let plain = Self.raised[character] {
+                counts[plain, default: 0] += 1
+            }
+        }
+    }
+
+    private static let raised: [Character: Character] = {
+        var map: [Character: Character] = [:]
+        for (index, character) in "⁰¹²³⁴⁵⁶⁷⁸⁹".enumerated() { map[character] = Character(String(index)) }
+        for (index, character) in "₀₁₂₃₄₅₆₇₈₉".enumerated() { map[character] = Character(String(index)) }
+        return map
+    }()
+
+    // Letters the recognizer puts where a handwritten digit is ("lon" for "10n", "U" for "0"): each may be any digit.
+    static func standIns(in page: String, reading: String = "") -> Int {
+        // Function names are letters the writer meant as letters, not digits the recognizer missed.
+        var text = page
+        for name in ["sqrt", "sin", "cos", "tan", "log", "exp", "ln"] { text = text.replacingOccurrences(of: name, with: "") }
+        // So is a word the reading has too: the O's of "pOH of NaOH" don't excuse a zero the reading added.
+        for word in Set(page.matches(of: /[A-Za-z]{2,}/).map { String($0.output) }) where reading.contains(word) {
+            text = text.replacingOccurrences(of: word, with: "")
+        }
+        // "°", "?" and "'" are how it writes a raised digit it couldn't read.
+        return text.filter { "OoUuDIlZzSsbGBgq|°?'".contains($0) }.count
+    }
+
+
+    // Every digit the recognizer saw is in the reading, and the reading's other digits are no more than its stand-ins.
+    static func agree(page: [Character: Int], standIns: Int, reading: [Character: Int]) -> Bool {
+        var unexplained = 0
+        for (digit, count) in reading { unexplained += max(0, count - page[digit, default: 0]) }
+        let missing = page.contains { digit, count in reading[digit, default: 0] < count }
+        return !missing && unexplained <= standIns
+    }
+
+    // Sums, integrals, limits and derivatives are laid out in two dimensions, where the recognizer's reading of the
+    // digits (limits as exponents, a sigma as a letter) says little.
+    static func hasCalculus(_ reading: MathReading) -> Bool {
+        let text = reading.latex + " " + (reading.expression ?? "")
+        return ["\\sum", "\\int", "\\lim", "\\frac{d", "sum(", "int(", "diff(", "prod("].contains { text.contains($0) }
+    }
+
+    // A reading with a decimal point between digits where the recognizer saw none: a times dot read as a point.
+    static func dottedProduct(page: String, latex: String) -> Bool {
+        let decimal = #"\d\.\d"#
+        return latex.range(of: decimal, options: .regularExpression) != nil && page.range(of: decimal, options: .regularExpression) == nil
+            && page.contains(where: { $0.isNumber })
+    }
+
+    private static func read(strokes: [PKStroke], region: MathRegion.Region, reader: Reader, note: Note) async -> Result {
+        guard let picture = await MathRegion.picture(of: strokes) else {
+            solverLog.error("Couldn't draw \(strokes.count) strokes of math as a PNG")
+            return .noAnswer(status: "Couldn't read that", reading: nil)
+        }
+        let hint: MathHint = region.request == .solveFor ? .solveFor(variable: nil) : .equals
+        return await readAndCheck(picture, hint: hint, region: region, reader: reader, note: note)
+    }
+
+    // A small model can misread a symbol and the device then answers that other problem faithfully. A second look at a
+    // slightly different rendering has to reach the same answer; a third, at another, settles a second look that failed.
+    private static func confirmed(_ lines: [String], strokes: [PKStroke], region: MathRegion.Region, reader: Reader, note: Note) async -> Bool {
+        let hint: MathHint = region.request == .solveFor ? .solveFor(variable: nil) : .equals
+        for (attempt, margin, side) in [(2, CGFloat(44), CGFloat(1000)), (3, CGFloat(64), CGFloat(1300))] {
+            guard let other = await MathRegion.picture(of: strokes, margin: margin, longestSide: side) else { continue }
+            switch await readAndCheck(other, hint: hint, region: region, reader: reader, note: note) {
+            case .answer(let other, _):
+                if MathEquivalence.same(lines, other) {
+                    solverLog.info("Look \(attempt) agrees: \(other.joined(separator: " | "), privacy: .public)")
+                    return true
+                }
+                solverLog.notice("Two readings disagree: \(lines.joined(separator: " | "), privacy: .public) vs \(other.joined(separator: " | "), privacy: .public)")
+                note("math-disagree", ["first": lines.joined(separator: " | "), "second": other.joined(separator: " | ")])
+                return false
+            case .noAnswer:
+                solverLog.info("Look \(attempt) gave no answer\(attempt == 2 ? "; one more look" : "")")
+            }
+        }
+        return false
+    }
+
+    static func readAndCheck(_ picture: Data, hint: MathHint, region: MathRegion.Region, reader: Reader, note: Note) async -> Result {
+        solverLog.info("Sending a \(picture.count)-byte PNG to the reader as \(String(describing: hint), privacy: .public)")
+        note("math-remote", ["bytes": "\(picture.count)", "hint": String(describing: hint)])
+        let reading: MathReading
+        do {
+            reading = try await reader(picture, hint)
+        } catch is CancellationError {
+            solverLog.debug("Math read cancelled")
+            return .noAnswer(status: nil, reading: nil)
+        } catch let error as ClaudeMathError {
+            solverLog.error("Claude couldn't read the math: \(error.localizedDescription, privacy: .public)")
+            note("math-remote", ["error": String(describing: error)])
+            return .noAnswer(status: status(for: error), reading: nil)
+        } catch let error as OllamaMathError {
+            solverLog.error("Ollama couldn't read the math: \(error.localizedDescription, privacy: .public)")
+            note("math-remote", ["error": String(describing: error)])
+            return .noAnswer(status: status(for: error), reading: nil)
+        } catch {
+            solverLog.error("Math read failed unexpectedly: \(String(reflecting: error), privacy: .public)")
+            note("math-remote", ["error": String(reflecting: error)])
+            return .noAnswer(status: "Couldn't read that math", reading: nil)
+        }
+        let verdict = MathRegion.conflict(between: reading, and: region).map { MathVerifier.Verdict.rejected(reason: $0) }
+            ?? MathVerifier.verify(reading.recomputingOnDevice())
+        switch verdict {
+        case .verified(let display):
+            solverLog.info("Verified \(reading.latex, privacy: .public): \(display.joined(separator: " | "), privacy: .public)")
+            note("math-remote", ["latex": reading.latex, "answer": display.joined(separator: " | ")])
+            return .answer(lines: display, reading: reading)
+        case .rejected(let reason), .unverifiable(let reason):
+            solverLog.notice("Not offering the reader's answer to \(reading.latex, privacy: .public): \(reason, privacy: .public)")
+            note("math-remote", ["latex": reading.latex, "unchecked": reason])
+            // An unreadable picture is usually an "=" in prose, not a problem.
+            return .noAnswer(status: reading.readable ? "No answer I could check" : nil, reading: reading)
+        }
+    }
+
+    static func status(for error: ClaudeMathError) -> String {
+        switch error {
+        case .missingKey, .badKey: "Math: API key rejected"
+        case .billing: "Math: check Anthropic billing"
+        case .network: "Math needs a connection"
+        case .rateLimited, .overloaded, .server: "Claude is busy; try again"
+        default: "Couldn't read that math"
+        }
+    }
+
+    static func status(for error: OllamaMathError) -> String {
+        switch error {
+        case .offline, .network: "Can't reach Ollama on the Mac"
+        case .unauthorized: "Ollama token rejected"
+        case .modelMissing(let model, _): "Ollama needs \(model)"
+        default: "Couldn't read that math"
+        }
+    }
+}

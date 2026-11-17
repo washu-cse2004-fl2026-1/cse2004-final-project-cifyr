@@ -30,46 +30,47 @@ enum EtchTheme {
     }
 
     static let canvas = adaptive(
-        light: RGB(0.969, 0.961, 0.945),
+        light: RGB(0.973, 0.976, 0.976),
         dark: RGB(0.086, 0.082, 0.102)
     )
-    // Warm like the paper; the purple is kept for the accent only.
+    // The paper shade around a page, a step greyer than the sheet.
     static let shell = adaptive(
-        light: RGB(0.925, 0.910, 0.882),
+        light: RGB(0.827, 0.843, 0.855),
         dark: RGB(0.110, 0.102, 0.094)
     )
     static let panel = adaptive(
-        light: RGB(0.992, 0.988, 0.976),
+        light: RGB(0.984, 0.988, 0.988),
         dark: RGB(0.137, 0.125, 0.157)
     )
     static let elevatedPanel = adaptive(
-        light: RGB(1.0, 0.998, 0.992),
+        light: RGB(0.984, 0.988, 0.988),
         dark: RGB(0.169, 0.157, 0.188)
     )
     static let ink = adaptive(
-        light: RGB(0.137, 0.129, 0.157),
+        light: RGB(0.227, 0.227, 0.227),
         dark: RGB(0.961, 0.949, 0.969)
     )
     static let muted = adaptive(
-        light: RGB(0.357, 0.341, 0.392),
+        light: RGB(0.502, 0.518, 0.537),
         dark: RGB(0.731, 0.698, 0.757)
     )
     static let line = adaptive(
-        light: RGB(0.867, 0.847, 0.812),
+        light: RGB(0.847, 0.859, 0.867),
         dark: RGB(0.255, 0.239, 0.220)
     )
+    // The blue pencil the sketchbook circles things with (GraphitePalette.pencilBlue).
     static let accent = adaptive(
-        light: RGB(0.353, 0.329, 0.690),
-        dark: RGB(0.529, 0.502, 0.890)
+        light: RGB(0.243, 0.373, 0.549),
+        dark: RGB(0.561, 0.678, 0.839)
     )
     static let accentFill = adaptive(
-        light: RGB(0.353, 0.329, 0.690),
-        dark: RGB(0.353, 0.329, 0.690)
+        light: RGB(0.243, 0.373, 0.549),
+        dark: RGB(0.243, 0.373, 0.549)
     )
     static let onAccent = Color.white
     static let accentSoft = adaptive(
-        light: RGB(0.890, 0.878, 0.973),
-        dark: RGB(0.188, 0.173, 0.294)
+        light: RGB(0.890, 0.914, 0.945),
+        dark: RGB(0.165, 0.200, 0.255)
     )
     static let destructive = adaptive(
         light: RGB(0.610, 0.216, 0.192),
@@ -124,10 +125,18 @@ enum EtchTheme {
 
 extension View {
     // Every surface that floats over the page: solid, a hairline edge, one shadow. Material read grey over cream paper.
-    func etchFloating<S: InsettableShape>(_ shape: S) -> some View {
-        background(EtchTheme.elevatedPanel, in: shape)
-            .overlay { shape.strokeBorder(EtchTheme.line, lineWidth: 0.5) }
-            .shadow(color: EtchTheme.Elevation.floatingColor, radius: EtchTheme.Elevation.floatingRadius, y: EtchTheme.Elevation.floatingY)
+    // Anything floating over the page is a scrap of the same paper, outlined in pencil.
+    func etchFloating<S: InsettableShape>(_ shape: S, seed: String = "floating") -> some View {
+        let geometry: SketchGeometry = shape is Capsule ? .capsule : .roundedRect(cornerRadius: EtchTheme.Radius.card)
+        // No blur: a pencil weight line under the scrap stands in for a shadow, as in the sketchbook.
+        return background(GraphitePalette.sheet, in: shape)
+            .overlay { GraphiteStroke(geometry, seed: seed, lineWidth: 1.5, ink: .graphiteSoft) }
+            .background(alignment: .bottom) {
+                SketchLine(seed: "\(seed)-weight", lineWidth: 1.4, ink: .faint, roughness: 0.4)
+                    .frame(height: 4)
+                    .padding(.horizontal, 18)
+                    .offset(y: 4)
+            }
     }
 
     func etchFloatingCard() -> some View {
@@ -139,9 +148,8 @@ extension View {
         padding(.horizontal, EtchTheme.Space.md)
             .frame(minHeight: minHeight)
             .background(EtchTheme.panel, in: RoundedRectangle(cornerRadius: EtchTheme.Radius.control, style: .continuous))
-            .overlay {
-                RoundedRectangle(cornerRadius: EtchTheme.Radius.control, style: .continuous).stroke(EtchTheme.line)
-            }
+            .overlay { SketchRoundedRect(cornerRadius: EtchTheme.Radius.control, seed: "field", lineWidth: 1.2, ink: .graphiteSoft) }
+            .font(.graphiteLabel(size: 18))
     }
 }
 
@@ -153,12 +161,12 @@ struct RailButtonStyle: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
             .font(.system(size: 18, weight: .semibold))
-            .foregroundStyle(EtchTheme.ink.opacity(isEnabled ? 1 : 0.3))
+            // Graphite icons draw their own ink, so dimming the whole control is what shows "unavailable".
+            .opacity(isEnabled ? 1 : 0.55)
             .frame(width: 48, height: 48)
-            .background(
-                (configuration.isPressed || selected) ? EtchTheme.accentSoft : Color.clear,
-                in: Circle()
-            )
+            .background(configuration.isPressed ? GraphitePalette.paperShade.opacity(0.4) : Color.clear, in: Circle())
+            // Chosen, it gets circled in pencil the way the index circles the open notebook.
+            .graphiteCircled(selected, seed: "rail-selected", lineWidth: 1.6)
             .contentShape(Circle())
     }
 }

@@ -7,14 +7,48 @@ import UIKit
 
 @MainActor
 struct AppStoreTests {
-    @Test func opensAStarterNotebookOnFirstLaunch() async throws {
+    @Test func firstLaunchOpensQuickNotes() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
         let store = AppStore(repository: NoteRepository(rootURL: root))
 
         await store.load()
 
-        #expect(store.selectedNotebook?.name == "My First Notebook")
+        #expect(store.selectedNotebook?.isQuickNote == true)
+        #expect(store.selectedNotebook?.name == "Quick Notes")
+        #expect(store.library.notebooks.count == 1)
         #expect(store.selectedNotebook?.lastOpenedAt != nil)
+    }
+
+    // No home screen: whatever was open last, a launch lands on Quick Notes.
+    @Test func everyLaunchOpensQuickNotesEvenAfterAnotherNotebook() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        let first = AppStore(repository: NoteRepository(rootURL: root))
+        await first.load()
+        let other = try #require(await first.createNotebook(name: "MEC", paper: .ruled))
+        await first.openNotebook(id: other)
+        #expect(first.selectedNotebookID == other)
+
+        let relaunched = AppStore(repository: NoteRepository(rootURL: root))
+        await relaunched.load()
+
+        #expect(relaunched.selectedNotebook?.isQuickNote == true)
+        #expect(relaunched.library.notebooks.filter(\.isQuickNote).count == 1, "launching again never makes a second one")
+    }
+
+    @Test func deletingTheOpenNotebookGoesBackToQuickNotesWhichCannotBeDeleted() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        let store = AppStore(repository: NoteRepository(rootURL: root))
+        await store.load()
+        let quick = try #require(store.selectedNotebookID)
+        let doomed = try #require(await store.createNotebook(name: "Doomed"))
+        await store.openNotebook(id: doomed)
+
+        await store.deleteNotebook(id: doomed)
+        #expect(store.selectedNotebookID == quick)
+
+        await store.deleteNotebook(id: quick)
+        #expect(store.library.notebooks.contains { $0.id == quick })
+        #expect(store.selectedNotebookID == quick)
     }
 
     @Test func createsMovesAndPersistsNotebook() async throws {
