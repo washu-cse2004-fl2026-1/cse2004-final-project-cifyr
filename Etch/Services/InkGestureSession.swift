@@ -129,9 +129,11 @@ final class InkGestureSession: ObservableObject {
     @Published private(set) var selection: InkGestureSelection? {
         didSet { if oldValue != selection { refreshSelectedShapeEdit() } }
     }
-    @Published private(set) var lastRejection: String?
+    // Kept apart from the published state: a rejected loop re-renders only the diagnostics note and tour hint watcher.
+    let rejection = GestureRejectionState()
+    var lastRejection: String? { rejection.message }
     // Only the tour's hints and the diagnostics overlay read rejections; publishing one per stroke otherwise would
-    // re-render the editor for nothing.
+    // re-render them for nothing.
     var reportsRejections = true {
         didSet { if !reportsRejections { setRejection(nil) } }
     }
@@ -2643,7 +2645,7 @@ final class InkGestureSession: ObservableObject {
 
     private func setRejection(_ rejection: String?) {
         guard rejection == nil || reportsRejections, lastRejection != rejection else { return }
-        lastRejection = rejection
+        self.rejection.message = rejection
     }
 
     private func traceEnclosure(_ evaluation: InkGestureEnclosureEvaluation, pageID: UUID, strokeCount: Int) {

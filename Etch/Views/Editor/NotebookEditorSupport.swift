@@ -150,3 +150,15 @@ struct WorkspaceAccessibilityValue: ViewModifier {
         return value
     }
 }
+
+// Hands each new rejection to the tour without the editor observing it, so a rejected loop doesn't re-render the editor.
+struct GestureRejectionWatcher: View {
+    @ObservedObject var state: GestureRejectionState
+    let onChange: (String?) -> Void
+
+    var body: some View {
+        Color.clear
+            .accessibilityHidden(true)
+            .onChange(of: state.message) { _, message in onChange(message) }
+    }
+}

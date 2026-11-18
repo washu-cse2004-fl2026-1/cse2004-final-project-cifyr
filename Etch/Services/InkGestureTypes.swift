@@ -69,6 +69,13 @@ final class PendingInkState: ObservableObject {
     @Published var isPending = false
 }
 
+// Why the last loop or command wasn't recognized; only the diagnostics note and the tour's hint watch it, since a new
+// message can come with every stroke.
+@MainActor
+final class GestureRejectionState: ObservableObject {
+    @Published var message: String?
+}
+
 // The live transform of a selection being dragged, watched only by the overlay that draws its frame.
 @MainActor
 final class SelectionDragState: ObservableObject {

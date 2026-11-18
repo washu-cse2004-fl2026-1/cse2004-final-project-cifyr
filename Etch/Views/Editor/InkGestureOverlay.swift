@@ -180,18 +180,8 @@ struct InkGestureOverlay: View {
                 .transition(.graphiteSketch(from: .top, seed: "ink-menu"))
             }
 
-            if showsDiagnostics, let note = session.lastRejection {
-                Text(note)
-                    .font(.caption.monospaced())
-                    .foregroundStyle(EtchTheme.ink)
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 6)
-                    .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 8))
-                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomLeading)
-                    .padding(.horizontal, 20)
-                    .padding(.bottom, 32)
-                    .allowsHitTesting(false)
-                    .accessibilityIdentifier("gesture-diagnostics-note")
+            if showsDiagnostics {
+                GestureRejectionNote(state: session.rejection)
             }
         }
     }
@@ -593,4 +583,25 @@ enum InkMotion {
     #else
     static let isStill = false
     #endif
+}
+
+// The diagnostics line naming why the last loop wasn't taken; it alone re-renders when a new one comes.
+private struct GestureRejectionNote: View {
+    @ObservedObject var state: GestureRejectionState
+
+    var body: some View {
+        if let note = state.message {
+            Text(note)
+                .font(.caption.monospaced())
+                .foregroundStyle(EtchTheme.ink)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 6)
+                .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 8))
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomLeading)
+                .padding(.horizontal, 20)
+                .padding(.bottom, 32)
+                .allowsHitTesting(false)
+                .accessibilityIdentifier("gesture-diagnostics-note")
+        }
+    }
 }
