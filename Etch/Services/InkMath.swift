@@ -148,20 +148,22 @@ enum InkMath {
     }
 
     // Two short level marks, one just above the other and drawn one after the other.
-    // One stroke of an "=": short, flat and straight.
-    static func isEqualsBar(_ record: InkGestureStrokeRecord) -> Bool {
-        let bounds = record.bounds
-        return bounds.width >= 8 && bounds.width <= 90 &&
-            bounds.height <= max(6, bounds.width * 0.3) &&
+    // One stroke of an "=": short, flat and straight. `zoom` is screen points per page point: zoomed in, an "=" that
+    // looks 18 points wide is 6 on the page, and the writer's iPad turned hundreds of those away at a fixed 8. The
+    // limits loosen only zoomed in, so an "=" is judged by its size on screen, never less than on the page.
+    static func isEqualsBar(_ record: InkGestureStrokeRecord, zoom: CGFloat = 1) -> Bool {
+        let bounds = record.bounds, scale = max(zoom, 1)
+        return bounds.width >= 8 / scale && bounds.width <= 90 &&
+            bounds.height <= max(6 / scale, bounds.width * 0.3) &&
             record.pathLength <= bounds.width * 1.35
     }
 
-    static func isEqualsSign(_ first: InkGestureStrokeRecord, _ second: InkGestureStrokeRecord) -> Bool {
-        let a = first.bounds, b = second.bounds
-        guard isEqualsBar(first), isEqualsBar(second), second.beganAt - first.endedAt <= 1.5 else { return false }
+    static func isEqualsSign(_ first: InkGestureStrokeRecord, _ second: InkGestureStrokeRecord, zoom: CGFloat = 1) -> Bool {
+        let a = first.bounds, b = second.bounds, scale = max(zoom, 1)
+        guard isEqualsBar(first, zoom: zoom), isEqualsBar(second, zoom: zoom), second.beganAt - first.endedAt <= 1.5 else { return false }
         let overlap = min(a.maxX, b.maxX) - max(a.minX, b.minX)
         let gap = abs(a.midY - b.midY)
-        return overlap >= min(a.width, b.width) * 0.6 && gap >= 3 && gap <= max(24, max(a.width, b.width) * 0.9)
+        return overlap >= min(a.width, b.width) * 0.6 && gap >= 3 / scale && gap <= max(24 / scale, max(a.width, b.width) * 0.9)
     }
 
     static func expression(leftOf equals: CGRect, in content: [InkGestureStrokeRecord]) -> Expression? {

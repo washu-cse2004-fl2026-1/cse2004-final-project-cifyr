@@ -17,6 +17,32 @@ struct InkMathParserTests {
     }
 }
 
+// The writer's iPad, zoomed in to 3x: a pair of bars 6 page points wide looks 18 wide on screen and is an "=".
+struct InkMathEqualsSizeTests {
+    private func bar(x: CGFloat, y: CGFloat, width: CGFloat, at time: TimeInterval) -> InkGestureStrokeRecord {
+        InkGestureStrokeRecord(points: [CGPoint(x: x, y: y), CGPoint(x: x + width / 2, y: y + 0.3), CGPoint(x: x + width, y: y)],
+                               beganAt: time, endedAt: time + 0.1)
+    }
+
+    @Test func aSmallEqualsCountsWhenItLooksBigOnScreen() {
+        let top = bar(x: 100, y: 100, width: 6.2, at: 0), bottom = bar(x: 100.5, y: 104.7, width: 5.3, at: 0.3)
+        #expect(InkMath.isEqualsSign(top, bottom, zoom: 3), "18 screen points wide at 3x")
+        #expect(!InkMath.isEqualsSign(top, bottom, zoom: 1), "at 1x it's two specks")
+    }
+
+    @Test func zoomedOutTheLimitsDontLoosen() {
+        let top = bar(x: 100, y: 100, width: 7, at: 0), bottom = bar(x: 100, y: 106, width: 7, at: 0.3)
+        #expect(!InkMath.isEqualsSign(top, bottom, zoom: 0.5))
+        let wide = bar(x: 100, y: 100, width: 20, at: 0), under = bar(x: 101, y: 108, width: 19, at: 0.3)
+        #expect(InkMath.isEqualsSign(wide, under, zoom: 0.5))
+    }
+
+    @Test func dotsAreStillNotAnEqualsZoomedIn() {
+        let top = bar(x: 100, y: 100, width: 1.5, at: 0), bottom = bar(x: 100, y: 104, width: 1.5, at: 0.3)
+        #expect(!InkMath.isEqualsSign(top, bottom, zoom: 3), "a colon's dots are 4.5 screen points")
+    }
+}
+
 @MainActor
 struct InkMathSessionTests {
     private func waitForProposal(_ harness: GestureHarness) async {

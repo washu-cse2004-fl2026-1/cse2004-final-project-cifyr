@@ -9,10 +9,14 @@ extension InkGestureSession {
     // writes it. Remote answers are offered only once MathVerifier has checked them.
     func checkForEquation(_ record: InkGestureStrokeRecord, pageID: UUID, before: PKDrawing, written: PKStroke?) {
         // Most strokes aren't a bar, so the page isn't searched for the stroke before them.
-        guard tools.tool == .pen, proposal == nil, InkMath.isEqualsBar(record),
+        let zoom = environment.zoomScale()
+        guard tools.tool == .pen, proposal == nil, InkMath.isEqualsBar(record, zoom: zoom),
               let previousStroke = newestStroke(in: before, written: written) else { return }
         let previous = cachedRecord(previousStroke)
-        guard InkMath.isEqualsSign(previous, record) else { return }
+        guard InkMath.isEqualsSign(previous, record, zoom: zoom) else {
+            logger.debug("Two bars at \(Self.describe(previous.bounds), privacy: .public) and \(Self.describe(record.bounds), privacy: .public) aren't an = at zoom \(zoom)")
+            return
+        }
         let equals = previous.bounds.union(record.bounds)
         let line = MathRegion.lineHeight(for: equals)
         // Wide enough for a solve request's equation, which can stand several lines up and run right of the "x =".
