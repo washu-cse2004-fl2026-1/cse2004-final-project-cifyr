@@ -2,7 +2,6 @@ import OSLog
 import PencilKit
 import PDFKit
 import SwiftUI
-import UniformTypeIdentifiers
 
 struct PendingPDFImport: Identifiable, Equatable {
     let id = UUID()
