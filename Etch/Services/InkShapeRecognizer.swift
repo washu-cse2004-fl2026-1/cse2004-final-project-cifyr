@@ -648,7 +648,8 @@ enum InkShapeRecognizer {
         guard first.x < vertex.x, vertex.x < last.x,
               vertex.y - first.y >= size * 0.15, vertex.y - last.y >= size * 0.5, last.y <= first.y + size * 0.1,
               shortLeg >= size * 0.15, longLeg >= shortLeg * 1.2 else { return false }
-        return down.pathLength <= shortLeg * 1.35 + slack && up.pathLength <= longLeg * 1.25 + slack
+        // The downstroke often hooks where the pen lands (the iPad's first tick on 2026-11-18 ran 1.4x its chord).
+        return down.pathLength <= shortLeg * 1.5 + slack && up.pathLength <= longLeg * 1.25 + slack
     }
 
     // Largest box, in page points: the iPad's boxes were 15 to 43.
@@ -661,7 +662,10 @@ enum InkShapeRecognizer {
         let bounds = box.bounds
         let small = min(bounds.width, bounds.height), large = max(bounds.width, bounds.height)
         guard small * scale >= 10, large <= checkBoxLimit, large / small <= 1.8,
-              let first = box.points.first, let last = box.points.last, first.distance(to: last) <= max(8 / scale, small * 0.35),
+              let first = box.points.first, let last = box.points.last,
+              // Closed: the ends meet, or the pen went all the way round and stopped short of where it began (on the
+              // iPad, 12 to 17 points short on boxes 20 to 28 across).
+              first.distance(to: last) <= max(8 / scale, small * 0.35) || box.pathLength >= (bounds.width + bounds.height) * 1.9,
               box.pathLength >= (bounds.width + bounds.height) * 1.6,
               let vertex = tick.max(by: { $0.y < $1.y }), bounds.insetBy(dx: -4 / scale, dy: -6 / scale).contains(vertex),
               let start = tick.first, tick.bounds.height <= bounds.height * 4, tick.bounds.width <= bounds.width * 4 else { return false }

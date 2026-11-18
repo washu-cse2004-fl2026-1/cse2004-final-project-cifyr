@@ -842,6 +842,33 @@ struct CheckboxTests {
         #expect(harness.drawing.strokes.count == before + 1)
     }
 
+    // Traced from the iPad's trace (2026-11-18): boxes drawn with their ends apart though the pen went all the way round,
+    // and a tick whose downstroke hooks a little at the start. None of these ticks counted.
+    static let boxOpenTop: [CGPoint] = [CGPoint(x: 15.7, y: 191.8), CGPoint(x: 16.1, y: 199.7), CGPoint(x: 16.9, y: 207.7), CGPoint(x: 17.0, y: 211.3), CGPoint(x: 16.0, y: 203.4), CGPoint(x: 14.7, y: 195.5), CGPoint(x: 17.8, y: 189.8), CGPoint(x: 25.7, y: 190.7), CGPoint(x: 33.5, y: 192.1), CGPoint(x: 35.0, y: 199.3), CGPoint(x: 35.2, y: 207.3), CGPoint(x: 31.7, y: 210.8), CGPoint(x: 23.9, y: 209.1), CGPoint(x: 18.2, y: 209.0)]
+    static let boxOpenSecond: [CGPoint] = [CGPoint(x: 18.0, y: 253.5), CGPoint(x: 17.5, y: 252.4), CGPoint(x: 17.7, y: 260.4), CGPoint(x: 17.5, y: 266.2), CGPoint(x: 17.5, y: 258.2), CGPoint(x: 16.9, y: 250.2), CGPoint(x: 20.7, y: 244.9), CGPoint(x: 28.6, y: 243.8), CGPoint(x: 36.6, y: 243.8), CGPoint(x: 44.2, y: 245.6), CGPoint(x: 45.2, y: 253.3), CGPoint(x: 44.6, y: 261.3), CGPoint(x: 43.5, y: 268.6), CGPoint(x: 35.6, y: 267.7), CGPoint(x: 27.9, y: 265.7), CGPoint(x: 20.0, y: 264.9), CGPoint(x: 18.0, y: 266.3)]
+    static let tickCurvy: [CGPoint] = [CGPoint(x: 26.0, y: 194.2), CGPoint(x: 24.3, y: 192.0), CGPoint(x: 22.9, y: 199.8), CGPoint(x: 22.7, y: 207.8), CGPoint(x: 28.0, y: 209.9), CGPoint(x: 32.9, y: 203.7), CGPoint(x: 37.8, y: 197.4), CGPoint(x: 42.6, y: 191.1), CGPoint(x: 47.5, y: 184.7), CGPoint(x: 52.5, y: 178.4), CGPoint(x: 57.8, y: 172.3), CGPoint(x: 63.1, y: 166.4), CGPoint(x: 68.6, y: 160.6), CGPoint(x: 74.3, y: 155.0), CGPoint(x: 80.2, y: 149.5), CGPoint(x: 86.3, y: 144.4), CGPoint(x: 87.0, y: 143.8)]
+    static let tickZoomed: [CGPoint] = [CGPoint(x: 22.2, y: 241.2), CGPoint(x: 22.7, y: 244.0), CGPoint(x: 24.6, y: 251.8), CGPoint(x: 28.6, y: 256.0), CGPoint(x: 30.7, y: 248.2), CGPoint(x: 32.8, y: 240.5), CGPoint(x: 36.1, y: 233.2), CGPoint(x: 40.5, y: 226.5), CGPoint(x: 42.2, y: 224.5)]
+
+    @Test func aBoxDrawnAllTheWayRoundCountsThoughItsEndsDontMeet() {
+        let open = InkGestureStrokeRecord(points: Self.boxOpenSecond, beganAt: 0, endedAt: 1)
+        #expect(InkShapeRecognizer.isCheckMark(Self.tickZoomed, scale: 6))
+        #expect(InkShapeRecognizer.isCheckBox(open, holding: Self.tickZoomed, scale: 6))
+        #expect(InkShapeRecognizer.isCheckBox(open, holding: Self.tickZoomed, scale: 2.97))
+    }
+
+    @Test func aTickWithAHookedDownstrokeCounts() {
+        let open = InkGestureStrokeRecord(points: Self.boxOpenTop, beganAt: 0, endedAt: 1)
+        #expect(InkShapeRecognizer.isCheckMark(Self.tickCurvy, scale: 2.97))
+        #expect(InkShapeRecognizer.isCheckBox(open, holding: Self.tickCurvy, scale: 2.97))
+    }
+
+    @Test func aHalfDrawnBoxStillIsnt() {
+        // Three sides of a 24-point box: the pen didn't go round.
+        let threeSides = InkGestureStrokeRecord(points: [CGPoint(x: 0, y: 0), CGPoint(x: 0, y: 24), CGPoint(x: 24, y: 24), CGPoint(x: 24, y: 0)],
+                                                beganAt: 0, endedAt: 1)
+        #expect(!InkShapeRecognizer.isCheckBox(threeSides, holding: [CGPoint(x: 4, y: 8), CGPoint(x: 10, y: 20), CGPoint(x: 30, y: -10)], scale: 2))
+    }
+
     @Test func checkMarkShape() {
         #expect(InkShapeRecognizer.isCheckMark([CGPoint(x: 0, y: 10), CGPoint(x: 6, y: 20), CGPoint(x: 24, y: -6)]))
         #expect(!InkShapeRecognizer.isCheckMark([CGPoint(x: 0, y: 0), CGPoint(x: 10, y: 20), CGPoint(x: 20, y: 0)]), "a v's legs are alike")
