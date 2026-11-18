@@ -330,6 +330,14 @@ struct MathSessionTests {
         #expect(!MathEquivalence.same(["x = ln(3)/2 ≈ 0.5493"], ["y = ln(3)/2 ≈ 0.5493"]))
     }
 
+    // Small answers were compared to within 1e-6 of each other, so a look that misread an exponent agreed.
+    @Test func smallAnswersAgreeOnlyToTheirOwnSize() {
+        #expect(!MathEquivalence.same(["3.978e-19"], ["3.978e-20"]))
+        #expect(!MathEquivalence.same(["0"], ["0.0000001"]))
+        #expect(MathEquivalence.same(["0.000000300000"], ["3e-7"]))
+        #expect(MathEquivalence.same(["0"], ["0"]))
+    }
+
     @Test func theAnswerAfterXEqualsIsForTheLetterWritten() {
         #expect(MathRegion.answerLines(["y = 1", "x = 3"], request: .solveFor, written: "x") == ["3, y = 1"], "the written letter's value comes first")
         #expect(MathRegion.answerLines(["y = 3"], request: .solveFor, written: "x") == nil, "an answer for y doesn't continue \"x =\"")

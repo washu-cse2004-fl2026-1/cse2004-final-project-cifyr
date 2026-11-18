@@ -92,7 +92,9 @@ enum MathEquivalence {
             let xFinite = x.map(\.isFinite) ?? false, yFinite = y.map(\.isFinite) ?? false
             if xFinite != yFinite { return false }
             guard let x, let y, xFinite else { continue }
-            if abs(x - y) > relative * max(1, abs(x), abs(y)) { return false }
+            // A number is compared to its own size: against 1, a look that read 1e-19 as 1e-20 agreed with the first.
+            let scale = names.isEmpty ? max(abs(x), abs(y)) : max(1, abs(x), abs(y))
+            if abs(x - y) > relative * scale { return false }
             compared += 1
         }
         return compared >= (names.isEmpty ? 1 : 3)
