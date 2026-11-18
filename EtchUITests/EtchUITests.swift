@@ -279,6 +279,10 @@ final class EtchUITests: XCTestCase {
         XCTAssertFalse(menu.buttons["More settings"].exists)
         XCTAssertFalse(menu.buttons["Gestures"].exists)
         XCTAssertTrue(menu.buttons["More colors"].exists, "any other ink is a tap away")
+
+        // Asked for on the iPad: the page editor is in the menu too.
+        menu.buttons["Pages"].tap()
+        XCTAssertTrue(app.descendants(matching: .any)["page-editor"].waitForExistence(timeout: 8), "Pages opens the page editor")
     }
 
     // Draws through the real PKCanvasView, so the stroke reaches the session the same way Pencil ink does on a device.

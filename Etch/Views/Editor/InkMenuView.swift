@@ -115,6 +115,10 @@ struct InkMenuView: View {
                     item(label: "New page", id: "new-page", selected: false) {
                         ChromeGlyph(.newPage, size: Self.glyphSize, seed: "menu-new-page")
                     } action: { onAction(.newPage) }
+                    // Asked for on the iPad: the page editor from the menu, not only by circling "pages".
+                    item(label: "Pages", id: "page-editor", selected: false) {
+                        ChromeGlyph(.pages, size: Self.glyphSize, seed: "menu-pages")
+                    } action: { onAction(.pages) }
                 }
             }
         }
@@ -395,7 +399,7 @@ struct PencilWidthStroke: View {
 /// Chrome glyphs drawn in the island icons' hand: a 30-unit box, 3x line wobble, weights 1.25x capped at 2.2.
 struct ChromeGlyph: View {
     enum Kind: Sendable {
-        case paper(PaperStyle), newPage, paste, copy, duplicate, capture
+        case paper(PaperStyle), newPage, pages, paste, copy, duplicate, capture
     }
 
     var kind: Kind
@@ -454,6 +458,11 @@ struct ChromeGlyph: View {
             pen.poly([p(18, 4), p(18, 9), p(23, 9)], closed: false, width: w(1), roughness: 0.2)
             line(15, 12, 15, 21, 1.5, 0.3)
             line(10.5, 16.5, 19.5, 16.5, 1.5, 0.3)
+        case .pages:
+            // Four page thumbnails, laid out as the page editor shows them.
+            for (x, y): (CGFloat, CGFloat) in [(6, 5), (16.5, 5), (6, 17), (16.5, 17)] {
+                pen.poly([p(x, y), p(x + 7.5, y), p(x + 7.5, y + 9.5), p(x, y + 9.5)], closed: true, width: w(1.2), roughness: 0.35)
+            }
         case .paste:
             pen.poly([p(11, 6.5), p(7, 6.5), p(7, 27), p(23, 27), p(23, 6.5), p(19, 6.5)], closed: false, width: w(1.4), roughness: 0.4)
             pen.poly([p(11, 8.5), p(11, 4), p(19, 4), p(19, 8.5)], closed: true, width: w(1.2), roughness: 0.3)
