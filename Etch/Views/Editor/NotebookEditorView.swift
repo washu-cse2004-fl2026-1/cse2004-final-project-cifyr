@@ -106,7 +106,8 @@ struct NotebookEditorView: View {
             .modifier(WorkspaceAccessibilityValue(
                 activePage: activePage,
                 pageIDs: orderedPages.map(\.id),
-                strokeCount: Self.countsStrokesForUITests ? strokeCounts.values.reduce(0, +) : nil
+                // Only pages still in the notebook, so a test sees a deleted page's ink leave and come back.
+                strokeCount: Self.countsStrokesForUITests ? orderedPages.reduce(0) { $0 + (strokeCounts[$1.id] ?? 0) } : nil
             ))
             // VoiceOver users get every ink glyph as a named action instead of drawing it.
             .accessibilityAction(named: "Open ink menu") { toggleToolMenu() }
@@ -1252,7 +1253,18 @@ struct NotebookEditorView: View {
             injectSyntheticStroke(InkGestureSynthesizer.line(from: CGPoint(x: 240, y: 430), to: CGPoint(x: 560, y: 433)), pageID: pageID)
             return
         }
-        let text = InkGestureSynthesizer.handwriting(words, origin: CGPoint(x: 220, y: 320))
+        var written = words
+        if words == "@deletepage" {
+            // A page to keep and writing on this one, so a test can see undo bring back the deleted page with its ink.
+            if orderedPages.count < 2 { _ = await store.addPage(to: notebookID) }
+            for stroke in InkGestureSynthesizer.handwriting("keep", origin: CGPoint(x: 220, y: 560)) {
+                injectSyntheticStroke(stroke, pageID: pageID)
+                try? await Task.sleep(for: .milliseconds(40))
+            }
+            session.flushDeferred()
+            written = "delete"
+        }
+        let text = InkGestureSynthesizer.handwriting(written, origin: CGPoint(x: 220, y: 320))
         for stroke in text {
             injectSyntheticStroke(stroke, pageID: pageID)
             try? await Task.sleep(for: .milliseconds(40))

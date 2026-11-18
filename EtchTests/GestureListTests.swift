@@ -1,0 +1,581 @@
+import PencilKit
+import Testing
+import UIKit
+@testable import Etch
+
+// The writer's handwritten list from the iPad, 2026-11-17: each reported gesture problem, reproduced with synthesized
+// strokes at the sizes and speeds the Pencil writes them.
+
+// "|| not always working": two bars should cycle to the next pen however a hand draws them.
+@MainActor
+struct ColorBarVariantTests {
+    struct Bars: Sendable, CustomTestStringConvertible {
+        var name: String
+        var heights: (CGFloat, CGFloat) = (60, 60)
+        // How far the second bar's top sits below the first's.
+        var drop: CGFloat = 0
+        // Degrees each bar leans right at the top, as slanted handwriting does.
+        var slants: (CGFloat, CGFloat) = (0, 0)
+        var spacing: CGFloat = 24
+        var testDescription: String { name }
+    }
+
+    static func bar(x: CGFloat, top: CGFloat, height: CGFloat, slant: CGFloat = 0, start: Date) -> PKStroke {
+        let lean = height * tan(slant * .pi / 180)
+        return InkGestureSynthesizer.line(from: CGPoint(x: x + lean / 2, y: top), to: CGPoint(x: x - lean / 2, y: top + height), start: start)
+    }
+
+    static func pair(_ bars: Bars, x: CGFloat = 400, top: CGFloat = 600, gap: TimeInterval = 0.3, start: Date = Date()) -> [PKStroke] {
+        let first = bar(x: x, top: top, height: bars.heights.0, slant: bars.slants.0, start: start)
+        let firstDuration = first.path.last?.timeOffset ?? 0
+        let second = bar(x: x + bars.spacing, top: top + bars.drop, height: bars.heights.1, slant: bars.slants.1,
+                         start: start.addingTimeInterval(firstDuration + gap))
+        return [first, second]
+    }
+
+    nonisolated static let shapes: [Bars] = [
+        Bars(name: "upright"),
+        Bars(name: "second shorter", heights: (60, 38)),
+        Bars(name: "second shorter and lower", heights: (60, 40), drop: 18),
+        Bars(name: "first shorter", heights: (36, 58), drop: -10),
+        Bars(name: "short bars", heights: (30, 32)),
+        Bars(name: "slant 10", slants: (10, 10)),
+        Bars(name: "slant 15", slants: (15, 15)),
+        Bars(name: "slant 20", slants: (20, 20)),
+        Bars(name: "slants 12 and 19", slants: (12, 19)),
+        Bars(name: "spacing 10", spacing: 10),
+        Bars(name: "spacing 30 on 40 pt bars", heights: (40, 40), spacing: 30),
+        Bars(name: "spacing 40 on 40 pt bars", heights: (40, 42), spacing: 40),
+        Bars(name: "spacing 40 on 60 pt bars", spacing: 40)
+    ]
+
+    @Test(arguments: shapes)
+    func barsOfferTheNextColor(_ bars: Bars) async throws {
+        let harness = GestureHarness()
+        harness.pencil(Self.pair(bars))
+        harness.session.flushDeferred()
+        #expect(harness.session.proposal?.proposal.kind == .cycleColor)
+    }
+
+    // On ruled paper the bars sit between the rules (54 pt apart), a little after the line's last word.
+    @Test(arguments: [24.0, 36.0])
+    func barsBesideWritingOnRuledPaperOfferTheNextColor(clearance: Double) async throws {
+        let harness = GestureHarness()
+        harness.paper = .ruled
+        let word = InkGestureSynthesizer.handwriting("notes", origin: CGPoint(x: 120, y: 640))
+        harness.pencil(word)
+        harness.pencil(InkGestureSynthesizer.handwriting("above", origin: CGPoint(x: 120, y: 586)))
+        harness.session.flushDeferred()
+        let x = InkGestureSynthesizer.bounds(of: word).maxX + CGFloat(clearance)
+        harness.pencil(Self.pair(Bars(name: "ruled", heights: (40, 40), spacing: 22), x: x, top: 604))
+        harness.session.flushDeferred()
+        #expect(harness.session.proposal?.proposal.kind == .cycleColor)
+    }
+
+    // The second bar can come up to 0.6 s after the first lifts; the flush waits while the Pencil is down drawing it.
+    @Test(arguments: [0.1, 0.3, 0.45, 0.6])
+    func secondBarAfterAPauseStillCounts(gap: Double) async throws {
+        let harness = GestureHarness()
+        var drawing = false
+        harness.session.environment.isInkInFlight = { drawing }
+        let strokes = Self.pair(Bars(name: "timed"), gap: gap)
+        harness.pencil([strokes[0]])
+        try await Task.sleep(for: .seconds(gap))
+        drawing = true
+        try await Task.sleep(for: .milliseconds(150))
+        drawing = false
+        harness.pencil([strokes[1]])
+        for _ in 0..<80 where harness.session.proposal == nil { try await Task.sleep(for: .milliseconds(25)) }
+        #expect(harness.session.proposal?.proposal.kind == .cycleColor)
+    }
+
+    // "||" still shows quickly once both bars are down: the longer wait is only for the second bar.
+    @Test func twoBarsStillShowQuickly() async throws {
+        let harness = GestureHarness()
+        harness.pencil(Self.pair(Bars(name: "quick"), gap: 0.2))
+        let asked = ContinuousClock.now
+        for _ in 0..<60 where harness.session.proposal == nil { try await Task.sleep(for: .milliseconds(20)) }
+        #expect(harness.session.proposal?.proposal.kind == .cycleColor)
+        #expect(ContinuousClock.now - asked < .milliseconds(700))
+    }
+
+    @Test func thirdBarSoonAfterStepsBack() async throws {
+        let harness = GestureHarness()
+        let start = Date()
+        let bars = Self.pair(Bars(name: "three"), start: start)
+        harness.pencil(bars)
+        try await Task.sleep(for: .milliseconds(200))
+        harness.pencil([Self.bar(x: 448, top: 600, height: 60, start: start.addingTimeInterval(1))])
+        for _ in 0..<80 where harness.session.proposal == nil { try await Task.sleep(for: .milliseconds(25)) }
+        #expect(harness.session.proposal?.proposal.kind == .previousColor)
+    }
+
+    // Words whose letters are bare stems, written slanted and quick, and capitals made of bars.
+    @Test(arguments: ["will", "hill", "tall", "ill", "Hill", "HI", "11", "HH"])
+    func stemsInWritingAreNotBars(_ text: String) async throws {
+        for style in [InkGestureSynthesizer.Style.quick, InkGestureSynthesizer.Style(slant: 0.32, letterSpacing: 0.5, seed: 3), .small] {
+            let harness = GestureHarness()
+            let word = InkGestureSynthesizer.handwriting(text, origin: CGPoint(x: 200, y: 400), style: style)
+            for stroke in word {
+                harness.pencil([stroke])
+                #expect(harness.session.proposal == nil, "\(text) at xHeight \(style.xHeight) slant \(style.slant)")
+            }
+            harness.session.flushDeferred()
+            #expect(harness.session.proposal == nil, "\(text) at xHeight \(style.xHeight) slant \(style.slant)")
+            #expect(harness.drawing.strokes.count == word.count)
+        }
+    }
+
+    // "/\" and "\/" lean apart; only bars that lean together are "||".
+    @Test func barsLeaningApartAreNotColorBars() async throws {
+        let harness = GestureHarness()
+        let start = Date()
+        harness.pencil([
+            Self.bar(x: 400, top: 600, height: 60, slant: 18, start: start),
+            Self.bar(x: 424, top: 600, height: 60, slant: -18, start: start.addingTimeInterval(0.4))
+        ])
+        harness.session.flushDeferred()
+        #expect(harness.session.proposal == nil)
+        #expect(harness.drawing.strokes.count == 2)
+    }
+}
+
+// "Tap for menu a bit slow": the drawn line offers the menu as soon as the Pencil is clearly done with it.
+@MainActor
+struct MenuLineSpeedTests {
+    @Test func menuLineIsOfferedQuickly() async throws {
+        let harness = GestureHarness()
+        harness.pencil([InkGestureSynthesizer.line(from: CGPoint(x: 300, y: 700), to: CGPoint(x: 710, y: 704))])
+        let drawn = ContinuousClock.now
+        for _ in 0..<100 where harness.session.proposal == nil { try await Task.sleep(for: .milliseconds(10)) }
+        #expect(harness.session.proposal?.proposal.kind == .semantic(.menu))
+        #expect(ContinuousClock.now - drawn < .milliseconds(500), "offered after \(ContinuousClock.now - drawn)")
+    }
+
+    @Test func tapOnTheOfferedLineOpensTheMenuAtOnce() async throws {
+        let harness = GestureHarness()
+        harness.pencil([InkGestureSynthesizer.line(from: CGPoint(x: 300, y: 700), to: CGPoint(x: 710, y: 704))])
+        harness.session.flushDeferred()
+        let tapped = ContinuousClock.now
+        await harness.tapProposal()
+        #expect(harness.session.menu != nil)
+        #expect(ContinuousClock.now - tapped < .milliseconds(50))
+    }
+
+    // Offering the menu sooner mustn't lose the tool dial drawn line first: a circle drawn over the waiting line.
+    @Test func circleDrawnOverAWaitingMenuLineIsADial() async throws {
+        let harness = GestureHarness()
+        let start = Date()
+        harness.pencil([InkGestureSynthesizer.line(from: CGPoint(x: 400, y: 700), to: CGPoint(x: 580, y: 701), start: start)])
+        harness.session.flushDeferred()
+        #expect(harness.session.proposal?.proposal.kind == .semantic(.menu))
+        harness.pencil([InkGestureSynthesizer.loop(around: CGRect(x: 490, y: 700, width: 0, height: 0), padding: 50, gapFraction: 0.02, start: start.addingTimeInterval(0.8))])
+        #expect(harness.session.proposal?.proposal.kind == .semantic(.tool(.pen)))
+        #expect(harness.drawing.strokes.isEmpty, "both strokes show as the dial's dashes")
+    }
+}
+
+// "Lines delete after release - shouldn't count as loop".
+@MainActor
+struct PlainLinesStayInkTests {
+    private func word(_ harness: GestureHarness) -> CGRect {
+        let strokes = InkGestureSynthesizer.handwriting("notes", origin: CGPoint(x: 200, y: 400))
+        harness.pencil(strokes)
+        harness.session.flushDeferred()
+        return InkGestureSynthesizer.bounds(of: strokes)
+    }
+
+    // A dome drawn over a word, then the line under it: a diagram, not a loop.
+    @Test func lineClosingAnArchOverAWordStaysInk() async throws {
+        let harness = GestureHarness()
+        let box = word(harness).insetBy(dx: -20, dy: -20)
+        let count = harness.drawing.strokes.count
+        let start = Date()
+        let dome = (0...24).map { index -> CGPoint in
+            let angle = CGFloat.pi + CGFloat.pi * CGFloat(index) / 24
+            return CGPoint(x: box.midX + cos(angle) * box.width / 2, y: box.maxY + sin(angle) * box.height)
+        }
+        harness.pencil([InkGestureSynthesizer.polyline(dome, start: start)])
+        harness.pencil([InkGestureSynthesizer.line(from: CGPoint(x: box.maxX + 2, y: box.maxY + 2), to: CGPoint(x: box.minX - 2, y: box.maxY), start: start.addingTimeInterval(0.6))])
+        harness.session.flushDeferred()
+        #expect(harness.session.proposal == nil)
+        #expect(harness.drawing.strokes.count == count + 2)
+    }
+
+    // A slanted straight line beside a word was taken for half a loop, so the stroke after it could close one.
+    @Test func slantedLineThenACurveStaysInk() async throws {
+        let harness = GestureHarness()
+        let box = word(harness).insetBy(dx: -24, dy: -24)
+        let count = harness.drawing.strokes.count
+        let start = Date()
+        harness.pencil([InkGestureSynthesizer.line(from: CGPoint(x: box.minX, y: box.maxY), to: CGPoint(x: box.minX + 40, y: box.minY), start: start)])
+        let curve = (0...24).map { index -> CGPoint in
+            let angle = -CGFloat.pi / 2 + CGFloat.pi * CGFloat(index) / 24
+            return CGPoint(x: box.minX + 40 + cos(angle) * (box.width - 40), y: box.midY + sin(angle) * box.height / 2)
+        }
+        harness.pencil([InkGestureSynthesizer.polyline(curve, start: start.addingTimeInterval(0.6))])
+        harness.session.flushDeferred()
+        #expect(harness.session.proposal == nil)
+        #expect(harness.drawing.strokes.count == count + 2)
+    }
+
+    @Test func longLineStaysInkAfterThePencilLifts() async throws {
+        let harness = GestureHarness()
+        let box = word(harness)
+        let count = harness.drawing.strokes.count
+        harness.pencil([InkGestureSynthesizer.line(from: CGPoint(x: box.minX - 30, y: box.maxY + 60), to: CGPoint(x: box.maxX + 140, y: box.minY - 40))])
+        harness.session.flushDeferred()
+        #expect(harness.session.proposal == nil)
+        #expect(harness.drawing.strokes.count == count + 1)
+    }
+}
+
+// "I want to be able to quickly wiggle for like .5 s to erase if fast enough".
+@MainActor
+struct QuickWiggleEraseTests {
+    // `passes` up-and-down passes `amplitude` tall moving right across `width`, drawn in `duration` seconds.
+    static func wiggle(at origin: CGPoint, passes: Int, amplitude: CGFloat, width: CGFloat, duration: TimeInterval, start: Date = Date()) -> PKStroke {
+        let points = (0...passes).map { index in
+            CGPoint(x: origin.x + width * CGFloat(index) / CGFloat(passes), y: origin.y + (index % 2 == 0 ? 0 : amplitude))
+        }
+        let length = points.pathLength
+        return InkGestureSynthesizer.polyline(points, start: start, pointsPerSecond: length / CGFloat(duration))
+    }
+
+    private func wordToErase(_ harness: GestureHarness) -> (word: [PKStroke], keep: [PKStroke]) {
+        let word = InkGestureSynthesizer.handwriting("note", origin: CGPoint(x: 100, y: 600))
+        let keep = InkGestureSynthesizer.handwriting("keep", origin: CGPoint(x: 100, y: 800))
+        harness.pencil(word + keep)
+        harness.session.flushDeferred()
+        return (word, keep)
+    }
+
+    @Test(arguments: [6, 7, 8])
+    func quickWiggleOverAWordErasesIt(passes: Int) async throws {
+        let harness = GestureHarness()
+        let (word, keep) = wordToErase(harness)
+        let bounds = InkGestureSynthesizer.bounds(of: word)
+        harness.pencil([Self.wiggle(at: CGPoint(x: bounds.minX - 4, y: bounds.minY - 6), passes: passes, amplitude: bounds.height + 12, width: bounds.width + 8, duration: 0.5)])
+        #expect(Set(harness.drawing.strokes.map(\.id)) == Set(keep.map(\.id)), "the word and the wiggle are gone, without a hold")
+        harness.history.undo()
+        #expect(harness.drawing.strokes.count == word.count + keep.count)
+    }
+
+    // The same wiggle drawn slowly is shading; it erases only with the hold.
+    @Test func slowWiggleStaysAsShading() async throws {
+        let harness = GestureHarness()
+        let (word, keep) = wordToErase(harness)
+        let bounds = InkGestureSynthesizer.bounds(of: word)
+        harness.pencil([Self.wiggle(at: CGPoint(x: bounds.minX - 4, y: bounds.minY - 6), passes: 6, amplitude: bounds.height + 12, width: bounds.width + 8, duration: 1.6)])
+        harness.session.flushDeferred()
+        #expect(harness.drawing.strokes.count == word.count + keep.count + 1)
+    }
+
+    // Writing quickly right under other writing, with every zigzag letter there is, erases nothing.
+    @Test(arguments: ["www", "mmm", "NNN", "minimum", "wow mum"])
+    func quickWritingUnderWritingErasesNothing(_ text: String) async throws {
+        for pace in [CGFloat(520), 900] {
+            let harness = GestureHarness()
+            let above = InkGestureSynthesizer.handwriting("the note", origin: CGPoint(x: 100, y: 600))
+            harness.pencil(above)
+            harness.session.flushDeferred()
+            let style = InkGestureSynthesizer.Style(xHeight: 26, slant: 0.2, letterSpacing: 0.2, pointsPerSecond: pace, seed: 5)
+            let below = InkGestureSynthesizer.handwriting(text, origin: CGPoint(x: 104, y: 636), style: style)
+            harness.pencil(below)
+            harness.session.flushDeferred()
+            #expect(harness.drawing.strokes.count == above.count + below.count, "\(text) at \(pace) pt/s")
+        }
+    }
+
+    // Cursive humps written fast across the end of a word ("mum" running into the last letter).
+    @Test func fastCursiveAcrossAWordEndErasesNothing() async throws {
+        let harness = GestureHarness()
+        let earlier = InkGestureSynthesizer.handwriting("so", origin: CGPoint(x: 100, y: 400), style: InkGestureSynthesizer.Style(xHeight: 26))
+        harness.pencil(earlier)
+        harness.session.flushDeferred()
+        let humps = WritingSurvivesTests.cursive(arches: 8, xHeight: 26, at: CGPoint(x: 120, y: 400), hold: 0)
+        let fast = PKStroke(ink: humps.ink, path: PKStrokePath(controlPoints: humps.path.map {
+            PKStrokePoint(location: $0.location, timeOffset: $0.timeOffset * 0.4, size: $0.size, opacity: $0.opacity, force: $0.force, azimuth: $0.azimuth, altitude: $0.altitude)
+        }, creationDate: Date()))
+        harness.pencil([fast])
+        harness.session.flushDeferred()
+        #expect(harness.drawing.strokes.count == earlier.count + 1)
+    }
+}
+
+// "Way to delete pages? (delete) can undo it".
+@MainActor
+struct DeleteWordTests {
+    @Test(arguments: ["delete", "Delete", "delete.", "delete page", "remove page"])
+    func deleteAloneAsksToDeleteThePage(_ text: String) {
+        #expect(InkGestureSemanticParser.parse(text) == .deletePage)
+    }
+
+    @Test(arguments: ["deleted page", "delta", "deck", "red", "lines"])
+    func otherWordsDontDeletePages(_ text: String) {
+        #expect(InkGestureSemanticParser.parse(text) != .deletePage)
+    }
+
+    @Test func circledDeleteGlowsDestructiveAndDeletesOnTap() async throws {
+        let harness = GestureHarness(recognizer: DelayedRecognizer(text: "delete", delay: .milliseconds(10)))
+        var deleted: [UUID] = []
+        harness.session.environment.deletePage = { deleted.append($0) }
+        let note = InkGestureSynthesizer.handwriting("keep this", origin: CGPoint(x: 120, y: 600))
+        harness.pencil(note)
+        harness.session.flushDeferred()
+        let proposal = await harness.writeAndCircle("delete")
+        #expect(proposal?.proposal.kind == .semantic(.deletePage))
+        #expect(proposal?.proposal.glow == .destructive)
+        #expect(proposal?.label == "Tap to delete this page")
+        await harness.tapProposal()
+        #expect(deleted == [harness.pageID])
+        #expect(harness.drawing.strokes.map(\.id) == note.map(\.id), "only the command ink leaves the page")
+        // The editor's own step brings the page back; the session's step under it brings back the circled word.
+        harness.history.undo()
+        #expect(harness.drawing.strokes.count == note.count + InkGestureSynthesizer.handwriting("delete", origin: .zero).count)
+    }
+}
+
+// "Rotating shapes w/ background breaks it": a filled shape turned with two fingers.
+@MainActor
+struct FilledShapeRotationTests {
+    @Test(arguments: [CGFloat.pi / 4, CGFloat.pi / 2, 0.3])
+    func twistingAFilledShapeTurnsTheFillWithIt(angle: CGFloat) async throws {
+        let harness = GestureHarness()
+        let square = InkShape.polygon([CGPoint(x: 100, y: 100), CGPoint(x: 300, y: 100), CGPoint(x: 300, y: 300), CGPoint(x: 100, y: 300)])
+        let outline = InkGestureSession.stroke(for: square, like: InkGestureSynthesizer.line(from: .zero, to: CGPoint(x: 50, y: 0)))
+        harness.drawing = PKDrawing(strokes: [outline])
+        await harness.session.fingerTap(pageID: harness.pageID, point: CGPoint(x: 120, y: 280))
+        harness.session.fillSelection(with: .blue)
+        #expect(harness.session.selection?.strokeIDs.count == 2)
+
+        let anchor = CGPoint(x: 200, y: 200)
+        harness.session.transformSelection(scale: 1.2, rotation: angle, anchor: anchor, translation: CGPoint(x: 30, y: 0), finished: false)
+        harness.session.transformSelection(scale: 1.2, rotation: angle, anchor: anchor, translation: CGPoint(x: 30, y: 0), finished: true)
+
+        let turned = try #require(harness.drawing.strokes.first { !ShapeFill.isFill($0) })
+        let fill = try #require(harness.drawing.strokes.first(where: ShapeFill.isFill), "the fill is still a fill")
+        let corners = try #require(ShapeFill.outline(of: turned))
+        let area = ShapeFill.area(of: fill)
+        let shape = corners.bounds
+        #expect(abs(area.minX - shape.minX) <= 3 && abs(area.maxX - shape.maxX) <= 3 && abs(area.minY - shape.minY) <= 3 && abs(area.maxY - shape.maxY) <= 3,
+                "the fill covers the turned shape: fill \(area) shape \(shape)")
+        #expect(ShapeFill.fill(of: turned, among: harness.drawing.strokes)?.id == fill.id, "still paired")
+        #expect(harness.session.selection?.strokeIDs == [turned.id, fill.id])
+        let selected = try #require(harness.session.selection?.bounds)
+        #expect(abs(selected.width - shape.width) <= 8 && abs(selected.height - shape.height) <= 8, "the selection hugs the turned shape: \(selected) vs \(shape)")
+
+        // Rendered: the middle of the turned shape is tinted, a spot the old square covered but the turned one doesn't is not.
+        let image = try #require(harness.drawing.image(from: CGRect(x: 0, y: 0, width: 600, height: 600), scale: 1).cgImage)
+        let middle = CGPoint(x: shape.midX, y: shape.midY)
+        #expect(alpha(of: image, at: middle) > 30, "tinted inside")
+
+        harness.history.undo()
+        #expect(harness.drawing.strokes.map(\.id).contains(outline.id))
+    }
+}
+
+// "Draw ∩ too, not only ⊓": a held round arch snaps to a clean arc the way a held square one snaps to corners.
+@MainActor
+struct HeldArchTests {
+    // A dome `width` wide rising `rise` above its ends at `base`, drawn left to right with a little tremor.
+    static func dome(at base: CGPoint, width: CGFloat, rise: CGFloat, tremor: CGFloat = 1.5) -> [CGPoint] {
+        (0...40).map { index in
+            let t = CGFloat(index) / 40
+            let wobble = sin(t * 23) * tremor
+            return CGPoint(x: base.x + width * t, y: base.y - rise * sin(t * .pi) + wobble)
+        }
+    }
+
+    // A semicircle, a low dome, and a tall "∩" with nearly upright legs.
+    @Test(arguments: [(160.0, 80.0), (200.0, 60.0), (120.0, 110.0)])
+    func heldRoundArchSnapsToAnArch(width: Double, rise: Double) async throws {
+        let harness = GestureHarness()
+        let rough = InkGestureSynthesizer.polyline(Self.dome(at: CGPoint(x: 300, y: 500), width: width, rise: rise), hold: 0.4)
+        harness.pencil([rough])
+        harness.session.flushDeferred()
+        let placed = try #require(harness.drawing.strokes.first)
+        #expect(harness.drawing.strokes.count == 1)
+        guard case .arc(let start, let top, let end) = try #require(InkGestureSession.cleanShape(of: placed)) else {
+            Issue.record("not an arch: \(String(describing: InkGestureSession.cleanShape(of: placed)))"); return
+        }
+        #expect(start.distance(to: CGPoint(x: 300, y: 500)) < 4 && end.distance(to: CGPoint(x: 300 + width, y: 500)) < 4)
+        #expect(abs(top.y - (500 - rise)) < 5 && abs(top.x - (300 + width / 2)) < 3, "rises as drawn: \(top)")
+        let points = InkGestureSession.finePoints(of: placed)
+        let local = points.compactMap { InkShape.archCoordinates(of: $0, start: start, top: top, end: end) }
+        #expect(local.count == points.count && local.allSatisfy { abs(($0.x * $0.x + $0.y * $0.y).squareRoot() - 1) < 0.03 }, "round, with no corners")
+        #expect(harness.session.proposal == nil, "a held arch is ink, not half a loop")
+        harness.history.undo()
+        #expect(harness.drawing.strokes.isEmpty)
+    }
+
+    @Test func heldSquareArchStillSnapsToCorners() async throws {
+        let harness = GestureHarness()
+        harness.pencil([InkGestureSynthesizer.polyline([
+            CGPoint(x: 300, y: 500), CGPoint(x: 302, y: 400), CGPoint(x: 458, y: 403), CGPoint(x: 460, y: 500)
+        ], hold: 0.4)])
+        guard case .polyline(let corners) = try #require(harness.drawing.strokes.first.flatMap(InkGestureSession.cleanShape(of:))) else {
+            Issue.record("not a polyline"); return
+        }
+        #expect(corners.count == 4)
+    }
+
+    // An "n" or "m" ending a word with a pause is a letter beside the writing, never a shape.
+    @Test(arguments: [1, 2])
+    func heldArchesEndingAWordStayLetters(humps: Int) async throws {
+        let harness = GestureHarness()
+        let word = InkGestureSynthesizer.handwriting("ru", origin: CGPoint(x: 200, y: 400))
+        harness.pencil(word)
+        harness.session.flushDeferred()
+        let x = InkGestureSynthesizer.bounds(of: word).maxX + 6
+        let letter = WritingSurvivesTests.cursive(arches: humps, xHeight: 22, at: CGPoint(x: x, y: 400), hold: 0.4)
+        harness.pencil([letter])
+        harness.session.flushDeferred()
+        #expect(harness.drawing.strokes.map(\.id) == (word + [letter]).map(\.id))
+    }
+
+    @Test func unheldArchStaysAsDrawn() async throws {
+        let harness = GestureHarness()
+        let rough = InkGestureSynthesizer.polyline(Self.dome(at: CGPoint(x: 300, y: 500), width: 160, rise: 80))
+        harness.pencil([rough])
+        harness.session.flushDeferred()
+        #expect(harness.drawing.strokes.map(\.id) == [rough.id])
+    }
+
+    @Test func wavesAndSquareArchesAreNotRoundArches() {
+        let wave = (0...40).map { CGPoint(x: 300 + CGFloat($0) * 5, y: 500 + sin(CGFloat($0) / 40 * 2 * .pi) * 40) }
+        #expect(InkShapeRecognizer.roundArc(wave) == nil)
+        let squareArch = [CGPoint(x: 300, y: 500), CGPoint(x: 300, y: 420), CGPoint(x: 460, y: 420), CGPoint(x: 460, y: 500)]
+        #expect(InkShapeRecognizer.roundArc(InkGestureSession.finePoints(of: InkGestureSynthesizer.polyline(squareArch))) == nil)
+    }
+
+    @Test func anArchReshapesByItsHandles() throws {
+        let arc = try #require(InkShape.arch(from: CGPoint(x: 100, y: 300), toward: CGPoint(x: 180, y: 260), to: CGPoint(x: 300, y: 300)))
+        #expect(arc.handles.count == 3)
+        // Dragged out to half a circle it settles on one.
+        let (semicircle, settled) = arc.movingHandle(1, to: CGPoint(x: 203, y: 199))
+        guard case .arc(_, let middle, _) = semicircle else { Issue.record("not an arc"); return }
+        #expect(settled && abs(middle.y - 200) < 0.5 && abs(middle.x - 200) < 0.5)
+        let (longer, _) = arc.movingHandle(2, to: CGPoint(x: 360, y: 300))
+        guard case .arc(_, let raised, let end) = longer else { Issue.record("not an arc"); return }
+        #expect(end == CGPoint(x: 360, y: 300) && abs(raised.y - 260) < 0.01 && abs(raised.x - 230) < 0.01, "keeps its height")
+        // Drawn as a stroke, it reads back as the same arc.
+        let stroke = InkGestureSession.stroke(for: arc, ink: PKInk(.pen, color: .black), width: 3)
+        guard case .arc(let a, let b, let c) = try #require(InkGestureSession.cleanShape(of: stroke)), case .arc(let a0, let b0, let c0) = arc else {
+            Issue.record("didn't read back as an arc"); return
+        }
+        #expect(a.distance(to: a0) < 0.5 && b.distance(to: b0) < 1 && c.distance(to: c0) < 0.5)
+    }
+}
+
+// "Make it so I can make checkboxes work: if I ✓ it, it'll cross out".
+@MainActor
+struct CheckboxTests {
+    static let box = InkGestureSynthesizer.polyline([
+        CGPoint(x: 100, y: 398), CGPoint(x: 126, y: 399), CGPoint(x: 125, y: 424), CGPoint(x: 101, y: 423), CGPoint(x: 100, y: 401)
+    ])
+
+    static func tick(in box: CGRect, start: Date = Date()) -> PKStroke {
+        InkGestureSynthesizer.polyline([
+            CGPoint(x: box.minX + 4, y: box.midY), CGPoint(x: box.minX + 10, y: box.maxY - 3), CGPoint(x: box.maxX + 4, y: box.minY - 8)
+        ], start: start, pointsPerSecond: 300)
+    }
+
+    private func checklist(_ harness: GestureHarness, item: String = "buy milk", color: UIColor = .systemBlue) -> (box: PKStroke, words: [PKStroke]) {
+        let words = InkGestureSynthesizer.handwriting(item, origin: CGPoint(x: 142, y: 420)).map {
+            PKStroke(ink: PKInk(.pen, color: color), path: $0.path, transform: $0.transform)
+        }
+        harness.pencil([Self.box] + words)
+        harness.session.flushDeferred()
+        return (Self.box, words)
+    }
+
+    @Test func tickInTheBoxStrikesTheLineThrough() async throws {
+        let harness = GestureHarness()
+        let (box, words) = checklist(harness)
+        let before = harness.drawing.strokes.map(\.id)
+        let tick = Self.tick(in: box.renderBounds)
+        harness.pencil([tick])
+        #expect(harness.drawing.strokes.count == before.count + 2, "the tick and a strike")
+        let strike = try #require(harness.drawing.strokes.last)
+        #expect(strike.id != tick.id)
+        guard case .line(let from, let to) = try #require(InkGestureSession.cleanShape(of: strike)) else { Issue.record("not a line"); return }
+        let text = InkGestureSynthesizer.bounds(of: words)
+        #expect(abs(from.y - to.y) < 0.5, "straight and level")
+        #expect(from.x <= text.minX + 6 && to.x >= text.maxX - 6, "through the whole line of writing: \(from.x)-\(to.x) vs \(text)")
+        #expect(from.y > text.minY && from.y < text.maxY)
+        #expect(strike.ink.color == words[0].ink.color, "in the writing's own ink")
+        #expect(harness.session.proposal == nil)
+
+        harness.history.undo()
+        #expect(harness.drawing.strokes.map(\.id) == before, "one undo takes back the tick and the strike")
+    }
+
+    @Test func secondItemIsStruckAlone() async throws {
+        let harness = GestureHarness()
+        let (box, words) = checklist(harness)
+        let lower = InkGestureSynthesizer.polyline(Self.box.path.map { CGPoint(x: $0.location.x, y: $0.location.y + 60) })
+        let second = InkGestureSynthesizer.handwriting("call mom", origin: CGPoint(x: 142, y: 480))
+        harness.pencil([lower] + second)
+        harness.session.flushDeferred()
+        harness.pencil([Self.tick(in: lower.renderBounds)])
+        let strike = try #require(harness.drawing.strokes.last)
+        let struck = strike.renderBounds
+        #expect(struck.intersects(InkGestureSynthesizer.bounds(of: second)))
+        #expect(!struck.intersects(InkGestureSynthesizer.bounds(of: words)), "the item above stays")
+        _ = box
+    }
+
+    @Test func tickWithoutABoxIsWriting() async throws {
+        let harness = GestureHarness()
+        let words = InkGestureSynthesizer.handwriting("buy milk", origin: CGPoint(x: 142, y: 420))
+        harness.pencil(words)
+        harness.session.flushDeferred()
+        let tick = Self.tick(in: CGRect(x: 100, y: 398, width: 26, height: 26))
+        harness.pencil([tick])
+        harness.session.flushDeferred()
+        #expect(harness.drawing.strokes.count == words.count + 1)
+    }
+
+    @Test func tickInAnEmptyBoxStaysATick() async throws {
+        let harness = GestureHarness()
+        harness.pencil([Self.box])
+        harness.session.flushDeferred()
+        harness.pencil([Self.tick(in: Self.box.renderBounds)])
+        harness.session.flushDeferred()
+        #expect(harness.drawing.strokes.count == 2)
+    }
+
+    @Test func aStruckLineIsntStruckAgain() async throws {
+        let harness = GestureHarness()
+        let (box, _) = checklist(harness)
+        harness.pencil([Self.tick(in: box.renderBounds)])
+        let count = harness.drawing.strokes.count
+        harness.pencil([Self.tick(in: box.renderBounds, start: Date().addingTimeInterval(2))])
+        harness.session.flushDeferred()
+        #expect(harness.drawing.strokes.count == count + 1, "only the second tick lands")
+    }
+
+    // Letters shaped like ticks ("v", "√") in ordinary writing never strike anything.
+    @Test func writingWithTickShapesStrikesNothing() async throws {
+        let harness = GestureHarness()
+        let words = InkGestureSynthesizer.handwriting("move over 12 lives", origin: CGPoint(x: 100, y: 420))
+        harness.pencil(words)
+        harness.session.flushDeferred()
+        #expect(harness.drawing.strokes.count == words.count)
+    }
+
+    @Test func checkMarkShape() {
+        #expect(InkShapeRecognizer.isCheckMark([CGPoint(x: 0, y: 10), CGPoint(x: 6, y: 20), CGPoint(x: 24, y: -6)]))
+        #expect(!InkShapeRecognizer.isCheckMark([CGPoint(x: 0, y: 0), CGPoint(x: 10, y: 20), CGPoint(x: 20, y: 0)]), "a v's legs are alike")
+        #expect(!InkShapeRecognizer.isCheckMark([CGPoint(x: 24, y: -6), CGPoint(x: 6, y: 20), CGPoint(x: 0, y: 10)]), "drawn backwards")
+    }
+}
+
+private func alpha(of image: CGImage, at point: CGPoint) -> UInt8 {
+    var pixel = [UInt8](repeating: 0, count: 4)
+    let context = CGContext(data: &pixel, width: 1, height: 1, bitsPerComponent: 8, bytesPerRow: 4,
+                            space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
+    context?.draw(image, in: CGRect(x: -point.x, y: point.y - CGFloat(image.height) + 1, width: CGFloat(image.width), height: CGFloat(image.height)))
+    return pixel[3]
+}

@@ -135,6 +135,11 @@ final class InkGestureSession: ObservableObject {
     // How long "||" (or a tip tap) waits for one more bar or tap before it's acted on. Bars used to wait the full
     // control-pair window, so "||" took 1.3 s to show; a third bar written in a hurry comes within about 300 ms.
     var barWindow: Duration = .milliseconds(420)
+    // A lone bar waits longer for its partner than "||" waits for a third: measured second bars came up to 0.6 s after
+    // the first lifted, and the 420 ms bar window dropped them. Nothing shows meanwhile, so the wait costs nothing.
+    var barPairWindow: Duration = .milliseconds(700)
+    // A long level line in open space offers the menu this soon; a circle drawn over it afterwards still makes a dial.
+    var menuLineWindow: Duration = .milliseconds(280)
     var recognitionWait: Duration = .milliseconds(1_500)
     // Room to draw the second half of a circle-and-line control; measured pairs on the iPad were up to 1 s apart.
     var controlPairWindow: Duration = .milliseconds(1_300)
@@ -314,6 +319,10 @@ final class InkGestureSession: ObservableObject {
         // Only the pen scratches out: back-and-forth highlighter passes are how text gets highlighted.
         if records.count == 1, let stroke = commit.addedStrokes.first, tools.tool == .pen,
            scratchOut(stroke, held: false, commit: commit, reason: "Scratch") {
+            return
+        }
+        if records.count == 1, let stroke = commit.addedStrokes.first, tools.tool == .pen,
+           checkOff(stroke, record: records[0], commit: commit) {
             return
         }
         if records.count == 1, let stroke = commit.addedStrokes.first, tools.tool != .eraser,
@@ -593,6 +602,13 @@ final class InkGestureSession: ObservableObject {
             proposeControl(control, records: [Self.record(for: loop), record], pageID: current.pageID, before: current.beforeGesture, after: combined)
             return true
         }
+        // The menu line offers itself quickly, so a dial drawn line first gets its circle while the menu waits.
+        if current.proposal.kind == .semantic(.menu), triggers.count == 1, let line = triggers.first,
+           let control = InkShapeRecognizer.circleControl(loop: handScaled(record.points), line: handScaled(Self.record(for: line).points)) {
+            logger.info("Circle drawn over the waiting menu line makes it a tool dial: \(String(describing: control), privacy: .public)")
+            proposeControl(control, records: [Self.record(for: line), record], pageID: current.pageID, before: current.beforeGesture, after: combined)
+            return true
+        }
         if current.proposal.kind == .cycleColor,
            let lastBar = triggers.map(Self.record(for:)).max(by: { $0.bounds.midX < $1.bounds.midX }),
            // The proposal shows only after a pause, so the third bar is judged by its shape alone.
@@ -669,7 +685,7 @@ final class InkGestureSession: ObservableObject {
     // line could be.
     static func isSettledByHold(_ shape: InkShape) -> Bool {
         switch shape {
-        case .line, .arrow, .polyline: true
+        case .line, .arrow, .polyline, .arc: true
         case .polygon, .ellipse: false
         }
     }
@@ -693,25 +709,90 @@ final class InkGestureSession: ObservableObject {
         offerShapeEdit(stroke, shape: shape, pageID: pageID)
     }
 
+    // Asked for on the iPad: a tick in a small drawn box crosses out the line written beside it. A straight line goes
+    // through that writing in its own ink and width; the tick stays, and both are one undo step. Writing already struck
+    // through isn't struck again.
+    private func checkOff(_ tick: PKStroke, record: InkGestureStrokeRecord, commit: NotebookStrokeCommit) -> Bool {
+        guard InkShapeRecognizer.isCheckMark(handScaled(record.points)) else { return false }
+        let near = strokeRecords(in: commit.before, near: record.bounds)
+        guard let box = near.first(where: { InkShapeRecognizer.isCheckBox(handScaled($0), holding: handScaled(record.points)) }) else {
+            logger.debug("Tick at \(Self.describe(record.bounds), privacy: .public) isn't in a drawn box; keeping it as writing")
+            return false
+        }
+        let line = checklistLine(beside: box, in: commit.before)
+        guard !line.isEmpty else {
+            logger.debug("Ticked box at \(Self.describe(box.bounds), privacy: .public) has no writing beside it; the tick stays")
+            return false
+        }
+        let text = line.reduce(CGRect.null) { $0.union(cachedRecord($1).bounds) }
+        let middles = line.map { cachedRecord($0).bounds.midY }.sorted()
+        let y = middles[middles.count / 2]
+        if line.contains(where: { stroke in
+            guard let strike = InkShapeRecognizer.straightLine(cachedRecord(stroke).points, minimumLength: text.width * 0.7) else { return false }
+            return InkShapeRecognizer.angle(from: strike.start, to: strike.end) <= 12 || InkShapeRecognizer.angle(from: strike.start, to: strike.end) >= 168
+        }) {
+            logger.info("Ticked box at \(Self.describe(box.bounds), privacy: .public): its line is already struck through")
+            return false
+        }
+        let written = line.first { $0.ink.inkType != .marker } ?? line[0]
+        let widths = line.map(Self.typicalWidth(of:)).sorted()
+        let strike = Self.stroke(
+            for: .line(CGPoint(x: text.minX - 4, y: y), CGPoint(x: text.maxX + 4, y: y)),
+            ink: PKInk(written.ink.inkType == .marker ? .pen : written.ink.inkType, color: written.ink.color),
+            width: widths[widths.count / 2]
+        )
+        let after = PKDrawing(strokes: commit.after.strokes + [strike])
+        environment.applyDrawing(after, commit.pageID)
+        recordDrawingChange(pageID: commit.pageID, before: commit.before, after: after, name: "Check off")
+        logger.info("Tick in the box at \(Self.describe(box.bounds), privacy: .public) struck through \(line.count) strokes across \(Self.describe(text), privacy: .public)")
+        trace.log("check-off", pageID: commit.pageID, fields: ["box": Self.describe(box.bounds), "struck": "\(line.count)"])
+        environment.feedback()
+        return true
+    }
+
+    // The writing on a checkbox's line: ink right of the box whose middle sits level with it, word after word until a
+    // gap wider than a few letters or the next box.
+    private func checklistLine(beside box: InkGestureStrokeRecord, in drawing: PKDrawing) -> [PKStroke] {
+        let band = box.bounds
+        let height = max(band.height, 12)
+        let candidates = drawing.strokes.compactMap { stroke -> (stroke: PKStroke, bounds: CGRect)? in
+            guard stroke.id != box.id, !ShapeFill.isFill(stroke) else { return nil }
+            let bounds = cachedRecord(stroke).bounds
+            guard bounds.minX >= band.maxX - 2, abs(bounds.midY - band.midY) <= height * 0.9, bounds.height <= height * 3.5 else { return nil }
+            return (stroke, bounds)
+        }.sorted { $0.bounds.minX < $1.bounds.minX }
+        var line: [PKStroke] = []
+        var reach = band.maxX + max(band.width * 3, 60)
+        for candidate in candidates {
+            guard candidate.bounds.minX <= reach else { break }
+            if line.count > 0, InkShapeRecognizer.isCheckBox(cachedRecord(candidate.stroke), holding: [CGPoint(x: candidate.bounds.midX, y: candidate.bounds.midY)]) { break }
+            line.append(candidate.stroke)
+            reach = max(reach, candidate.bounds.maxX + max(height * 2.5, 50))
+        }
+        return line
+    }
+
     // Erases the ink a scribble or a pile of loops crosses out (see InkShapeRecognizer.scratchOut).
     private func scratchOut(_ stroke: PKStroke, held: Bool, commit: NotebookStrokeCommit, reason: String) -> Bool {
         let points = Self.finePoints(of: stroke)
         let hand = handScaled(points)
         let loops = InkShapeRecognizer.isLoopScratch(hand)
+        let duration = stroke.path.last?.timeOffset ?? 0
+        let quick = !held && InkShapeRecognizer.isQuickWiggle(hand, duration: duration)
         // Most strokes are writing; only a scratch-shaped one is worth comparing against the ink under it.
-        guard loops || InkShapeRecognizer.isDenseScribble(hand) || (held && InkShapeRecognizer.isScribble(hand)) else { return false }
-        let covered = InkShapeRecognizer.scratchOut(points, hand: hand, held: held, content: strokeRecords(in: commit.before, near: points.bounds))
+        guard loops || quick || InkShapeRecognizer.isDenseScribble(hand) || (held && InkShapeRecognizer.isScribble(hand)) else { return false }
+        let covered = InkShapeRecognizer.scratchOut(points, hand: hand, held: held, quick: quick, content: strokeRecords(in: commit.before, near: points.bounds))
         guard !covered.isEmpty else {
-            logger.debug("\(reason, privacy: .public) (\(loops ? "loops" : "zigzag", privacy: .public), held: \(held)) at \(Self.describe(stroke.renderBounds), privacy: .public) doesn't cross out the ink under it; keeping it as ink")
+            logger.debug("\(reason, privacy: .public) (\(loops ? "loops" : quick ? "quick wiggle" : "zigzag", privacy: .public), held: \(held), \(Int(duration * 1000)) ms) at \(Self.describe(stroke.renderBounds), privacy: .public) doesn't cross out the ink under it; keeping it as ink")
             return false
         }
         let cleaned = removing(covered.union([stroke.id]), from: commit.after)
         environment.dissolveInk(commit.before.strokes.filter { covered.contains($0.id) }, commit.pageID)
         environment.applyDrawing(cleaned, commit.pageID)
         recordDrawingChange(pageID: commit.pageID, before: commit.before, after: cleaned, name: "Scratch out")
-        logger.info("\(reason, privacy: .public) (\(loops ? "loops" : "zigzag", privacy: .public), held: \(held)) erased \(covered.count) strokes")
+        logger.info("\(reason, privacy: .public) (\(loops ? "loops" : quick ? "quick wiggle" : "zigzag", privacy: .public), held: \(held), \(Int(duration * 1000)) ms) erased \(covered.count) strokes")
         trace.log("scratch-out", pageID: commit.pageID, fields: [
-            "erased": "\(covered.count)", "reason": reason, "shape": loops ? "loops" : "zigzag", "held": held ? "1" : "0"
+            "erased": "\(covered.count)", "reason": reason, "shape": loops ? "loops" : quick ? "wiggle" : "zigzag", "held": held ? "1" : "0"
         ])
         environment.feedback()
         environment.showStatus("Erased")
@@ -1410,8 +1491,10 @@ final class InkGestureSession: ObservableObject {
         self.drag = nil
         dragState.transform = nil
         let moved = drag.transform != .identity
+        // A fill is one dab clipped to its shape's outline; moving its points would leave the clip behind, so a pinch
+        // or twist carries it whole, clip and all, like a move does.
         let placed = !moved ? drag.originals : drag.originals.map {
-            drag.reshapes ? Self.reshaped($0, by: drag.transform) : Self.copy($0, transformedBy: drag.transform)
+            drag.reshapes && !ShapeFill.isFill($0) ? Self.reshaped($0, by: drag.transform) : Self.copy($0, transformedBy: drag.transform)
         }
         let current = environment.drawing(drag.pageID)
         if !placed.isEmpty { environment.applyDrawing(PKDrawing(strokes: current.strokes + placed), drag.pageID) }
@@ -1775,6 +1858,11 @@ final class InkGestureSession: ObservableObject {
         case .controlPart, .colorBars, .dial:
             return false
         case .openArc:
+            // A dome and the line under it is a diagram (a semicircle, a "D"); a loop drawn in two strokes curves twice.
+            if InkShapeRecognizer.straightLine(currentRecord.points, minimumLength: 30) != nil {
+                logger.debug("A straight line after an open arc is a diagram, not the loop's second half")
+                return false
+            }
             let content = strokeRecords(in: previous.before, near: records.reduce(CGRect.null) { $0.union($1.bounds) })
             let evaluation = InkGestureEnclosureRecognizer.evaluate(enclosure: records, content: content)
             traceEnclosure(evaluation, pageID: current.pageID, strokeCount: 2)
@@ -2386,9 +2474,12 @@ final class InkGestureSession: ObservableObject {
         deferred = interaction
         deferredFlushTask?.cancel()
         let window: Duration = switch kind {
+        case .tapOrBar where !isTapMark(record): barPairWindow
         case .tapOrBar, .tapPair, .colorBars: barWindow
+        case .flatLine where isMenuLine(record, existing: interaction.before): menuLineWindow
         default: Self.couldBeControlPart(handScaled(record)) ? max(deferWindow, controlPairWindow) : deferWindow
         }
+        logger.debug("Holding \(String(describing: kind), privacy: .public) at \(Self.describe(record.bounds), privacy: .public) for \(window, privacy: .public)")
         deferredFlushTask = Task { [weak self] in
             try? await Task.sleep(for: window)
             // A proposal takes its marks off the page; doing that under a stroke still being drawn, or one lifted but
@@ -2404,7 +2495,7 @@ final class InkGestureSession: ObservableObject {
 
     private func deferredKind(for record: InkGestureStrokeRecord, enclosureRejection: String?, hasContent: Bool) -> DeferredInteraction.Kind? {
         let hand = handScaled(record)
-        if isTapMark(record) || (
+        if isTapMark(record) || InkGestureClassifier.isBarShaped(hand) || (
             hand.bounds.height >= 28 &&
             hand.bounds.width <= max(10, hand.bounds.height * 0.28) &&
             hand.pathLength <= hand.bounds.height * 1.35
@@ -2415,10 +2506,12 @@ final class InkGestureSession: ObservableObject {
             return .flatLine
         }
         let bounds = record.bounds
-        // A large curved stroke that failed only for being open may be the first half of a two-stroke loop.
+        // A large curved stroke that failed only for being open may be the first half of a two-stroke loop. A straight
+        // one never is: a slanted line beside a word is long enough for its box, and the next stroke "closed" it.
         if hasContent, enclosureRejection?.hasPrefix("loop open") == true || enclosureRejection?.hasPrefix("does not wrap") == true,
            min(bounds.width, bounds.height) >= 30,
-           record.pathLength >= (bounds.width + bounds.height) * 0.7 {
+           record.pathLength >= (bounds.width + bounds.height) * 0.7,
+           InkShapeRecognizer.straightLine(record.points, minimumLength: 30) == nil {
             return .openArc
         }
         if Self.couldBeControlPart(hand) {

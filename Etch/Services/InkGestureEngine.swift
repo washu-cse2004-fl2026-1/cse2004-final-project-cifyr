@@ -102,7 +102,8 @@ enum InkGestureSemanticParser {
         "dot": .paper(.dotted), "dots": .paper(.dotted), "dotted": .paper(.dotted),
         "paste": .paste, "undo": .undo, "redo": .redo,
         "new page": .newPage, "add page": .newPage, "next page": .newPage,
-        "delete page": .deletePage, "remove page": .deletePage, "delete this page": .deletePage,
+        // "delete" alone deletes the page too: the glow reads destructive and undo brings the page back.
+        "delete": .deletePage, "delete page": .deletePage, "remove page": .deletePage, "delete this page": .deletePage,
         "menu": .menu, "tools": .menu,
         "dictate": .dictate, "dictation": .dictate, "listen": .dictate
     ]
@@ -458,14 +459,17 @@ enum InkGestureClassifier {
         let second = spatial[1]
         let chronological = strokes.sorted { $0.beganAt < $1.beganAt }
         let timingGap = chronological[1].beganAt - chronological[0].endedAt
-        guard isVerticalLine(first), isVerticalLine(second),
+        guard let firstLean = barLean(first), let secondLean = barLean(second),
               timingGap >= -0.05,
-              timingGap <= maximumGap else { return false }
+              timingGap <= maximumGap,
+              // Slanted writing leans both bars alike; "/\" and "\/" lean apart.
+              abs(firstLean - secondLean) <= 12 else { return false }
 
         let separation = second.bounds.midX - first.bounds.midX
         let averageHeight = (first.bounds.height + second.bounds.height) / 2
         let overlap = max(0, min(first.bounds.maxY, second.bounds.maxY) - max(first.bounds.minY, second.bounds.minY))
-        return separation >= 7 && separation <= min(58, averageHeight * 0.9) &&
+        // Short bars are often drawn as far apart as they are tall (measured: 40 pt bars 40 pt apart).
+        return separation >= 7 && separation <= min(58, averageHeight * 1.1) &&
             overlap / max(first.bounds.height, second.bounds.height) >= 0.58
     }
 
@@ -478,17 +482,33 @@ enum InkGestureClassifier {
             stroke.pathLength <= bounds.width * 1.3
     }
 
-    private static func isVerticalLine(_ stroke: InkGestureStrokeRecord) -> Bool {
+    // Bars of "||" lean up to this far from upright: slanted handwriting draws them at 10-20 degrees.
+    static let barLeanLimit: CGFloat = 22
+
+    // Degrees a quick straight upright stroke leans right at its top (negative leans left); nil for anything else.
+    static func barLean(_ stroke: InkGestureStrokeRecord) -> CGFloat? {
+        guard isBarShaped(stroke), stroke.endedAt >= stroke.beganAt, stroke.endedAt - stroke.beganAt <= 0.8 else { return nil }
+        return lean(stroke)
+    }
+
+    // A straight stroke at least 28 points tall standing within barLeanLimit of upright, however long it took.
+    static func isBarShaped(_ stroke: InkGestureStrokeRecord) -> Bool {
         let bounds = stroke.bounds
-        guard stroke.points.count >= 2,
-              bounds.height >= 28,
-              bounds.width <= max(8, bounds.height * 0.22),
-              stroke.endedAt >= stroke.beganAt,
-              stroke.endedAt - stroke.beganAt <= 0.8,
-              let first = stroke.points.first,
-              let last = stroke.points.last else { return false }
-        return abs(last.y - first.y) >= bounds.height * 0.82 &&
-            stroke.pathLength <= bounds.height * 1.28
+        guard stroke.points.count >= 2, bounds.height >= 28,
+              let first = stroke.points.first, let last = stroke.points.last,
+              abs(last.y - first.y) >= bounds.height * 0.82,
+              let lean = lean(stroke), abs(lean) <= barLeanLimit else { return false }
+        let chord = first.distance(to: last)
+        guard stroke.pathLength <= chord * 1.2 else { return false }
+        // Straight: no point strays from the line between its ends by more than a wobble.
+        let dx = last.x - first.x, dy = last.y - first.y
+        return stroke.points.allSatisfy { abs(dy * ($0.x - first.x) - dx * ($0.y - first.y)) / max(chord, 1) <= max(5, chord * 0.1) }
+    }
+
+    private static func lean(_ stroke: InkGestureStrokeRecord) -> CGFloat? {
+        guard let first = stroke.points.first, let last = stroke.points.last, first.y != last.y else { return nil }
+        let (top, bottom) = first.y < last.y ? (first, last) : (last, first)
+        return atan2(top.x - bottom.x, bottom.y - top.y) * 180 / .pi
     }
 
 }
