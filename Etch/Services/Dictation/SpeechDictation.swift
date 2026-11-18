@@ -51,6 +51,7 @@ final class SpeechDictation: DictationListening {
     static let failureLimit = 5
     // A stop asked for while the permission prompt is up: the start finishes by stopping instead of opening the mic.
     private var stopRequested = false
+    private var phraseStarted = ContinuousClock.now
     // Injectable so a test can hold the permission prompt open.
     var authorize: @MainActor () async -> Bool = { await SpeechDictation.authorized() }
 
@@ -120,6 +121,7 @@ final class SpeechDictation: DictationListening {
         request.addsPunctuation = true
         if recognizer.supportsOnDeviceRecognition, onDevice { request.requiresOnDeviceRecognition = true }
         self.request = request
+        phraseStarted = .now
         feeding.set(request)
         heard = ""
         task = recognizer.recognitionTask(with: request, resultHandler: Self.results(for: self, phraseID: ObjectIdentifier(request)))
@@ -169,9 +171,7 @@ final class SpeechDictation: DictationListening {
         } else if let failure, listening {
             // "No speech detected" ends a request after silence; listening goes on with a new one, unless requests
             // keep failing with nothing heard, which would only spin.
-            // A pause with nothing said ends a request but isn't a failure: counting it stopped dictation while the
-            // writer was thinking, as "Speech recognition stopped working".
-            if !Self.isSilence(failure) { failures += 1 }
+            if Self.countsAsFailure(failure, lasted: .now - phraseStarted) { failures += 1 }
             if onDevice, heard.isEmpty, failure.contains("Failed to initialize") {
                 speechLog.notice("On-device speech recognition won't start; using Apple's dictation service")
                 onDevice = false
@@ -206,6 +206,15 @@ final class SpeechDictation: DictationListening {
     // Apple's recognizer ends a request after silence with kAFAssistantErrorDomain 1110, "No speech detected".
     nonisolated static func isSilence(_ failure: String) -> Bool {
         failure.contains("Code=1110") || failure.localizedCaseInsensitiveContains("no speech detected")
+    }
+
+    // A real pause runs a few seconds before the recognizer gives up, and isn't a failure: counting it stopped
+    // dictation while the writer was thinking. The same error at once means the recognizer can't run at all (seen on
+    // the simulator), and not counting that restarted requests forever until the app was killed.
+    nonisolated static let shortestPause: Duration = .seconds(2)
+
+    nonisolated static func countsAsFailure(_ failure: String, lasted: Duration) -> Bool {
+        !(isSilence(failure) && lasted >= shortestPause)
     }
 
     static func authorized() async -> Bool {
