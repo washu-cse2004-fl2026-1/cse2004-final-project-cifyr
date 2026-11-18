@@ -1,0 +1,14 @@
+{
+  // Etch's sync and web API: each signed-in writer's notebooks as files in R2.
+  "name": "etch-sync",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-08-01",
+  "r2_buckets": [{ "binding": "FILES", "bucket_name": "etch-notebooks" }],
+  "vars": {
+    // Comma-separated: the iPad app's bundle ID, and the web app's Services ID once it exists.
+    "APPLE_AUDIENCES": "com.cadenwarren.etch",
+    // Comma-separated origins the web app is served from.
+    "WEB_ORIGINS": ""
+  }
+  // SESSION_SECRET is set with `wrangler secret put SESSION_SECRET`, never here.
+}

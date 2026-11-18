@@ -1,0 +1,100 @@
+import { AuthError, issueSession, sessionUser, verifyAppleToken, type AuthEnv } from "./auth";
+import {
+  conflictVersions,
+  deleteTombstone,
+  FilesError,
+  listFiles,
+  readConflict,
+  readFile,
+  resolveConflicts,
+  writeFile,
+  type FilesEnv,
+} from "./files";
+
+// Routes, all JSON except file bodies:
+//   POST   /v1/auth/apple           {identityToken} -> {token, userID}
+//   GET    /v1/account              -> {userID}
+//   GET    /v1/files                -> {files: [{path, size, modified, etag, conflicts}]}
+//   GET    /v1/files/<path>         -> the file, with its ETag
+//   PUT    /v1/files/<path>         body, optional If-Match -> {etag, size, modified, conflicted}
+//   DELETE /v1/files/tombstones/... -> 204 (nothing else is ever deleted)
+//   GET    /v1/conflicts/<path>     -> {versions: [...]}; ?version=<id> -> that version's bytes
+//   DELETE /v1/conflicts/<path>     -> {resolved: n}
+export type Env = AuthEnv & FilesEnv & { WEB_ORIGINS?: string };
+
+function json(body: unknown, status = 200, headers: HeadersInit = {}): Response {
+  return new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json", ...headers } });
+}
+
+function corsHeaders(request: Request, env: Env): Record<string, string> {
+  const origin = request.headers.get("origin");
+  const allowed = (env.WEB_ORIGINS ?? "").split(",").map((o) => o.trim()).filter(Boolean);
+  if (!origin || !allowed.includes(origin)) return {};
+  return {
+    "access-control-allow-origin": origin,
+    "access-control-allow-methods": "GET, PUT, POST, DELETE, OPTIONS",
+    "access-control-allow-headers": "authorization, content-type, if-match",
+    "access-control-expose-headers": "etag",
+    "access-control-max-age": "86400",
+    vary: "origin",
+  };
+}
+
+async function route(request: Request, env: Env): Promise<Response> {
+  const url = new URL(request.url);
+  const path = decodeURIComponent(url.pathname);
+
+  if (path === "/v1/auth/apple" && request.method === "POST") {
+    const body = (await request.json().catch(() => ({}))) as { identityToken?: unknown };
+    if (typeof body.identityToken !== "string") throw new AuthError("Send {identityToken} from Sign in with Apple", 400);
+    const userID = await verifyAppleToken(body.identityToken, env);
+    console.log("Signed in with Apple", { userID });
+    return json({ token: await issueSession(userID, env), userID });
+  }
+
+  const user = await sessionUser(request, env);
+  if (path === "/v1/account" && request.method === "GET") return json({ userID: user });
+
+  if (path === "/v1/files" && request.method === "GET") return json({ files: await listFiles(env, user) });
+  if (path.startsWith("/v1/files/")) {
+    const file = path.slice("/v1/files/".length);
+    switch (request.method) {
+      case "GET": {
+        const object = await readFile(env, user, file);
+        return new Response(object.body, { headers: { etag: object.httpEtag, "content-length": String(object.size) } });
+      }
+      case "PUT":
+        return json(await writeFile(env, user, file, await request.arrayBuffer(), request.headers.get("if-match")));
+      case "DELETE":
+        await deleteTombstone(env, user, file);
+        return new Response(null, { status: 204 });
+    }
+  }
+  if (path.startsWith("/v1/conflicts/")) {
+    const file = path.slice("/v1/conflicts/".length);
+    const version = url.searchParams.get("version");
+    if (request.method === "GET" && version) return new Response((await readConflict(env, user, file, version)).body);
+    if (request.method === "GET") return json({ versions: await conflictVersions(env, user, file) });
+    if (request.method === "DELETE") return json({ resolved: await resolveConflicts(env, user, file) });
+  }
+  return json({ error: `No route for ${request.method} ${url.pathname}` }, 404);
+}
+
+export default {
+  async fetch(request: Request, env: Env): Promise<Response> {
+    const cors = corsHeaders(request, env);
+    if (request.method === "OPTIONS") return new Response(null, { status: 204, headers: cors });
+    try {
+      const response = await route(request, env);
+      for (const [name, value] of Object.entries(cors)) response.headers.set(name, value);
+      return response;
+    } catch (error) {
+      if (error instanceof AuthError || error instanceof FilesError) {
+        console.log("Refused", { method: request.method, path: new URL(request.url).pathname, status: error.status, reason: error.message });
+        return json({ error: error.message }, error.status, cors);
+      }
+      console.error("Request failed", { method: request.method, path: new URL(request.url).pathname, error: String(error), stack: (error as Error)?.stack });
+      return json({ error: "Something went wrong on Etch's server" }, 500, cors);
+    }
+  },
+} satisfies ExportedHandler<Env>;

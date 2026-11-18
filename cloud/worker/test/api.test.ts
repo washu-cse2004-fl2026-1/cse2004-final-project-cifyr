@@ -1,0 +1,158 @@
+import { env, exports } from "cloudflare:workers";
+import { describe, expect, it } from "vitest";
+import { base64urlEncode, issueSession } from "../src/auth";
+import inkFixture from "../../fixtures/ipad-attempt-24.ink.json";
+
+// The sync API end to end in the Workers runtime, with R2 in memory: signing in, each writer's own files, writes that
+// keep the other device's version instead of losing it, and only tombstones ever deleted.
+
+type TestEnv = typeof env & { TEST_APPLE_PRIVATE_JWK: string; APPLE_AUDIENCES: string; SESSION_SECRET: string };
+const testEnv = env as TestEnv;
+const base = "https://sync.etch.test";
+
+async function appleToken(claims: Record<string, unknown>, kid = "test-key"): Promise<string> {
+  const jwk = JSON.parse(testEnv.TEST_APPLE_PRIVATE_JWK) as JsonWebKey;
+  const key = await crypto.subtle.importKey("jwk", jwk, { name: "RSASSA-PKCS1-v1_5", hash: "SHA-256" }, false, ["sign"]);
+  const now = Math.floor(Date.now() / 1000);
+  const header = base64urlEncode(JSON.stringify({ alg: "RS256", kid }));
+  const body = base64urlEncode(JSON.stringify({ iss: "https://appleid.apple.com", aud: "com.cadenwarren.etch", sub: "001234.abcd", exp: now + 600, iat: now, ...claims }));
+  const signature = await crypto.subtle.sign("RSASSA-PKCS1-v1_5", key, new TextEncoder().encode(`${header}.${body}`));
+  return `${header}.${body}.${base64urlEncode(new Uint8Array(signature))}`;
+}
+
+function call(path: string, init: RequestInit & { token?: string } = {}): Promise<Response> {
+  const headers = new Headers(init.headers);
+  if (init.token) headers.set("authorization", `Bearer ${init.token}`);
+  return exports.default.fetch(new Request(`${base}${path}`, { ...init, headers }));
+}
+
+// Each test signs in as its own writer: storage isn't wiped between tests here.
+async function signIn(sub = `writer.${crypto.randomUUID()}`): Promise<string> {
+  const response = await call("/v1/auth/apple", { method: "POST", body: JSON.stringify({ identityToken: await appleToken({ sub }) }) });
+  expect(response.status).toBe(200);
+  return ((await response.json()) as { token: string }).token;
+}
+
+describe("signing in", () => {
+  it("trades a valid Apple token for a session", async () => {
+    const response = await call("/v1/auth/apple", { method: "POST", body: JSON.stringify({ identityToken: await appleToken({}) }) });
+    expect(response.status).toBe(200);
+    const body = (await response.json()) as { token: string; userID: string };
+    expect(body.userID).toBe("apple.001234.abcd");
+    const account = await call("/v1/account", { token: body.token });
+    expect(await account.json()).toEqual({ userID: "apple.001234.abcd" });
+  });
+
+  it.each([
+    ["an expired token", { exp: Math.floor(Date.now() / 1000) - 10 }, "expired"],
+    ["another app's token", { aud: "com.someone.else" }, "not this app"],
+    ["a token not from Apple", { iss: "https://evil.example" }, "issued by"],
+  ])("refuses %s", async (_, claims, reason) => {
+    const response = await call("/v1/auth/apple", { method: "POST", body: JSON.stringify({ identityToken: await appleToken(claims) }) });
+    expect(response.status).toBe(401);
+    expect(((await response.json()) as { error: string }).error).toContain(reason);
+  });
+
+  it("refuses a token signed with a key Apple doesn't have", async () => {
+    const response = await call("/v1/auth/apple", { method: "POST", body: JSON.stringify({ identityToken: await appleToken({}, "other-key") }) });
+    expect(response.status).toBe(401);
+  });
+
+  it("refuses a token whose claims were changed after signing", async () => {
+    const [header, , signature] = (await appleToken({})).split(".");
+    const forged = base64urlEncode(JSON.stringify({ iss: "https://appleid.apple.com", aud: "com.cadenwarren.etch", sub: "someone-else", exp: 9e9 }));
+    const response = await call("/v1/auth/apple", { method: "POST", body: JSON.stringify({ identityToken: `${header}.${forged}.${signature}` }) });
+    expect(response.status).toBe(401);
+  });
+
+  it("needs a session for files, and an unexpired one", async () => {
+    expect((await call("/v1/files")).status).toBe(401);
+    expect((await call("/v1/files", { token: "not.a.token" })).status).toBe(401);
+    const stale = await issueSession("apple.x", testEnv, Math.floor(Date.now() / 1000) - 61 * 24 * 60 * 60);
+    expect((await call("/v1/files", { token: stale })).status).toBe(401);
+  });
+});
+
+describe("files", () => {
+  it("stores, lists and returns a writer's files byte for byte", async () => {
+    const token = await signIn();
+    const drawing = new Uint8Array(4096).map((_, i) => (i * 37) % 256);
+    const put = await call("/v1/files/notebooks/AB12/drawings/CD34.drawing", { method: "PUT", token, body: drawing });
+    expect(put.status).toBe(200);
+    const written = (await put.json()) as { etag: string; size: number; conflicted: boolean };
+    expect(written.size).toBe(4096);
+    expect(written.conflicted).toBe(false);
+
+    const list = (await (await call("/v1/files", { token })).json()) as { files: { path: string; etag: string; conflicts: boolean }[] };
+    expect(list.files).toEqual([expect.objectContaining({ path: "notebooks/AB12/drawings/CD34.drawing", etag: written.etag, conflicts: false })]);
+
+    const get = await call("/v1/files/notebooks/AB12/drawings/CD34.drawing", { token });
+    expect(get.headers.get("etag")).toBe(written.etag);
+    expect(new Uint8Array(await get.arrayBuffer())).toEqual(drawing);
+  });
+
+  it("keeps the portable ink the iPad wrote unchanged for the web", async () => {
+    const token = await signIn();
+    const text = JSON.stringify(inkFixture);
+    await call("/v1/files/notebooks/AB12/drawings/CD34.ink.json", { method: "PUT", token, body: text });
+    const back = await call("/v1/files/notebooks/AB12/drawings/CD34.ink.json", { token });
+    expect(JSON.parse(await back.text())).toEqual(inkFixture);
+  });
+
+  it("keeps each writer's library to themselves", async () => {
+    const mine = await signIn();
+    const theirs = await signIn();
+    await call("/v1/files/folders/F1.json", { method: "PUT", token: mine, body: "{\"name\":\"mine\"}" });
+    expect(((await (await call("/v1/files", { token: theirs })).json()) as { files: unknown[] }).files).toEqual([]);
+    expect((await call("/v1/files/folders/F1.json", { token: theirs })).status).toBe(404);
+  });
+
+  it.each(["../users/x/files/a.json", "notebooks/../../a", "/etc/passwd", "a//b", "notebooks/a b.json", ".hidden"])(
+    "refuses the path %s", async (path) => {
+      const token = await signIn();
+      const response = await call(`/v1/files/${path}`, { method: "PUT", token, body: "x" });
+      expect([400, 404]).toContain(response.status);
+      const list = (await (await call("/v1/files", { token })).json()) as { files: unknown[] };
+      expect(list.files).toEqual([]);
+    });
+
+  it("keeps the version a write replaced when the writer hadn't seen it", async () => {
+    const token = await signIn();
+    const path = "notebooks/AB12/notebook.json";
+    const first = (await (await call(`/v1/files/${path}`, { method: "PUT", token, body: "ipad" })).json()) as { etag: string };
+    // The web edits on top of the iPad's version...
+    await call(`/v1/files/${path}`, { method: "PUT", token, body: "web", headers: { "if-match": first.etag } });
+    // ...while the iPad, still on its own version, writes again: the web's edit is kept, not lost.
+    const late = (await (await call(`/v1/files/${path}`, { method: "PUT", token, body: "ipad again", headers: { "if-match": first.etag } })).json()) as { conflicted: boolean };
+    expect(late.conflicted).toBe(true);
+    expect(await (await call(`/v1/files/${path}`, { token })).text()).toBe("ipad again");
+
+    const list = (await (await call("/v1/files", { token })).json()) as { files: { path: string; conflicts: boolean }[] };
+    expect(list.files.find((f) => f.path === path)?.conflicts).toBe(true);
+    const versions = ((await (await call(`/v1/conflicts/${path}`, { token })).json()) as { versions: string[] }).versions;
+    expect(versions).toHaveLength(1);
+    expect(await (await call(`/v1/conflicts/${path}?version=${versions[0]}`, { token })).text()).toBe("web");
+
+    expect(await (await call(`/v1/conflicts/${path}`, { method: "DELETE", token })).json()).toEqual({ resolved: 1 });
+    const after = (await (await call("/v1/files", { token })).json()) as { files: { path: string; conflicts: boolean }[] };
+    expect(after.files.find((f) => f.path === path)?.conflicts).toBe(false);
+  });
+
+  it("deletes tombstones and nothing else", async () => {
+    const token = await signIn();
+    await call("/v1/files/tombstones/notebook-AB12.json", { method: "PUT", token, body: "{}" });
+    await call("/v1/files/notebooks/AB12/notebook.json", { method: "PUT", token, body: "{}" });
+    expect((await call("/v1/files/notebooks/AB12/notebook.json", { method: "DELETE", token })).status).toBe(403);
+    expect((await call("/v1/files/tombstones/notebook-AB12.json", { method: "DELETE", token })).status).toBe(204);
+    const list = (await (await call("/v1/files", { token })).json()) as { files: { path: string }[] };
+    expect(list.files.map((f) => f.path)).toEqual(["notebooks/AB12/notebook.json"]);
+  });
+
+  it("lets the web app's origin call it, and no other", async () => {
+    const token = await signIn();
+    const allowed = await call("/v1/files", { token, headers: { origin: "https://etch.example" } });
+    expect(allowed.headers.get("access-control-allow-origin")).toBe("https://etch.example");
+    const other = await call("/v1/files", { token, headers: { origin: "https://elsewhere.example" } });
+    expect(other.headers.get("access-control-allow-origin")).toBeNull();
+  });
+});
