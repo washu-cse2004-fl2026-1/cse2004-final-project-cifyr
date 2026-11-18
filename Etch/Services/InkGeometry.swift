@@ -46,6 +46,20 @@ extension Array where Element == CGPoint {
         }
         return result
     }
+
+    // Even-odd ray casting, with the points taken as a closed polygon.
+    func encloses(_ point: CGPoint) -> Bool {
+        var inside = false
+        var j = count - 1
+        for i in indices {
+            let a = self[i], b = self[j]
+            if (a.y > point.y) != (b.y > point.y), point.x < (b.x - a.x) * (point.y - a.y) / (b.y - a.y) + a.x {
+                inside.toggle()
+            }
+            j = i
+        }
+        return inside
+    }
 }
 
 extension Sequence where Element == PKStroke {

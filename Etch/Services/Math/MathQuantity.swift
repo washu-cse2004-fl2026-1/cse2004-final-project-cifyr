@@ -1,5 +1,4 @@
 import Foundation
-import OSLog
 
 // Physics and chemistry with units: "(8.99e9 N*m^2/C^2)(2e-6 C)(3e-6 C)/(0.05 m)^2" evaluates to 21.6 N. Each unit or
 // constant becomes a number in SI with its dimension (powers of kg, m, s, A, K, mol), and every sum must add like with
@@ -55,8 +54,6 @@ enum QuantityError: Error, Equatable, CustomStringConvertible {
 }
 
 enum MathQuantity {
-    private static let logger = Logger(subsystem: "com.cadenwarren.etch", category: "math-quantity")
-
     private static let kg = Quantity.Dimension(kg: 1), m = Quantity.Dimension(m: 1), s = Quantity.Dimension(s: 1)
     private static let amp = Quantity.Dimension(A: 1), kelvin = Quantity.Dimension(K: 1), mole = Quantity.Dimension(mol: 1)
     private static let newton = Quantity.Dimension(kg: 1, m: 1, s: -2)

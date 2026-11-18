@@ -18,19 +18,6 @@ extension InkGestureSession {
         }
     }
 
-    static func polygon(_ polygon: [CGPoint], contains point: CGPoint) -> Bool {
-        var inside = false
-        var j = polygon.count - 1
-        for i in polygon.indices {
-            let a = polygon[i], b = polygon[j]
-            if (a.y > point.y) != (b.y > point.y), point.x < (b.x - a.x) * (point.y - a.y) / (b.y - a.y) + a.x {
-                inside.toggle()
-            }
-            j = i
-        }
-        return inside
-    }
-
     // Beside the captured area: right if it fits on the page, then left, below, above; otherwise nudged over it.
     nonisolated static func placement(for size: CGSize, beside area: CGRect, on page: CGSize, gap: CGFloat = 24) -> CGRect {
         let pageRect = CGRect(origin: .zero, size: page)
@@ -58,7 +45,7 @@ extension InkGestureSession {
 
     static func images(_ images: [PageImage], enclosedBy loop: [CGPoint]) -> Set<UUID> {
         guard loop.count >= 3 else { return [] }
-        return Set(images.filter { polygon(loop, contains: CGPoint(x: $0.frame.midX, y: $0.frame.midY)) }.map(\.id))
+        return Set(images.filter { loop.encloses(CGPoint(x: $0.frame.midX, y: $0.frame.midY)) }.map(\.id))
     }
 
     // The loop's own path, joined in drawing order when it took more than one stroke.
