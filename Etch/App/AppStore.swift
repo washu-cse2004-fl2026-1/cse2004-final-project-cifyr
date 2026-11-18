@@ -782,6 +782,22 @@ final class AppStore: ObservableObject {
         await persistLibrary(operation: "clear background of \(pageID.uuidString)")
     }
 
+    // Undoes the page editor's "plain" or "picture": the background the page had, and the shape that went with it.
+    // The files stay with the notebook when a background is taken off, so the old one is still there to point at.
+    func restorePageBackground(notebookID: UUID, pageID: UUID, asset: PageBackgroundAsset?, size: PageSize) async {
+        guard let notebookIndex = library.notebooks.firstIndex(where: { $0.id == notebookID }),
+              let pageIndex = library.notebooks[notebookIndex].pages.firstIndex(where: { $0.id == pageID }) else {
+            logger.error("No page \(pageID.uuidString, privacy: .public) in notebook \(notebookID.uuidString, privacy: .public) to put background \(asset?.filename ?? "none", privacy: .public) back on")
+            return
+        }
+        logger.info("Putting background \(asset?.filename ?? "none", privacy: .public) back on page \(pageID.uuidString, privacy: .public) at \(Int(size.width))x\(Int(size.height))")
+        library.notebooks[notebookIndex].pages[pageIndex].backgroundAsset = asset
+        library.notebooks[notebookIndex].pages[pageIndex].size = size
+        library.notebooks[notebookIndex].pages[pageIndex].updatedAt = .now
+        library.notebooks[notebookIndex].updatedAt = .now
+        await persistLibrary(operation: "restore background of \(pageID.uuidString)")
+    }
+
     // A PDF page's shape as shown: its crop box, turned by its own rotation, at the notebook's page width.
     // Read from the CGPDFPage, as the page picture draws it (PaperPictureCache.drawPDFPage): PDFKit's own bounds come
     // back already turned on iOS but not on the Mac.

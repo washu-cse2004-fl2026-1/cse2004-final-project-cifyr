@@ -384,9 +384,18 @@ struct PageEditorSheet: View {
         }
     }
 
+    // A PDF slide or picture taken off by a slip is otherwise gone from the page for good, so it can be put back.
     private func clearBackground(_ pageID: UUID) async {
+        guard let page = pages.first(where: { $0.id == pageID }), let old = page.backgroundAsset else { return }
         await store.clearPageBackground(notebookID: notebookID, pageID: pageID)
-        show("Plain paper again")
+        show("Plain paper again", undo: restoringBackground(old, size: page.size, on: pageID))
+    }
+
+    private func restoringBackground(_ asset: PageBackgroundAsset?, size: PageSize, on pageID: UUID) -> @MainActor () async -> Void {
+        { [notebookID, store, logger] in
+            logger.info("Page editor puts \(asset?.filename ?? "plain paper", privacy: .public) back on \(pageID.uuidString, privacy: .public)")
+            await store.restorePageBackground(notebookID: notebookID, pageID: pageID, asset: asset, size: size)
+        }
     }
 
     private func delete(_ pageID: UUID) async {
@@ -444,9 +453,11 @@ struct PageEditorSheet: View {
             show("That photo couldn't be read")
             return
         }
+        // What the picture replaces, a PDF slide say, and the page's shape before it took the picture's.
+        guard let before = pages.first(where: { $0.id == pageID }) else { return }
         if await store.setPageBackgroundImage(notebookID: notebookID, pageID: pageID, imageData: prepared.data,
                                               fileExtension: prepared.fileExtension, pixelSize: prepared.pixelSize) {
-            show("Picture behind the page")
+            show("Picture behind the page", undo: restoringBackground(before.backgroundAsset, size: before.size, on: pageID))
         }
     }
 

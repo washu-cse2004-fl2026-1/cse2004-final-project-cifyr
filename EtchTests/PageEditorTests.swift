@@ -71,6 +71,31 @@ struct PageEditorTests {
         #expect(pages(store, id).first?.backgroundAsset == nil)
     }
 
+    // The page editor's undo for "picture" and "plain": a PDF slide replaced or taken off comes back in its own shape.
+    @Test func aBackgroundTakenOffOrReplacedCanBePutBack() async throws {
+        let (store, root) = await makeStore()
+        let id = try #require(await store.createNotebook(name: "Slides"))
+        let pageID = try #require(await store.insertPDFPages(from: try mixedPDF(), into: id, at: 0).first)
+        let slide = try #require(pages(store, id).first { $0.id == pageID })
+        #expect(slide.backgroundAsset?.kind == .pdf)
+
+        #expect(await store.setPageBackgroundImage(notebookID: id, pageID: pageID, imageData: PickedImage.stubPhoto(), fileExtension: "jpg",
+                                                   pixelSize: CGSize(width: 800, height: 1200)))
+        #expect(pages(store, id).first { $0.id == pageID }?.size != slide.size)
+        await store.restorePageBackground(notebookID: id, pageID: pageID, asset: slide.backgroundAsset, size: slide.size)
+        var restored = try #require(pages(store, id).first { $0.id == pageID })
+        #expect(restored.backgroundAsset == slide.backgroundAsset)
+        #expect(restored.size == slide.size)
+
+        await store.clearPageBackground(notebookID: id, pageID: pageID)
+        #expect(pages(store, id).first { $0.id == pageID }?.backgroundAsset == nil)
+        await store.restorePageBackground(notebookID: id, pageID: pageID, asset: slide.backgroundAsset, size: slide.size)
+        restored = try #require(pages(store, id).first { $0.id == pageID })
+        #expect(restored.backgroundAsset == slide.backgroundAsset)
+        let saved = try await NoteRepository(rootURL: root).loadLibrary()
+        #expect(saved.notebooks.first { $0.id == id }?.pages.first { $0.id == pageID }?.backgroundAsset == slide.backgroundAsset)
+    }
+
     @Test func pdfPagesKeepTheirOwnShapeWhereverTheyGo() async throws {
         let (store, _) = await makeStore()
         let id = try #require(await store.createNotebook(name: "Mixed"))
