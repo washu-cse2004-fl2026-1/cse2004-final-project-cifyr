@@ -42,12 +42,16 @@ struct GeminiMathReader: Sendable {
 
     let model: String
     let key: String
+    let endpoint: URL
     let session: URLSession
     let timeout: TimeInterval
 
-    init(model: String = GeminiMathReader.defaultModel, key: String, session: URLSession = .shared, timeout: TimeInterval = 60) {
+    // `endpoint` is Google's own except in measurements, which put a recording proxy in front of it.
+    init(model: String = GeminiMathReader.defaultModel, key: String, endpoint: URL = GeminiMathReader.baseURL, session: URLSession = .shared,
+         timeout: TimeInterval = 60) {
         self.model = model
         self.key = key
+        self.endpoint = endpoint
         self.session = session
         self.timeout = timeout
     }
@@ -94,7 +98,7 @@ struct GeminiMathReader: Sendable {
 
     func makeRequest(image: Data, hint: MathHint) -> URLRequest {
         let body = Self.requestBody(image: image, hint: hint, model: model).serialized()
-        var request = URLRequest(url: Self.baseURL.appending(path: "\(model):generateContent"), timeoutInterval: timeout)
+        var request = URLRequest(url: endpoint.appending(path: "\(model):generateContent"), timeoutInterval: timeout)
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "content-type")
         request.setValue(key, forHTTPHeaderField: Self.keyHeader)

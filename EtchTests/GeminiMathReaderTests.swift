@@ -82,7 +82,8 @@ struct GeminiMathReaderTests {
     func writerAttemptsThroughGemini() async throws {
         let environment = ProcessInfo.processInfo.environment
         let model = environment["ETCH_GEMINI_MODEL"].flatMap { $0.isEmpty ? nil : $0 } ?? GeminiMathReader.defaultModel
-        let reader = GeminiMathReader(model: model, key: try #require(environment["ETCH_GEMINI_KEY"]))
+        let endpoint = environment["ETCH_GEMINI_URL"].flatMap(URL.init(string:)) ?? GeminiMathReader.baseURL
+        let reader = GeminiMathReader(model: model, key: try #require(environment["ETCH_GEMINI_KEY"]), endpoint: endpoint)
         let bundle = Bundle(for: GeminiFixtureMarker.self)
         let list = try #require(bundle.url(forResource: "ipad-attempts", withExtension: "json"))
         let attempts = try JSONDecoder().decode([WriterAttemptsLiveTests.Attempt].self, from: Data(contentsOf: list)).filter { $0.expected != nil }
