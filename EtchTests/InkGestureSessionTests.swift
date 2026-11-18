@@ -1298,6 +1298,28 @@ struct GestureReviewTests {
         #expect(zoomed.drawing.strokes.isEmpty, "zoomed in 4x it is a hard scratch-out on screen")
     }
 
+    // Seen on the iPad at 4.69x: loops scratched over one small letter took 4 to 6 strokes, the letters beside it too.
+    // The same letters and loops at the fit zoom, written 4.69 times larger on the page, already erased only the "b".
+    @Test(arguments: [(scale: 4.69, xHeight: 8.0), (scale: 1, xHeight: 37.5)])
+    func smallLoopsZoomedInEraseOnlyTheLetterUnderThem(_ zoom: (scale: CGFloat, xHeight: CGFloat)) async throws {
+        let harness = GestureHarness()
+        harness.session.environment.gestureScale = { zoom.scale }
+        let word = InkGestureSynthesizer.handwriting("abc", origin: CGPoint(x: 400, y: 600), style: InkGestureSynthesizer.Style(xHeight: zoom.xHeight))
+        harness.pencil(word)
+        harness.session.flushDeferred()
+        let letter = InkGestureSynthesizer.bounds(of: [word[1], word[2]])
+        let loops = (0...120).map { index -> CGPoint in
+            let angle = CGFloat(index) / 40 * 2 * .pi
+            return CGPoint(x: letter.midX + CGFloat(index) * 0.01 * zoom.xHeight / 8 + cos(angle) * letter.width * 0.5,
+                           y: letter.midY + sin(angle) * letter.height * 0.5)
+        }
+        harness.pencil([InkGestureSynthesizer.polyline(loops, pointsPerSecond: 15 * zoom.xHeight)])
+        let remaining = Set(harness.drawing.strokes.map(\.id))
+        #expect(!remaining.contains(word[1].id) && !remaining.contains(word[2].id), "the b is scratched out")
+        #expect(remaining.contains(word[0].id), "the a beside it stays")
+        #expect(remaining.contains(word[3].id), "the c beside it stays")
+    }
+
     @Test func smallDialZoomedInIsADial() async throws {
         let center = CGPoint(x: 500, y: 700)
         func strokes() -> [PKStroke] {

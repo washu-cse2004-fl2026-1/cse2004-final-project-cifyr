@@ -827,14 +827,14 @@ final class InkGestureSession: ObservableObject {
 
     // Erases the ink a scribble or a pile of loops crosses out (see InkShapeRecognizer.scratchOut).
     private func scratchOut(_ stroke: PKStroke, held: Bool, commit: NotebookStrokeCommit, reason: String) -> Bool {
-        let points = Self.finePoints(of: stroke)
+        let points = Self.finePoints(of: stroke, spacing: scratchSpacing)
         let hand = handScaled(points)
         let loops = InkShapeRecognizer.isLoopScratch(hand)
         let duration = stroke.path.last?.timeOffset ?? 0
         let quick = !held && InkShapeRecognizer.isQuickWiggle(hand, duration: duration)
         // Most strokes are writing; only a scratch-shaped one is worth comparing against the ink under it.
         guard loops || quick || InkShapeRecognizer.isDenseScribble(hand) || (held && InkShapeRecognizer.isScribble(hand)) else { return false }
-        let covered = InkShapeRecognizer.scratchOut(points, hand: hand, held: held, quick: quick, content: strokeRecords(in: commit.before, near: points.bounds))
+        let covered = InkShapeRecognizer.scratchOut(points, hand: hand, held: held, quick: quick, content: scratchRecords(in: commit.before, near: points.bounds))
         guard !covered.isEmpty else {
             logger.debug("\(reason, privacy: .public) (\(loops ? "loops" : quick ? "quick wiggle" : "zigzag", privacy: .public), held: \(held), \(Int(duration * 1000)) ms) at \(Self.describe(stroke.renderBounds), privacy: .public) doesn't cross out the ink under it; keeping it as ink")
             return false
@@ -2699,6 +2699,19 @@ final class InkGestureSession: ObservableObject {
         let reach = area.insetBy(dx: -12, dy: -12)
         return drawing.strokes.compactMap { stroke in
             stroke.renderBounds.intersects(reach) ? cachedRecord(stroke) : nil
+        }
+    }
+
+    // A scratch-out judges how near each pass comes to the ink, so zoomed in it and the ink under it are sampled as
+    // finely, for the hand, as at the fit zoom (3 and 8 points); in page points a small letter is a step or two across.
+    private var scratchSpacing: CGFloat { 3 / max(gestureScale, 1) }
+
+    private func scratchRecords(in drawing: PKDrawing, near area: CGRect) -> [InkGestureStrokeRecord] {
+        let scale = gestureScale
+        guard scale > 1, !area.isNull else { return strokeRecords(in: drawing, near: area) }
+        let reach = area.insetBy(dx: -12, dy: -12)
+        return drawing.strokes.compactMap { stroke in
+            stroke.renderBounds.intersects(reach) ? Self.record(for: stroke, spacing: 8 / scale) : nil
         }
     }
 
