@@ -206,16 +206,12 @@ enum ExportService {
         switch asset.kind {
         case .pdf:
             guard let document = documents.map({ $0.document(at: url) }) ?? PDFDocument(url: url),
-                  let page = document.page(at: asset.pageIndex ?? 0) else { return }
-            // The crop box, as the page on screen shows it, so a capture matches what was looped.
-            let source = page.bounds(for: .cropBox)
-            let scale = min(bounds.width / source.width, bounds.height / source.height)
-            let size = CGSize(width: source.width * scale, height: source.height * scale)
-            let origin = CGPoint(x: (bounds.width - size.width) / 2, y: (bounds.height - size.height) / 2)
+                  let page = document.page(at: asset.pageIndex ?? 0)?.pageRef else { return }
+            // Drawn the way the page on screen is, so a capture matches what was looped: PDFKit's own bounds and
+            // draw disagree about a rotated page and left it off the export entirely.
             context.saveGState()
-            context.translateBy(x: origin.x, y: origin.y + size.height)
-            context.scaleBy(x: scale, y: -scale)
-            page.draw(with: .cropBox, to: context)
+            context.translateBy(x: bounds.minX, y: bounds.minY)
+            PaperPictureCache.drawPDFPage(page, fitting: bounds.size, in: context)
             context.restoreGState()
         case .image:
             UIImage(contentsOfFile: url.path)?.draw(in: bounds)
