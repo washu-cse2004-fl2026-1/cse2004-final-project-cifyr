@@ -47,6 +47,24 @@ struct HotPathBenchmarks {
         #expect(commit.median < 500)
     }
 
+    // What the main actor spends on one stroke's gesture trace line with diagnostics on (the file write is not
+    // counted once it moves off the main actor).
+    @Test func traceLinePerStroke() {
+        let suite = "EtchBenchTrace-\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suite)!
+        defaults.set(true, forKey: InkGestureTrace.enabledKey)
+        let trace = InkGestureTrace(defaults: defaults, fileURL: FileManager.default.temporaryDirectory.appendingPathComponent("\(suite).jsonl"))
+        let records = BenchPage.lineOfWriting(at: CGPoint(x: 60, y: 200), strokes: 60).map { stroke in
+            InkGestureStrokeRecord(points: stroke.path.map(\.location), beganAt: 0, endedAt: 0.2)
+        }
+        let clock = ContinuousClock()
+        let samples = records.map { record in
+            clock.measure { trace.log("stroke", pageID: UUID(), fields: ["kind": "plain", "points": "\(record.points.count)"], strokes: [record]) }
+        }
+        let result = Bench.report("trace.log-stroke", samples)
+        #expect(result.median < 500)
+    }
+
     // Runs plain-writing commits on a 3000-stroke page for about ten seconds so a sampler can attach
     // (TEST_RUNNER_ETCH_BENCH_PROFILE=1 xcodebuild test ..., then `sample Etch 5`).
     @Test(.enabled(if: BenchPage.profiling))
@@ -290,6 +308,18 @@ struct HotPathBenchmarks {
         #expect(result.median < 200)
     }
 
+    // What one re-render of a view full of hand-drawn icons (the island, the ink menu, switcher rows) spends making
+    // their strokes: drawn afresh, as every Canvas did, and from the cache.
+    @Test func iconRedraws() {
+        let icons = GraphiteIconName.allCases
+        Bench.run("icons.drawn/\(icons.count)", iterations: 30) {
+            for name in icons { blackhole(GraphiteIcons.drawnPasses(for: name, seed: "bench").count) }
+        }
+        Bench.run("icons.cached/\(icons.count)", iterations: 30) {
+            for name in icons { blackhole(GraphiteIcons.passes(for: name, seed: "bench").count) }
+        }
+    }
+
     // MARK: Library
 
     // The switcher's index and the editor's page lookup (run on every editor body) for a library of `count`
@@ -314,6 +344,17 @@ struct HotPathBenchmarks {
         }
         let search = Bench.run("binder.search/\(count)", iterations: 30) {
             blackhole(BinderIndex.groups(for: library, current: open, place: .front, query: "chm").count)
+        }
+        // The switcher's cached index: a re-render that changed nothing, and typing (each query new, names read once).
+        let index = BinderIndexCache()
+        Bench.run("binder.front-rerender/\(count)", iterations: 30) {
+            blackhole(index.groups(for: library, current: open, place: .front, query: "").count)
+        }
+        let typed = ["c", "ch", "chm", "chem", "chemi", "chemis"]
+        var keystroke = 0
+        Bench.run("binder.search-keystroke/\(count)", iterations: 30) {
+            keystroke += 1
+            blackhole(index.groups(for: library, current: open, place: .front, query: typed[keystroke % typed.count]).count)
         }
 
         let cache = OrderedPagesCache()

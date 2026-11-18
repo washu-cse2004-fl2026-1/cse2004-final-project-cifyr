@@ -946,6 +946,32 @@ struct GestureFalseStartTests {
         withExtendedLifetime(watch) {}
     }
 
+    // The editor holds the session as a @StateObject, so a rejection published there re-rendered the whole editor; it now
+    // changes only the state the diagnostics note and the tour's hint watch.
+    @Test func aRejectionChangesOnlyTheRejectionState() {
+        let harness = GestureHarness()
+        harness.session.reportsRejections = true
+        var sessionChanges = 0
+        var rejectionChanges: [String?] = []
+        let watchers = [
+            harness.session.objectWillChange.sink { sessionChanges += 1 },
+            harness.session.rejection.$message.dropFirst().sink { rejectionChanges.append($0) }
+        ]
+        let arc = stride(from: 0.0, through: 1.5 * Double.pi, by: Double.pi / 24).map {
+            CGPoint(x: 300 + 60 * cos($0), y: 300 + 60 * sin($0))
+        }
+        harness.pencil([InkGestureSynthesizer.polyline(arc)])
+        #expect(harness.session.lastRejection?.hasPrefix("Loop:") == true, "\(harness.session.lastRejection ?? "none")")
+        #expect(rejectionChanges == [harness.session.lastRejection])
+        #expect(sessionChanges == 0, "the editor observes the session")
+
+        harness.session.reportsRejections = false
+        #expect(harness.session.lastRejection == nil, "turning reports off clears the note")
+        #expect(rejectionChanges.last == .some(nil))
+        #expect(sessionChanges == 0)
+        withExtendedLifetime(watchers) {}
+    }
+
     // The bars as the iPad's trace recorded them at 6x zoom (page points), 13 apart: turned away before, as 78 screen points.
     @Test func barsWrittenZoomedFarInStillSwitchTheColor() async throws {
         let harness = GestureHarness()

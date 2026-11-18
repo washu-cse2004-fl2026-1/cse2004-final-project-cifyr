@@ -199,9 +199,11 @@ struct NotebookEditorView: View {
         .onChange(of: session.milestone) { _, event in
             if let event { handleTour(.gesture(event.milestone)) }
         }
-        .onChange(of: session.lastRejection) { _, rejection in
-            guard store.tour?.step?.explainsMisses == true else { return }
-            tourHint = rejection.flatMap(GestureTour.hint(for:))
+        .background {
+            GestureRejectionWatcher(state: session.rejection) { rejection in
+                guard store.tour?.step?.explainsMisses == true else { return }
+                tourHint = rejection.flatMap(GestureTour.hint(for:))
+            }
         }
         #if DEBUG
         .task { await runSyntheticGestureScriptIfRequested() }
@@ -240,6 +242,7 @@ struct NotebookEditorView: View {
                 },
                 onShareGestureTrace: {
                     showingControls = false
+                    InkGestureTrace.drain()
                     shareURL = session.trace.fileURL
                 },
                 onEditPages: {

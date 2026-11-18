@@ -29,10 +29,12 @@ struct NotebookSwitcherView: View {
     @State private var folderToDelete: NotebookFolder?
     @State private var listHeight: CGFloat = 0
     @FocusState private var searchFocused: Bool
+    // Not observed: it only remembers the last answer so a render that changed nothing in it doesn't sort again.
+    @State private var index = BinderIndexCache()
     private let logger = Logger(subsystem: "com.cadenwarren.etch", category: "notebook-switcher")
 
     private var groups: [BinderIndex.Group] {
-        BinderIndex.groups(for: store.library, current: currentNotebookID, place: place, query: query)
+        index.groups(for: store.library, current: currentNotebookID, place: place, query: query)
     }
 
     var body: some View {
@@ -344,9 +346,9 @@ struct NotebookSwitcherView: View {
             Button { move(notebook, to: nil) } label: {
                 Label(BinderIndex.looseTitle, systemImage: notebook.folderID == nil ? "checkmark" : "doc")
             }
-            ForEach(sortedFolders) { folder in
+            ForEach(index.sortedFolders(in: store.library), id: \.folder.id) { folder, path in
                 Button { move(notebook, to: folder.id) } label: {
-                    Label(store.library.folderPath(folder.id), systemImage: notebook.folderID == folder.id ? "checkmark" : "folder")
+                    Label(path, systemImage: notebook.folderID == folder.id ? "checkmark" : "folder")
                 }
             }
         } label: { Label("Move to Section", systemImage: "folder") }
@@ -372,12 +374,6 @@ struct NotebookSwitcherView: View {
     private static func inkDot(_ ink: InkNamedColor, chosen: Bool) -> Image {
         let symbol = UIImage(systemName: chosen ? "checkmark.circle.fill" : "circle.fill") ?? UIImage()
         return Image(uiImage: symbol.withTintColor(ink.uiColor, renderingMode: .alwaysOriginal))
-    }
-
-    private var sortedFolders: [NotebookFolder] {
-        store.library.folders.sorted {
-            store.library.folderPath($0.id).localizedStandardCompare(store.library.folderPath($1.id)) == .orderedAscending
-        }
     }
 
     @ViewBuilder

@@ -19,8 +19,36 @@ enum GraphiteIconName: String, CaseIterable, Sendable {
 enum GraphiteIcons {
     static let lineBoost: CGFloat = 3
 
+    // Every GraphiteIcon's Canvas redraws whenever the view holding it re-renders (the island, the ink menu, each
+    // switcher row), and the drawing is seeded, so the same icon always comes out the same; it's worked out once.
     static func passes(for name: GraphiteIconName, wobble: CGFloat = 1, accent: GraphiteInk? = nil,
                        seed: String = "") -> [SketchPass] {
+        let key = CacheKey(name: name, wobble: wobble, accent: accent, seed: seed)
+        cacheLock.lock()
+        defer { cacheLock.unlock() }
+        if let cached = cache[key] { return cached }
+        let passes = drawnPasses(for: name, wobble: wobble, accent: accent, seed: seed)
+        // Seeds can name rows (one per notebook), so the cache is bounded; starting over only costs a redraw each.
+        if cache.count >= cacheLimit { cache.removeAll(keepingCapacity: true) }
+        cache[key] = passes
+        return passes
+    }
+
+    private struct CacheKey: Hashable {
+        let name: GraphiteIconName
+        let wobble: CGFloat
+        let accent: GraphiteInk?
+        let seed: String
+    }
+
+    private static let cacheLimit = 512
+    private static let cacheLock = NSLock()
+    // Guarded by cacheLock.
+    nonisolated(unsafe) private static var cache: [CacheKey: [SketchPass]] = [:]
+
+    // The drawing itself, uncached; `passes(for:)` is what views use.
+    static func drawnPasses(for name: GraphiteIconName, wobble: CGFloat = 1, accent: GraphiteInk? = nil,
+                            seed: String = "") -> [SketchPass] {
         var pen = SketchPen(seed: "island:" + name.rawValue + seed, wobble: wobble, lineBoost: lineBoost)
         draw(name, accent: accent, pen: &pen)
         return pen.passes.map { pass in

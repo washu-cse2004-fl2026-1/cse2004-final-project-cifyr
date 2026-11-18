@@ -39,6 +39,25 @@ struct GraphiteSketchTests {
         }
     }
 
+    // Icons are cached; what a view gets must be exactly what drawing the icon gives, for every input that varies.
+    @Test func cachedIconsMatchAFreshDrawing() {
+        for name in GraphiteIconName.allCases {
+            for wobble: CGFloat in [0, 0.6, 1] {
+                for accent: GraphiteInk? in [nil, .pencilBlue, .pencilRed] {
+                    for seed in ["", "island", "row-1", "row-2"] {
+                        let fresh = GraphiteIcons.drawnPasses(for: name, wobble: wobble, accent: accent, seed: seed)
+                        #expect(GraphiteIcons.passes(for: name, wobble: wobble, accent: accent, seed: seed) == fresh,
+                                "\(name) wobble \(wobble) accent \(String(describing: accent)) seed \(seed)")
+                        #expect(GraphiteIcons.passes(for: name, wobble: wobble, accent: accent, seed: seed) == fresh, "from the cache")
+                    }
+                }
+            }
+        }
+        #expect(GraphiteIcons.passes(for: .pencil, seed: "a") != GraphiteIcons.passes(for: .pencil, seed: "b"), "seeds stay apart")
+        #expect(GraphiteIcons.passes(for: .pencil, accent: .pencilBlue) != GraphiteIcons.passes(for: .pencil, accent: .pencilRed),
+                "accents stay apart")
+    }
+
     @Test func differentSeedsDiffer() {
         let geometries: [SketchGeometry] = [.line(from: .leading, to: .trailing), .roundedRect(cornerRadius: 14), .ellipse,
                                             .loop()]

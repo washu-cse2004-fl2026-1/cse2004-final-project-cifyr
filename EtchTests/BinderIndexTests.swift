@@ -108,6 +108,69 @@ struct BinderIndexTests {
     }
 }
 
+// The switcher keeps its last groups; they must be exactly what BinderIndex would work out, and never stale.
+@MainActor
+struct BinderIndexCacheTests {
+    private let base = Date(timeIntervalSince1970: 1_800_000_000)
+
+    private func library() -> LibrarySnapshot {
+        var library = LibrarySnapshot()
+        let school = NotebookFolder(id: UUID(), name: "School", parentID: nil, createdAt: base)
+        library.folders = [school] + ["MTX", "Biology", "Chem Lab", "Spanish"].enumerated().map { index, name in
+            NotebookFolder(id: UUID(), name: name, parentID: index.isMultiple(of: 2) ? school.id : nil, createdAt: base)
+        }
+        let names = ["Question Bank", "[Lecture] Ortho/Least Squares", "Exam 2", "Lab report", "Café notes", "Reading log"]
+        library.notebooks = [Notebook.make(name: "Quick Notes", isQuickNote: true, now: base)] + (0..<40).map { index in
+            var notebook = Notebook.make(name: "\(names[index % names.count]) \(index)",
+                                         folderID: index % 5 == 0 ? nil : library.folders[index % library.folders.count].id,
+                                         now: base.addingTimeInterval(Double(index) * 60))
+            notebook.lastOpenedAt = index % 3 == 0 ? base.addingTimeInterval(Double(index) * 90) : nil
+            return notebook
+        }
+        return library
+    }
+
+    @Test func cachedGroupsMatchTheIndexForEveryPlaceAndQuery() {
+        let library = library()
+        let cache = BinderIndexCache()
+        let places: [BinderIndex.Place] = [.front, .folder(nil)] + library.folders.map { .folder($0.id) }
+        let queries = ["", "  ", "q", "qb", "exam", "mtx ortho", "leastsq", "cafe", "CAFÉ", "school lab", "zzz", " lab ", "!!"]
+        for current in [nil, library.notebooks[7].id] {
+            for place in places {
+                for query in queries {
+                    let expected = BinderIndex.groups(for: library, current: current, place: place, query: query)
+                    #expect(cache.groups(for: library, current: current, place: place, query: query) == expected,
+                            "\(String(describing: place)) \"\(query)\"")
+                    #expect(cache.groups(for: library, current: current, place: place, query: query) == expected, "asked again")
+                }
+            }
+        }
+    }
+
+    @Test func anUnchangedRequestIsReusedAndAnyChangeIsWorkedOutAgain() {
+        var library = library()
+        let cache = BinderIndexCache()
+        _ = cache.groups(for: library, current: nil, place: .front, query: "")
+        _ = cache.groups(for: library, current: nil, place: .front, query: "")
+        #expect(cache.computeCount == 1, "a re-render with nothing changed reuses the groups")
+
+        _ = cache.groups(for: library, current: nil, place: .front, query: "e")
+        _ = cache.groups(for: library, current: nil, place: .front, query: "ex")
+        #expect(cache.computeCount == 3, "each keystroke is a new search")
+
+        library.notebooks[3].name = "Renamed exam"
+        let renamed = cache.groups(for: library, current: nil, place: .front, query: "ex")
+        #expect(cache.computeCount == 4)
+        #expect(renamed == BinderIndex.groups(for: library, current: nil, place: .front, query: "ex"), "a library change is never served stale")
+
+        library.folders[1].name = "Zebra"
+        let paths = cache.sortedFolders(in: library).map(\.path)
+        #expect(paths == library.folders.map { library.folderPath($0.id) }
+            .sorted { $0.localizedStandardCompare($1) == .orderedAscending })
+        #expect(paths.contains("School / Zebra") || paths.contains("Zebra"))
+    }
+}
+
 // The page counter is gone from the screen; where you are is still told to VoiceOver (and read by UI tests).
 @MainActor
 struct PagePositionValueTests {
