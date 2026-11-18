@@ -52,7 +52,8 @@ enum MathEquivalence {
         // "ln(3)/2 ≈ 0.5493": both the exact part and the decimal must agree.
         if a.contains("≈") || b.contains("≈") {
             let (exactA, decimalA) = approximation(a), (exactB, decimalB) = approximation(b)
-            guard sameValue(exactA, exactB) else { return false }
+            // sameItem, not sameValue: "x = ln(3)/2" has an "=" no expression parses.
+            guard sameItem(exactA, exactB) else { return false }
             if let decimalA, let decimalB { return sameValue(decimalA, decimalB, relative: 1e-3) }
             return true
         }
