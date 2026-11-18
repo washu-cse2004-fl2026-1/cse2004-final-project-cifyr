@@ -35,7 +35,13 @@ protocol DictationListening: AnyObject {
 final class SpeechDictation: DictationListening {
     static let pause: Duration = .milliseconds(1300)
 
-    private let recognizer = SFSpeechRecognizer(locale: Locale.current) ?? SFSpeechRecognizer(locale: Locale(identifier: "en-US"))
+    // English always, in the iPad's own variant when its language is English: the writer's iPad lists Spanish too, and
+    // English spoken to a Spanish recognizer comes back as Spanish words.
+    static var listeningLocale: Locale {
+        Locale.current.language.languageCode == .english ? Locale.current : Locale(identifier: "en-US")
+    }
+
+    private let recognizer = SFSpeechRecognizer(locale: SpeechDictation.listeningLocale) ?? SFSpeechRecognizer(locale: Locale(identifier: "en-US"))
     private let engine = AVAudioEngine()
     private var request: SFSpeechAudioBufferRecognitionRequest?
     private let feeding = FeedingRequest()
@@ -72,7 +78,7 @@ final class SpeechDictation: DictationListening {
             return
         }
         guard let recognizer, recognizer.isAvailable else {
-            speechLog.error("Speech recognition isn't available for \(Locale.current.identifier, privacy: .public)")
+            speechLog.error("Speech recognition isn't available for \(Self.listeningLocale.identifier, privacy: .public)")
             onEvent(.stopped(reason: "Speech recognition isn't available right now"))
             return
         }

@@ -27,6 +27,15 @@ struct SpeechDictationTests {
         #expect(SpeechDictation.countsAsFailure("Failed to initialize recognizer", lasted: .seconds(5)))
     }
 
+    @Test func itAlwaysListensForEnglish() {
+        #expect(SpeechDictation.listeningLocale.language.languageCode == .english)
+    }
+
+    @Test func voiceAndSpeakAreDictation() {
+        #expect(InkGestureSemanticParser.parse("voice") == .dictate)
+        #expect(InkGestureSemanticParser.parse("speak") == .dictate)
+    }
+
     @Test func silenceIsNotAFailure() {
         #expect(SpeechDictation.isSilence(#"Error Domain=kAFAssistantErrorDomain Code=1110 "No speech detected""#))
         #expect(!SpeechDictation.isSilence(#"Error Domain=kLSRErrorDomain Code=300 "Failed to initialize recognizer""#))

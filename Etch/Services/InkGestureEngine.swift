@@ -111,7 +111,7 @@ enum InkGestureSemanticParser {
         // "delete" alone deletes the page too: the glow reads destructive and undo brings the page back.
         "delete": .deletePage, "delete page": .deletePage, "remove page": .deletePage, "delete this page": .deletePage,
         "menu": .menu, "tools": .menu,
-        "dictate": .dictate, "dictation": .dictate, "listen": .dictate,
+        "dictate": .dictate, "dictation": .dictate, "listen": .dictate, "voice": .dictate, "speak": .dictate,
         "text": .typeText, "type": .typeText, "type text": .typeText,
         "image": .image, "images": .image, "photo": .image, "picture": .image,
         "pages": .pages, "page editor": .pages, "edit pages": .pages
