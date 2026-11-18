@@ -1533,6 +1533,39 @@ final class EtchUITests: XCTestCase {
     }
 
     // The index's footer opens every setting on one paper page, in the binder's own pencil controls.
+    // Seen on the iPad in landscape: with many sections the index ran past its paper, rows over the footer and off
+    // the card. The list scrolls inside the card and the footer stays clear.
+    @MainActor
+    func testALongIndexInLandscapeScrollsInsideItsCard() throws {
+        XCUIDevice.shared.orientation = .landscapeLeft
+        let app = launchApp(hasCompletedInkGuide: true)
+        openIndex(in: app)
+        for index in 1...22 {
+            app.buttons["switcher-new-folder"].tap()
+            let name = app.textFields["Section name, like MTX"]
+            XCTAssertTrue(name.waitForExistence(timeout: 3))
+            name.tap()
+            name.typeText("Section \(index)")
+            app.buttons["Save"].tap()
+            let back = app.buttons["switcher-back"]
+            XCTAssertTrue(back.waitForExistence(timeout: 3))
+            back.tap()
+        }
+        sleep(1)
+        keepScreenshot(of: app, named: "Etch Long Index Landscape")
+        let settings = app.buttons["switcher-settings"]
+        let footerTop = settings.frame.minY
+        let rows = app.buttons.matching(identifier: "switcher-folder")
+        XCTAssertTrue(rows.allElementsBoundByIndex.contains { !$0.isHittable }, "the list is long enough here to scroll")
+        // Rows past the list's edge are clipped; the one cut by the edge may reach below it, but no row sits in the footer.
+        let overlapping = rows.allElementsBoundByIndex.filter { $0.isHittable && $0.frame.midY > footerTop }
+        XCTAssertTrue(overlapping.isEmpty, "rows over the footer: \(overlapping.map(\.label))")
+        XCTAssertLessThan(settings.frame.maxY, app.windows.firstMatch.frame.maxY, "the footer is on screen")
+        settings.tap()
+        XCTAssertTrue(app.descendants(matching: .any)["settings-page"].waitForExistence(timeout: 3), "the footer still answers taps")
+        XCUIDevice.shared.orientation = .portrait
+    }
+
     @MainActor
     func testIndexFooterOpensTheSettingsPage() throws {
         XCUIDevice.shared.orientation = .portrait

@@ -55,7 +55,10 @@ struct NotebookSwitcherView: View {
             .frame(height: min(max(listHeight, 44), maxListHeight))
             .scrollIndicators(.hidden)
             .scrollBounceBehavior(.basedOnSize)
+            // Clipped above and below, so a long list scrolls inside the card instead of running over the footer and
+            // off the paper (seen in landscape with many sections); the sides stay open for the pencil loop.
             .scrollClipDisabled()
+            .mask(Rectangle().padding(.horizontal, -32))
             .padding(.horizontal, -8)
             footer
         }
