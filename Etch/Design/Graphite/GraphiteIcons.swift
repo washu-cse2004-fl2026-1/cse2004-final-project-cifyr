@@ -61,11 +61,12 @@ enum GraphiteIcons {
             pen.line(18, 10, 22.5, 13.5, width: 1.1, roughness: 0.3)
             pen.curve([p(4, 27.5), p(10, 27), p(17, 27.5)], jitter: 0.3, width: 4, opacity: 0.3, ink: accent)
         case .undo:
-            pen.curve([p(8, 12), p(15, 8), p(23, 11), p(24, 19), p(17, 24)], jitter: 0.5, width: 1.6)
-            pen.arrowHead(at: p(8, 12), angle: .pi * 1.05, size: 6, width: 1.6)
+            // A U-turn: the head points along a straight shaft, so it reads as "back" and not as a reload ring.
+            pen.curve([p(7, 11), p(17, 11), p(23.5, 15), p(22.5, 21), p(15, 24)], jitter: 0.4, width: 1.6)
+            pen.arrowHead(at: p(7, 11), angle: .pi, size: 5.5, width: 1.6)
         case .redo:
-            pen.curve([p(22, 12), p(15, 8), p(7, 11), p(6, 19), p(13, 24)], jitter: 0.5, width: 1.6)
-            pen.arrowHead(at: p(22, 12), angle: -.pi * 0.05, size: 6, width: 1.6)
+            pen.curve([p(23, 11), p(13, 11), p(6.5, 15), p(7.5, 21), p(15, 24)], jitter: 0.4, width: 1.6)
+            pen.arrowHead(at: p(23, 11), angle: 0, size: 5.5, width: 1.6)
         case .search:
             pen.loop(center: p(11, 11), rx: 6.5, ry: 6.5, turns: 1.05, width: 1.6)
             pen.line(16, 16, 22, 22, width: 1.8, roughness: 0.4)
