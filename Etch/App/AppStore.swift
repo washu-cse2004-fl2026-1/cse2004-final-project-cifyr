@@ -800,11 +800,7 @@ final class AppStore: ObservableObject {
             logger.error("No notebook \(notebookID.uuidString, privacy: .public) to add \(url.lastPathComponent, privacy: .public) to")
             return []
         }
-        guard let document = PDFDocument(url: url), document.pageCount > 0 else {
-            logger.error("PDF at \(url.path, privacy: .public) could not be opened or has no pages")
-            presentedError = AppError(title: "Unsupported PDF", message: "\(url.lastPathComponent) could not be read as a PDF document.")
-            return []
-        }
+        guard let document = readablePDF(at: url) else { return [] }
         let filename: String
         do {
             filename = try await repository.importAsset(from: url, notebookID: notebookID)
@@ -1063,9 +1059,7 @@ final class AppStore: ObservableObject {
         logger.info("PDF offered for import: \(url.lastPathComponent, privacy: .public), owned copy \(ownsFile)")
         let didAccess = url.startAccessingSecurityScopedResource()
         defer { if didAccess { url.stopAccessingSecurityScopedResource() } }
-        guard let document = PDFDocument(url: url), document.pageCount > 0 else {
-            logger.error("PDF at \(url.path, privacy: .public) could not be opened or has no pages")
-            presentedError = AppError(title: "Unsupported PDF", message: "\(url.lastPathComponent) could not be read as a PDF document.")
+        guard let document = readablePDF(at: url) else {
             if ownsFile { removeHandedOverFile(url) }
             return
         }
@@ -1075,6 +1069,22 @@ final class AppStore: ObservableObject {
             pageCount: document.pageCount,
             ownsFile: ownsFile
         )
+    }
+
+    // A PDF whose pages can be drawn, or nil after telling the writer why not. A password-locked one opens and counts
+    // its pages but draws none, so it would import as blank sheets.
+    private func readablePDF(at url: URL) -> PDFDocument? {
+        guard let document = PDFDocument(url: url), document.pageCount > 0 else {
+            logger.error("PDF at \(url.path, privacy: .public) could not be opened or has no pages")
+            presentedError = AppError(title: "Unsupported PDF", message: "\(url.lastPathComponent) could not be read as a PDF document.")
+            return nil
+        }
+        guard !document.isLocked else {
+            logger.error("PDF at \(url.path, privacy: .public) is locked with a password; its \(document.pageCount) pages can't be drawn")
+            presentedError = AppError(title: "Password-protected PDF", message: "\(url.lastPathComponent) is locked with a password. Save a copy without the password, then add that.")
+            return nil
+        }
+        return document
     }
 
     var suggestedImportFolderID: UUID? {
@@ -1146,10 +1156,7 @@ final class AppStore: ObservableObject {
         logger.info("Starting PDF import for \(url.lastPathComponent, privacy: .public)")
         let didAccess = url.startAccessingSecurityScopedResource()
         defer { if didAccess { url.stopAccessingSecurityScopedResource() } }
-        guard let document = PDFDocument(url: url), document.pageCount > 0 else {
-            presentedError = AppError(title: "Unsupported PDF", message: "\(url.lastPathComponent) could not be read as a PDF document.")
-            return nil
-        }
+        guard let document = readablePDF(at: url) else { return nil }
         let now = Date.now
         let notebookID = UUID()
         do {
