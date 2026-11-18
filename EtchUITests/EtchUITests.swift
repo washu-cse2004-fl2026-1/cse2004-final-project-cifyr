@@ -1614,6 +1614,8 @@ final class EtchUITests: XCTestCase {
         app.buttons["Color"].tap()
         let red = app.buttons["Red"].firstMatch
         XCTAssertTrue(red.waitForExistence(timeout: 3), "the section's color menu offers the island's inks")
+        XCTAssertTrue(app.buttons["Teal"].firstMatch.exists && app.buttons["Burgundy"].firstMatch.exists, "and more calm inks after them")
+        keepScreenshot(of: app, named: "Etch Section Color Menu")
         red.tap()
         XCTAssertTrue(predicateWait(timeout: 3) { self.redPixelCount(in: physics.frame) > 20 }, "the section's own name takes its ink")
 
