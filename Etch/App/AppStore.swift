@@ -83,6 +83,7 @@ final class AppStore: ObservableObject {
 
     var hasUnsavedDrawings: Bool { !unsavedDrawings.isEmpty || !pageWrites.isEmpty }
     var isAutosaveArmed: Bool { autosaveTask != nil }
+    var scheduledSaveCount: Int { saveTasks.count }
 
     // Most recently opened or written in first, the same order as the sidebar in the editor.
     var notebooks: [Notebook] {
@@ -269,7 +270,7 @@ final class AppStore: ObservableObject {
             return
         }
         for key in Array(unsavedDrawings.keys) where key.notebookID == id {
-            saveTasks[key]?.cancel()
+            saveTasks.removeValue(forKey: key)?.cancel()
             unsavedDrawings[key] = nil
         }
         unrecordedSaves[id] = nil
@@ -903,13 +904,15 @@ final class AppStore: ObservableObject {
             }
             guard !Task.isCancelled else { return }
             await self?.writeUnsavedDrawing(key, whileWriting: true)
+            // A newer save cancels this one before taking its place, so an uncancelled task is still the one listed.
+            if !Task.isCancelled { self?.saveTasks[key] = nil }
         }
     }
 
     func saveDrawingImmediately(notebookID: UUID, pageID: UUID, drawing: PKDrawing) async {
         let key = PageKey(notebookID: notebookID, pageID: pageID)
         unsavedDrawings[key] = drawing
-        saveTasks[key]?.cancel()
+        saveTasks.removeValue(forKey: key)?.cancel()
         await writeUnsavedDrawing(key, whileWriting: false)
     }
 
@@ -924,7 +927,7 @@ final class AppStore: ObservableObject {
         logger.info("Saving \(keys.count) pages with unsaved ink: \(reason, privacy: .public)")
         func writeAll() async {
             for key in keys {
-                if unsavedDrawings[key] != nil { saveTasks[key]?.cancel() }
+                if unsavedDrawings[key] != nil { saveTasks.removeValue(forKey: key)?.cancel() }
                 await writeUnsavedDrawing(key, whileWriting: whileWriting)
             }
         }

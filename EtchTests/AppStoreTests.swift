@@ -731,6 +731,26 @@ extension AppStoreTests {
         await NotebookEditorView.flush(next, unsaved: nextUnsaved, handed: HandedInk(), session: session, store: store, notebookID: notebook.id)
         #expect(try await repository.loadDrawing(notebookID: notebook.id, pageID: pageID) == more.dataRepresentation())
     }
+
+    // One finished debounce task per page used to stay in the store for the app's life.
+    @Test func debouncedSavesLeaveNoTasksBehind() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        let store = AppStore(repository: NoteRepository(rootURL: root))
+        await store.load()
+        let notebookID = try #require(store.selectedNotebookID)
+        let pages = [try #require(store.selectedNotebook?.pages.first?.id)]
+            + [try #require(await store.addPage(to: notebookID)), try #require(await store.addPage(to: notebookID))]
+        let drawing = PKDrawing(strokes: InkGestureSynthesizer.handwriting("ink", origin: CGPoint(x: 80, y: 120)))
+
+        for pageID in pages { store.scheduleDrawingSave(notebookID: notebookID, pageID: pageID, drawing: drawing) }
+        while store.hasUnsavedDrawings { try await Task.sleep(for: .milliseconds(50)) }
+        try await Task.sleep(for: .milliseconds(50))
+        #expect(store.scheduledSaveCount == 0, "debounced saves that ran")
+
+        for pageID in pages { store.scheduleDrawingSave(notebookID: notebookID, pageID: pageID, drawing: drawing) }
+        await store.saveUnsavedDrawings(reason: "notebook closed")
+        #expect(store.scheduledSaveCount == 0, "debounced saves a flush took over")
+    }
 }
 
 // Holds the repository actor inside its next page write until released, so other calls queue up behind it.
