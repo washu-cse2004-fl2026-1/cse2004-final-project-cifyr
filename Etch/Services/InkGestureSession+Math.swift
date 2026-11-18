@@ -56,12 +56,25 @@ extension InkGestureSession {
         )
         let serial = strokeSerial
         mathOfferTask?.cancel()
+        mathJob?.task?.cancel()
+        mathJob = nil
+        // A reader that reads ahead starts now, during the pause, rather than after it: the pause is most of a second
+        // of the writer's wait. Writing on cancels it.
+        if environment.prefetchesMath(), job.region != nil {
+            mathJob = job
+            logger.info("Reading the = at \(Self.describe(equals), privacy: .public) while waiting to offer it")
+            startMath(allowRemote: true)
+        }
         mathOfferTask = Task { [weak self] in
             // "2x+3=" is often the start of "2x+3=7": the offer waits for a pause, so a writer still going sees nothing.
             try? await Task.sleep(for: self?.remoteMathPause ?? .zero)
-            guard let self, !Task.isCancelled else { return }
-            guard self.strokeSerial == serial, self.proposal == nil, self.selection == nil else {
+            guard let self else { return }
+            guard !Task.isCancelled, self.strokeSerial == serial, self.proposal == nil, self.selection == nil else {
                 self.logger.debug("Writing went on after the =; not offering to solve it")
+                if let early = self.mathJob, early.id == job.id, early.proposalID == nil {
+                    early.task?.cancel()
+                    self.mathJob = nil
+                }
                 return
             }
             self.offerMath(job)
@@ -72,6 +85,13 @@ extension InkGestureSession {
     var hasMathOutcome: Bool { mathJob?.outcome != nil }
 
     private func offerMath(_ job: MathJob) {
+        // The read started at the "=" carries on under the offer; setProposal would cancel it.
+        let early = mathJob.flatMap { $0.id == job.id ? $0 : nil }
+        mathJob = nil
+        if case .noAnswer(nil) = early?.outcome {
+            logger.info("The = before the pause wasn't math; not offering it")
+            return
+        }
         let current = environment.drawing(job.pageID)
         setProposal(
             kind: .writeAnswer([], origin: CGPoint(x: job.equals.maxX + job.xHeight * 0.45, y: job.equals.midY), xHeight: job.xHeight),
@@ -86,9 +106,13 @@ extension InkGestureSession {
         )
         guard let proposalID = proposal?.proposal.id else { return }
         proposal?.mathStage = .offered
-        var job = job
+        var job = early ?? job
         job.proposalID = proposalID
         mathJob = job
+        if early?.outcome != nil {
+            logger.info("Offering to solve the = at \(Self.describe(job.equals), privacy: .public); read before it was offered")
+            return
+        }
         let remoteAhead = environment.prefetchesMath()
         let ahead = job.local != nil || remoteAhead
         logger.info("Offering to solve the = at \(Self.describe(job.equals), privacy: .public)\(ahead ? "; working it out ahead of the tap" : "")")
@@ -131,7 +155,7 @@ extension InkGestureSession {
         job.task = Task { [weak self] in
             guard let self else { return }
             let outcome = await self.solve(job, allowRemote: allowRemote)
-            guard !Task.isCancelled, var finished = self.mathJob, finished.proposalID == job.proposalID else { return }
+            guard !Task.isCancelled, var finished = self.mathJob, finished.id == job.id else { return }
             if outcome == nil {
                 // The sum wasn't the device's to do; the reader waits for the tap (or runs now if it already came).
                 finished.task = nil
@@ -148,7 +172,7 @@ extension InkGestureSession {
             self.logger.info("Math worked out in \(elapsed) ms\(finished.requested ? "" : " ahead of a tap")")
             if finished.requested {
                 self.present(outcome)
-            } else if case .noAnswer(let status) = outcome, self.proposal?.proposal.id == job.proposalID {
+            } else if case .noAnswer(let status) = outcome, let offered = finished.proposalID, self.proposal?.proposal.id == offered {
                 if status == nil {
                     // Not math at all (prose before an "="): the "=" steps back before anyone asks.
                     self.logger.info("Nothing to offer for the =; withdrawing it quietly")

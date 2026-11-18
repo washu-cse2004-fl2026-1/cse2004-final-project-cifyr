@@ -127,6 +127,39 @@ struct MathSessionTests {
         #expect(readyLines(harness) == ["2x"], "no wait after the tap")
     }
 
+    // The read starts when the "=" is finished, not after the pause before it's offered, and the answer already read
+    // carries over to the offer.
+    @Test func aReadAheadStartsAtTheEqualsNotAfterThePause() async throws {
+        let calls = Calls()
+        let harness = harness(recognized: "ab", calls: calls, prefetch: true) { _ in
+            Self.reading(kind: .derivative, expression: "x^2", display: ["2x"], answerExpression: "2*x")
+        }
+        harness.session.remoteMathPause = .milliseconds(400)
+        harness.pencil(InkGestureSynthesizer.handwriting("x2=", origin: CGPoint(x: 100, y: 300)))
+        try await Task.sleep(for: .milliseconds(150))
+        #expect(await calls.hints.count == 1, "the picture went out during the pause")
+        #expect(harness.session.proposal == nil, "but nothing is offered yet")
+        await waitUntil { stage(harness) == .offered }
+        await waitUntil { harness.session.hasMathOutcome }
+        await harness.tapProposal()
+        #expect(readyLines(harness) == ["2x"])
+        #expect(await calls.hints.count == 1, "the early read is the one used, not repeated")
+    }
+
+    @Test func writingOnAfterTheEqualsDropsTheEarlyRead() async throws {
+        let calls = Calls()
+        let harness = harness(recognized: "ab", calls: calls, prefetch: true) { _ in
+            Self.reading(kind: .derivative, expression: "x^2", display: ["2x"], answerExpression: "2*x")
+        }
+        harness.session.remoteMathPause = .milliseconds(300)
+        harness.pencil(InkGestureSynthesizer.handwriting("x2=", origin: CGPoint(x: 100, y: 300)))
+        try await Task.sleep(for: .milliseconds(30))
+        harness.pencil(InkGestureSynthesizer.handwriting("7", origin: CGPoint(x: 220, y: 300)))
+        try await Task.sleep(for: .milliseconds(500))
+        #expect(harness.session.proposal == nil, "no offer for an = the writer wrote past")
+        #expect(harness.session.mathJob == nil, "and its read is dropped")
+    }
+
     private actor Queue {
         var readings: [MathReading]
         init(_ readings: [MathReading]) { self.readings = readings }

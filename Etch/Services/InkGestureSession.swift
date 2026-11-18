@@ -89,6 +89,7 @@ final class InkGestureSession: ObservableObject {
     }
 
     struct MathJob {
+        let id = UUID()
         let pageID: UUID
         let equals: CGRect
         let triggers: Set<UUID>
