@@ -589,10 +589,21 @@ final class AppStore: ObservableObject {
     func refreshStartHereIfOutdated() async {
         let defaults = UserDefaults.standard
         guard let id = defaults.string(forKey: Self.startHereNotebookKey).flatMap(UUID.init(uuidString:)),
-              library.notebooks.contains(where: { $0.id == id }),
-              defaults.integer(forKey: Self.startHereVersionKey) < StartHereGuide.version else { return }
-        logger.info("Redrawing Start here \(id.uuidString, privacy: .public) from version \(defaults.integer(forKey: Self.startHereVersionKey)) to \(StartHereGuide.version)")
+              library.notebooks.contains(where: { $0.id == id }) else { return }
         let map = defaults.dictionary(forKey: Self.startHerePagesKey) as? [String: Int] ?? [:]
+        // Pages the guide gained since this notebook was made, or that a first launch quit before drawing, go at its
+        // end. The map keeps pages the writer deleted, so those aren't made again.
+        let newest = map.values.max() ?? -1
+        guard defaults.integer(forKey: Self.startHereVersionKey) < StartHereGuide.version else {
+            if newest + 1 < StartHereGuide.pages.count {
+                logger.info("Start here \(id.uuidString, privacy: .public) stopped at page \(newest + 1) of \(StartHereGuide.pages.count); drawing the rest")
+                startHereTask = Task { [weak self] in
+                    await self?.addStartHerePages(from: newest + 1, notebookID: id)
+                }
+            }
+            return
+        }
+        logger.info("Redrawing Start here \(id.uuidString, privacy: .public) from version \(defaults.integer(forKey: Self.startHereVersionKey)) to \(StartHereGuide.version)")
         for (rawID, guideIndex) in map.sorted(by: { $0.value < $1.value }) {
             guard let pageID = UUID(uuidString: rawID), guideIndex < StartHereGuide.pages.count,
                   library.notebooks.first(where: { $0.id == id })?.pages.contains(where: { $0.id == pageID }) == true,
@@ -604,8 +615,6 @@ final class AppStore: ObservableObject {
         }
         defaults.set(StartHereGuide.version, forKey: Self.startHereVersionKey)
         await persistLibrary(operation: "redraw Start here")
-        // Pages the guide gained since this notebook was made go at its end.
-        let newest = map.values.max() ?? -1
         if newest + 1 < StartHereGuide.pages.count {
             await addStartHerePages(from: newest + 1, notebookID: id)
         }
@@ -667,10 +676,12 @@ final class AppStore: ObservableObject {
         await persistLibrary(operation: "restore page \(page.id.uuidString) at \(position) in \(notebookID.uuidString)")
     }
 
+    // Numbered the way sync numbers them, so a conflicted copy keeps its mark through a move, insert or delete.
     private func renumberPages(in notebookIndex: Int) {
         for pageIndex in library.notebooks[notebookIndex].pages.indices {
             library.notebooks[notebookIndex].pages[pageIndex].order = pageIndex
-            library.notebooks[notebookIndex].pages[pageIndex].title = "Page \(pageIndex + 1)"
+            let title = library.notebooks[notebookIndex].pages[pageIndex].title
+            library.notebooks[notebookIndex].pages[pageIndex].title = SyncMerge.numberedTitle(title, index: pageIndex)
         }
         library.notebooks[notebookIndex].updatedAt = .now
     }
@@ -774,6 +785,22 @@ final class AppStore: ObservableObject {
         await persistLibrary(operation: "clear background of \(pageID.uuidString)")
     }
 
+    // Undoes the page editor's "plain" or "picture": the background the page had, and the shape that went with it.
+    // The files stay with the notebook when a background is taken off, so the old one is still there to point at.
+    func restorePageBackground(notebookID: UUID, pageID: UUID, asset: PageBackgroundAsset?, size: PageSize) async {
+        guard let notebookIndex = library.notebooks.firstIndex(where: { $0.id == notebookID }),
+              let pageIndex = library.notebooks[notebookIndex].pages.firstIndex(where: { $0.id == pageID }) else {
+            logger.error("No page \(pageID.uuidString, privacy: .public) in notebook \(notebookID.uuidString, privacy: .public) to put background \(asset?.filename ?? "none", privacy: .public) back on")
+            return
+        }
+        logger.info("Putting background \(asset?.filename ?? "none", privacy: .public) back on page \(pageID.uuidString, privacy: .public) at \(Int(size.width))x\(Int(size.height))")
+        library.notebooks[notebookIndex].pages[pageIndex].backgroundAsset = asset
+        library.notebooks[notebookIndex].pages[pageIndex].size = size
+        library.notebooks[notebookIndex].pages[pageIndex].updatedAt = .now
+        library.notebooks[notebookIndex].updatedAt = .now
+        await persistLibrary(operation: "restore background of \(pageID.uuidString)")
+    }
+
     // A PDF page's shape as shown: its crop box, turned by its own rotation, at the notebook's page width.
     // Read from the CGPDFPage, as the page picture draws it (PaperPictureCache.drawPDFPage): PDFKit's own bounds come
     // back already turned on iOS but not on the Mac.
@@ -801,11 +828,7 @@ final class AppStore: ObservableObject {
             logger.error("No notebook \(notebookID.uuidString, privacy: .public) to add \(url.lastPathComponent, privacy: .public) to")
             return []
         }
-        guard let document = PDFDocument(url: url), document.pageCount > 0 else {
-            logger.error("PDF at \(url.path, privacy: .public) could not be opened or has no pages")
-            presentedError = AppError(title: "Unsupported PDF", message: "\(url.lastPathComponent) could not be read as a PDF document.")
-            return []
-        }
+        guard let document = readablePDF(at: url) else { return [] }
         let filename: String
         do {
             filename = try await repository.importAsset(from: url, notebookID: notebookID)
@@ -1069,9 +1092,7 @@ final class AppStore: ObservableObject {
         logger.info("PDF offered for import: \(url.lastPathComponent, privacy: .public), owned copy \(ownsFile)")
         let didAccess = url.startAccessingSecurityScopedResource()
         defer { if didAccess { url.stopAccessingSecurityScopedResource() } }
-        guard let document = PDFDocument(url: url), document.pageCount > 0 else {
-            logger.error("PDF at \(url.path, privacy: .public) could not be opened or has no pages")
-            presentedError = AppError(title: "Unsupported PDF", message: "\(url.lastPathComponent) could not be read as a PDF document.")
+        guard let document = readablePDF(at: url) else {
             if ownsFile { removeHandedOverFile(url) }
             return
         }
@@ -1081,6 +1102,22 @@ final class AppStore: ObservableObject {
             pageCount: document.pageCount,
             ownsFile: ownsFile
         )
+    }
+
+    // A PDF whose pages can be drawn, or nil after telling the writer why not. A password-locked one opens and counts
+    // its pages but draws none, so it would import as blank sheets.
+    private func readablePDF(at url: URL) -> PDFDocument? {
+        guard let document = PDFDocument(url: url), document.pageCount > 0 else {
+            logger.error("PDF at \(url.path, privacy: .public) could not be opened or has no pages")
+            presentedError = AppError(title: "Unsupported PDF", message: "\(url.lastPathComponent) could not be read as a PDF document.")
+            return nil
+        }
+        guard !document.isLocked else {
+            logger.error("PDF at \(url.path, privacy: .public) is locked with a password; its \(document.pageCount) pages can't be drawn")
+            presentedError = AppError(title: "Password-protected PDF", message: "\(url.lastPathComponent) is locked with a password. Save a copy without the password, then add that.")
+            return nil
+        }
+        return document
     }
 
     var suggestedImportFolderID: UUID? {
@@ -1152,10 +1189,7 @@ final class AppStore: ObservableObject {
         logger.info("Starting PDF import for \(url.lastPathComponent, privacy: .public)")
         let didAccess = url.startAccessingSecurityScopedResource()
         defer { if didAccess { url.stopAccessingSecurityScopedResource() } }
-        guard let document = PDFDocument(url: url), document.pageCount > 0 else {
-            presentedError = AppError(title: "Unsupported PDF", message: "\(url.lastPathComponent) could not be read as a PDF document.")
-            return nil
-        }
+        guard let document = readablePDF(at: url) else { return nil }
         let now = Date.now
         let notebookID = UUID()
         do {

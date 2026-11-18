@@ -143,6 +143,7 @@ struct NotebookSwitcherView: View {
                     .buttonStyle(.plain)
                     .frame(width: 44, height: 44)
                     .accessibilityLabel("Clear search")
+                    .accessibilityIdentifier("switcher-clear-search")
             }
         }
         .padding(.horizontal, 6)

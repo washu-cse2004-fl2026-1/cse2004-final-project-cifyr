@@ -107,4 +107,38 @@ struct PDFImportTests {
         let biology = try #require(await store.createFolder(name: "Biology", parentID: school))
         #expect(store.folderPath(biology) == "School / Biology")
     }
+
+    private func lockedPDF() throws -> URL {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("Locked-\(UUID().uuidString).pdf")
+        let format = UIGraphicsPDFRendererFormat()
+        format.documentInfo = [kCGPDFContextUserPassword as String: "secret", kCGPDFContextOwnerPassword as String: "owner"]
+        try UIGraphicsPDFRenderer(bounds: CGRect(x: 0, y: 0, width: 400, height: 600), format: format).writePDF(to: url) { context in
+            context.beginPage()
+            ("Locked" as NSString).draw(at: CGPoint(x: 40, y: 40), withAttributes: [.font: UIFont.systemFont(ofSize: 40)])
+            context.beginPage()
+        }
+        return url
+    }
+
+    // A password-locked PDF opens and counts its pages but draws none; it is refused rather than imported as blanks.
+    @Test func aPasswordLockedPDFIsRefusedWithItsReason() async throws {
+        let store = await makeStore()
+        let url = try lockedPDF()
+        #expect(PDFDocument(url: url)?.isLocked == true)
+        let before = store.library.notebooks.count
+
+        store.preparePDFImport(url, ownsFile: false)
+        #expect(store.pendingImport == nil)
+        #expect(store.presentedError?.title == "Password-protected PDF")
+
+        store.presentedError = nil
+        #expect(await store.importPDF(from: url, name: "Locked") == nil)
+        #expect(store.presentedError?.title == "Password-protected PDF")
+
+        let notebookID = try #require(store.library.notebooks.first?.id)
+        let pageCount = store.library.notebooks.first?.pages.count
+        #expect(await store.insertPDFPages(from: url, into: notebookID).isEmpty)
+        #expect(store.library.notebooks.first?.pages.count == pageCount)
+        #expect(store.library.notebooks.count == before)
+    }
 }

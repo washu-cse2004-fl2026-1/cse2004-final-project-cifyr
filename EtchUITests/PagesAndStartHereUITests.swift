@@ -154,6 +154,37 @@ final class PagesAndStartHereUITests: XCTestCase {
         keep(app, "Etch Tall PDF Page")
     }
 
+    // A slip on "plain" or "picture" over a PDF page would otherwise lose the slide from it for good.
+    @MainActor
+    func testAPDFSlideTakenOffOrCoveredCanBeUndone() throws {
+        XCUIDevice.shared.orientation = .portrait
+        let app = launch(extra: ["-EtchSyntheticGesture", "pages", "-EtchSyntheticConfirm", "YES", "-EtchStubPDFPick", "YES",
+                                 "-EtchStubPhotoPick", "YES"])
+        let editor = app.descendants(matching: .any)["page-editor"]
+        XCTAssertTrue(editor.waitForExistence(timeout: 12), "the page editor opens")
+        let pages = app.descendants(matching: .any).matching(identifier: "page-editor-page")
+        app.buttons["page-editor-pdf"].tap()
+        XCTAssertTrue(predicate(timeout: 8) { pages.count == 3 })
+        let slide = pages.matching(NSPredicate(format: "selected == true")).firstMatch
+        XCTAssertEqual(slide.value as? String, "pdf", "the PDF's first page is chosen")
+        let label = slide.label
+
+        app.buttons["page-editor-plain"].tap()
+        XCTAssertTrue(predicate(timeout: 5) { pages.matching(NSPredicate(format: "label == %@", label)).firstMatch.value as? String != "pdf" })
+        XCTAssertTrue(app.buttons["page-editor-undo"].waitForExistence(timeout: 3), "taking the slide off can be undone")
+        app.buttons["page-editor-undo"].tap()
+        XCTAssertTrue(predicate(timeout: 5) { pages.matching(NSPredicate(format: "label == %@", label)).firstMatch.value as? String == "pdf" })
+
+        app.buttons["page-editor-picture"].tap()
+        XCTAssertTrue(app.staticTexts["Picture behind the page"].waitForExistence(timeout: 8))
+        XCTAssertEqual(pages.matching(NSPredicate(format: "label == %@", label)).firstMatch.value as? String, "picture")
+        XCTAssertTrue(app.buttons["page-editor-undo"].exists, "covering the slide with a picture can be undone")
+        app.buttons["page-editor-undo"].tap()
+        XCTAssertTrue(predicate(timeout: 5) { pages.matching(NSPredicate(format: "label == %@", label)).firstMatch.value as? String == "pdf" })
+        sleep(1)
+        keep(app, "Etch Page Editor Slide Back")
+    }
+
     @MainActor
     func testSharedPDFCanBeAddedToTheEndOfTheOpenNotebook() throws {
         XCUIDevice.shared.orientation = .portrait

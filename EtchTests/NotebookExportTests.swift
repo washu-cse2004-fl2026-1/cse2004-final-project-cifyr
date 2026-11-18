@@ -136,4 +136,47 @@ struct NotebookExportTests {
         #expect(image.size == page.size.cgSize)
         #expect(url.lastPathComponent == "Lab Notes-page-2.png")
     }
+
+    private func pixel(_ image: CGImage, _ x: Int, _ y: Int) -> (r: UInt8, g: UInt8, b: UInt8) {
+        var data = [UInt8](repeating: 0, count: 4)
+        data.withUnsafeMutableBytes { buffer in
+            let context = CGContext(data: buffer.baseAddress, width: 1, height: 1, bitsPerComponent: 8, bytesPerRow: 4,
+                                    space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
+            context.draw(image, in: CGRect(x: -x, y: y - image.height + 1, width: image.width, height: image.height))
+        }
+        return (data[0], data[1], data[2])
+    }
+
+    private func isRed(_ p: (r: UInt8, g: UInt8, b: UInt8)) -> Bool { p.r > 200 && p.g < 60 && p.b < 60 }
+
+    // A page turned a quarter clockwise exports turned, as it shows: its top left corner at the top right.
+    @Test func aRotatedPDFPageExportsAsItShows() async throws {
+        let store = await makeStore()
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("turned-\(UUID().uuidString).pdf")
+        let drawn = UIGraphicsPDFRenderer(bounds: CGRect(x: 0, y: 0, width: 400, height: 600)).pdfData { context in
+            context.beginPage()
+            UIColor.red.setFill()
+            UIRectFill(CGRect(x: 0, y: 0, width: 100, height: 100))
+        }
+        let document = try #require(PDFDocument(data: drawn))
+        document.page(at: 0)?.rotation = 90
+        #expect(document.write(to: url))
+        let id = try #require(await store.importPDF(from: url, name: "Turned"))
+        let notebook = try #require(store.library.notebooks.first { $0.id == id })
+        let page = try #require(notebook.pages.first)
+        #expect(page.size.width > page.size.height, "the turned page shows wide")
+
+        let png = try await ExportService.pagePNG(notebook: notebook, page: page, drawing: PKDrawing(), store: store)
+        let image = try #require(UIImage(contentsOfFile: png.path)?.cgImage)
+        let w = image.width, h = image.height
+        #expect(isRed(pixel(image, w - 20, 20)), "top right")
+        #expect(!isRed(pixel(image, 20, 20)))
+        #expect(!isRed(pixel(image, 20, h - 20)))
+        #expect(!isRed(pixel(image, w - 20, h - 20)))
+
+        let pdf = try await ExportService.notebookPDF(notebook: notebook, store: store)
+        let exported = try #require(PDFDocument(url: pdf)?.page(at: 0))
+        let thumbnail = try #require(exported.thumbnail(of: CGSize(width: 300, height: 200), for: .mediaBox).cgImage)
+        #expect(isRed(pixel(thumbnail, thumbnail.width - 8, 8)), "the PDF export shows it too")
+    }
 }

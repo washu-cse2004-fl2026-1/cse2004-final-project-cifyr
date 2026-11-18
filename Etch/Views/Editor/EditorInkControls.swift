@@ -35,6 +35,7 @@ struct InkGestureGuide: View {
             }
             .buttonStyle(.plain)
             .accessibilityLabel("Dismiss gesture guide")
+            .accessibilityIdentifier("dismiss-gesture-guide")
         }
         .foregroundStyle(EtchTheme.ink)
         .padding(10)

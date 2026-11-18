@@ -123,7 +123,7 @@ enum SyncMerge {
         var newlyDeleted: Set<UUID> = []
         var resurrected: Set<UUID> = []
 
-        let pages = mergeKeyed(
+        var pages = mergeKeyed(
             base: old.map { sortedPages($0) },
             local: sortedPages(local),
             remote: sortedPages(remote),
@@ -141,6 +141,13 @@ enum SyncMerge {
                           newlyDeleted: &newlyDeleted, resurrected: &resurrected, conflicts: &conflicts)
             }
         )
+        // Each side deleted the pages the other kept. A notebook always keeps a page (deletePage refuses the last
+        // one), so neither side's deletes apply and every page stays, this side's first.
+        if pages.items.isEmpty, !(local.pages.isEmpty && remote.pages.isEmpty) {
+            let kept = sortedPages(local) + sortedPages(remote).filter { localPages[$0.id] == nil }
+            conflicts.append("every page was deleted on one side or the other; kept all \(kept.count) so the notebook has a page")
+            pages = KeyedMerge(items: kept, resurrected: Set(kept.map(\.id)))
+        }
         newlyDeleted.formUnion(pages.newlyDeleted)
         resurrected.formUnion(pages.resurrected)
         merged.pages = pages.items
