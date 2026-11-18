@@ -294,3 +294,20 @@ struct InkMathSafetyTests {
         #expect(offered(harness) == "4.5625")
     }
 }
+
+// The writer's own (3×4÷1)/2 from their iPad: the recognizer read the top line as "3x4:1", every character there, and
+// the device still turned it away for having fewer characters than marks.
+@MainActor
+struct InkMathWriterFractionTests {
+    @Test func theWritersDivisionSignIsOneMark() throws {
+        let url = try #require(Bundle(for: InkMathFixtureMarker.self).url(forResource: "ipad-attempt-24", withExtension: "drawing"))
+        let strokes = try PKDrawing(data: Data(contentsOf: url)).strokes.sorted { $0.path.creationDate < $1.path.creationDate }
+        let records = strokes.map(InkGestureSession.record(for:))
+        let equals = Array(records.suffix(2)).reduce(CGRect.null) { $0.union($1.bounds) }
+        let expression = try #require(InkMath.fraction(leftOf: equals, in: Array(records.dropLast(2))))
+        #expect(InkMath.markCount(of: expression.numerator) == 5, "3, x, 4, ÷, 1")
+        #expect(InkMath.markCount(of: expression.denominator) == 1)
+    }
+}
+
+private final class InkMathFixtureMarker {}

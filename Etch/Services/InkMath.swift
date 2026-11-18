@@ -243,20 +243,25 @@ enum InkMath {
 
     // Strokes that share most of their width make one mark ("x", "+", a two-stroke 5); slanted digits that touch
     // overlap by under half, so they stay two.
+    // A stroke that crosses one beside it is part of the same character too: the writer's 4, a hook with its stem
+    // drawn down through the bar at the hook's right edge, overlaps it by a sliver.
     static func markCount(of strokes: [InkGestureStrokeRecord]) -> Int {
-        var marks: [ClosedRange<CGFloat>] = []
-        for bounds in strokes.map(\.bounds).sorted(by: { $0.minX < $1.minX }) {
+        var marks: [(range: ClosedRange<CGFloat>, strokes: [InkGestureStrokeRecord])] = []
+        for stroke in strokes.sorted(by: { $0.bounds.minX < $1.bounds.minX }) {
+            let bounds = stroke.bounds
             // An upright stroke is nearly zero wide; give it some width so it can land inside a crossbar.
             let range = (bounds.midX - max(bounds.width, 4) / 2)...(bounds.midX + max(bounds.width, 4) / 2)
             if let last = marks.last {
-                let overlap = min(last.upperBound, range.upperBound) - max(last.lowerBound, range.lowerBound)
-                let narrower = min(last.upperBound - last.lowerBound, range.upperBound - range.lowerBound)
-                if overlap >= narrower * 0.7 {
-                    marks[marks.count - 1] = min(last.lowerBound, range.lowerBound)...max(last.upperBound, range.upperBound)
+                let overlap = min(last.range.upperBound, range.upperBound) - max(last.range.lowerBound, range.lowerBound)
+                let narrower = min(last.range.upperBound - last.range.lowerBound, range.upperBound - range.lowerBound)
+                let crosses = overlap > 0 && last.strokes.contains { InkShapeRecognizer.crossings(of: stroke.points, with: $0.points) > 0 }
+                if overlap >= narrower * 0.7 || crosses {
+                    marks[marks.count - 1] = (min(last.range.lowerBound, range.lowerBound)...max(last.range.upperBound, range.upperBound),
+                                              last.strokes + [stroke])
                     continue
                 }
             }
-            marks.append(range)
+            marks.append((range, [stroke]))
         }
         return marks.count
     }
