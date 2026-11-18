@@ -422,7 +422,6 @@ struct GestureTourCard: View {
     let onBack: () -> Void
     let onSkip: () -> Void
     let onEnd: () -> Void
-    let onOpenGuide: () -> Void
     @State private var firstStepNextShown = InkMotion.isStill
 
     var body: some View {
@@ -501,7 +500,7 @@ struct GestureTourCard: View {
                             .font(.headline)
                             .foregroundStyle(EtchTheme.ink)
                             .accessibilityIdentifier("tour-step-title")
-                        Text("Every gesture is under the ? button whenever you need a reminder.")
+                        Text("That's every gesture. They work the same on every page, in every notebook.")
                             .font(.subheadline)
                             .foregroundStyle(EtchTheme.muted)
                             .fixedSize(horizontal: false, vertical: true)
@@ -510,9 +509,6 @@ struct GestureTourCard: View {
                 }
                 HStack(spacing: 8) {
                     Spacer()
-                    Button("Gestures", action: onOpenGuide)
-                        .foregroundStyle(EtchTheme.accent)
-                        .buttonStyle(TourTextButtonStyle())
                     Button("Done", action: onEnd)
                         .accessibilityIdentifier("tour-done")
                         .buttonStyle(EtchPrimaryButtonStyle())

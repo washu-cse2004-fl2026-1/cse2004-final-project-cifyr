@@ -17,6 +17,8 @@ struct NotebookSwitcherView: View {
     var maxListHeight: CGFloat = 560
     // Only an index opened from the keyboard (Cmd-K) starts typing; a tapped one would raise the on-screen keyboard.
     var focusesSearch = false
+    // Handed to the settings page, which offers it as "Add Image as Page" for the open notebook.
+    var onAddImagePage: (() -> Void)?
 
     @State private var query = ""
     @State private var place: BinderIndex.Place = .front
@@ -410,7 +412,7 @@ struct NotebookSwitcherView: View {
             }
         case .settings:
             // Page-sized, like turning to another page of the binder rather than a small card over it.
-            SettingsNotebookView()
+            SettingsNotebookView(onAddImagePage: onAddImagePage)
                 .presentationSizing(.page)
         case .export(let notebook):
             NotebookExportSheet(

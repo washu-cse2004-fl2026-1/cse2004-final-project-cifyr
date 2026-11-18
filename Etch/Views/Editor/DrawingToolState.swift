@@ -58,8 +58,12 @@ final class InkToolState: ObservableObject {
         didSet {
             defaults.set(inkColor.key, forKey: "inkColor")
             if let index = InkNamedColor.palette.firstIndex(of: inkColor) { defaults.set(index, forKey: "favoriteColorIndex") }
+            rememberRecent(inkColor)
         }
     }
+    // Inks used lately that aren't among the fixed few, newest first: picked colors and written color names. The menu
+    // shows them after the fixed inks.
+    @Published private(set) var recentColors: [InkNamedColor]
     @Published var penWidth: Double {
         didSet { defaults.set(penWidth, forKey: "penWidth") }
     }
@@ -71,6 +75,10 @@ final class InkToolState: ObservableObject {
         let paletteIndex = (defaults.object(forKey: "favoriteColorIndex") as? Int) ?? 0
         inkColor = defaults.string(forKey: "inkColor").flatMap(InkColorCatalog.color(named:))
             ?? InkNamedColor.palette[paletteIndex % InkNamedColor.palette.count]
+        recentColors = (defaults.stringArray(forKey: Self.recentColorsKey) ?? [])
+            .compactMap(InkColorCatalog.color(named:))
+            .prefix(Self.recentLimit)
+            .map { $0 }
         var width = (defaults.object(forKey: "penWidth") as? Double) ?? DrawingToolConfiguration.defaultPenWidth
         // 7 was the old default; anyone still on it never chose it, so they get the finer pen too.
         if !defaults.bool(forKey: Self.finePenMigrationKey) {
@@ -81,6 +89,15 @@ final class InkToolState: ObservableObject {
     }
 
     static let finePenMigrationKey = "penWidthFinePenMigrated"
+    static let recentColorsKey = "recentInkColors"
+    // Enough to come back to a few picked inks without the menu growing wider than its fixed rows.
+    static let recentLimit = 3
+
+    private func rememberRecent(_ color: InkNamedColor) {
+        guard !InkNamedColor.palette.contains(color), recentColors.first != color else { return }
+        recentColors = Array(([color] + recentColors.filter { $0.key != color.key }).prefix(Self.recentLimit))
+        defaults.set(recentColors.map(\.key), forKey: Self.recentColorsKey)
+    }
 
     // Remembers the tool it leaves, so the Pencil's "switch to previous" and the eraser toggle come back to it.
     // Never an undo step: undo after a quick switch should take back ink, not flip the tool.

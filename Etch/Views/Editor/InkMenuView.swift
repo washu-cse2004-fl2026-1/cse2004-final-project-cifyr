@@ -7,35 +7,84 @@ struct InkMenuView: View {
     let currentPaper: PaperStyle?
     let showsNewPage: Bool
     let onAction: (InkGestureSemanticAction) -> Void
-    let onMore: () -> Void
-    var onGuide: () -> Void = {}
     // Two columns beside an island docked on a side edge, two rows otherwise.
     var vertical = false
+    // The most room the menu may take on screen, card included. Past it the menu scrolls instead of running off the
+    // edge (a small iPad, or landscape beside a side-docked island).
+    var limit = CGSize(width: CGFloat.infinity, height: .infinity)
+
+    @State private var contentSize: CGSize?
+    @State private var pickingColor = false
 
     // Ten 44 pt items, two dividers and the padding; placement uses it to keep the menu clear of the rail.
     static let size = CGSize(width: 480, height: 120)
     // Fine pen first; 3.5 is the default.
     static let widths: [CGFloat] = [2, 3.5, 6, 12]
+    // The card's padding around the items.
+    static let inset: CGFloat = 8
     private static let logger = Logger(subsystem: "com.cadenwarren.etch", category: "ink-menu")
     private static let glyphSize: CGFloat = 28
 
     var body: some View {
-        let sections = vertical ? AnyLayout(HStackLayout(alignment: .top, spacing: 6)) : AnyLayout(VStackLayout(spacing: 6))
+        let room = Self.scrollingRoom(content: contentSize, limit: limit)
+        return ScrollView([.horizontal, .vertical]) {
+            items
+                .fixedSize()
+                .onGeometryChange(for: CGSize.self) { $0.size } action: { contentSize = $0 }
+        }
+        .frame(width: room?.width, height: room?.height)
+        // Until it's measured, the menu is as big as its items; a scroll view would otherwise fill the screen.
+        .fixedSize(horizontal: room == nil, vertical: room == nil)
+        .scrollDisabled(room == nil)
+        // Clipped only while scrolling: a held item's name floats above the menu's top edge.
+        .scrollClipDisabled(room == nil)
+        .scrollBounceBehavior(.basedOnSize)
+        .scrollIndicators(room == nil ? .hidden : .automatic)
+        .padding(Self.inset)
+        .etchFloatingCard()
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("ink-menu")
+        // Pointing at the menu it came from.
+        .background(InkColorPickerPresenter(isPresented: $pickingColor, initial: tools.color, onPick: commitPickedColor))
+    }
+
+    // The size the scroll view is held to, or nil when everything fits and it needn't scroll (or isn't measured yet).
+    static func scrollingRoom(content: CGSize?, limit: CGSize) -> CGSize? {
+        guard let content else { return nil }
+        let room = CGSize(width: max(44, limit.width - 2 * inset), height: max(44, limit.height - 2 * inset))
+        guard content.width > room.width + 0.5 || content.height > room.height + 0.5 else { return nil }
+        return CGSize(width: min(content.width, room.width), height: min(content.height, room.height))
+    }
+
+    // Tools and inks in one line, widths, paper and page actions in the other; upright beside a side island, two
+    // columns instead of two rows.
+    private var items: some View {
+        // Lines start at the same edge, beside the island, rather than centring the shorter one.
+        let sections = vertical ? AnyLayout(HStackLayout(alignment: .top, spacing: 6))
+            : AnyLayout(VStackLayout(alignment: .leading, spacing: 6))
         let line = vertical ? AnyLayout(VStackLayout(spacing: 2)) : AnyLayout(HStackLayout(spacing: 2))
+        let inks = InkNamedColor.palette + tools.recentColors
         return sections {
             line {
                 tool(.pen, icon: .pencil, label: "Pen")
                 tool(.marker, icon: .highlighter, label: "Highlighter")
                 tool(.eraser, icon: .eraser, label: "Eraser")
                 divider(0)
-                ForEach(InkNamedColor.palette, id: \.self) { color in
+                // The fixed inks first, then the ones picked lately, then the picker for any other.
+                ForEach(inks, id: \.key) { color in
                     item(label: color.title, id: "color-\(color.key)", selected: tools.inkColor == color && tools.tool != .eraser) {
                         PencilSwatch(color: color.uiColor, seed: "menu-ink-\(color.key)", diameter: 22)
                     } action: {
                         onAction(.color(color))
                     }
                 }
-                divider(1)
+                item(label: "More colors", id: "color-picker", selected: false) {
+                    PencilPlusSwatch(seed: "menu-ink-picker", diameter: 22)
+                } action: {
+                    pickingColor = true
+                }
+            }
+            line {
                 ForEach(Self.widths, id: \.self) { width in
                     item(label: "\(inkWidthLabel(width)) point", id: "width-\(width)", selected: tools.penWidth == Double(width)) {
                         // Drawn in the current ink, so the stroke previews the line.
@@ -45,8 +94,7 @@ struct InkMenuView: View {
                         onAction(.width(width))
                     }
                 }
-            }
-            line {
+                divider(1)
                 ForEach(PaperStyle.allCases) { paper in
                     item(label: "\(paper.title) paper", id: "paper-\(paper.rawValue)", selected: currentPaper == paper) {
                         ChromeGlyph(.paper(paper), size: Self.glyphSize, seed: "menu-paper-\(paper.rawValue)")
@@ -54,9 +102,11 @@ struct InkMenuView: View {
                         onAction(.paper(Self.gesturePaper(paper)))
                     }
                 }
-                divider(2)
-                // Undo and redo live on the rail, always in reach; Paste shows only when there's ink to paste.
-                if UIPasteboard.general.contains(pasteboardTypes: [InkGestureSession.inkPasteboardType]) {
+                // Undo and redo live on the rail, always in reach; Paste shows only when there's ink to paste. Settings
+                // and help are in the index's footer, not here.
+                let canPaste = UIPasteboard.general.contains(pasteboardTypes: [InkGestureSession.inkPasteboardType])
+                if canPaste || showsNewPage { divider(2) }
+                if canPaste {
                     item(label: "Paste", id: "paste", selected: false) {
                         ChromeGlyph(.paste, size: Self.glyphSize, seed: "menu-paste")
                     } action: { onAction(.paste) }
@@ -66,19 +116,19 @@ struct InkMenuView: View {
                         ChromeGlyph(.newPage, size: Self.glyphSize, seed: "menu-new-page")
                     } action: { onAction(.newPage) }
                 }
-                divider(3)
-                item(label: "Gestures", id: "help", selected: false) {
-                    ChromeGlyph(.help, size: Self.glyphSize, seed: "menu-help")
-                } action: { onGuide() }
-                item(label: "More settings", id: "more", selected: false) {
-                    GraphiteIcon(.more, size: 26, seed: "menu-more")
-                } action: { onMore() }
             }
         }
-        .padding(8)
-        .etchFloatingCard()
-        .accessibilityElement(children: .contain)
-        .accessibilityIdentifier("ink-menu")
+    }
+
+    // One undo step for the whole visit to the picker, however many colors were tried in it.
+    private func commitPickedColor(_ color: UIColor?) {
+        guard let color else {
+            Self.logger.debug("Color picker closed without a pick")
+            return
+        }
+        let ink = InkNamedColor(custom: color)
+        Self.logger.info("Picked \(ink.key, privacy: .public) (\(ink.name, privacy: .public)) from the color picker")
+        onAction(.color(ink))
     }
 
     private func divider(_ index: Int) -> some View {
@@ -127,6 +177,7 @@ struct InkMenuView: View {
         }
         .buttonStyle(.plain)
         .accessibilityLabel(label)
+        .accessibilityIdentifier(id)
         // Icons only; holding one names it. The Pencil that drew the menu's bar can pick from it too.
         .namedOnHold(label, action: tapped)
         .accessibilityAddTraits(selected ? .isSelected : [])
@@ -207,6 +258,115 @@ struct PencilSwatch: View {
     }
 }
 
+/// An empty pencil circle with a plus in it: the swatch for "any other ink", beside the scribbled-full ones.
+struct PencilPlusSwatch: View {
+    var seed: String
+    var diameter: CGFloat
+
+    var body: some View {
+        let r = diameter / 2
+        GraphiteSketchView(seed: seed, ink: .graphiteSoft) { pen, size in
+            let c = CGPoint(x: size.width / 2, y: size.height / 2)
+            pen.loop(center: c, rx: r, ry: r, turns: 1.12, width: 1.4)
+            pen.line(c.x - r * 0.45, c.y, c.x + r * 0.45, c.y, width: 1.5, roughness: 0.3)
+            pen.line(c.x, c.y - r * 0.45, c.x, c.y + r * 0.45, width: 1.5, roughness: 0.3)
+        }
+        .frame(width: diameter + 8, height: diameter + 8)
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
+    }
+}
+
+/// Presents the system color picker as a popover from the view it sits behind, for any ink the menu doesn't show. The
+/// picker reports each color tried; `onPick` gets the last one (or nil) once it closes, however it was closed. Presented
+/// from UIKit: hosted inside a SwiftUI popover the picker, a remote view controller, draws blank.
+struct InkColorPickerPresenter: UIViewRepresentable {
+    @Binding var isPresented: Bool
+    let initial: UIColor
+    let onPick: (UIColor?) -> Void
+    fileprivate static let logger = Logger(subsystem: "com.cadenwarren.etch", category: "ink-menu")
+
+    func makeUIView(context: Context) -> UIView {
+        let view = UIView()
+        view.isUserInteractionEnabled = false
+        return view
+    }
+
+    func updateUIView(_ view: UIView, context: Context) {
+        let coordinator = context.coordinator
+        coordinator.parent = self
+        guard isPresented, coordinator.picker == nil else { return }
+        guard let host = Self.presenter(for: view) else {
+            Self.logger.error("No view controller to present the color picker from; closing it")
+            DispatchQueue.main.async { isPresented = false }
+            return
+        }
+        let picker = UIColorPickerViewController()
+        picker.supportsAlpha = false
+        picker.selectedColor = initial
+        picker.delegate = coordinator
+        picker.modalPresentationStyle = .popover
+        picker.view.accessibilityIdentifier = "ink-color-picker"
+        if let popover = picker.popoverPresentationController {
+            popover.sourceView = view
+            popover.sourceRect = view.bounds
+            popover.permittedArrowDirections = [.left, .right, .up, .down]
+            popover.delegate = coordinator
+        }
+        coordinator.picker = picker
+        coordinator.picked = nil
+        Self.logger.debug("Presenting the color picker from \(String(describing: type(of: host)), privacy: .public)")
+        host.present(picker, animated: true)
+    }
+
+    func makeCoordinator() -> Coordinator { Coordinator(parent: self) }
+
+    // The front-most controller over the view's window, since the editor may already be presenting something.
+    private static func presenter(for view: UIView) -> UIViewController? {
+        var controller = view.window?.rootViewController
+        while let presented = controller?.presentedViewController, !presented.isBeingDismissed { controller = presented }
+        return controller
+    }
+
+    @MainActor
+    final class Coordinator: NSObject, UIColorPickerViewControllerDelegate, UIPopoverPresentationControllerDelegate {
+        var parent: InkColorPickerPresenter
+        var picker: UIColorPickerViewController?
+        var picked: UIColor?
+        init(parent: InkColorPickerPresenter) { self.parent = parent }
+
+        func colorPickerViewController(_ picker: UIColorPickerViewController, didSelect color: UIColor, continuously: Bool) {
+            picked = color
+            if !continuously { InkColorPickerPresenter.logger.debug("Color picker selection \(color.description, privacy: .public)") }
+        }
+
+        // The picker's own close button.
+        func colorPickerViewControllerDidFinish(_ picker: UIColorPickerViewController) {
+            InkColorPickerPresenter.logger.debug("Color picker closed with its own button")
+            if !picker.isBeingDismissed { picker.dismiss(animated: true) }
+            finish()
+        }
+
+        // A tap outside the popover.
+        func presentationControllerDidDismiss(_ presentationController: UIPresentationController) {
+            InkColorPickerPresenter.logger.debug("Color picker popover dismissed by a tap outside")
+            finish()
+        }
+
+        private func finish() {
+            guard picker != nil else {
+                InkColorPickerPresenter.logger.debug("Color picker finish ignored: nothing presented")
+                return
+            }
+            picker = nil
+            let color = picked
+            picked = nil
+            parent.isPresented = false
+            parent.onPick(color)
+        }
+    }
+}
+
 /// A short pencil stroke whose weight is the pen width it picks.
 struct PencilWidthStroke: View {
     var color: UIColor
@@ -235,7 +395,7 @@ struct PencilWidthStroke: View {
 /// Chrome glyphs drawn in the island icons' hand: a 30-unit box, 3x line wobble, weights 1.25x capped at 2.2.
 struct ChromeGlyph: View {
     enum Kind: Sendable {
-        case paper(PaperStyle), newPage, help, paste, copy, duplicate, capture
+        case paper(PaperStyle), newPage, paste, copy, duplicate, capture
     }
 
     var kind: Kind
@@ -294,10 +454,6 @@ struct ChromeGlyph: View {
             pen.poly([p(18, 4), p(18, 9), p(23, 9)], closed: false, width: w(1), roughness: 0.2)
             line(15, 12, 15, 21, 1.5, 0.3)
             line(10.5, 16.5, 19.5, 16.5, 1.5, 0.3)
-        case .help:
-            pen.curve([p(9.5, 10.5), p(11.5, 6.5), p(15.5, 5), p(19.5, 7), p(20, 11), p(16.5, 14), p(15, 17), p(15, 19.5)],
-                      jitter: 0.4 * k, width: w(1.6))
-            dot(15, 24.5, 1.1)
         case .paste:
             pen.poly([p(11, 6.5), p(7, 6.5), p(7, 27), p(23, 27), p(23, 6.5), p(19, 6.5)], closed: false, width: w(1.4), roughness: 0.4)
             pen.poly([p(11, 8.5), p(11, 4), p(19, 4), p(19, 8.5)], closed: true, width: w(1.2), roughness: 0.3)

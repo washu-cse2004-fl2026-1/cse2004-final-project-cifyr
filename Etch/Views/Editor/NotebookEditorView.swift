@@ -25,7 +25,6 @@ struct NotebookEditorView: View {
     // A reference, so pages scrolling past don't re-render the editor; read through `activePageID`.
     @State private var activePage = ActivePageState()
     @State private var showingControls = false
-    @State private var showingGestureGuide = false
     @State private var importingImage = false
     @State private var shareURL: URL?
     @State private var isExporting = false
@@ -111,7 +110,6 @@ struct NotebookEditorView: View {
             .accessibilityAction(named: "Open ink menu") { toggleToolMenu() }
             .accessibilityAction(named: "Undo") { session.undo() }
             .accessibilityAction(named: "Redo") { session.redo() }
-            .accessibilityAction(named: "Gesture guide") { showingGestureGuide = true }
 
             gestureOverlay
             .environment(\.colorScheme, .light)
@@ -149,7 +147,8 @@ struct NotebookEditorView: View {
                         prepareExport: flushAllDrawings,
                         // Room left for the search line, crumb and footer, with the page still showing below.
                         maxListHeight: max(200, proxy.size.height - 260),
-                        focusesSearch: switcherFromKeyboard
+                        focusesSearch: switcherFromKeyboard,
+                        onAddImagePage: addImagePageFromSettings
                     )
                     .environment(\.colorScheme, .light)
                     .padding(.top, 20)
@@ -222,24 +221,10 @@ struct NotebookEditorView: View {
                         exportingNotebook = true
                     }
                 },
-                onShowGuide: {
-                    showingControls = false
-                    Task { @MainActor in
-                        try? await Task.sleep(for: .milliseconds(220))
-                        showingGestureGuide = true
-                    }
-                },
                 onShareGestureTrace: {
                     showingControls = false
                     shareURL = session.trace.fileURL
                 }
-            )
-        }
-        .sheet(isPresented: $showingGestureGuide) {
-            GestureWalkthroughSheet(
-                onComplete: { hasCompletedInkGuide = true },
-                onStartTour: tourStarter,
-                onOpenPractice: openPractice
             )
         }
         .sheet(isPresented: shareSheetBinding) {
@@ -354,8 +339,7 @@ struct NotebookEditorView: View {
                 hint: tourHint,
                 onBack: { moveTour { $0.back() } },
                 onSkip: { moveTour { $0.advance() } },
-                onEnd: endTour,
-                onOpenGuide: { showingGestureGuide = true }
+                onEnd: endTour
             )
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: showingSwitcher ? .bottomTrailing : .bottom)
             .padding(.leading, showingSwitcher ? 344 : 0)
@@ -364,9 +348,6 @@ struct NotebookEditorView: View {
         } else if !hasCompletedInkGuide {
             InkGestureGuide(
                 onTour: startTour,
-                onOpen: {
-                    showingGestureGuide = true
-                },
                 onDismiss: {
                     withAnimation(GraphiteMotion.motion(GraphiteMotion.lift, reduceMotion: reduceMotion)) {
                         hasCompletedInkGuide = true
@@ -379,11 +360,6 @@ struct NotebookEditorView: View {
             .accessibilityElement(children: .contain)
             .accessibilityIdentifier("ink-gesture-guide")
         }
-    }
-
-    private var tourStarter: (() -> Void)? {
-        guard store.tour == nil else { return nil }
-        return { startTour() }
     }
 
     private var statusBottomPadding: CGFloat {
@@ -409,8 +385,6 @@ struct NotebookEditorView: View {
             activePageID: { activePage.id ?? pages.first?.id },
             paper: { pageID in pages.first { $0.id == pageID }?.paper },
             showsNewPage: canvasMode == .pages,
-            onMore: { showingControls = true },
-            onGuide: { showingGestureGuide = true },
             onCapture: captureSelection,
             onShare: shareSelection,
             onCopyPicture: copySelectionPicture,
@@ -829,11 +803,14 @@ struct NotebookEditorView: View {
         }
     }
 
-    private func openPractice() {
-        settleGestures()
-        Task {
-            await flushAllDrawings()
-            await store.openPracticeNotebook()
+    // Settings, opened from the index over this notebook, asks for a picture; the index (and the settings page it
+    // holds) closes first, so the file picker isn't presented from a sheet that's going away.
+    private func addImagePageFromSettings() {
+        logger.info("Adding an image page to \(notebookID.uuidString, privacy: .public) from settings")
+        setSwitcher(visible: false)
+        Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(450))
+            importingImage = true
         }
     }
 

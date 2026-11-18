@@ -365,6 +365,14 @@ private struct FingerTouchArea: UIViewRepresentable {
             return false
         }
 
+        // A drag that starts on a control inside a scrolling menu still scrolls it; the press sees the finger move
+        // more than a tap's wobble, so it never also taps.
+        func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer,
+                               shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer) -> Bool {
+            guard let scroller = other.view as? UIScrollView, let view = gestureRecognizer.view else { return false }
+            return view.isDescendant(of: scroller)
+        }
+
         // A tap, not a resting thumb: short and nearly still. The rail sits where the free thumb rests.
         @objc func pressed(_ recognizer: UILongPressGestureRecognizer) {
             guard let view = recognizer.view else { return }

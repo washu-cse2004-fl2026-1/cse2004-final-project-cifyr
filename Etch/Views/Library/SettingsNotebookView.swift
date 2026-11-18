@@ -2,7 +2,7 @@ import OSLog
 import SwiftUI
 
 // Every setting on one page of the binder, lettered in pencil like the rest of the notebook. Opened from the
-// index's footer, and from the editor's more-settings sheet, which pushes this same page.
+// index's footer, and from the editor's controls sheet, which pushes this same page.
 struct SettingsNotebookView: View {
     @Environment(\.dismiss) private var dismiss
     // Nil in previews and unit tests, where there's nothing to sync with; the section is left out.
@@ -11,6 +11,9 @@ struct SettingsNotebookView: View {
     var handwriting: HandwritingStore = .shared
     // The editor shares its own live trace; opened from the index, the page shares the trace file itself.
     var onShareGestureTrace: (() -> Void)?
+    // Set when the page is opened over a notebook: adds a page holding a picture to it. It used to sit behind the ink
+    // menu's "…", which is gone.
+    var onAddImagePage: (() -> Void)?
 
     @State private var knownGlyphs = 0
     @State private var lessonOpen = false
@@ -23,6 +26,7 @@ struct SettingsNotebookView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 40) {
                 header
+                if let onAddImagePage { notebookSection(addImagePage: onAddImagePage) }
                 writingSection
                 mathSection
                 handwritingSection
@@ -85,6 +89,17 @@ struct SettingsNotebookView: View {
             .buttonStyle(.plain)
             .accessibilityLabel("Done")
             .accessibilityIdentifier("settings-done")
+        }
+    }
+
+    private func notebookSection(addImagePage: @escaping () -> Void) -> some View {
+        GraphiteFormSection(title: "This notebook", note: "A photo or scan becomes a page of its own, to write over.") {
+            GraphiteFormButton(title: "Add Image as Page", icon: .picture) {
+                logger.info("Add image as page chosen in settings")
+                dismiss()
+                addImagePage()
+            }
+            .accessibilityIdentifier("settings-add-image-page")
         }
     }
 
