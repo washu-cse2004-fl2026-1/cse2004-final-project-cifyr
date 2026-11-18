@@ -130,6 +130,38 @@ final class EtchUITests: XCTestCase {
         keepScreenshot(of: app, named: "Etch Red Applied")
     }
 
+    // "delete" circled alone deletes the page it's on; undo brings that page back with its writing.
+    @MainActor
+    func testCircledDeleteRemovesThePageAndUndoBringsItBack() throws {
+        XCUIDevice.shared.orientation = .portrait
+        let app = launchApp(hasCompletedInkGuide: true, syntheticGesture: "@deletepage")
+        let workspace = app.otherElements["notebook-pages-workspace"]
+        let label = app.buttons["ink-proposal"]
+        XCTAssertTrue(label.waitForExistence(timeout: 10))
+        XCTAssertTrue(waitForValue("Tap to delete this page", of: label), "proposal read: \(label.value ?? "nil")")
+        XCTAssertTrue(waitForValue(containing: "of 2", of: workspace), "a second page to land on: \(workspace.value ?? "nil")")
+        let written = try XCTUnwrap(strokeCount(of: workspace), "\(workspace.value ?? "nil")")
+        keepScreenshot(of: app, named: "Etch Delete Page Offered")
+
+        tapCenter(of: app.descendants(matching: .any)["ink-proposal-glow"], in: app)
+        XCTAssertTrue(waitForValue(containing: "Page 1 of 1, 0 strokes", of: workspace), "the page and its ink are gone: \(workspace.value ?? "nil")")
+        // The editor records the delete once the store has removed the page.
+        sleep(1)
+
+        app.buttons["undo"].tap()
+        XCTAssertTrue(waitForValue(containing: "of 2", of: workspace), "undo brings the page back: \(workspace.value ?? "nil")")
+        let restored = try XCTUnwrap(strokeCount(of: workspace))
+        XCTAssertGreaterThan(restored, 0, "with its writing")
+        XCTAssertLessThan(restored, written, "the circled word isn't back yet")
+        app.buttons["undo"].tap()
+        XCTAssertTrue(waitForValue(containing: ", \(written) strokes", of: workspace), "the next undo brings back the circled word: \(workspace.value ?? "nil")")
+    }
+
+    private func strokeCount(of workspace: XCUIElement) -> Int? {
+        guard let value = workspace.value as? String, let range = value.range(of: #"\d+(?= strokes)"#, options: .regularExpression) else { return nil }
+        return Int(value[range])
+    }
+
     @MainActor
     func testCircledConversionWritesTheResult() throws {
         XCUIDevice.shared.orientation = .portrait
