@@ -32,7 +32,7 @@ extension InkGestureSession {
     // so part of the page can be captured. Ignored, the loop stays as ink.
     private func proposeAreaSelection(loop record: InkGestureStrokeRecord, commit: NotebookStrokeCommit) -> Bool {
         let polygon = record.points
-        let enclosed = environment.images(commit.pageID).filter { Self.polygon(polygon, contains: CGPoint(x: $0.frame.midX, y: $0.frame.midY)) }
+        let enclosed = environment.images(commit.pageID).filter { polygon.encloses(CGPoint(x: $0.frame.midX, y: $0.frame.midY)) }
         if !enclosed.isEmpty {
             logger.info("Loop around \(enclosed.count) placed images; offering to select them")
         } else if environment.hasBackground(commit.pageID), min(record.bounds.width, record.bounds.height) >= Self.areaSelectionMinimum {

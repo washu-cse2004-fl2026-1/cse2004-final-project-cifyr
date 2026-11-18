@@ -607,21 +607,8 @@ enum InkShapeRecognizer {
         guard points.count >= 6, let first = points.first, let last = points.last, !scribble.isEmpty else { return false }
         let bounds = outline.bounds
         guard first.distance(to: last) <= max(16, min(bounds.width, bounds.height) * 0.3) else { return false }
-        let inside = scribble.filter { contains(points, $0) }.count
+        let inside = scribble.filter { points.encloses($0) }.count
         return CGFloat(inside) >= CGFloat(scribble.count) * 0.75
-    }
-
-    private static func contains(_ polygon: [CGPoint], _ point: CGPoint) -> Bool {
-        var inside = false
-        var j = polygon.count - 1
-        for i in polygon.indices {
-            let a = polygon[i], b = polygon[j]
-            if (a.y > point.y) != (b.y > point.y), point.x < (b.x - a.x) * (point.y - a.y) / (b.y - a.y) + a.x {
-                inside.toggle()
-            }
-            j = i
-        }
-        return inside
     }
 
     // A scratch over empty paper that takes itself away: many passes packed tighter than handwriting, whose arches

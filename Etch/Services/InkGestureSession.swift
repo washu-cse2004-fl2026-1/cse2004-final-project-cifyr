@@ -592,7 +592,7 @@ final class InkGestureSession: ObservableObject {
             let onLine = zip(points, points.dropFirst()).contains { point.distance(toSegment: $0.0, $0.1) <= tolerance }
             let gap = points.first.flatMap { first in points.last.map { first.distance(to: $0) } } ?? .infinity
             let closed = points.count > 8 && gap <= max(24, min(bounds.width, bounds.height) * 0.3)
-            guard onLine || (closed && Self.polygon(points, contains: point)) else { return nil }
+            guard onLine || (closed && points.encloses(point)) else { return nil }
             return (stroke, bounds.width * bounds.height)
         }
         guard let hit = hits.min(by: { $0.area < $1.area }) else {
