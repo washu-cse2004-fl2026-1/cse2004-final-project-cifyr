@@ -72,8 +72,6 @@ enum SyncPaths {
     }
     static func tombstone(_ kind: SyncTombstone.Kind, _ id: UUID) -> String { "tombstones/\(kind.rawValue)-\(id.uuidString).json" }
 
-    static func assetsPrefix(_ notebookID: UUID) -> String { "notebooks/\(notebookID.uuidString)/assets/" }
-
     // Asset names come from other devices; one with a slash or dot-dot could write outside the notebook's folder.
     static func isSafeFilename(_ name: String) -> Bool {
         !name.isEmpty && !name.contains("/") && !name.contains("\\") && name != "." && name != ".." && !name.hasPrefix(".")

@@ -1,6 +1,5 @@
 import OSLog
 import SwiftUI
-import UIKit
 
 struct InkGestureOverlay: View {
     @ObservedObject var session: InkGestureSession

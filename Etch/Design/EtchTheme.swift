@@ -1,6 +1,5 @@
 import OSLog
 import SwiftUI
-import UIKit
 
 enum EtchTheme {
     enum Space {
@@ -9,7 +8,6 @@ enum EtchTheme {
         static let md: CGFloat = 16
         static let lg: CGFloat = 24
         static let xl: CGFloat = 32
-        static let xxl: CGFloat = 48
     }
 
     // Four radii: capsules for one-line pills, 22 for floating cards, 14 for tiles inside a card (22 less its
@@ -21,12 +19,7 @@ enum EtchTheme {
     }
 
     enum Elevation {
-        static let cardColor = Color.black.opacity(0.07)
-        static let cardRadius: CGFloat = 12
-        static let cardY: CGFloat = 5
         static let floatingColor = Color.black.opacity(0.10)
-        static let floatingRadius: CGFloat = 20
-        static let floatingY: CGFloat = 6
     }
 
     static let canvas = adaptive(
@@ -166,23 +159,6 @@ struct EtchPrimaryButtonStyle: ButtonStyle {
     }
 }
 
-// The primary button's quieter partner: same capsule, no fill.
-struct EtchSecondaryButtonStyle: ButtonStyle {
-    @Environment(\.isEnabled) private var isEnabled
-
-    func makeBody(configuration: Configuration) -> some View {
-        configuration.label
-            .font(.system(size: 15, weight: .semibold))
-            .foregroundStyle(EtchTheme.ink)
-            .padding(.horizontal, 16)
-            .frame(minHeight: 44)
-            .background(configuration.isPressed ? EtchTheme.accentSoft : EtchTheme.elevatedPanel, in: Capsule())
-            .overlay { Capsule().strokeBorder(EtchTheme.line) }
-            .opacity(isEnabled ? 1 : 0.4)
-            .contentShape(Capsule())
-    }
-}
-
 // An island button: a finger or the Pencil presses it. A palm resting on it while writing never does. Keeps the
 // wrapped view's look and VoiceOver action.
 struct FingerOnlyButton<Label: View>: View {
@@ -213,12 +189,6 @@ struct FingerOnlyButton<Label: View>: View {
 }
 
 extension View {
-    // Any control answers fingers only; the Pencil passes through to the page. VoiceOver still activates the control.
-    // With a name, holding the control shows what it does instead of doing it.
-    func fingerOnly(_ action: @escaping () -> Void, name: String? = nil) -> some View {
-        modifier(FingerOnlyModifier(action: action, name: name, allowsPencil: false))
-    }
-
     // A tap by finger or Pencil acts.
     func tappedByFingerOrPencil(_ action: @escaping () -> Void) -> some View {
         modifier(FingerOnlyModifier(action: action, name: nil, allowsPencil: true))

@@ -1,5 +1,3 @@
-import CoreGraphics
-import Foundation
 import PDFKit
 import Testing
 import UIKit

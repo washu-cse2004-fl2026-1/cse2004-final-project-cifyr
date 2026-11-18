@@ -1,5 +1,4 @@
 import OSLog
-import PencilKit
 import SwiftUI
 
 // Which pages to export and how. Page numbers count from 1, like the page labels.

@@ -1,6 +1,5 @@
 import OSLog
 import SwiftUI
-import UIKit
 
 // What the bar's one sharing button does: a tap duplicates; held, all three fan out from it to slide onto.
 enum SelectionFanAction: String, CaseIterable, Sendable {

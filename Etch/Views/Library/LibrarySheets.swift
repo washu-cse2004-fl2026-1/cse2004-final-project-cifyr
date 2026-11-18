@@ -1,13 +1,5 @@
 import SwiftUI
 
-enum NotebookTitle {
-    // File names like "exam2_2024_student" have no spaces, so the line would break mid-word with a hyphen.
-    // A zero-width space after each underscore lets it wrap there instead.
-    static func wrappable(_ name: String) -> String {
-        name.replacingOccurrences(of: "_", with: "_\u{200B}")
-    }
-}
-
 struct PaperSample: View {
     let style: PaperStyle
 

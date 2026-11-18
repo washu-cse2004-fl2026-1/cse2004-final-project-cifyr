@@ -1,5 +1,4 @@
 import SwiftUI
-import UIKit
 
 // The switch and status for iCloud sync, for a settings page to bind to:
 //   Toggle("Sync with iCloud", isOn: $sync.isEnabled); Text(sync.statusText); Button("Sync now") { sync.syncNow() }

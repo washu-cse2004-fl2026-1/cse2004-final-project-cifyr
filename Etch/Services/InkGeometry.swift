@@ -1,4 +1,3 @@
-import CoreGraphics
 import PencilKit
 import UIKit
 

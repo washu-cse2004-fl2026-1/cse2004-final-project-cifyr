@@ -58,6 +58,8 @@ struct NotebookEditorView: View {
     @State private var loadingPhoto = false
     // Off until the opening view is restored, so the page the canvas shows first isn't saved over where the writer was.
     @State private var viewportGate = ViewportGate()
+    // A reference, so refreshing it while the body reads it doesn't re-render the editor.
+    @State private var pagesCache = OrderedPagesCache()
     @AppStorage("hasCompletedInkGuide") private var hasCompletedInkGuide = false
     @AppStorage(InkGestureTrace.enabledKey) private var gestureDiagnostics = false
     private let logger = Logger(subsystem: "com.cadenwarren.etch", category: "editor")
@@ -314,11 +316,11 @@ struct NotebookEditorView: View {
     private var activePageID: UUID? { activePage.id }
 
     private var notebook: Notebook? {
-        store.library.notebooks.first { $0.id == notebookID }
+        pagesCache.lookup(notebookID, in: store.library).notebook
     }
 
     private var orderedPages: [NotePage] {
-        notebook?.pages.sorted { $0.order < $1.order } ?? []
+        pagesCache.lookup(notebookID, in: store.library).pages
     }
 
     private var canvasPages: [NotebookCanvasPage] {
@@ -761,7 +763,7 @@ struct NotebookEditorView: View {
         if visible {
             switcherFromKeyboard = fromKeyboard
             settleGestures()
-            // The list shows this notebook's preview; saves while writing leave it for later.
+            // The list orders notebooks by when they were last written in; saves while writing leave that for later.
             Task { await store.recordSavedPages() }
         }
         withAnimation(GraphiteMotion.motion(visible ? GraphiteMotion.sketch : GraphiteMotion.lift, reduceMotion: reduceMotion)) {

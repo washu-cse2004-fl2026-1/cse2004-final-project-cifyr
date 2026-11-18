@@ -1,5 +1,4 @@
 import Combine
-import Foundation
 import PDFKit
 import PencilKit
 import Testing
@@ -161,11 +160,10 @@ struct AppStoreTests {
 
         #expect(notebook.layoutMode == .canvas)
         #expect(notebook.pages.first?.paper == .dotted)
-        #expect(store.notebookPreviews[notebookID] != nil)
     }
 
-    // Saves while writing land on disk every time but never republish the library or redraw the preview, since each
-    // republish re-renders the editor under the next word. Leaving the notebook records them.
+    // Saves while writing land on disk every time but never republish the library, since each republish re-renders
+    // the editor under the next word. Leaving the notebook records them.
     @Test func savesWhileWritingDoNotRepublishTheLibraryEachTime() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
         let repository = NoteRepository(rootURL: root)
@@ -174,7 +172,6 @@ struct AppStoreTests {
         let notebookID = try #require(await store.createNotebook(name: "Writing", paper: .ruled))
         let pageID = try #require(store.library.notebooks.first { $0.id == notebookID }?.pages.first?.id)
         let created = store.library.notebooks.first { $0.id == notebookID }?.updatedAt
-        let preview = try #require(await repository.loadFirstPagePreview(notebookID: notebookID))
         let first = PKDrawing(strokes: [InkGestureSynthesizer.line(from: CGPoint(x: 10, y: 10), to: CGPoint(x: 200, y: 40))])
         store.scheduleDrawingSave(notebookID: notebookID, pageID: pageID, drawing: first)
         try await Task.sleep(for: .milliseconds(800))
@@ -184,12 +181,10 @@ struct AppStoreTests {
         store.scheduleDrawingSave(notebookID: notebookID, pageID: pageID, drawing: second)
         try await Task.sleep(for: .milliseconds(800))
         #expect(store.library.notebooks.first { $0.id == notebookID }?.updatedAt == created)
-        #expect(try await repository.loadFirstPagePreview(notebookID: notebookID) == preview, "the preview waits too")
         #expect(await store.loadDrawing(notebookID: notebookID, pageID: pageID).strokes.count == 2, "the ink itself is saved")
 
         await store.saveDrawingImmediately(notebookID: notebookID, pageID: pageID, drawing: second)
         #expect(store.library.notebooks.first { $0.id == notebookID }?.updatedAt != created, "leaving the notebook refreshes it")
-        #expect(try await repository.loadFirstPagePreview(notebookID: notebookID) != preview)
     }
 
     // The app leaving the foreground (or another notebook opening) records pages saved while writing, even when
@@ -202,7 +197,6 @@ struct AppStoreTests {
         let notebookID = try #require(await store.createNotebook(name: "Away", paper: .ruled))
         let pageID = try #require(store.library.notebooks.first { $0.id == notebookID }?.pages.first?.id)
         let created = store.library.notebooks.first { $0.id == notebookID }?.updatedAt
-        let preview = try #require(await repository.loadFirstPagePreview(notebookID: notebookID))
         store.scheduleDrawingSave(notebookID: notebookID, pageID: pageID, drawing: PKDrawing(strokes: [InkGestureSynthesizer.line(from: CGPoint(x: 10, y: 10), to: CGPoint(x: 200, y: 40))]))
         // Past a whole second, so the library file's whole-second dates can tell the new stamp from the old.
         try await Task.sleep(for: .milliseconds(1200))
@@ -213,7 +207,6 @@ struct AppStoreTests {
         #expect(recorded > (created ?? .distantFuture))
         let onDisk = try #require(try await repository.loadLibrary().notebooks.first { $0.id == notebookID }?.updatedAt)
         #expect(onDisk > (created ?? .distantFuture), "on disk too")
-        #expect(try await repository.loadFirstPagePreview(notebookID: notebookID) != preview)
     }
 
     // An editor flushing several pages writes the library once, after the last.
@@ -333,8 +326,8 @@ struct AppStoreTests {
         #expect(store.library.notebooks.map(\.id) == opened)
     }
 
-    // The editor watches the store; previews no view shows mustn't re-render it once per notebook at launch.
-    @Test func loadingPreviewsDoesNotRepublishOncePerNotebook() async throws {
+    // The editor watches the store; loading a library mustn't re-render it once per notebook at launch.
+    @Test func loadingDoesNotRepublishOncePerNotebook() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
         let first = AppStore(repository: NoteRepository(rootURL: root))
         await first.load()
@@ -347,8 +340,8 @@ struct AppStoreTests {
         await relaunched.load()
         withExtendedLifetime(watcher) {}
 
-        #expect(ids.allSatisfy { relaunched.notebookPreviews[$0] != nil }, "every notebook's preview is still read")
-        #expect(changes <= 4, "library, selection and loaded, not one per preview (\(changes) changes)")
+        #expect(ids.allSatisfy { id in relaunched.library.notebooks.contains { $0.id == id } }, "every notebook is read")
+        #expect(changes <= 4, "library, selection and loaded, not one per notebook (\(changes) changes)")
     }
 
     // Found in review: with a write failing, reopening the notebook read the older file, and the next stroke replaced
@@ -489,30 +482,6 @@ struct AppStoreTests {
         #expect(store.selectedNotebookID == target)
         #expect(store.library.notebooks.first { $0.id == target }?.lastOpenedAt != nil)
         #expect(!store.library.notebooks.contains { $0.id == doomed })
-    }
-
-    @Test func firstPageSaveRebuildsCachedPreview() async throws {
-        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
-        let repository = NoteRepository(rootURL: root)
-        let store = AppStore(repository: repository)
-        await store.load()
-        let notebookID = try #require(await store.createNotebook(name: "Preview Test", paper: .ruled))
-        let pageID = try #require(store.library.notebooks.first(where: { $0.id == notebookID })?.pages.first?.id)
-        let before = try #require(await repository.loadFirstPagePreview(notebookID: notebookID))
-        let points = [
-            PKStrokePoint(location: CGPoint(x: 80, y: 120), timeOffset: 0, size: CGSize(width: 12, height: 12), opacity: 1, force: 1, azimuth: 0, altitude: .pi / 2),
-            PKStrokePoint(location: CGPoint(x: 900, y: 740), timeOffset: 0.2, size: CGSize(width: 12, height: 12), opacity: 1, force: 1, azimuth: 0, altitude: .pi / 2)
-        ]
-        let drawing = PKDrawing(strokes: [PKStroke(
-            ink: PKInk(.pen, color: .red),
-            path: PKStrokePath(controlPoints: points, creationDate: .now)
-        )])
-
-        await store.saveDrawingImmediately(notebookID: notebookID, pageID: pageID, drawing: drawing)
-        let after = try #require(await repository.loadFirstPagePreview(notebookID: notebookID))
-
-        #expect(after != before)
-        #expect(UIImage(data: after) != nil)
     }
 
     @Test func importsMultipagePDFAndExportsEveryPage() async throws {

@@ -1,7 +1,6 @@
 import OSLog
 import PencilKit
 import SwiftUI
-import UIKit
 
 extension PagedNotebookCanvasContainerView {
     // The selected ink leaves the page as one picture that follows the finger, so a drag never re-renders the drawing.

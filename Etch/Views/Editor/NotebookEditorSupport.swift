@@ -71,6 +71,30 @@ struct IslandUndoButton: View {
     }
 }
 
+// The open notebook and its pages in order. The editor reads them several times per render (canvas pages, load key,
+// overlay, chrome) and on the session's per-page lookups, and finding and sorting them each time cost a search and a
+// sort per read. A library that hasn't changed compares equal at once, since its arrays still share storage.
+@MainActor
+final class OrderedPagesCache {
+    private var library: LibrarySnapshot?
+    private var notebookID: UUID?
+    private var notebook: Notebook?
+    private var pages: [NotePage] = []
+
+    func lookup(_ notebookID: UUID, in library: LibrarySnapshot) -> (notebook: Notebook?, pages: [NotePage]) {
+        guard notebookID != self.notebookID || library != self.library else { return (notebook, pages) }
+        let found = library.notebooks.first { $0.id == notebookID }
+        // Another notebook's edit leaves this one's pages as they were; only a change to them needs a new sort.
+        if notebookID != self.notebookID || found?.pages != notebook?.pages {
+            pages = found?.pages.sorted { $0.order < $1.order } ?? []
+        }
+        self.library = library
+        self.notebookID = notebookID
+        notebook = found
+        return (found, pages)
+    }
+}
+
 // Whether the editor has put the notebook back where it was left; until then its scroll position isn't the writer's.
 @MainActor
 final class ViewportGate {

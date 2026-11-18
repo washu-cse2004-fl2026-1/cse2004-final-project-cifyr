@@ -1,8 +1,5 @@
-import CoreGraphics
-import Foundation
 import SwiftUI
 import Testing
-import UIKit
 @testable import Etch
 
 struct GraphiteSketchTests {
