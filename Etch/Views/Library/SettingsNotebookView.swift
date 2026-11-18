@@ -209,7 +209,7 @@ private struct SyncSettingsSection: View {
             if sync.isEnabled {
                 GraphiteFormNote(text: sync.statusText, isProblem: sync.lastError != nil)
                     .accessibilityIdentifier("sync-status")
-                GraphiteFormButton(title: "Sync Now", icon: .recenter) { sync.syncNow() }
+                GraphiteFormButton(title: "Sync Now", icon: .sync) { sync.syncNow() }
                     .disabled(sync.isSyncing)
                     .accessibilityIdentifier("sync-now")
             }
