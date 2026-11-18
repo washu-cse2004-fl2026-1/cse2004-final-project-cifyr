@@ -106,6 +106,7 @@
 		724F428CD88E0A236594A734 /* InkGestureSession+Recognition.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2657C1611F770821F7BC0727 /* InkGestureSession+Recognition.swift */; };
 		7470C250C14D8E2F91E90B38 /* PageEditorSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = C47CF028447F3BBED2568D16 /* PageEditorSheet.swift */; };
 		74898D2DF0F5936BF50D2390 /* MotionTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A8ECA50E2AEC7B5009F0C7FF /* MotionTests.swift */; };
+		74E7FB9AE34BD3F28B51854B /* HandwritingBackfillTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = FFEA4E29729708FF6F24CAC2 /* HandwritingBackfillTests.swift */; };
 		75703C6E9C346AFDBCA3C9E6 /* PlacedImagesView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 56A2BE471096E9E623A65DB0 /* PlacedImagesView.swift */; };
 		78BCD6F46F69A18B22A60126 /* GraphiteCircleMark.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7AEE5B7D54A85CF13D445D10 /* GraphiteCircleMark.swift */; };
 		7A3D615006A61E49190F30E7 /* PagedNotebookCanvasContainerView.swift in Sources */ = {isa = PBXBuildFile; fileRef = D8E911271C8AAC4782397886 /* PagedNotebookCanvasContainerView.swift */; };
@@ -145,6 +146,7 @@
 		9FBE0DFEB99D773D735470D7 /* ipad-attempt-01.drawing in Resources */ = {isa = PBXBuildFile; fileRef = 7AD2C8F5254F92D90CD300A8 /* ipad-attempt-01.drawing */; };
 		A1098B4B5E5C822A71CF66B6 /* InkblotTransition.swift in Sources */ = {isa = PBXBuildFile; fileRef = D6A0DE129C9D52C077F0EE69 /* InkblotTransition.swift */; };
 		A1600A71219D3313A2DBF1FD /* MathExpression.swift in Sources */ = {isa = PBXBuildFile; fileRef = EE4C709E77CA509E84611D14 /* MathExpression.swift */; };
+		A1C6670719A49F568CA77B83 /* HandwritingBackfill.swift in Sources */ = {isa = PBXBuildFile; fileRef = A4F3DD3342157185A8279F3A /* HandwritingBackfill.swift */; };
 		A1FCF1C98D1E248F9211C3EE /* EditorHistoryControllerTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = EB723790E115169E989856FB /* EditorHistoryControllerTests.swift */; };
 		A3352CC399E96C4BABAB9DDC /* PagedNotebookCanvasContainerView+InkEffects.swift in Sources */ = {isa = PBXBuildFile; fileRef = E4D549E1A0AEE7320DDEF3EB /* PagedNotebookCanvasContainerView+InkEffects.swift */; };
 		A4BB288E3563FF71CCD831E2 /* NotebookCanvasController.swift in Sources */ = {isa = PBXBuildFile; fileRef = FE38167BC05C9FEFC26AD6F0 /* NotebookCanvasController.swift */; };
@@ -379,6 +381,7 @@
 		A37BB3BAE4CB684E1B608D06 /* HotPathBenchmarks.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HotPathBenchmarks.swift; sourceTree = "<group>"; };
 		A3B42558E7304074AAADEB7B /* MathEquivalence.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MathEquivalence.swift; sourceTree = "<group>"; };
 		A4A570E39FF4108F1BD1AEBF /* BinderMarks.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BinderMarks.swift; sourceTree = "<group>"; };
+		A4F3DD3342157185A8279F3A /* HandwritingBackfill.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HandwritingBackfill.swift; sourceTree = "<group>"; };
 		A6F12298D7464144AC975CDB /* NotebookViewport.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NotebookViewport.swift; sourceTree = "<group>"; };
 		A8ECA50E2AEC7B5009F0C7FF /* MotionTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MotionTests.swift; sourceTree = "<group>"; };
 		ABFE190FD603CA7013C137C7 /* ipad-attempt-06.drawing */ = {isa = PBXFileReference; path = "ipad-attempt-06.drawing"; sourceTree = "<group>"; };
@@ -460,12 +463,14 @@
 		F7E146BFB9EAA8A2DFACD659 /* NotebookExportTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NotebookExportTests.swift; sourceTree = "<group>"; };
 		FD8CBA451B2195EBF11A8A5E /* ipad-raised-two.drawing */ = {isa = PBXFileReference; path = "ipad-raised-two.drawing"; sourceTree = "<group>"; };
 		FE38167BC05C9FEFC26AD6F0 /* NotebookCanvasController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NotebookCanvasController.swift; sourceTree = "<group>"; };
+		FFEA4E29729708FF6F24CAC2 /* HandwritingBackfillTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HandwritingBackfillTests.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXGroup section */
 		0B9ECBCE121E888795835133 /* Handwriting */ = {
 			isa = PBXGroup;
 			children = (
+				A4F3DD3342157185A8279F3A /* HandwritingBackfill.swift */,
 				67320C2065F8EB93FAA951ED /* HandwritingBlend.swift */,
 				BD319F950727CBA64BEB4CCC /* HandwritingHand.swift */,
 				7921A0FF8F98F27D2F33D4C5 /* HandwritingProfile.swift */,
@@ -809,6 +814,7 @@
 				1131526065615D4804F864CA /* GestureListTests.swift */,
 				399C3D7487AE090B959589E4 /* GestureTourTests.swift */,
 				527A40A543A64354DD25B520 /* GraphiteSketchTests.swift */,
+				FFEA4E29729708FF6F24CAC2 /* HandwritingBackfillTests.swift */,
 				4BD1AC5920CF9FD54EA12B06 /* HandwritingBlendTests.swift */,
 				C5D800F4EB747B2FA0A34846 /* HandwritingHoldoutProbe.swift */,
 				936D80BE814CA59AC32A8942 /* HandwritingProfileTests.swift */,
@@ -1046,6 +1052,7 @@
 				459653CF943F92A28C36AECC /* GraphitePaper.swift in Sources */,
 				EADB0132DCE22A53A16E9642 /* GraphiteSketch.swift in Sources */,
 				2B3977E7B68ABEC2A548F1A8 /* HandQuestionView.swift in Sources */,
+				A1C6670719A49F568CA77B83 /* HandwritingBackfill.swift in Sources */,
 				7E0677215DD2E1D42A2F7CD0 /* HandwritingBlend.swift in Sources */,
 				D7118FC6F28D9F14A482CB9E /* HandwritingHand.swift in Sources */,
 				3E84708398220F2E51B9EBA8 /* HandwritingLessonView.swift in Sources */,
@@ -1158,6 +1165,7 @@
 				16FF2CE580AA03D9BB528402 /* GestureListTests.swift in Sources */,
 				B04B605B033139390EB3D6A8 /* GestureTourTests.swift in Sources */,
 				ED4884C6A08E5A8293CF0D18 /* GraphiteSketchTests.swift in Sources */,
+				74E7FB9AE34BD3F28B51854B /* HandwritingBackfillTests.swift in Sources */,
 				37D5695AD6F0722BD2D5B329 /* HandwritingBlendTests.swift in Sources */,
 				F1DCA5AFD42FEC6B5BB6A191 /* HandwritingHoldoutProbe.swift in Sources */,
 				1751AFA1868A64A9280B6B95 /* HandwritingProfileTests.swift in Sources */,

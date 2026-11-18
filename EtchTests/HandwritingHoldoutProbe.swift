@@ -25,7 +25,7 @@ struct HandwritingHoldoutProbe {
             .sorted { $0.path < $1.path }
         let pages = files.compactMap { file -> [HandwritingLine]? in
             guard let drawing = try? PKDrawing(data: Data(contentsOf: file)), !drawing.strokes.isEmpty else { return nil }
-            return Self.lines(on: drawing)
+            return HandwritingBackfill.lines(on: drawing)
         }
         let heldOut = pages.enumerated().filter { $0.offset % 4 == 3 }.flatMap(\.element)
         let training = pages.enumerated().filter { $0.offset % 4 != 3 }.flatMap(\.element)
@@ -89,19 +89,6 @@ struct HandwritingHoldoutProbe {
             print("PROBE-HOLDOUT \(name): mean distance to the writer's letters: written \(Self.f(Self.mean(score.learned))), stock \(Self.f(Self.mean(score.stock))), writer to writer \(Self.f(Self.mean(score.own))); closer than stock for \(zip(score.learned, score.stock).filter { $0 < $1 }.count) of \(score.learned.count); stock letters written for \(String(score.fellBack))")
             print("PROBE-HOLDOUT \(name) letters (written/stock/own, * = stock written): \(rows.joined(separator: "  "))")
         }
-    }
-
-    // Bands of the page, so Vision sees a few lines at a time, as the real-pages probe reads them.
-    static func lines(on drawing: PKDrawing) -> [HandwritingLine] {
-        var found: [HandwritingLine] = []
-        var top = drawing.bounds.minY
-        while top < drawing.bounds.maxY {
-            let band = drawing.strokes.filter { $0.renderBounds.midY >= top && $0.renderBounds.midY < top + 240 }
-            top += 240
-            guard band.count >= 3, band.count <= 200 else { continue }
-            found += HandwritingSegmenter.transcribe(band.map(HandwritingInk.init))
-        }
-        return found
     }
 
     // Left edge at 0, baseline where `seated` put it, as 32 points along the pen's path.

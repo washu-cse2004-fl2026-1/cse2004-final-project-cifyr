@@ -19,7 +19,7 @@ struct EtchApp: App {
         #else
         let makesStartHere = true
         #endif
-        let store = AppStore(repository: repository, makesStartHere: makesStartHere)
+        let store = AppStore(repository: repository, makesStartHere: makesStartHere, handwriting: rootURL == nil ? .shared : nil)
         _store = StateObject(wrappedValue: store)
         _sync = StateObject(wrappedValue: SyncController.live(store: store, repository: repository, isTestRun: rootURL != nil))
         #if DEBUG

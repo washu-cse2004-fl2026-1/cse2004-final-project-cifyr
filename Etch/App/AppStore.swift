@@ -73,11 +73,18 @@ final class AppStore: ObservableObject {
     @Published var pageToReveal: PageReveal?
     // Only the app makes the Start here notebook; tests and previews start with a bare library.
     private let makesStartHere: Bool
+    // The learned hand that earlier pages teach once the library is open; nil in tests, which must never read the
+    // writer's notebooks into it.
+    private let handwriting: HandwritingStore?
+    private var handwritingBackfill: Task<Void, Never>?
+    static let backfillDelay: Duration = .seconds(10)
 
-    init(repository: NoteRepository = NoteRepository(), autosaveInterval: Duration = .seconds(5), makesStartHere: Bool = false) {
+    init(repository: NoteRepository = NoteRepository(), autosaveInterval: Duration = .seconds(5), makesStartHere: Bool = false,
+         handwriting: HandwritingStore? = nil) {
         self.repository = repository
         self.autosaveInterval = autosaveInterval
         self.makesStartHere = makesStartHere
+        self.handwriting = handwriting
     }
 
     var hasUnsavedDrawings: Bool { !unsavedDrawings.isEmpty || !pageWrites.isEmpty }
@@ -127,6 +134,7 @@ final class AppStore: ObservableObject {
             }
             if startHere == nil, makesStartHere { await refreshStartHereIfOutdated() }
             logger.info("Library ready with \(self.library.notebooks.count) notebooks")
+            if let handwriting { startHandwritingBackfill(handwriting) }
             #if DEBUG
             await seedPerformanceNotebookIfRequested()
             offerSampleImportIfRequested()
@@ -862,6 +870,20 @@ final class AppStore: ObservableObject {
         } catch {
             logger.error("Image \(filename, privacy: .public) has no file: \(String(reflecting: error), privacy: .public)")
             return nil
+        }
+    }
+
+    // After launch settles, newest notebooks first: their writing is the hand as it is now.
+    private func startHandwritingBackfill(_ handwriting: HandwritingStore) {
+        let pages = library.notebooks.sorted(by: NotebookSwitcherGrouping.isMoreRecent).flatMap { notebook in
+            notebook.pages.map { HandwritingBackfill.Page(notebookID: notebook.id, pageID: $0.id) }
+        }
+        let backfill = HandwritingBackfill(store: handwriting) { [weak self] page in
+            await self?.readDrawing(notebookID: page.notebookID, pageID: page.pageID)
+        }
+        handwritingBackfill = Task(priority: .background) {
+            try? await Task.sleep(for: Self.backfillDelay)
+            await backfill.run(pages: pages)
         }
     }
 
