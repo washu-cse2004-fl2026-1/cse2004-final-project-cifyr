@@ -191,19 +191,6 @@ actor NoteRepository {
         return try Data(contentsOf: url)
     }
 
-    func saveFirstPagePreview(_ data: Data, notebookID: UUID) throws {
-        let url = try firstPagePreviewURL(notebookID: notebookID)
-        logger.debug("Saving \(data.count) preview bytes for notebook \(notebookID.uuidString, privacy: .public)")
-        try data.write(to: url, options: .atomic)
-    }
-
-    func loadFirstPagePreview(notebookID: UUID) throws -> Data? {
-        let url = try firstPagePreviewURL(notebookID: notebookID)
-        guard fileManager.fileExists(atPath: url.path) else { return nil }
-        let data = try Data(contentsOf: url)
-        return data.isEmpty ? nil : data
-    }
-
     func importAsset(from sourceURL: URL, notebookID: UUID) throws -> String {
         logger.info("Importing \(sourceURL.lastPathComponent, privacy: .public) into notebook \(notebookID.uuidString, privacy: .public)")
         let didAccess = sourceURL.startAccessingSecurityScopedResource()
@@ -274,12 +261,5 @@ actor NoteRepository {
             .appendingPathComponent(id.uuidString, isDirectory: true)
         try ensureDirectory(directory)
         return directory
-    }
-
-    private func firstPagePreviewURL(notebookID: UUID) throws -> URL {
-        let directory = try notebookDirectory(id: notebookID)
-            .appendingPathComponent("Previews", isDirectory: true)
-        try ensureDirectory(directory)
-        return directory.appendingPathComponent("first-page.png")
     }
 }

@@ -28,9 +28,6 @@ final class AppStore: ObservableObject {
     static let lastImportFolderKey = "Etch.LastImportFolderID"
     static let quickNotesName = "Quick Notes"
     @Published private(set) var library = LibrarySnapshot()
-    // Not published: no view shows these, and each one published re-rendered the open editor, once per notebook at
-    // launch and again as each preview is redrawn.
-    private(set) var notebookPreviews: [UUID: UIImage] = [:]
     @Published var selectedFolderID: UUID?
     @Published var selectedNotebookID: UUID?
     @Published var presentedError: AppError?
@@ -56,10 +53,10 @@ final class AppStore: ObservableObject {
     private let autosaveInterval: Duration
     // Armed by the first change not yet on disk and gone once everything is saved, so an idle editor never wakes.
     private var autosaveTask: Task<Void, Never>?
-    // Pages saved since the library last recorded them, per notebook, with the ink each was saved with. Recording
-    // republishes the library (re-rendering the editor under the next word) and redraws the first page's preview, so
-    // saves while writing only collect here; leaving the notebook or the app records them all at once.
-    private var unrecordedSaves: [UUID: [UUID: PKDrawing]] = [:]
+    // Pages saved since the library last recorded them, per notebook. Recording republishes the library (re-rendering
+    // the editor under the next word), so saves while writing only collect here; leaving the notebook or the app
+    // records them all at once.
+    private var unrecordedSaves: [UUID: Set<UUID>] = [:]
     private var recordingDeferrals = 0
     // Every window's root view asks for a load; a second one would replace the library already being edited.
     private var loadStarted = false
@@ -127,7 +124,6 @@ final class AppStore: ObservableObject {
                 logger.info("Launching into \(notebook.name, privacy: .public) \(id.uuidString, privacy: .public), page \(self.lastPageID(for: id)?.uuidString ?? "first", privacy: .public)")
             }
             if startHere == nil, makesStartHere { await refreshStartHereIfOutdated() }
-            await loadLibraryPreviews()
             logger.info("Library ready with \(self.library.notebooks.count) notebooks")
             #if DEBUG
             await seedPerformanceNotebookIfRequested()
@@ -160,7 +156,6 @@ final class AppStore: ObservableObject {
         library.notebooks.append(notebook)
         logger.info("Creating notebook \(cleanName, privacy: .public) with id \(notebook.id.uuidString, privacy: .public)")
         await persistLibrary(operation: "create notebook \(cleanName)")
-        await refreshNotebookPreview(id: notebook.id)
         return notebook.id
     }
 
@@ -277,7 +272,6 @@ final class AppStore: ObservableObject {
         }
         unrecordedSaves[id] = nil
         library.notebooks.removeAll { $0.id == id }
-        notebookPreviews[id] = nil
         UserDefaults.standard.removeObject(forKey: Self.lastPageKeyPrefix + id.uuidString)
         UserDefaults.standard.removeObject(forKey: Self.lastViewportKeyPrefix + id.uuidString)
         await persistLibrary(operation: "delete notebook \(id.uuidString)")
@@ -497,7 +491,6 @@ final class AppStore: ObservableObject {
         }
         defaults.set(notebook.id.uuidString, forKey: Self.practiceNotebookKey)
         logger.info("Created practice notebook \(notebook.id.uuidString, privacy: .public)")
-        await refreshNotebookPreview(id: notebook.id)
         await openNotebook(id: notebook.id)
     }
 
@@ -558,7 +551,6 @@ final class AppStore: ObservableObject {
         defaults.set(StartHereGuide.version, forKey: Self.startHereVersionKey)
         defaults.set([notebook.pages[0].id.uuidString: 0], forKey: Self.startHerePagesKey)
         await persistLibrary(operation: "make Start here")
-        await refreshNotebookPreview(id: notebook.id)
         let id = notebook.id
         startHereTask = Task { [weak self] in
             await self?.addStartHerePages(from: 1, notebookID: id)
@@ -611,7 +603,6 @@ final class AppStore: ObservableObject {
         }
         defaults.set(StartHereGuide.version, forKey: Self.startHereVersionKey)
         await persistLibrary(operation: "redraw Start here")
-        await refreshNotebookPreview(id: id)
         // Pages the guide gained since this notebook was made go at its end.
         let newest = map.values.max() ?? -1
         if newest + 1 < StartHereGuide.pages.count {
@@ -660,7 +651,6 @@ final class AppStore: ObservableObject {
         let page = library.notebooks[notebookIndex].pages.remove(at: pageIndex)
         renumberPages(in: notebookIndex)
         await persistLibrary(operation: "delete page \(pageID.uuidString) at \(pageIndex) in \(notebookID.uuidString)")
-        if pageIndex == 0 { await refreshNotebookPreview(id: notebookID) }
         return (page, pageIndex)
     }
 
@@ -674,7 +664,6 @@ final class AppStore: ObservableObject {
         library.notebooks[notebookIndex].pages.insert(page, at: position)
         renumberPages(in: notebookIndex)
         await persistLibrary(operation: "restore page \(page.id.uuidString) at \(position) in \(notebookID.uuidString)")
-        if position == 0 { await refreshNotebookPreview(id: notebookID) }
     }
 
     private func renumberPages(in notebookIndex: Int) {
@@ -691,7 +680,6 @@ final class AppStore: ObservableObject {
         library.notebooks[notebookIndex].pages[pageIndex].paper = paper
         library.notebooks[notebookIndex].pages[pageIndex].updatedAt = .now
         await persistLibrary(operation: "change paper for \(pageID.uuidString)")
-        if pageIndex == 0 { await refreshNotebookPreview(id: notebookID) }
     }
 
     func updatePageImages(notebookID: UUID, pageID: UUID, images: [PageImage]) async {
@@ -733,7 +721,6 @@ final class AppStore: ObservableObject {
         renumberPages(in: notebookIndex)
         logger.info("Inserted page \(page.id.uuidString, privacy: .public) at \(position) of \(pages.count + 1) in \(notebookID.uuidString, privacy: .public)")
         await persistLibrary(operation: "insert page at \(position) in \(notebookID.uuidString)")
-        if position == 0 { await refreshNotebookPreview(id: notebookID) }
         return page.id
     }
 
@@ -750,7 +737,6 @@ final class AppStore: ObservableObject {
         renumberPages(in: notebookIndex)
         logger.info("Moved page \(pageID.uuidString, privacy: .public) from \(from) to \(to) in \(notebookID.uuidString, privacy: .public)")
         await persistLibrary(operation: "move page \(pageID.uuidString) to \(to)")
-        if from == 0 || to == 0 { await refreshNotebookPreview(id: notebookID) }
     }
 
     // A picture behind the page's ink. The page takes the picture's shape at its own width, since a background is
@@ -772,7 +758,6 @@ final class AppStore: ObservableObject {
         library.notebooks[notebookIndex].updatedAt = .now
         logger.info("Page \(pageID.uuidString, privacy: .public) takes background \(filename, privacy: .public) from a \(Int(pixelSize.width))x\(Int(pixelSize.height)) picture")
         await persistLibrary(operation: "set background of \(pageID.uuidString)")
-        if pageIndex == 0 { await refreshNotebookPreview(id: notebookID) }
         return true
     }
 
@@ -786,7 +771,6 @@ final class AppStore: ObservableObject {
         library.notebooks[notebookIndex].pages[pageIndex].updatedAt = .now
         library.notebooks[notebookIndex].updatedAt = .now
         await persistLibrary(operation: "clear background of \(pageID.uuidString)")
-        if pageIndex == 0 { await refreshNotebookPreview(id: notebookID) }
     }
 
     // A PDF page's shape as shown: its crop box, turned by its own rotation, at the notebook's page width.
@@ -844,7 +828,6 @@ final class AppStore: ObservableObject {
         renumberPages(in: notebookIndex)
         logger.info("Added \(added.count) pages of \(url.lastPathComponent, privacy: .public) at \(position); notebook now has \(count + added.count)")
         await persistLibrary(operation: "insert \(url.lastPathComponent) into \(notebookID.uuidString)")
-        if position == 0 { await refreshNotebookPreview(id: notebookID) }
         return added.map(\.id)
     }
 
@@ -971,39 +954,31 @@ final class AppStore: ObservableObject {
         if recordingDeferrals == 0 { await recordSavedPages() }
     }
 
-    // Stamps every page saved since the last time in the library, writes library.json once, and redraws the preview
-    // of each notebook whose first page changed.
+    // Stamps every page saved since the last time in the library and writes library.json once.
     func recordSavedPages() async {
         guard !unrecordedSaves.isEmpty else { return }
         let saved = unrecordedSaves
         unrecordedSaves = [:]
         guard !libraryLoadFailed else { return }
         var updated = library
-        var previews: [(notebookID: UUID, drawing: PKDrawing)] = []
         let now = Date.now
         for (notebookID, pages) in saved {
             guard let notebookIndex = updated.notebooks.firstIndex(where: { $0.id == notebookID }) else { continue }
             var stamped = false
-            for pageIndex in updated.notebooks[notebookIndex].pages.indices where pages[updated.notebooks[notebookIndex].pages[pageIndex].id] != nil {
+            for pageIndex in updated.notebooks[notebookIndex].pages.indices where pages.contains(updated.notebooks[notebookIndex].pages[pageIndex].id) {
                 updated.notebooks[notebookIndex].pages[pageIndex].updatedAt = now
                 stamped = true
             }
             guard stamped else { continue }
             updated.notebooks[notebookIndex].updatedAt = now
-            if let first = updated.notebooks[notebookIndex].pages.first, let drawing = pages[first.id] {
-                previews.append((notebookID, drawing))
-            }
         }
-        logger.info("Recording saves of \(saved.values.map(\.count).reduce(0, +)) pages in \(saved.count) notebooks; \(previews.count) previews to redraw")
+        logger.info("Recording saves of \(saved.values.map(\.count).reduce(0, +)) pages in \(saved.count) notebooks")
         // One assignment, so observers re-render once rather than for every page stamped.
         library = updated
         do {
             try await repository.saveLibrary(library)
         } catch {
             report("Saved the ink but could not update the library", error)
-        }
-        for preview in previews {
-            await refreshNotebookPreview(id: preview.notebookID, drawing: preview.drawing)
         }
     }
 
@@ -1052,7 +1027,7 @@ final class AppStore: ObservableObject {
             guard let self else { return }
             defer { self.pageWrites[key] = nil }
             let data = await Self.serialized(drawing)
-            let saved = await self.saveDrawingData(data, drawing: drawing, notebookID: key.notebookID, pageID: key.pageID, whileWriting: whileWriting)
+            let saved = await self.saveDrawingData(data, notebookID: key.notebookID, pageID: key.pageID, whileWriting: whileWriting)
             // A failed write keeps the ink queued for the next try, unless newer ink took its place.
             if !saved, self.unsavedDrawings[key] == nil {
                 self.unsavedDrawings[key] = drawing
@@ -1207,7 +1182,6 @@ final class AppStore: ObservableObject {
             library.notebooks.append(notebook)
             logger.info("Imported PDF \(url.lastPathComponent, privacy: .public) with \(pages.count) pages")
             await persistLibrary(operation: "import PDF \(url.lastPathComponent)")
-            await refreshNotebookPreview(id: notebookID)
             return notebookID
         } catch {
             report("Could not import \(url.lastPathComponent)", error)
@@ -1237,17 +1211,17 @@ final class AppStore: ObservableObject {
         try await repository.exportURL(filename: filename)
     }
 
-    // `whileWriting` saves (the debounced ones and the autosave) leave the library and preview for later
-    // (recordSavedPages); any other save records them, once per batch (recordingSavesTogether).
+    // `whileWriting` saves (the debounced ones and the autosave) leave the library for later (recordSavedPages); any
+    // other save records them, once per batch (recordingSavesTogether).
     @discardableResult
-    private func saveDrawingData(_ data: Data, drawing: PKDrawing, notebookID: UUID, pageID: UUID, whileWriting: Bool) async -> Bool {
+    private func saveDrawingData(_ data: Data, notebookID: UUID, pageID: UUID, whileWriting: Bool) async -> Bool {
         do {
             try await repository.saveDrawing(data, notebookID: notebookID, pageID: pageID)
         } catch {
             report("Could not save page \(pageID.uuidString)", error)
             return false
         }
-        unrecordedSaves[notebookID, default: [:]][pageID] = drawing
+        unrecordedSaves[notebookID, default: []].insert(pageID)
         guard !whileWriting, recordingDeferrals == 0 else {
             logger.debug("Saved page \(pageID.uuidString, privacy: .public); the library records it later")
             return true
@@ -1266,53 +1240,6 @@ final class AppStore: ObservableObject {
             try await repository.saveLibrary(library)
         } catch {
             report("Could not \(operation)", error)
-        }
-    }
-
-    private func loadLibraryPreviews() async {
-        for notebook in library.notebooks where !notebook.isQuickNote {
-            do {
-                if let data = try await repository.loadFirstPagePreview(notebookID: notebook.id),
-                   let image = UIImage(data: data) {
-                    notebookPreviews[notebook.id] = image
-                } else {
-                    await refreshNotebookPreview(id: notebook.id)
-                }
-            } catch {
-                logger.error("Could not load preview for notebook \(notebook.id.uuidString, privacy: .public): \(String(reflecting: error), privacy: .public)")
-            }
-        }
-    }
-
-    private func refreshNotebookPreview(id notebookID: UUID, drawing knownDrawing: PKDrawing? = nil) async {
-        guard let notebook = library.notebooks.first(where: { $0.id == notebookID }),
-              let page = notebook.pages.sorted(by: { $0.order < $1.order }).first else {
-            notebookPreviews[notebookID] = nil
-            return
-        }
-        do {
-            let drawing: PKDrawing
-            if let knownDrawing {
-                drawing = knownDrawing
-            } else {
-                if let data = try await repository.loadDrawing(notebookID: notebookID, pageID: page.id) {
-                    drawing = try await Self.decoded(data)
-                } else {
-                    drawing = PKDrawing()
-                }
-            }
-            let assetURL: URL? = if let asset = page.backgroundAsset {
-                try await repository.assetURL(notebookID: notebookID, filename: asset.filename)
-            } else {
-                nil
-            }
-            let previewData = try await Task.detached(priority: .userInitiated) {
-                try ExportService.firstPagePreview(page: page, drawing: drawing, assetURL: assetURL)
-            }.value
-            try await repository.saveFirstPagePreview(previewData, notebookID: notebookID)
-            notebookPreviews[notebookID] = UIImage(data: previewData)
-        } catch {
-            logger.error("Could not render preview for notebook \(notebookID.uuidString, privacy: .public): \(String(reflecting: error), privacy: .public)")
         }
     }
 
@@ -1344,7 +1271,6 @@ final class AppStore: ObservableObject {
             library = rebased
             try await repository.saveLibrary(library)
         }
-        for id in removed { notebookPreviews[id] = nil }
         if let open = selectedNotebookID {
             if removed.contains(open) {
                 logger.info("The open notebook \(open.uuidString, privacy: .public) was deleted on another device; going to Quick Notes")
@@ -1354,7 +1280,6 @@ final class AppStore: ObservableObject {
                 editorGeneration &+= 1
             }
         }
-        for id in changed.subtracting(removed) { await refreshNotebookPreview(id: id) }
         return skipped
     }
 

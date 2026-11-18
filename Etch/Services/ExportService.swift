@@ -21,35 +21,8 @@ enum ExportError: LocalizedError {
 enum ExportService {
     private static let logger = Logger(subsystem: "com.cadenwarren.etch", category: "export")
 
-    // Off the main thread: it runs as the writer leaves a notebook, and a PDF page takes a while to draw.
-    nonisolated static func firstPagePreview(
-        page: NotePage,
-        drawing: PKDrawing,
-        assetURL: URL?,
-        pixelWidth: CGFloat = 480
-    ) throws -> Data {
-        let sourceBounds = CGRect(origin: .zero, size: page.size.cgSize)
-        let scale = pixelWidth / max(sourceBounds.width, 1)
-        let targetBounds = CGRect(
-            origin: .zero,
-            size: CGSize(width: pixelWidth, height: max(sourceBounds.height * scale, 1))
-        )
-        let format = UIGraphicsImageRendererFormat()
-        format.scale = 1
-        format.opaque = true
-        let image = UIGraphicsImageRenderer(bounds: targetBounds, format: format).image { rendererContext in
-            rendererContext.cgContext.saveGState()
-            rendererContext.cgContext.scaleBy(x: scale, y: scale)
-            renderBackground(page: page, assetURL: assetURL, in: rendererContext.cgContext, bounds: sourceBounds)
-            drawing.lightImage(from: sourceBounds, scale: scale).draw(in: sourceBounds)
-            rendererContext.cgContext.restoreGState()
-        }
-        guard let data = image.pngData() else { throw ExportError.couldNotCreatePNG }
-        return data
-    }
-
-    // A small picture of the whole page, placed pictures included, for the page editor. Off the main thread, like the
-    // first-page preview, since a notebook's worth of them is drawn when the editor opens.
+    // A small picture of the whole page, placed pictures included, for the page editor. Off the main thread, since a
+    // notebook's worth of them is drawn when the editor opens.
     nonisolated static func pageThumbnail(
         page: NotePage,
         drawing: PKDrawing,

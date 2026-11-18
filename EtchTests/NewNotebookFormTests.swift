@@ -105,13 +105,3 @@ struct NewNotebookFormTests {
         #expect(store.presentedError != nil)
     }
 }
-
-@MainActor
-struct NotebookTitleTests {
-    @Test func fileNamesWrapAtUnderscoresInsteadOfMidWord() {
-        let wrapped = NotebookTitle.wrappable("exam2_2024_student")
-        #expect(wrapped == "exam2_\u{200B}2024_\u{200B}student")
-        #expect(wrapped.replacingOccurrences(of: "\u{200B}", with: "") == "exam2_2024_student", "only invisible break points are added")
-        #expect(NotebookTitle.wrappable("Lab Notes") == "Lab Notes")
-    }
-}

@@ -37,16 +37,6 @@ struct NoteRepositoryTests {
         #expect(loaded.notebooks.first?.layoutMode == .pages)
     }
 
-    @Test func previewCacheRoundTrips() async throws {
-        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
-        let repository = NoteRepository(rootURL: root)
-        let notebookID = UUID()
-        let expected = Data([1, 2, 3, 4])
-
-        try await repository.saveFirstPagePreview(expected, notebookID: notebookID)
-        #expect(try await repository.loadFirstPagePreview(notebookID: notebookID) == expected)
-    }
-
     @Test func drawingRoundTripIsIndependentFromLibraryMetadata() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
         let repository = NoteRepository(rootURL: root)

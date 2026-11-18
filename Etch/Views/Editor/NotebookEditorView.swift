@@ -761,7 +761,7 @@ struct NotebookEditorView: View {
         if visible {
             switcherFromKeyboard = fromKeyboard
             settleGestures()
-            // The list shows this notebook's preview; saves while writing leave it for later.
+            // The list orders notebooks by when they were last written in; saves while writing leave that for later.
             Task { await store.recordSavedPages() }
         }
         withAnimation(GraphiteMotion.motion(visible ? GraphiteMotion.sketch : GraphiteMotion.lift, reduceMotion: reduceMotion)) {
