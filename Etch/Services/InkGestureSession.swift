@@ -738,10 +738,7 @@ final class InkGestureSession: ObservableObject {
         let text = line.reduce(CGRect.null) { $0.union(cachedRecord($1).bounds) }
         let middles = line.map { cachedRecord($0).bounds.midY }.sorted()
         let y = middles[middles.count / 2]
-        if line.contains(where: { stroke in
-            guard let strike = InkShapeRecognizer.straightLine(cachedRecord(stroke).points, minimumLength: text.width * 0.7) else { return false }
-            return InkShapeRecognizer.angle(from: strike.start, to: strike.end) <= 12 || InkShapeRecognizer.angle(from: strike.start, to: strike.end) >= 168
-        }) {
+        if !strikes(in: line).isEmpty {
             logger.info("Ticked box at \(Self.describe(box.bounds), privacy: .public): its line is already struck through")
             return false
         }
@@ -759,6 +756,45 @@ final class InkGestureSession: ObservableObject {
         trace.log("check-off", pageID: commit.pageID, fields: ["box": Self.describe(box.bounds), "struck": "\(line.count)"])
         environment.feedback()
         return true
+    }
+
+    // Lines struck through a checklist line: straight, about level, and spanning most of the writing.
+    private func strikes(in line: [PKStroke]) -> [PKStroke] {
+        let text = line.reduce(CGRect.null) { $0.union(cachedRecord($1).bounds) }
+        guard !text.isNull else { return [] }
+        return line.filter { stroke in
+            guard let strike = InkShapeRecognizer.straightLine(cachedRecord(stroke).points, minimumLength: text.width * 0.7) else { return false }
+            let angle = InkShapeRecognizer.angle(from: strike.start, to: strike.end)
+            return angle <= 12 || angle >= 168
+        }
+    }
+
+    // Unticking, asked for on the iPad: the ticks in `box` and the strike through its line, as stroke ids to remove.
+    private func uncheckedIDs(box: InkGestureStrokeRecord, ticks: [InkGestureStrokeRecord], in drawing: PKDrawing) -> Set<UUID> {
+        let tickIDs = Set(ticks.map(\.id))
+        let line = checklistLine(beside: box, in: PKDrawing(strokes: drawing.strokes.filter { !tickIDs.contains($0.id) }))
+        return tickIDs.union(strikes(in: line).map(\.id))
+    }
+
+    // A finger tap on a ticked box takes the tick back: the tick and the strike through its line leave, one undo step.
+    private func uncheck(at point: CGPoint, pageID: UUID, padding: CGFloat) -> Bool {
+        let drawing = environment.drawing(pageID)
+        let near = strokeRecords(in: drawing, near: CGRect(origin: point, size: .zero).insetBy(dx: -60, dy: -60))
+        for box in near where box.bounds.insetBy(dx: -padding * 0.5, dy: -padding * 0.5).contains(point) {
+            let ticks = near.filter { $0.id != box.id && InkShapeRecognizer.isCheckMark(handScaled($0.points))
+                && InkShapeRecognizer.isCheckBox(handScaled(box), holding: handScaled($0.points)) }
+            guard !ticks.isEmpty else { continue }
+            let removed = uncheckedIDs(box: box, ticks: ticks, in: drawing)
+            let after = removing(removed, from: drawing)
+            environment.dissolveInk(drawing.strokes.filter { removed.contains($0.id) }, pageID)
+            environment.applyDrawing(after, pageID)
+            recordDrawingChange(pageID: pageID, before: drawing, after: after, name: "Uncheck")
+            logger.info("Finger tap unticked the box at \(Self.describe(box.bounds), privacy: .public): removed \(removed.count) strokes")
+            trace.log("uncheck", pageID: pageID, fields: ["box": Self.describe(box.bounds), "removed": "\(removed.count)"])
+            environment.feedback()
+            return true
+        }
+        return false
     }
 
     // The writing on a checkbox's line: ink right of the box whose middle sits level with it, word after word until a
@@ -797,8 +833,15 @@ final class InkGestureSession: ObservableObject {
             logger.debug("\(reason, privacy: .public) (\(loops ? "loops" : quick ? "quick wiggle" : "zigzag", privacy: .public), held: \(held), \(Int(duration * 1000)) ms) at \(Self.describe(stroke.renderBounds), privacy: .public) doesn't cross out the ink under it; keeping it as ink")
             return false
         }
-        let cleaned = removing(covered.union([stroke.id]), from: commit.after)
-        environment.dissolveInk(commit.before.strokes.filter { covered.contains($0.id) }, commit.pageID)
+        var erasing = covered
+        // A tick scratched out takes back the strike it made through its line.
+        let near = strokeRecords(in: commit.before, near: points.bounds.insetBy(dx: -40, dy: -40))
+        for tick in near where covered.contains(tick.id) && InkShapeRecognizer.isCheckMark(handScaled(tick.points)) {
+            guard let box = near.first(where: { $0.id != tick.id && InkShapeRecognizer.isCheckBox(handScaled($0), holding: handScaled(tick.points)) }) else { continue }
+            erasing.formUnion(uncheckedIDs(box: box, ticks: [tick], in: commit.before))
+        }
+        let cleaned = removing(erasing.union([stroke.id]), from: commit.after)
+        environment.dissolveInk(commit.before.strokes.filter { erasing.contains($0.id) }, commit.pageID)
         environment.applyDrawing(cleaned, commit.pageID)
         recordDrawingChange(pageID: commit.pageID, before: commit.before, after: cleaned, name: "Scratch out")
         logger.info("\(reason, privacy: .public) (\(loops ? "loops" : quick ? "quick wiggle" : "zigzag", privacy: .public), held: \(held), \(Int(duration * 1000)) ms) erased \(covered.count) strokes")
@@ -959,6 +1002,7 @@ final class InkGestureSession: ObservableObject {
             return
         }
         guard let current = proposal else {
+            if let pageID, uncheck(at: point, pageID: pageID, padding: padding) { return }
             if openMenuFromRecentLine(pageID: pageID, point: point, padding: padding) { return }
             if let pageID { selectObject(at: point, pageID: pageID, tolerance: padding * 0.6) }
             return

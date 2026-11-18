@@ -511,6 +511,45 @@ struct CheckboxTests {
         #expect(harness.drawing.strokes.map(\.id) == before, "one undo takes back the tick and the strike")
     }
 
+    // Asked for on the iPad: unticking takes the strike back.
+    @Test func aFingerTapOnATickedBoxUnticksIt() async throws {
+        let harness = GestureHarness()
+        let (box, words) = checklist(harness)
+        let before = harness.drawing.strokes.map(\.id)
+        harness.pencil([Self.tick(in: box.renderBounds)])
+        #expect(harness.drawing.strokes.count == before.count + 2)
+        let ticked = harness.drawing.strokes.map(\.id)
+        let center = CGPoint(x: box.renderBounds.midX, y: box.renderBounds.midY)
+        await harness.session.fingerTap(pageID: harness.pageID, point: center)
+        #expect(harness.drawing.strokes.map(\.id) == before, "the tick and the strike leave; box and words stay")
+        #expect(Set(words.map(\.id)).isSubset(of: Set(harness.drawing.strokes.map(\.id))))
+        harness.history.undo()
+        #expect(harness.drawing.strokes.map(\.id) == ticked, "one undo ticks it again")
+    }
+
+    @Test func aTapOnAnUntickedBoxDoesNothingToIt() async throws {
+        let harness = GestureHarness()
+        let (box, _) = checklist(harness)
+        let before = harness.drawing.strokes.map(\.id)
+        await harness.session.fingerTap(pageID: harness.pageID, point: CGPoint(x: box.renderBounds.midX, y: box.renderBounds.midY))
+        #expect(harness.drawing.strokes.map(\.id) == before)
+    }
+
+    @Test func scratchingOutTheTickTakesItsStrikeToo() async throws {
+        let harness = GestureHarness()
+        let (box, _) = checklist(harness)
+        let before = harness.drawing.strokes.map(\.id)
+        let tick = Self.tick(in: box.renderBounds)
+        harness.pencil([tick])
+        let bounds = tick.renderBounds
+        harness.pencil([QuickWiggleEraseTests.wiggle(at: CGPoint(x: bounds.minX - 4, y: bounds.minY - 6), passes: 7,
+                                                     amplitude: bounds.height + 12, width: bounds.width + 8, duration: 0.5)])
+        harness.session.flushDeferred()
+        let left = Set(harness.drawing.strokes.map(\.id))
+        #expect(!left.contains(tick.id), "the tick is erased")
+        #expect(left.isSubset(of: Set(before)), "and the strike with it: \(left.subtracting(before).count) strokes remain beyond the list")
+    }
+
     @Test func secondItemIsStruckAlone() async throws {
         let harness = GestureHarness()
         let (box, words) = checklist(harness)
