@@ -41,8 +41,10 @@ struct NotebookFolder: Identifiable, Codable, Equatable, Sendable {
     // An InkColorCatalog key such as "red". Optional, so folders saved before colors existed decode without one.
     var inkKey: String? = nil
 
-    // The inks a folder can take: the same few the island fans out and shapes fill with.
-    static var inkChoices: [InkNamedColor] { ShapeFill.inks }
+    // The inks a folder can take: the island's few first (so colors chosen before keep their place), then calm inks dark
+    // enough to letter names in on cream paper. Saved keys are catalog names, so a key outside this list still reads.
+    static let inkChoices: [InkNamedColor] = ShapeFill.inks
+        + ["teal", "dark slate blue", "purple", "burgundy", "sienna", "dark olive green"].compactMap(InkColorCatalog.color(named:))
 
     // A key that no longer names a color reads as no color rather than failing the whole library.
     var ink: InkNamedColor? { inkKey.flatMap(InkColorCatalog.color(named:)) }

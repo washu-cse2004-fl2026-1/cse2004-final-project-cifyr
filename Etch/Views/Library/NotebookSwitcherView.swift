@@ -361,6 +361,13 @@ struct NotebookSwitcherView: View {
         .accessibilityIdentifier("switcher-row-more")
     }
 
+    // Menus draw icons as templates in one tint; an original-rendered image keeps each ink's own color, so the
+    // section inks read as colors rather than a list of names.
+    private static func inkDot(_ ink: InkNamedColor, chosen: Bool) -> Image {
+        let symbol = UIImage(systemName: chosen ? "checkmark.circle.fill" : "circle.fill") ?? UIImage()
+        return Image(uiImage: symbol.withTintColor(ink.uiColor, renderingMode: .alwaysOriginal))
+    }
+
     private var sortedFolders: [NotebookFolder] {
         store.library.folders.sorted {
             store.library.folderPath($0.id).localizedStandardCompare(store.library.folderPath($1.id)) == .orderedAscending
@@ -376,7 +383,7 @@ struct NotebookSwitcherView: View {
             }
             ForEach(NotebookFolder.inkChoices, id: \.key) { ink in
                 Button { color(folder, with: ink.key) } label: {
-                    Label(ink.title, systemImage: folder.inkKey == ink.key ? "checkmark" : "circle.fill")
+                    Label { Text(ink.title) } icon: { Self.inkDot(ink, chosen: folder.inkKey == ink.key) }
                 }
             }
         } label: { Label("Color", systemImage: "paintpalette") }

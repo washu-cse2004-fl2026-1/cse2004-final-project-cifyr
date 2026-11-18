@@ -85,11 +85,23 @@ struct LibraryModelCodingTests {
     }
 
     @Test func folderInkChoicesAllResolveFromTheirKeys() {
-        #expect(!NotebookFolder.inkChoices.isEmpty)
+        #expect((8...10).contains(NotebookFolder.inkChoices.count), "a larger palette than the island's four inks")
+        #expect(Array(NotebookFolder.inkChoices.prefix(ShapeFill.inks.count)) == ShapeFill.inks, "the original inks come first")
+        #expect(Set(NotebookFolder.inkChoices.map(\.key)).count == NotebookFolder.inkChoices.count, "no ink offered twice")
         for ink in NotebookFolder.inkChoices {
             var folder = NotebookFolder(id: UUID(), name: ink.name, parentID: nil, createdAt: fixedDate)
             folder.inkKey = ink.key
             #expect(folder.ink == ink, "\(ink.key) is saved by key and read back as the same ink")
+        }
+    }
+
+    // Folders colored before the palette grew keep their ink, and the new inks save and load like the old ones.
+    @Test func savedFolderInkKeysStillDecode() throws {
+        for key in ["black", "blue", "red", "forestgreen", "teal", "burgundy"] {
+            var folder = NotebookFolder(id: UUID(), name: "MTX", parentID: nil, createdAt: fixedDate)
+            folder.inkKey = key
+            let decoded = try JSONDecoder().decode(NotebookFolder.self, from: JSONEncoder().encode(folder))
+            #expect(decoded.ink?.key == key, "\(key) reads back")
         }
     }
 
