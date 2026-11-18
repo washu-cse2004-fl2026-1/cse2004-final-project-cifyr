@@ -58,21 +58,10 @@ struct BinderDogEar: View {
 
     var body: some View {
         Button(action: action) {
-            VStack(alignment: .trailing, spacing: 4) {
-                DogEarCorner()
-                    .frame(width: 46, height: 46)
-                // The folded corner alone says notebooks; only the way back out is spelled. On a scrap of paper, so
-                // it stays readable over a PDF's printed margin.
-                if indexOpen {
-                    Text("close")
-                        .font(Font.graphiteLabel(size: 15))
-                        .foregroundStyle(GraphitePalette.graphiteSoft)
-                        .padding(.horizontal, 5)
-                        .background(GraphitePalette.sheet.opacity(0.92), in: RoundedRectangle(cornerRadius: 3))
-                        .padding(.trailing, 10)
-                }
-            }
-            .frame(minWidth: 72, minHeight: 60, alignment: .topTrailing)
+            // The folded corner alone says notebooks, and lifting it again closes the index: no label either way.
+            DogEarCorner()
+                .frame(width: 46, height: 46)
+                .frame(minWidth: 72, minHeight: 60, alignment: .topTrailing)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -118,39 +107,5 @@ private struct DogEarCorner: View {
                 path.closeSubpath()
             }
         }
-    }
-}
-
-// Where you are in a long notebook, quietly: "3 / 17" over a short pencil ruler with a tick for this page.
-// Watches the active page on its own so pages scrolling past never re-render the editor.
-struct PagePositionMark: View {
-    @ObservedObject var activePage: ActivePageState
-    let pageIDs: [UUID]
-
-    var body: some View {
-        let position = Self.position(of: activePage.id, in: pageIDs)
-        VStack(alignment: .trailing, spacing: 2) {
-            // Rounded system digits: the hand-lettered "1" is a bare stroke that reads as "I".
-            Text("\(position) / \(pageIDs.count)")
-                .font(.system(size: 15, design: .rounded).monospacedDigit())
-                .foregroundStyle(GraphitePalette.graphiteSoft)
-            GraphiteSketchView(seed: "page-ruler", ink: .graphiteSoft) { pen, size in
-                pen.line(0, size.height - 1, size.width, size.height - 1.5, width: 1, roughness: 0.3)
-                let x = size.width * CGFloat(position - 1) / CGFloat(max(pageIDs.count - 1, 1))
-                pen.line(x, 0, x, size.height, width: 1.3, roughness: 0.2)
-            }
-            .frame(width: 70, height: 7)
-        }
-        .padding(.horizontal, 6)
-        .padding(.vertical, 3)
-        .background(GraphitePalette.sheet.opacity(0.92), in: RoundedRectangle(cornerRadius: 4))
-        .padding(.horizontal, 8)
-        .padding(.bottom, 10)
-        .allowsHitTesting(false)
-        .accessibilityHidden(true)
-    }
-
-    static func position(of pageID: UUID?, in pageIDs: [UUID]) -> Int {
-        (pageIDs.firstIndex { $0 == (pageID ?? pageIDs.first) } ?? 0) + 1
     }
 }

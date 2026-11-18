@@ -108,13 +108,14 @@ struct BinderIndexTests {
     }
 }
 
+// The page counter is gone from the screen; where you are is still told to VoiceOver (and read by UI tests).
 @MainActor
-struct PagePositionMarkTests {
+struct PagePositionValueTests {
     @Test func countsFromOneAndFallsBackToTheFirstPage() {
         let pages = [UUID(), UUID(), UUID()]
-        #expect(PagePositionMark.position(of: pages[2], in: pages) == 3)
-        #expect(PagePositionMark.position(of: nil, in: pages) == 1)
-        #expect(PagePositionMark.position(of: UUID(), in: pages) == 1, "a page that's gone reads as the first")
+        #expect(WorkspaceAccessibilityValue.value(activePageID: pages[2], pageIDs: pages, strokeCount: nil) == "Page 3 of 3")
+        #expect(WorkspaceAccessibilityValue.value(activePageID: UUID(), pageIDs: pages, strokeCount: nil) == "Page 1 of 3",
+                "a page that's gone reads as the first")
     }
 }
 

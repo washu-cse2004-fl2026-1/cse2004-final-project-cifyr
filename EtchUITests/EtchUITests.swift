@@ -363,6 +363,7 @@ final class EtchUITests: XCTestCase {
         // The corner opens the index, and stays above it so the same corner closes it.
         let index = openIndex(in: app, using: "binder-dog-ear")
         XCTAssertEqual(dogEar.label, "Close the notebook index")
+        XCTAssertLessThanOrEqual(dogEar.frame.height, 61, "just the folded corner, no close label under it: \(dogEar.frame)")
         keepScreenshot(of: app, named: "Etch Dog-Ear Index")
         dogEar.tap()
         XCTAssertTrue(index.waitForNonExistence(timeout: 3))
@@ -826,6 +827,28 @@ final class EtchUITests: XCTestCase {
         XCTAssertTrue(waitForValue(containing: ", 1 strokes", of: workspace), "value: \(workspace.value ?? "nil")")
         sleep(1)
         XCTAssertTrue(workspace.value.map { "\($0)".contains(", 1 strokes") } ?? false, "nothing undone comes back: \(workspace.value ?? "nil")")
+    }
+
+    // The island used to fade to a third while the pen wrote; it stays fully drawn now, right after a stroke too.
+    @MainActor
+    func testIslandStaysFullyVisibleWhileWriting() throws {
+        XCUIDevice.shared.orientation = .portrait
+        let app = launchApp(hasCompletedInkGuide: true, fingerDrawing: true)
+        let workspace = app.otherElements["notebook-pages-workspace"]
+        XCTAssertTrue(workspace.waitForExistence(timeout: 5))
+        let controls = app.buttons["Writing controls"]
+        XCTAssertTrue(controls.waitForExistence(timeout: 3))
+        sleep(1)
+        let rest = darkPixelCount(in: XCUIScreen.main.screenshot().image, rect: controls.frame)
+        XCTAssertGreaterThan(rest, 20, "the pen glyph and its ink dot are drawn dark")
+
+        workspace.coordinate(withNormalizedOffset: CGVector(dx: 0.35, dy: 0.4))
+            .press(forDuration: 0.05, thenDragTo: workspace.coordinate(withNormalizedOffset: CGVector(dx: 0.7, dy: 0.45)),
+                   withVelocity: 600, thenHoldForDuration: 0)
+        // Within the old fade's 0.9 s settle after the lift.
+        let writing = darkPixelCount(in: XCUIScreen.main.screenshot().image, rect: controls.frame)
+        XCTAssertGreaterThan(Double(writing), Double(rest) * 0.8, "no fade while writing: \(writing) dark pixels vs \(rest) at rest")
+        XCTAssertTrue(waitForValue(containing: "1 strokes", of: workspace), "value: \(workspace.value ?? "nil")")
     }
 
     // Reported on the iPad: zoomed into a canvas notebook, ink landed well away from the tip. The canvas asked PencilKit

@@ -103,16 +103,18 @@ enum EtchTheme {
 extension View {
     // Every surface that floats over the page: solid, a hairline edge, one shadow. Material read grey over cream paper.
     // Anything floating over the page is a scrap of the same paper, outlined in pencil.
-    func etchFloating<S: InsettableShape>(_ shape: S, seed: String = "floating") -> some View {
+    func etchFloating<S: InsettableShape>(_ shape: S, seed: String = "floating", weightLine: Bool = true) -> some View {
         let geometry: SketchGeometry = shape is Capsule ? .capsule : .roundedRect(cornerRadius: EtchTheme.Radius.card)
         // No blur: a pencil weight line under the scrap stands in for a shadow, as in the sketchbook.
         return background(GraphitePalette.sheet, in: shape)
             .overlay { GraphiteStroke(geometry, seed: seed, lineWidth: 1.5, ink: .graphiteSoft) }
             .background(alignment: .bottom) {
-                SketchLine(seed: "\(seed)-weight", lineWidth: 1.4, ink: .faint, roughness: 0.4)
-                    .frame(height: 4)
-                    .padding(.horizontal, 18)
-                    .offset(y: 4)
+                if weightLine {
+                    SketchLine(seed: "\(seed)-weight", lineWidth: 1.4, ink: .faint, roughness: 0.4)
+                        .frame(height: 4)
+                        .padding(.horizontal, 18)
+                        .offset(y: 4)
+                }
             }
     }
 
@@ -298,8 +300,7 @@ enum PencilActivity {
     // Larger than any fingertip or finger pad: only a palm or the side of the hand reads this big.
     static let palmOnlyRadius: CGFloat = 60
 
-    // The island answers a finger pad right after writing, even while it's faded; only the Pencil on the glass or a
-    // palm holds it off.
+    // The island answers a finger pad right after writing; only the Pencil on the glass or a palm holds it off.
     static func isHandOnIsland(radius: CGFloat, pencilDown: Bool) -> Bool {
         pencilDown || radius > palmOnlyRadius
     }
@@ -324,7 +325,7 @@ private struct FingerTouchArea: UIViewRepresentable {
     var onHold: ((Bool) -> Void)?
     var pressSlide: PressSlide?
     var allowsPencil = false
-    // The island sits under the free hand: a finger reaching for it straight after writing means it, faded or not.
+    // The island sits under the free hand: a finger reaching for it straight after writing means it.
     var answersRightAfterWriting = false
 
     func makeUIView(context: Context) -> UIView {

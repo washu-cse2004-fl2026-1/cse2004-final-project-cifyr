@@ -6,18 +6,6 @@ import UIKit
 // What keeps writing and scrolling from re-rendering or redoing work they don't need.
 @MainActor
 struct EditorLatencyTests {
-    @Test func islandFadesWhileWritingAndComesBackAfterAPause() async throws {
-        let activity = WritingActivity()
-        activity.pencil(down: true)
-        #expect(activity.isWriting)
-        activity.pencil(down: false, settle: .milliseconds(40))
-        #expect(activity.isWriting, "a lift between words keeps it faded")
-        activity.pencil(down: true)
-        activity.pencil(down: false, settle: .milliseconds(40))
-        try await Task.sleep(for: .milliseconds(200))
-        #expect(!activity.isWriting)
-    }
-
     @Test func workspaceValueNamesThePageAndCountsStrokesOnlyWhenAsked() {
         let pages = [UUID(), UUID(), UUID()]
         #expect(WorkspaceAccessibilityValue.value(activePageID: pages[1], pageIDs: pages, strokeCount: 5) == "Page 2 of 3, 5 strokes")

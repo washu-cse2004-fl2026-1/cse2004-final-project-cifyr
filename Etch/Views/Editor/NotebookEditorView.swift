@@ -40,7 +40,6 @@ struct NotebookEditorView: View {
     @State private var inkFan: IslandInkFan?
     // The island's area in window points, to place the ink fan from where the finger is.
     @State private var chromeFrame: CGRect = .zero
-    @State private var writing = WritingActivity()
     @AppStorage(WritingHand.storageKey) private var writingHandRaw = ""
     // Empty until the island is thrown somewhere; then the edge it docked on and how far along it.
     @AppStorage("islandEdge") private var islandEdgeRaw = ""
@@ -425,7 +424,6 @@ struct NotebookEditorView: View {
             let center = islandCenter(in: area)
             island(throwingFrom: center, in: area)
                 .onGeometryChange(for: CGSize.self) { $0.size } action: { islandSize = $0 }
-                .modifier(IslandWritingFade(activity: writing, dragging: islandDrag != .zero, reduceMotion: reduceMotion))
                 .position(x: center.x + islandDrag.width, y: center.y + islandDrag.height)
             if let inkFan {
                 IslandInkFanView(fan: inkFan, current: tools.inkColor, reduceMotion: reduceMotion)
@@ -541,13 +539,13 @@ struct NotebookEditorView: View {
         }
         .animation(GraphiteMotion.motion(GraphiteMotion.sketch, reduceMotion: reduceMotion), value: history.canRedo)
         .padding(5)
-        .etchFloating(Capsule(), seed: "island")
+        // No weight line: under a capsule this narrow it read as a stray mark below the island.
+        .etchFloating(Capsule(), seed: "island", weightLine: false)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("tool-rail")
     }
 
     private func pencilActivity(_ down: Bool) {
-        writing.pencil(down: down)
         // Writing straight away after a switch shouldn't wait for the ink to finish crossing the page.
         if down, inkblot.isActive {
             logger.debug("Pencil down during the inkblot; finishing it now")
@@ -795,11 +793,6 @@ struct NotebookEditorView: View {
             onOpenIndex: { setSwitcher(visible: true) }
         )
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-        .overlay(alignment: .bottomTrailing) {
-            if canvasMode == .pages, orderedPages.count > 1 {
-                PagePositionMark(activePage: activePage, pageIDs: orderedPages.map(\.id))
-            }
-        }
         .background {
             // A keyboard's Cmd-K opens and closes the index from anywhere in the notebook; Cmd-0 goes home.
             Button("Notebooks") { setSwitcher(visible: !showingSwitcher, fromKeyboard: true) }
