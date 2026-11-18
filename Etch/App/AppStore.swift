@@ -17,6 +17,12 @@ struct PendingPDFImport: Identifiable, Equatable {
 final class AppStore: ObservableObject {
     private static let lastNotebookKey = "Etch.LastOpenedNotebookID"
     private static let lastPageKeyPrefix = "Etch.LastPage."
+    private static let lastViewportKeyPrefix = "Etch.LastViewport."
+    static let startHereNotebookKey = "Etch.StartHereNotebookID"
+    static let startHereVersionKey = "Etch.StartHereVersion"
+    // Which guide page each of the notebook's pages shows, by page id, so an update redraws the right ones even after
+    // the writer reorders them.
+    static let startHerePagesKey = "Etch.StartHerePages"
     static let practiceNotebookKey = "Etch.PracticeNotebookID"
     static let practiceVersionKey = "Etch.PracticeSheetVersion"
     static let tourNotebookKey = "Etch.TourNotebookID"
@@ -66,10 +72,15 @@ final class AppStore: ObservableObject {
     private(set) var suspendTaskID: UIBackgroundTaskIdentifier = .invalid
     // Bumped when iCloud sync wrote the open notebook's ink underneath the editor, so RootView builds a fresh one.
     @Published private(set) var editorGeneration = 0
+    // A page the open editor should scroll to: pages a PDF added to the notebook that's already open.
+    @Published var pageToReveal: PageReveal?
+    // Only the app makes the Start here notebook; tests and previews start with a bare library.
+    private let makesStartHere: Bool
 
-    init(repository: NoteRepository = NoteRepository(), autosaveInterval: Duration = .seconds(5)) {
+    init(repository: NoteRepository = NoteRepository(), autosaveInterval: Duration = .seconds(5), makesStartHere: Bool = false) {
         self.repository = repository
         self.autosaveInterval = autosaveInterval
+        self.makesStartHere = makesStartHere
     }
 
     var hasUnsavedDrawings: Bool { !unsavedDrawings.isEmpty || !pageWrites.isEmpty }
@@ -97,7 +108,9 @@ final class AppStore: ObservableObject {
         defer { isLoaded = true }
         do {
             library = try await repository.loadLibrary()
-            // There is no home screen: every launch opens on Quick Notes, made on first launch.
+            // Nothing at all: the first launch on this iPad (a deleted Start here leaves Quick Notes behind).
+            let isFresh = library.notebooks.isEmpty && library.folders.isEmpty
+            // There is no home screen; Quick Notes is made on first launch and is where a binder with nothing else opens.
             if !library.notebooks.contains(where: \.isQuickNote) {
                 var quickNote = Notebook.make(name: Self.quickNotesName, paper: .dotted, isQuickNote: true)
                 quickNote.lastOpenedAt = .now
@@ -105,11 +118,16 @@ final class AppStore: ObservableObject {
                 logger.info("Made Quick Notes \(quickNote.id.uuidString, privacy: .public) for a library of \(self.library.notebooks.count - 1) notebooks")
                 try await repository.saveLibrary(library)
             }
-            if let quickNote = library.notebooks.first(where: \.isQuickNote) {
-                selectedNotebookID = quickNote.id
-                UserDefaults.standard.set(quickNote.id.uuidString, forKey: Self.lastNotebookKey)
-                logger.info("Launching into Quick Notes \(quickNote.id.uuidString, privacy: .public)")
+            let startHere = isFresh && makesStartHere ? await makeStartHere() : nil
+            // Launches go back to the notebook that was open last, not to Quick Notes.
+            let lastOpen = UserDefaults.standard.string(forKey: Self.lastNotebookKey).flatMap(UUID.init(uuidString:))
+            if let id = startHere ?? Self.launchNotebookID(in: library, lastOpen: lastOpen),
+               let notebook = library.notebooks.first(where: { $0.id == id }) {
+                selectedNotebookID = id
+                UserDefaults.standard.set(id.uuidString, forKey: Self.lastNotebookKey)
+                logger.info("Launching into \(notebook.name, privacy: .public) \(id.uuidString, privacy: .public), page \(self.lastPageID(for: id)?.uuidString ?? "first", privacy: .public)")
             }
+            if startHere == nil, makesStartHere { await refreshStartHereIfOutdated() }
             await loadLibraryPreviews()
             logger.info("Library ready with \(self.library.notebooks.count) notebooks")
             #if DEBUG
@@ -262,6 +280,7 @@ final class AppStore: ObservableObject {
         library.notebooks.removeAll { $0.id == id }
         notebookPreviews[id] = nil
         UserDefaults.standard.removeObject(forKey: Self.lastPageKeyPrefix + id.uuidString)
+        UserDefaults.standard.removeObject(forKey: Self.lastViewportKeyPrefix + id.uuidString)
         await persistLibrary(operation: "delete notebook \(id.uuidString)")
         if selectedNotebookID == id {
             logger.info("Deleted the open notebook \(id.uuidString, privacy: .public); going back to Quick Notes")
@@ -296,6 +315,36 @@ final class AppStore: ObservableObject {
 
     func setLastPageID(_ pageID: UUID, for notebookID: UUID) {
         UserDefaults.standard.set(pageID.uuidString, forKey: Self.lastPageKeyPrefix + notebookID.uuidString)
+    }
+
+    // The notebook a launch opens: the one recorded as open last when it's still here, else the one opened most
+    // recently on this iPad (lastOpenedAt never syncs, and is saved to the second), else Quick Notes.
+    static func launchNotebookID(in library: LibrarySnapshot, lastOpen: UUID? = nil) -> UUID? {
+        if let lastOpen, library.notebooks.contains(where: { $0.id == lastOpen }) { return lastOpen }
+        let opened = library.notebooks.compactMap { notebook in notebook.lastOpenedAt.map { (notebook.id, $0) } }
+        if let newest = opened.max(by: { $0.1 < $1.1 }) { return newest.0 }
+        return library.notebooks.first(where: \.isQuickNote)?.id
+    }
+
+    // Where the page was scrolled and zoomed when the notebook was last left, on this iPad only.
+    func lastViewport(for notebookID: UUID) -> NotebookViewport? {
+        guard let data = UserDefaults.standard.data(forKey: Self.lastViewportKeyPrefix + notebookID.uuidString) else { return nil }
+        do {
+            return try JSONDecoder().decode(NotebookViewport.self, from: data)
+        } catch {
+            logger.error("Saved view of notebook \(notebookID.uuidString, privacy: .public) is unreadable; opening at its last page: \(String(reflecting: error), privacy: .public)")
+            return nil
+        }
+    }
+
+    func setLastViewport(_ viewport: NotebookViewport, for notebookID: UUID) {
+        do {
+            let data = try JSONEncoder().encode(viewport)
+            UserDefaults.standard.set(data, forKey: Self.lastViewportKeyPrefix + notebookID.uuidString)
+            setLastPageID(viewport.pageID, for: notebookID)
+        } catch {
+            logger.error("Could not remember the view of notebook \(notebookID.uuidString, privacy: .public): \(String(reflecting: error), privacy: .public)")
+        }
     }
 
 
@@ -489,6 +538,104 @@ final class AppStore: ObservableObject {
         return true
     }
 
+    // MARK: Start here
+
+    // Drawing the rest of the guide's pages after the first is open; tests wait on it.
+    private(set) var startHereTask: Task<Void, Never>?
+
+    // The first launch's guide notebook. Its first page is drawn before it opens and the rest are added as each is
+    // drawn, so the writer isn't kept waiting for pages they haven't reached. Nil when the first page can't be drawn.
+    func makeStartHere() async -> UUID? {
+        var notebook = Notebook.make(name: StartHereGuide.notebookName)
+        // A second on from Quick Notes, made in the same instant: dates are saved to the second, and the newer one is
+        // what a launch reopens.
+        notebook.lastOpenedAt = Date.now.addingTimeInterval(1)
+        logger.info("Making the Start here notebook \(notebook.id.uuidString, privacy: .public), \(StartHereGuide.pages.count) pages, version \(StartHereGuide.version)")
+        guard let asset = await startHereAsset(page: 0, notebookID: notebook.id) else { return nil }
+        notebook.pages[0].backgroundAsset = asset
+        library.notebooks.append(notebook)
+        let defaults = UserDefaults.standard
+        defaults.set(notebook.id.uuidString, forKey: Self.startHereNotebookKey)
+        defaults.set(StartHereGuide.version, forKey: Self.startHereVersionKey)
+        defaults.set([notebook.pages[0].id.uuidString: 0], forKey: Self.startHerePagesKey)
+        await persistLibrary(operation: "make Start here")
+        await refreshNotebookPreview(id: notebook.id)
+        let id = notebook.id
+        startHereTask = Task { [weak self] in
+            await self?.addStartHerePages(from: 1, notebookID: id)
+        }
+        return id
+    }
+
+    func isStartHere(_ notebookID: UUID) -> Bool {
+        UserDefaults.standard.string(forKey: Self.startHereNotebookKey) == notebookID.uuidString
+    }
+
+    private func addStartHerePages(from first: Int, notebookID: UUID) async {
+        guard first < StartHereGuide.pages.count else { return }
+        for index in first..<StartHereGuide.pages.count {
+            // One page per turn of the main actor, so the open editor keeps taking ink meanwhile.
+            await Task.yield()
+            guard let asset = await startHereAsset(page: index, notebookID: notebookID) else { return }
+            guard let notebookIndex = library.notebooks.firstIndex(where: { $0.id == notebookID }) else {
+                logger.info("Start here \(notebookID.uuidString, privacy: .public) was removed while its pages were drawn; stopping at \(index)")
+                return
+            }
+            var page = NotePage.make(order: library.notebooks[notebookIndex].pages.count)
+            page.backgroundAsset = asset
+            library.notebooks[notebookIndex].pages.append(page)
+            var map = UserDefaults.standard.dictionary(forKey: Self.startHerePagesKey) as? [String: Int] ?? [:]
+            map[page.id.uuidString] = index
+            UserDefaults.standard.set(map, forKey: Self.startHerePagesKey)
+            await persistLibrary(operation: "add Start here page \(index + 1)")
+        }
+        logger.info("Start here \(notebookID.uuidString, privacy: .public) has all \(StartHereGuide.pages.count) pages")
+    }
+
+    // An app update that changed the guide redraws the pages of a Start here notebook that's still kept, under the
+    // writer's ink, and adds any new ones at the end. A deleted one is never made again.
+    func refreshStartHereIfOutdated() async {
+        let defaults = UserDefaults.standard
+        guard let id = defaults.string(forKey: Self.startHereNotebookKey).flatMap(UUID.init(uuidString:)),
+              library.notebooks.contains(where: { $0.id == id }),
+              defaults.integer(forKey: Self.startHereVersionKey) < StartHereGuide.version else { return }
+        logger.info("Redrawing Start here \(id.uuidString, privacy: .public) from version \(defaults.integer(forKey: Self.startHereVersionKey)) to \(StartHereGuide.version)")
+        let map = defaults.dictionary(forKey: Self.startHerePagesKey) as? [String: Int] ?? [:]
+        for (rawID, guideIndex) in map.sorted(by: { $0.value < $1.value }) {
+            guard let pageID = UUID(uuidString: rawID), guideIndex < StartHereGuide.pages.count,
+                  library.notebooks.first(where: { $0.id == id })?.pages.contains(where: { $0.id == pageID }) == true,
+                  let asset = await startHereAsset(page: guideIndex, notebookID: id),
+                  let notebookIndex = library.notebooks.firstIndex(where: { $0.id == id }),
+                  let pageIndex = library.notebooks[notebookIndex].pages.firstIndex(where: { $0.id == pageID }) else { continue }
+            library.notebooks[notebookIndex].pages[pageIndex].backgroundAsset = asset
+            library.notebooks[notebookIndex].pages[pageIndex].updatedAt = .now
+        }
+        defaults.set(StartHereGuide.version, forKey: Self.startHereVersionKey)
+        await persistLibrary(operation: "redraw Start here")
+        await refreshNotebookPreview(id: id)
+        // Pages the guide gained since this notebook was made go at its end.
+        let newest = map.values.max() ?? -1
+        if newest + 1 < StartHereGuide.pages.count {
+            await addStartHerePages(from: newest + 1, notebookID: id)
+        }
+    }
+
+    private func startHereAsset(page index: Int, notebookID: UUID) async -> PageBackgroundAsset? {
+        let started = ProcessInfo.processInfo.systemUptime
+        guard let png = StartHereGuide.renderPNG(page: index) else {
+            logger.error("Start here page \(index + 1) rendered no PNG data")
+            return nil
+        }
+        do {
+            let filename = try await repository.saveAsset(png, fileExtension: "png", notebookID: notebookID)
+            logger.debug("Drew Start here page \(index + 1) (\(png.count) bytes) in \(Int((ProcessInfo.processInfo.systemUptime - started) * 1000)) ms")
+            return PageBackgroundAsset(kind: .image, filename: filename, pageIndex: nil)
+        } catch {
+            report("Could not save the Start here page", error)
+            return nil
+        }
+    }
+
     func addPage(to notebookID: UUID, paper: PaperStyle? = nil) async -> UUID? {
         guard let index = library.notebooks.firstIndex(where: { $0.id == notebookID }) else { return nil }
         let current = library.notebooks[index]
@@ -560,14 +707,146 @@ final class AppStore: ObservableObject {
         await persistLibrary(operation: "update \(images.count) images on \(pageID.uuidString)")
     }
 
-    // Stores a captured picture with the notebook; returns its filename, or nil after reporting why it failed.
-    func saveImageAsset(_ png: Data, notebookID: UUID) async -> String? {
+    // Stores a captured or picked picture with the notebook; returns its filename, or nil after reporting why it failed.
+    func saveImageAsset(_ data: Data, notebookID: UUID, fileExtension: String = "png") async -> String? {
         do {
-            return try await repository.saveAsset(png, fileExtension: "png", notebookID: notebookID)
+            return try await repository.saveAsset(data, fileExtension: fileExtension, notebookID: notebookID)
         } catch {
-            report("Could not save the captured image", error)
+            report("Could not save the image", error)
             return nil
         }
+    }
+
+    // MARK: Page editor
+
+    // A blank page at `index` (clamped), on the paper of the page before it unless one is given.
+    @discardableResult
+    func insertPage(into notebookID: UUID, at index: Int, paper: PaperStyle? = nil) async -> UUID? {
+        guard let notebookIndex = library.notebooks.firstIndex(where: { $0.id == notebookID }) else {
+            logger.error("No notebook \(notebookID.uuidString, privacy: .public) to add a page to")
+            return nil
+        }
+        let pages = library.notebooks[notebookIndex].pages
+        let position = min(max(0, index), pages.count)
+        let neighbour = position > 0 ? pages[position - 1] : pages.first
+        let page = NotePage.make(order: position, paper: paper ?? neighbour?.paper ?? .blank)
+        library.notebooks[notebookIndex].pages.insert(page, at: position)
+        renumberPages(in: notebookIndex)
+        logger.info("Inserted page \(page.id.uuidString, privacy: .public) at \(position) of \(pages.count + 1) in \(notebookID.uuidString, privacy: .public)")
+        await persistLibrary(operation: "insert page at \(position) in \(notebookID.uuidString)")
+        if position == 0 { await refreshNotebookPreview(id: notebookID) }
+        return page.id
+    }
+
+    func movePage(notebookID: UUID, pageID: UUID, to index: Int) async {
+        guard let notebookIndex = library.notebooks.firstIndex(where: { $0.id == notebookID }),
+              let from = library.notebooks[notebookIndex].pages.firstIndex(where: { $0.id == pageID }) else {
+            logger.error("No page \(pageID.uuidString, privacy: .public) in notebook \(notebookID.uuidString, privacy: .public) to move")
+            return
+        }
+        let to = min(max(0, index), library.notebooks[notebookIndex].pages.count - 1)
+        guard from != to else { return }
+        let page = library.notebooks[notebookIndex].pages.remove(at: from)
+        library.notebooks[notebookIndex].pages.insert(page, at: to)
+        renumberPages(in: notebookIndex)
+        logger.info("Moved page \(pageID.uuidString, privacy: .public) from \(from) to \(to) in \(notebookID.uuidString, privacy: .public)")
+        await persistLibrary(operation: "move page \(pageID.uuidString) to \(to)")
+        if from == 0 || to == 0 { await refreshNotebookPreview(id: notebookID) }
+    }
+
+    // A picture behind the page's ink. The page takes the picture's shape at its own width, since a background is
+    // stretched to fill the page; extreme shapes are held to 1:3 so the page can still be written on.
+    @discardableResult
+    func setPageBackgroundImage(notebookID: UUID, pageID: UUID, imageData: Data, fileExtension: String, pixelSize: CGSize) async -> Bool {
+        guard library.notebooks.contains(where: { $0.id == notebookID }) else { return false }
+        guard let filename = await saveImageAsset(imageData, notebookID: notebookID, fileExtension: fileExtension) else { return false }
+        guard let notebookIndex = library.notebooks.firstIndex(where: { $0.id == notebookID }),
+              let pageIndex = library.notebooks[notebookIndex].pages.firstIndex(where: { $0.id == pageID }) else {
+            logger.error("Page \(pageID.uuidString, privacy: .public) went away while its background \(filename, privacy: .public) was saved")
+            return false
+        }
+        let width = library.notebooks[notebookIndex].pages[pageIndex].size.width
+        let ratio = min(max(pixelSize.height / max(pixelSize.width, 1), 1.0 / 3), 3)
+        library.notebooks[notebookIndex].pages[pageIndex].backgroundAsset = PageBackgroundAsset(kind: .image, filename: filename, pageIndex: nil)
+        library.notebooks[notebookIndex].pages[pageIndex].size = PageSize(width: width, height: (width * ratio).rounded())
+        library.notebooks[notebookIndex].pages[pageIndex].updatedAt = .now
+        library.notebooks[notebookIndex].updatedAt = .now
+        logger.info("Page \(pageID.uuidString, privacy: .public) takes background \(filename, privacy: .public) from a \(Int(pixelSize.width))x\(Int(pixelSize.height)) picture")
+        await persistLibrary(operation: "set background of \(pageID.uuidString)")
+        if pageIndex == 0 { await refreshNotebookPreview(id: notebookID) }
+        return true
+    }
+
+    // Back to plain paper; the picture file stays with the notebook, like a deleted page's ink.
+    func clearPageBackground(notebookID: UUID, pageID: UUID) async {
+        guard let notebookIndex = library.notebooks.firstIndex(where: { $0.id == notebookID }),
+              let pageIndex = library.notebooks[notebookIndex].pages.firstIndex(where: { $0.id == pageID }),
+              library.notebooks[notebookIndex].pages[pageIndex].backgroundAsset != nil else { return }
+        logger.info("Clearing the background of page \(pageID.uuidString, privacy: .public)")
+        library.notebooks[notebookIndex].pages[pageIndex].backgroundAsset = nil
+        library.notebooks[notebookIndex].pages[pageIndex].updatedAt = .now
+        library.notebooks[notebookIndex].updatedAt = .now
+        await persistLibrary(operation: "clear background of \(pageID.uuidString)")
+        if pageIndex == 0 { await refreshNotebookPreview(id: notebookID) }
+    }
+
+    // A PDF page's shape as shown: its crop box, turned by its own rotation, at the notebook's page width.
+    // Read from the CGPDFPage, as the page picture draws it (PaperPictureCache.drawPDFPage): PDFKit's own bounds come
+    // back already turned on iOS but not on the Mac.
+    static func pageSize(for pdfPage: PDFPage) -> PageSize {
+        let turned: CGSize
+        if let page = pdfPage.pageRef {
+            let box = page.getBoxRect(.cropBox)
+            let angle = ((Int(page.rotationAngle) % 360) + 360) % 360
+            turned = angle == 90 || angle == 270 ? CGSize(width: box.height, height: box.width) : box.size
+        } else {
+            turned = pdfPage.bounds(for: .cropBox).size
+        }
+        let width = PageSize.portrait.width
+        return PageSize(width: width, height: width * turned.height / max(turned.width, 1))
+    }
+
+    // Copies the PDF into the notebook and adds one page per PDF page at `index` (nil: the end), each its own shape.
+    // Returns the new pages' ids in order, empty after reporting a failure.
+    @discardableResult
+    func insertPDFPages(from url: URL, into notebookID: UUID, at index: Int? = nil) async -> [UUID] {
+        logger.info("Inserting \(url.lastPathComponent, privacy: .public) into notebook \(notebookID.uuidString, privacy: .public) at \(index.map(String.init) ?? "the end", privacy: .public)")
+        let didAccess = url.startAccessingSecurityScopedResource()
+        defer { if didAccess { url.stopAccessingSecurityScopedResource() } }
+        guard library.notebooks.contains(where: { $0.id == notebookID }) else {
+            logger.error("No notebook \(notebookID.uuidString, privacy: .public) to add \(url.lastPathComponent, privacy: .public) to")
+            return []
+        }
+        guard let document = PDFDocument(url: url), document.pageCount > 0 else {
+            logger.error("PDF at \(url.path, privacy: .public) could not be opened or has no pages")
+            presentedError = AppError(title: "Unsupported PDF", message: "\(url.lastPathComponent) could not be read as a PDF document.")
+            return []
+        }
+        let filename: String
+        do {
+            filename = try await repository.importAsset(from: url, notebookID: notebookID)
+        } catch {
+            report("Could not add \(url.lastPathComponent)", error)
+            return []
+        }
+        guard let notebookIndex = library.notebooks.firstIndex(where: { $0.id == notebookID }) else {
+            logger.error("Notebook \(notebookID.uuidString, privacy: .public) went away while \(url.lastPathComponent, privacy: .public) was copied")
+            return []
+        }
+        let now = Date.now
+        let added: [NotePage] = (0..<document.pageCount).compactMap { pageIndex in
+            guard let pdfPage = document.page(at: pageIndex) else { return nil }
+            return .make(order: 0, size: Self.pageSize(for: pdfPage),
+                         backgroundAsset: PageBackgroundAsset(kind: .pdf, filename: filename, pageIndex: pageIndex), now: now)
+        }
+        let count = library.notebooks[notebookIndex].pages.count
+        let position = min(max(0, index ?? count), count)
+        library.notebooks[notebookIndex].pages.insert(contentsOf: added, at: position)
+        renumberPages(in: notebookIndex)
+        logger.info("Added \(added.count) pages of \(url.lastPathComponent, privacy: .public) at \(position); notebook now has \(count + added.count)")
+        await persistLibrary(operation: "insert \(url.lastPathComponent) into \(notebookID.uuidString)")
+        if position == 0 { await refreshNotebookPreview(id: notebookID) }
+        return added.map(\.id)
     }
 
     func imageURL(notebookID: UUID, filename: String) async -> URL? {
@@ -850,6 +1129,29 @@ final class AppStore: ObservableObject {
         return id
     }
 
+    // Adds the waiting PDF's pages after the last page of an existing notebook and opens it there.
+    @discardableResult
+    func finishPendingImport(appendingTo notebookID: UUID) async -> UUID? {
+        guard let pending = pendingImport else { return nil }
+        pendingImport = nil
+        defer { if pending.ownsFile { removeHandedOverFile(pending.url) } }
+        guard library.notebooks.contains(where: { $0.id == notebookID }) else {
+            logger.error("PDF import of \(pending.url.lastPathComponent, privacy: .public) chose notebook \(notebookID.uuidString, privacy: .public), which no longer exists")
+            presentedError = AppError(title: "Notebook is gone", message: "Pick another notebook for \(pending.name).")
+            return nil
+        }
+        // Ink still waiting is written first, so the notebook's pages on disk are whole before more are added.
+        await saveUnsavedDrawings(reason: "adding \(pending.url.lastPathComponent) to \(notebookID.uuidString)")
+        guard let first = await insertPDFPages(from: pending.url, into: notebookID).first else { return nil }
+        setLastPageID(first, for: notebookID)
+        if selectedNotebookID == notebookID {
+            pageToReveal = PageReveal(notebookID: notebookID, pageID: first)
+        } else {
+            await openNotebook(id: notebookID)
+        }
+        return first
+    }
+
     func cancelPendingImport() {
         guard let pending = pendingImport else { return }
         logger.info("PDF import of \(pending.url.lastPathComponent, privacy: .public) cancelled")
@@ -882,12 +1184,9 @@ final class AppStore: ObservableObject {
             for pageIndex in 0..<document.pageCount {
                 guard let pdfPage = document.page(at: pageIndex) else { continue }
                 // The crop box is what's shown and what the page picture draws (PaperPictureCache.drawPDFPage).
-                let bounds = pdfPage.bounds(for: .cropBox)
-                let width = 1536.0
-                let height = width * bounds.height / max(bounds.width, 1)
                 pages.append(.make(
                     order: pages.count,
-                    size: PageSize(width: width, height: height),
+                    size: Self.pageSize(for: pdfPage),
                     backgroundAsset: PageBackgroundAsset(kind: .pdf, filename: filename, pageIndex: pageIndex),
                     now: now
                 ))
@@ -1064,6 +1363,12 @@ final class AppStore: ObservableObject {
         logger.error("\(title, privacy: .public): \(String(reflecting: error), privacy: .public)")
         presentedError = AppError(title: title, message: error.localizedDescription)
     }
+}
+
+struct PageReveal: Equatable {
+    let id = UUID()
+    let notebookID: UUID
+    let pageID: UUID
 }
 
 struct AppError: Identifiable {

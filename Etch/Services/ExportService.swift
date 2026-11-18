@@ -48,6 +48,29 @@ enum ExportService {
         return data
     }
 
+    // A small picture of the whole page, placed pictures included, for the page editor. Off the main thread, like the
+    // first-page preview, since a notebook's worth of them is drawn when the editor opens.
+    nonisolated static func pageThumbnail(
+        page: NotePage,
+        drawing: PKDrawing,
+        assetURL: URL?,
+        imageURLs: [String: URL],
+        pixelWidth: CGFloat = 360
+    ) -> UIImage {
+        let sourceBounds = CGRect(origin: .zero, size: page.size.cgSize)
+        let scale = pixelWidth / max(sourceBounds.width, 1)
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        format.opaque = true
+        let size = CGSize(width: pixelWidth, height: max(sourceBounds.height * scale, 1))
+        return UIGraphicsImageRenderer(size: size, format: format).image { rendererContext in
+            rendererContext.cgContext.scaleBy(x: scale, y: scale)
+            renderBackground(page: page, assetURL: assetURL, in: rendererContext.cgContext, bounds: sourceBounds)
+            renderImages(page.images, urls: imageURLs)
+            drawing.lightImage(from: sourceBounds, scale: scale).draw(in: sourceBounds)
+        }
+    }
+
     // Page numbers count from 1, like the page labels. A range reaching past either end is clamped to the
     // notebook's pages, so a stale range still exports something sensible; nil means every page.
     static func pages(of notebook: Notebook, numbers: ClosedRange<Int>?) -> [NotePage] {

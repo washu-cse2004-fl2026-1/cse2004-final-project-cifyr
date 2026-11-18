@@ -52,6 +52,17 @@ final class InkGestureSession: ObservableObject {
         var makeDictation: () -> DictationListening? = { nil }
         // The page's extent in page points, so dictated lines wrap before its edge and stop at its foot.
         var pageBounds: (UUID) -> CGRect? = { _ in nil }
+        // Asks the writer for a photo for the area (page points); the editor answers with finishImagePick.
+        var pickImage: (UUID, CGRect) -> Void = { _, _ in }
+        var openPageEditor: () -> Void = {}
+    }
+
+    // A circled "image" waiting on the photo picker: the page as it was with the word, and without it.
+    struct ImagePick {
+        let pageID: UUID
+        let area: CGRect
+        let before: PKDrawing
+        let after: PKDrawing
     }
 
     // Dictation in progress: where the next word goes, and what's being heard but not yet written.
@@ -2217,7 +2228,7 @@ final class InkGestureSession: ObservableObject {
             environment.visibleRect(pageID) ?? .zero
         }
         switch action {
-        case .undo, .redo, .newPage, .deletePage, .menu, .paste:
+        case .undo, .redo, .newPage, .deletePage, .menu, .paste, .image, .pages:
             closeMenu()
         default:
             break
@@ -2314,7 +2325,41 @@ final class InkGestureSession: ObservableObject {
         case .dictate:
             startDictation(pageID: pageID, at: anchor, xHeight: 14, ink: PKInk(DrawingToolConfiguration.penInk, color: tools.color),
                            width: CGFloat(tools.penWidth))
+        case .image:
+            // Recorded once the photo is placed or the picker is closed, so the word and the photo are one undo step.
+            pendingImagePick = ImagePick(pageID: pageID, area: anchor, before: before, after: cleaned)
+            logger.info("Asking for a photo for \(Self.describe(anchor), privacy: .public)")
+            environment.pickImage(pageID, anchor)
+        case .pages:
+            recordDrawingChange(pageID: pageID, before: before, after: cleaned, name: "Write")
+            environment.openPageEditor()
         }
+    }
+
+    private(set) var pendingImagePick: ImagePick?
+
+    // The photo picked for a circled "image", placed and selected; nil when the picker closed without one. Either way
+    // the word is gone, and one undo brings it back (and takes the photo away).
+    func finishImagePick(_ image: PageImage?) {
+        guard let pick = pendingImagePick else {
+            logger.notice("A picked image arrived with no circled image waiting for it")
+            return
+        }
+        pendingImagePick = nil
+        guard let image else {
+            logger.info("Photo picker closed without a photo")
+            recordDrawingChange(pageID: pick.pageID, before: pick.before, after: pick.after, name: "Write")
+            return
+        }
+        flushDeferred()
+        if selection != nil { endSelection() }
+        let images = environment.images(pick.pageID)
+        let updated = images + [image]
+        environment.setImages(updated, pick.pageID, true)
+        recordPageChange(pageID: pick.pageID, before: pick.before, after: pick.after, imagesBefore: images, imagesAfter: updated, name: "Place image")
+        selection = InkGestureSelection(pageID: pick.pageID, strokeIDs: [], imageIDs: [image.id], bounds: image.frame)
+        logger.info("Placed picked image \(image.filename, privacy: .public) at \(Self.describe(image.frame), privacy: .public)")
+        environment.showStatus("Image placed")
     }
 
     private func paste(at center: CGPoint, pageID: UUID, base: PKDrawing, before: PKDrawing) {

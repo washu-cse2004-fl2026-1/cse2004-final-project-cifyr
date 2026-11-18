@@ -20,19 +20,21 @@ struct AppStoreTests {
         #expect(store.selectedNotebook?.lastOpenedAt != nil)
     }
 
-    // No home screen: whatever was open last, a launch lands on Quick Notes.
-    @Test func everyLaunchOpensQuickNotesEvenAfterAnotherNotebook() async throws {
+    // No home screen: a launch goes back to the notebook open last, never a second Quick Notes.
+    @Test func aLaunchReopensTheLastNotebookAndMakesNoSecondQuickNotes() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
         let first = AppStore(repository: NoteRepository(rootURL: root))
         await first.load()
         let other = try #require(await first.createNotebook(name: "MEC", paper: .ruled))
+        // Opening dates are saved to the second.
+        try await Task.sleep(for: .seconds(1.1))
         await first.openNotebook(id: other)
         #expect(first.selectedNotebookID == other)
 
         let relaunched = AppStore(repository: NoteRepository(rootURL: root))
         await relaunched.load()
 
-        #expect(relaunched.selectedNotebook?.isQuickNote == true)
+        #expect(relaunched.selectedNotebookID == other)
         #expect(relaunched.library.notebooks.filter(\.isQuickNote).count == 1, "launching again never makes a second one")
     }
 

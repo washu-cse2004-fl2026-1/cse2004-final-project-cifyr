@@ -1,5 +1,6 @@
 import OSLog
 import PencilKit
+import PhotosUI
 import SwiftUI
 import UniformTypeIdentifiers
 
@@ -50,6 +51,13 @@ struct NotebookEditorView: View {
     @State private var liveImages: [UUID: [PageImage]] = [:]
     // Counted when ink changes, and only for UI tests: they read it, and each count re-renders the editor.
     @State private var strokeCounts: [UUID: Int] = [:]
+    @State private var showingPageEditor = false
+    // A circled "image" waiting for the photo picker.
+    @State private var choosingPhoto = false
+    @State private var photoItem: PhotosPickerItem?
+    @State private var loadingPhoto = false
+    // Off until the opening view is restored, so the page the canvas shows first isn't saved over where the writer was.
+    @State private var viewportGate = ViewportGate()
     @AppStorage("hasCompletedInkGuide") private var hasCompletedInkGuide = false
     @AppStorage(InkGestureTrace.enabledKey) private var gestureDiagnostics = false
     private let logger = Logger(subsystem: "com.cadenwarren.etch", category: "editor")
@@ -176,7 +184,12 @@ struct NotebookEditorView: View {
             }
         }
         .task(id: pageLoadKey) { await loadNotebookPages() }
+        .task { await restoreViewportWhenReady() }
         .onAppear(perform: configureSession)
+        .onChange(of: store.pageToReveal) { _, reveal in
+            guard let reveal, reveal.notebookID == notebookID else { return }
+            Task { await revealPage(reveal) }
+        }
         .onChange(of: wantsRejections, initial: true) { _, wants in session.reportsRejections = wants }
         // Choosing a writing hand puts the island back under the other hand.
         .onChange(of: writingHandRaw) { _, _ in islandEdgeRaw = "" }
@@ -225,8 +238,41 @@ struct NotebookEditorView: View {
                 onShareGestureTrace: {
                     showingControls = false
                     shareURL = session.trace.fileURL
+                },
+                onEditPages: {
+                    showingControls = false
+                    Task { @MainActor in
+                        try? await Task.sleep(for: .milliseconds(220))
+                        openPageEditor()
+                    }
                 }
             )
+        }
+        .sheet(isPresented: $showingPageEditor) {
+            PageEditorSheet(
+                notebookID: notebookID,
+                startPageID: activePageID ?? store.lastPageID(for: notebookID),
+                onDelete: { pageID in await deletePage(pageID) },
+                onUndo: { session.undo() },
+                onGoTo: { pageID in goToPage(pageID) }
+            )
+            .environmentObject(store)
+        }
+        .photosPicker(isPresented: $choosingPhoto, selection: $photoItem, matching: .images)
+        .onChange(of: photoItem) { _, item in
+            guard let item else { return }
+            photoItem = nil
+            Task { await placePickedPhoto(item) }
+        }
+        .onChange(of: choosingPhoto) { _, open in
+            guard !open else { return }
+            // The picker closes before its pick arrives; only a close with nothing picked gives the word back to undo.
+            Task {
+                try? await Task.sleep(for: .milliseconds(600))
+                if !choosingPhoto, photoItem == nil, !loadingPhoto, session.pendingImagePick != nil {
+                    session.finishImagePick(nil)
+                }
+            }
         }
         .sheet(isPresented: shareSheetBinding) {
             if let shareURL { ShareSheet(items: [shareURL]) }
@@ -320,8 +366,9 @@ struct NotebookEditorView: View {
     static let countsStrokesForUITests = false
     #endif
 
+    // A new background (from the page editor) reloads the page's picture too.
     private var pageLoadKey: String {
-        orderedPages.map { "\($0.id.uuidString)-\($0.paper.rawValue)" }.joined(separator: "|")
+        orderedPages.map { "\($0.id.uuidString)-\($0.paper.rawValue)-\($0.backgroundAsset?.filename ?? "")" }.joined(separator: "|")
     }
 
     private var shareSheetBinding: Binding<Bool> {
@@ -581,6 +628,11 @@ struct NotebookEditorView: View {
 
     private func pickHand(_ hand: WritingHand) {
         withAnimation(GraphiteMotion.motion(GraphiteMotion.sketch, reduceMotion: reduceMotion)) { writingHandRaw = hand.rawValue }
+        // The Start here notebook teaches every gesture on its own pages, so a first launch stays on it.
+        if store.isStartHere(notebookID) {
+            hasCompletedInkGuide = true
+            return
+        }
         // A first-time writer goes straight into the tour; the loop gesture is the app's core.
         if !hasCompletedInkGuide, store.tour == nil { startTour() }
     }
@@ -616,7 +668,9 @@ struct NotebookEditorView: View {
             mathSecondLook: { MathEngine.current() == .ollama },
             handwriting: .shared,
             makeDictation: { SpeechDictation() },
-            pageBounds: { pageID in orderedPages.first(where: { $0.id == pageID }).map { CGRect(origin: .zero, size: $0.size.cgSize) } }
+            pageBounds: { pageID in orderedPages.first(where: { $0.id == pageID }).map { CGRect(origin: .zero, size: $0.size.cgSize) } },
+            pickImage: { pageID, area in pickImage(pageID: pageID, area: area) },
+            openPageEditor: { openPageEditor() }
         )
         canvasController.viewport.isWatched = { [weak session] in
             guard let session else { return false }
@@ -624,7 +678,8 @@ struct NotebookEditorView: View {
                 || session.isDictating || session.shapeEdit.target != nil
         }
         // Captures only references: the store outlives this view and must not keep it alive.
-        store.setSuspendPreparation(owner: editorID) { [session, drawings, unsavedPages, store, notebookID] in
+        store.setSuspendPreparation(owner: editorID) { [session, drawings, unsavedPages, store, notebookID, canvasController, viewportGate] in
+            Self.rememberViewport(canvasController, gate: viewportGate, store: store, notebookID: notebookID)
             Self.settle(session)
             await Self.flush(drawings, unsaved: unsavedPages, session: session, store: store, notebookID: notebookID)
         }
@@ -815,8 +870,139 @@ struct NotebookEditorView: View {
         }
     }
 
+    // Every way out of the notebook (another notebook, the index, a sheet) passes here, so where the writer was is kept.
     private func settleGestures() {
+        Self.rememberViewport(canvasController, gate: viewportGate, store: store, notebookID: notebookID)
         Self.settle(session)
+    }
+
+    private static func rememberViewport(_ canvas: NotebookCanvasController, gate: ViewportGate, store: AppStore, notebookID: UUID) {
+        guard gate.restored, let viewport = canvas.currentViewport else { return }
+        store.setLastViewport(viewport, for: notebookID)
+    }
+
+    // Opens where the writer left the notebook: the same page, scrolled and zoomed as it was. A notebook with no saved
+    // view opens on its last page. Waits for the canvas's first real layout, which comes after the editor appears.
+    private func restoreViewportWhenReady() async {
+        defer { viewportGate.restored = true }
+        // Read first: the canvas reports its opening page as soon as it's laid out, which would replace these.
+        let saved = store.lastViewport(for: notebookID)
+        let lastPage = store.lastPageID(for: notebookID)
+        if let reveal = store.pageToReveal, reveal.notebookID == notebookID {
+            await revealPage(reveal)
+            return
+        }
+        #if DEBUG
+        // UI tests that open at a set zoom or spot mustn't be moved off it.
+        let defaults = UserDefaults.standard
+        if defaults.double(forKey: "EtchUITestZoom") > 0 || defaults.string(forKey: "EtchUITestCanvasCenter") != nil { return }
+        #endif
+        let pages = orderedPages
+        guard let target = canvasMode == .canvas ? pages.first?.id : (saved?.pageID ?? lastPage),
+              pages.contains(where: { $0.id == target }) else { return }
+        guard await waitForCanvas(pageID: target) else {
+            logger.error("Canvas wasn't laid out in time to reopen page \(target.uuidString, privacy: .public)")
+            return
+        }
+        if let saved, saved.pageID == target, canvasController.restore(saved) {
+            activePage.id = target
+            return
+        }
+        guard canvasMode == .pages, target != pages.first?.id else { return }
+        logger.info("Reopening notebook \(notebookID.uuidString, privacy: .public) on its last page \(target.uuidString, privacy: .public)")
+        canvasController.scrollToPage(id: target, animated: false)
+        activePage.id = target
+    }
+
+    private func waitForCanvas(pageID: UUID) async -> Bool {
+        for _ in 0..<150 {
+            if canvasController.isReadyForViewport(pageID: pageID) { return true }
+            try? await Task.sleep(for: .milliseconds(20))
+            if Task.isCancelled { return false }
+        }
+        return false
+    }
+
+    // Pages a PDF added to this notebook while it was open (or as it opened): shown at the first of them.
+    private func revealPage(_ reveal: PageReveal) async {
+        guard store.pageToReveal == reveal else { return }
+        store.pageToReveal = nil
+        guard await waitForCanvas(pageID: reveal.pageID) else {
+            logger.error("Page \(reveal.pageID.uuidString, privacy: .public) never appeared to be shown")
+            return
+        }
+        logger.info("Showing added page \(reveal.pageID.uuidString, privacy: .public)")
+        goToPage(reveal.pageID)
+    }
+
+    private func goToPage(_ pageID: UUID) {
+        activePage.id = pageID
+        store.setLastPageID(pageID, for: notebookID)
+        canvasController.scrollToPage(id: pageID)
+    }
+
+    private func openPageEditor() {
+        guard canvasMode == .pages else {
+            showStatus("A canvas is one endless page")
+            return
+        }
+        settleGestures()
+        logger.info("Opening the page editor for \(notebookID.uuidString, privacy: .public)")
+        // The thumbnails read each page from the store, so ink still on screen goes there first.
+        Task {
+            await flushAllDrawings()
+            showingPageEditor = true
+        }
+    }
+
+    // A circled "image" was tapped: the photo picker opens, and the photo goes where the word was.
+    private func pickImage(pageID: UUID, area: CGRect) {
+        #if DEBUG
+        if UserDefaults.standard.bool(forKey: "EtchStubPhotoPick") {
+            Task { await placePhoto(data: PickedImage.stubPhoto()) }
+            return
+        }
+        #endif
+        choosingPhoto = true
+    }
+
+    private func placePickedPhoto(_ item: PhotosPickerItem) async {
+        loadingPhoto = true
+        defer { loadingPhoto = false }
+        do {
+            guard let data = try await item.loadTransferable(type: Data.self) else {
+                logger.error("Picked photo had no data")
+                showStatus("That photo couldn't be read")
+                session.finishImagePick(nil)
+                return
+            }
+            await placePhoto(data: data)
+        } catch {
+            logger.error("Loading the picked photo failed: \(String(reflecting: error), privacy: .public)")
+            showStatus("That photo couldn't be read")
+            session.finishImagePick(nil)
+        }
+    }
+
+    private func placePhoto(data: Data) async {
+        guard let pick = session.pendingImagePick,
+              let page = orderedPages.first(where: { $0.id == pick.pageID }) else {
+            logger.error("A photo arrived for a page that's gone")
+            session.finishImagePick(nil)
+            return
+        }
+        loadingPhoto = true
+        defer { loadingPhoto = false }
+        let prepared = await Task.detached(priority: .userInitiated) { PickedImage.prepare(data) }.value
+        guard let prepared,
+              let filename = await store.saveImageAsset(prepared.data, notebookID: notebookID, fileExtension: prepared.fileExtension) else {
+            showStatus("That photo couldn't be read")
+            session.finishImagePick(nil)
+            return
+        }
+        imageURLs[filename] = await store.imageURL(notebookID: notebookID, filename: filename)
+        let frame = PickedImage.frame(for: prepared.pixelSize, at: pick.area, on: page.size.cgSize)
+        session.finishImagePick(PageImage(id: UUID(), filename: filename, frame: frame))
     }
 
     private static func settle(_ session: InkGestureSession) {
@@ -864,8 +1050,12 @@ struct NotebookEditorView: View {
     private func setActivePage(_ pageID: UUID) {
         guard activePage.id != pageID else { return }
         activePage.id = pageID
+        logger.debug("Page on screen is now \(pageID.uuidString, privacy: .public)")
         let notebookID = notebookID
-        activePage.remember { [store] in store.setLastPageID(pageID, for: notebookID) }
+        activePage.remember { [store, canvasController, viewportGate] in
+            store.setLastPageID(pageID, for: notebookID)
+            Self.rememberViewport(canvasController, gate: viewportGate, store: store, notebookID: notebookID)
+        }
     }
 
     private func requestNextPage(_ terminalPageID: UUID) {
@@ -898,10 +1088,11 @@ struct NotebookEditorView: View {
         showStatus("New page")
     }
 
-    private func deletePage(_ pageID: UUID) async {
+    @discardableResult
+    private func deletePage(_ pageID: UUID) async -> Bool {
         guard orderedPages.count > 1 else {
             showStatus("A notebook keeps at least one page")
-            return
+            return false
         }
         settleGestures()
         // An unloaded page's file already holds its ink; saving the partial drawing would empty it.
@@ -910,7 +1101,7 @@ struct NotebookEditorView: View {
         }
         guard let removed = await store.deletePage(notebookID: notebookID, pageID: pageID) else {
             showStatus("Couldn't delete this page")
-            return
+            return false
         }
         logger.info("Deleted page \(pageID.uuidString, privacy: .public) at \(removed.index)")
         moveOffDeletedPage(pageID, index: removed.index)
@@ -926,6 +1117,7 @@ struct NotebookEditorView: View {
             }
         }
         showStatus("Page deleted")
+        return true
     }
 
     private func moveOffDeletedPage(_ pageID: UUID, index: Int) {
@@ -1012,7 +1204,13 @@ struct NotebookEditorView: View {
                     needsRender = true
                 }
             }
-            if !Task.isCancelled, let asset = page.backgroundAsset, assetURLs[page.id] == nil, newAssetURLs[page.id] == nil,
+            if page.backgroundAsset == nil, assetURLs[page.id] != nil {
+                assetURLs[page.id] = nil
+                needsRender = true
+            }
+            // Read again when the page editor gave the page another background.
+            if !Task.isCancelled, let asset = page.backgroundAsset, assetURLs[page.id]?.lastPathComponent != asset.filename,
+               newAssetURLs[page.id] == nil,
                let url = await store.assetURL(notebookID: notebookID, asset: asset) {
                 newAssetURLs[page.id] = url
                 needsRender = true

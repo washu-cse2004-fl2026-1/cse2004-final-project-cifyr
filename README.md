@@ -33,9 +33,11 @@ xcodebuild -project Etch.xcodeproj -scheme Etch \
 - Local, deterministic next-action suggestions based on page position, notebook type, recent actions, and action frequency; note contents never leave the device or enter the scorer
 - Searchable Command Center with Command-K plus direct shortcuts for pages, tools, focus mode, import, export, quick notes, and the library
 - One contextual suggestion in the library or editor; suggestions never run without a tap or keypress
-- Persistent quick notes and reorderable pages
-- Reopens the active notebook and its last page after app relaunch; returning to the library clears the active notebook state
-- PDF import as page-aligned notebook pages, annotation overlays, reopen, and annotated PDF export
+- Persistent quick notes, and a page editor (circle the word "pages", or Edit Pages in the settings sheet) to reorder, add, delete, re-paper, put a picture behind, or insert a PDF's pages
+- A first launch opens a "Start here" notebook that teaches each gesture on its own pages (drawn in code by `StartHereGuide`)
+- A launch reopens the notebook open last, at the page, scroll and zoom it was left at (kept per iPad, not synced)
+- PDF import as page-aligned notebook pages, as a new notebook or added to the end of an existing one; each page keeps its own shape and rotation
+- Circling the word "image" places a chosen photo where the word was
 - Image import as page backgrounds
 - Current-page PNG export and native share sheets
 - Adaptive split-view library for iPad orientation and multitasking widths

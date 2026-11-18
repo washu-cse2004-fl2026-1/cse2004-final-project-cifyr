@@ -58,6 +58,10 @@ enum InkGestureSemanticAction: Equatable, Sendable {
     case convert(UnitConversion)
     // Listens, and writes what's said in the writer's hand where the word was.
     case dictate
+    // Asks for a photo and places it where the word was.
+    case image
+    // Opens the page editor for the notebook.
+    case pages
 }
 
 enum InkGestureMilestone: Equatable, Sendable {
@@ -105,7 +109,9 @@ enum InkGestureSemanticParser {
         // "delete" alone deletes the page too: the glow reads destructive and undo brings the page back.
         "delete": .deletePage, "delete page": .deletePage, "remove page": .deletePage, "delete this page": .deletePage,
         "menu": .menu, "tools": .menu,
-        "dictate": .dictate, "dictation": .dictate, "listen": .dictate
+        "dictate": .dictate, "dictation": .dictate, "listen": .dictate,
+        "image": .image, "images": .image, "photo": .image, "picture": .image,
+        "pages": .pages, "page editor": .pages, "edit pages": .pages
     ]
 
     // Words worth searching for when the top reading isn't a command. Single letters are left out: alone they match too much.

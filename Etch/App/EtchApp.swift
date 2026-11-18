@@ -11,7 +11,13 @@ struct EtchApp: App {
             FileManager.default.temporaryDirectory.appendingPathComponent($0, isDirectory: true)
         }
         let repository = NoteRepository(rootURL: rootURL)
-        let store = AppStore(repository: repository)
+        #if DEBUG
+        // UI tests start from an empty binder unless they're testing the first launch's guide.
+        let makesStartHere = rootURL == nil || UserDefaults.standard.bool(forKey: "EtchStartHere")
+        #else
+        let makesStartHere = true
+        #endif
+        let store = AppStore(repository: repository, makesStartHere: makesStartHere)
         _store = StateObject(wrappedValue: store)
         _sync = StateObject(wrappedValue: SyncController.live(store: store, repository: repository, isTestRun: rootURL != nil))
         #if DEBUG

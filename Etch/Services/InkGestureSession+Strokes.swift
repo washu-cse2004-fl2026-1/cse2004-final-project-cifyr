@@ -170,6 +170,8 @@ extension InkGestureSession {
         case .menu: "Tap for menu"
         case .convert(let conversion): "\(conversion.summary) · tap to write"
         case .dictate: "Tap to dictate"
+        case .image: "Tap to place an image"
+        case .pages: "Tap for the page editor"
         }
     }
 
