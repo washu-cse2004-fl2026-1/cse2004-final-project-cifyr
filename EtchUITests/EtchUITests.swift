@@ -838,7 +838,7 @@ final class EtchUITests: XCTestCase {
         createCanvasNotebook(named: "Zoomed Canvas", in: first)
         first.terminate()
 
-        // Every launch opens Quick Notes; the test zoom is applied again when the canvas opens from the index.
+        // The launch reopens the canvas, which takes the test zoom as it opens.
         let app = launchApp(hasCompletedInkGuide: true, root: root, fingerDrawing: true, zoom: 3)
         openNotebook(named: "Zoomed Canvas", in: app)
         let workspace = app.otherElements["notebook-canvas-workspace"]
@@ -910,8 +910,9 @@ final class EtchUITests: XCTestCase {
         sleep(1)
         app.terminate()
 
-        // Opened again at the sheet, the ink is out of sight; Recenter brings it back.
-        let reopened = launchApp(hasCompletedInkGuide: true, root: root, fingerDrawing: true)
+        // Sent back to the opening sheet (a plain launch would reopen where the ink is), the ink is out of sight;
+        // Recenter brings it back.
+        let reopened = launchApp(hasCompletedInkGuide: true, root: root, fingerDrawing: true, canvasCenter: "768,1024")
         openNotebook(named: "Endless Canvas", in: reopened)
         let again = reopened.otherElements["notebook-canvas-workspace"]
         XCTAssertTrue(again.waitForExistence(timeout: 8))
@@ -1813,7 +1814,10 @@ final class EtchUITests: XCTestCase {
 
     @MainActor
     private func openNotebook(named name: String, in app: XCUIApplication) {
-        XCTAssertTrue(app.otherElements["notebook-pages-workspace"].waitForExistence(timeout: 8))
+        // A launch reopens the notebook that was open last, which may be this one already.
+        let title = app.buttons["binder-title"]
+        XCTAssertTrue(title.waitForExistence(timeout: 8))
+        if waitForLabel(binderTitle(name), of: title, timeout: 2) { return }
         let index = openIndex(in: app)
         let row = notebookRow(name, in: app)
         if !row.waitForExistence(timeout: 1) {

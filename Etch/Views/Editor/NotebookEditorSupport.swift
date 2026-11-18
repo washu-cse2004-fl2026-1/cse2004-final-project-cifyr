@@ -93,6 +93,12 @@ final class WritingActivity: ObservableObject {
     }
 }
 
+// Whether the editor has put the notebook back where it was left; until then its scroll position isn't the writer's.
+@MainActor
+final class ViewportGate {
+    var restored = false
+}
+
 // The page on screen. It changes as pages scroll past, so only what shows it (the workspace's accessibility value)
 // watches it; everything else reads it when it needs it.
 @MainActor

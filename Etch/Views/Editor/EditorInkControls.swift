@@ -398,6 +398,7 @@ struct EditorControlsSheet: View {
     let onExportPDF: () -> Void
     let onShowGuide: () -> Void
     var onShareGestureTrace: () -> Void = {}
+    var onEditPages: (() -> Void)?
 
     private let colors = InkNamedColor.palette
 
@@ -484,6 +485,10 @@ struct EditorControlsSheet: View {
                             }
                         }
                         Button("Add Page", systemImage: "plus", action: onAddPage)
+                        if let onEditPages {
+                            Button("Edit Pages", systemImage: "square.grid.2x2", action: onEditPages)
+                                .accessibilityIdentifier("controls-edit-pages")
+                        }
                     }
                 }
 
