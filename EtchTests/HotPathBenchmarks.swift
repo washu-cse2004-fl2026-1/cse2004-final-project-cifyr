@@ -261,6 +261,41 @@ struct HotPathBenchmarks {
         #expect(result.median < 1_000)
     }
 
+    // Ways to add one stroke to a page drawing: a rebuild from every stroke, or PencilKit's own append.
+    @Test(arguments: [300, 1_000, 3_000])
+    func addingOneStroke(strokes count: Int) {
+        let page = BenchPage.make(count)
+        let drawing = page.drawing
+        let strokes = drawing.strokes
+        let canvas = PKCanvasView()
+        canvas.drawing = drawing
+        var index = 0
+        func next() -> PKStroke {
+            index += 1
+            let x = 60 + CGFloat(index % 80) * 12
+            return InkGestureSynthesizer.line(from: CGPoint(x: x, y: page.bounds.maxY + 40), to: CGPoint(x: x + 8, y: page.bounds.maxY + 70))
+        }
+        Bench.run("pk.rebuild-from-strokes-plus-one/\(count)", iterations: 30) { blackhole(PKDrawing(strokes: strokes + [next()])) }
+        Bench.run("pk.appending-one/\(count)", iterations: 30) { blackhole(drawing.appending(PKDrawing(strokes: [next()]))) }
+        Bench.run("pk.canvas-drawing-getter/\(count)", iterations: 30) { blackhole(canvas.drawing) }
+        let same = drawing
+        Bench.run("pk.equal-same-copy/\(count)", iterations: 30) { blackhole(same == drawing) }
+        let appended = drawing.appending(PKDrawing(strokes: [next()]))
+        Bench.run("pk.equal-appended/\(count)", iterations: 30) { blackhole(appended == drawing) }
+        Bench.run("pk.strokes-ids/\(count)", iterations: 30) { blackhole(drawing.strokes.map(\.id).count) }
+        // Each append joins another drawing's history; this shows whether a long session of writing slows it down.
+        let clock = ContinuousClock()
+        var chained = drawing, chain: [Duration] = []
+        for _ in 0..<300 {
+            let stroke = PKDrawing(strokes: [next()])
+            chain.append(clock.measure { chained = chained.appending(stroke) })
+        }
+        Bench.report("pk.appending-chain-first30/\(count)", Array(chain.prefix(30)))
+        Bench.report("pk.appending-chain-last30/\(count)", Array(chain.suffix(30)))
+        let rebuilt = PKDrawing(strokes: chained.strokes)
+        print("ETCH-BENCH pk.appending-chain-bytes/\(count) \(chained.dataRepresentation().count) rebuilt \(rebuilt.dataRepresentation().count)")
+    }
+
     // MARK: Per touch
 
     // While the Pencil moves, the scratch preview checks the whole stroke so far every 120 ms (pencilDrawing).
