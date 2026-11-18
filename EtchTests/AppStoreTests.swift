@@ -457,6 +457,36 @@ struct AppStoreTests {
         #expect(store.suspendTaskID == .invalid, "nothing to save and no editor: no background task")
     }
 
+    // Found in a hunt: leaving again (inactive, back, written, background) while the first suspend save still ran was
+    // dropped, so that save ended its background time with the new ink unwritten and the app could be suspended on it.
+    @Test func leavingAgainWhileASuspendSaveRunsSavesTheNewInkToo() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        let repository = NoteRepository(rootURL: root)
+        let store = AppStore(repository: repository)
+        await store.load()
+        let notebookID = try #require(await store.createNotebook(name: "Twice", paper: .ruled))
+        let firstPage = try #require(store.library.notebooks.first { $0.id == notebookID }?.pages.first?.id)
+        let secondPage = try #require(await store.addPage(to: notebookID))
+        let line = { (y: CGFloat) in InkGestureSynthesizer.line(from: CGPoint(x: 10, y: y), to: CGPoint(x: 300, y: y + 4)) }
+        store.scheduleDrawingSave(notebookID: notebookID, pageID: firstPage, drawing: PKDrawing(strokes: (0..<400).map { line(CGFloat($0) * 3) }))
+        let runs = Counter()
+        store.setSuspendPreparation(owner: UUID()) { runs.value += 1 }
+
+        store.saveBeforeSuspending()
+        // The preparation has run and the first save has taken its list of pages once this resumes.
+        for _ in 0..<500 where runs.value == 0 { await Task.yield() }
+        #expect(store.suspendTaskID != .invalid, "the first save is still writing")
+        store.scheduleDrawingSave(notebookID: notebookID, pageID: secondPage, drawing: PKDrawing(strokes: [line(500)]))
+        store.saveBeforeSuspending()
+        for _ in 0..<400 where store.suspendTaskID != .invalid { try await Task.sleep(for: .milliseconds(5)) }
+
+        #expect(store.suspendTaskID == .invalid)
+        #expect(!store.hasUnsavedDrawings, "the background time lasts until the second departure's ink is written")
+        #expect(runs.value == 2, "the editor settles again for the second departure")
+        let saved = try #require(try await repository.loadDrawing(notebookID: notebookID, pageID: secondPage))
+        #expect(try PKDrawing(data: saved).strokes.count == 1)
+    }
+
     private final class Counter {
         var value = 0
     }
