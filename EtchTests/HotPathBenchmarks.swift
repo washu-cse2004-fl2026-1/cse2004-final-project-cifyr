@@ -333,6 +333,17 @@ struct HotPathBenchmarks {
         let search = Bench.run("binder.search/\(count)", iterations: 30) {
             blackhole(BinderIndex.groups(for: library, current: open, place: .front, query: "chm").count)
         }
+        // The switcher's cached index: a re-render that changed nothing, and typing (each query new, names read once).
+        let index = BinderIndexCache()
+        Bench.run("binder.front-rerender/\(count)", iterations: 30) {
+            blackhole(index.groups(for: library, current: open, place: .front, query: "").count)
+        }
+        let typed = ["c", "ch", "chm", "chem", "chemi", "chemis"]
+        var keystroke = 0
+        Bench.run("binder.search-keystroke/\(count)", iterations: 30) {
+            keystroke += 1
+            blackhole(index.groups(for: library, current: open, place: .front, query: typed[keystroke % typed.count]).count)
+        }
 
         let cache = OrderedPagesCache()
         blackhole(cache.lookup(open, in: library).pages.count)
