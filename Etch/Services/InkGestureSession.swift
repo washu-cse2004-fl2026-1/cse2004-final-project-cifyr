@@ -696,7 +696,7 @@ final class InkGestureSession: ObservableObject {
     // line could be.
     static func isSettledByHold(_ shape: InkShape) -> Bool {
         switch shape {
-        case .line, .arrow, .polyline, .arc: true
+        case .line, .arrow, .polyline, .arc, .curve: true
         case .polygon, .ellipse: false
         }
     }
