@@ -58,6 +58,7 @@ final class AppStore: ObservableObject {
     // records them all at once.
     private var unrecordedSaves: [UUID: Set<UUID>] = [:]
     private var recordingDeferrals = 0
+    private var librarySequence: UInt64 = 0
     // Every window's root view asks for a load; a second one would replace the library already being edited.
     private var loadStarted = false
     // Set when library.json and its backup both failed to decode. Saving the empty library then would overwrite
@@ -113,7 +114,7 @@ final class AppStore: ObservableObject {
                 quickNote.lastOpenedAt = .now
                 library.notebooks.append(quickNote)
                 logger.info("Made Quick Notes \(quickNote.id.uuidString, privacy: .public) for a library of \(self.library.notebooks.count - 1) notebooks")
-                try await repository.saveLibrary(library)
+                try await writeLibrary()
             }
             let startHere = isFresh && makesStartHere ? await makeStartHere() : nil
             // Launches go back to the notebook that was open last, not to Quick Notes.
@@ -977,7 +978,7 @@ final class AppStore: ObservableObject {
         // One assignment, so observers re-render once rather than for every page stamped.
         library = updated
         do {
-            try await repository.saveLibrary(library)
+            try await writeLibrary()
         } catch {
             report("Saved the ink but could not update the library", error)
         }
@@ -1241,6 +1242,13 @@ final class AppStore: ObservableObject {
         return true
     }
 
+    // Every library save goes through here: the snapshot is numbered as it's taken, on the main actor, so the
+    // repository can drop one that reaches it after a newer one.
+    private func writeLibrary() async throws {
+        librarySequence += 1
+        try await repository.saveLibrary(library, sequence: librarySequence)
+    }
+
     private func persistLibrary(operation: String) async {
         guard !libraryLoadFailed else {
             logger.error("Not saving the library to \(operation, privacy: .public): it failed to load, and saving would overwrite it")
@@ -1248,7 +1256,7 @@ final class AppStore: ObservableObject {
             return
         }
         do {
-            try await repository.saveLibrary(library)
+            try await writeLibrary()
         } catch {
             report("Could not \(operation)", error)
         }
@@ -1280,7 +1288,7 @@ final class AppStore: ObservableObject {
         if rebased != library {
             logger.info("iCloud sync changed \(changed.count) notebooks, removed \(removed.count), folders \(self.library.folders.count) -> \(rebased.folders.count)")
             library = rebased
-            try await repository.saveLibrary(library)
+            try await writeLibrary()
         }
         if let open = selectedNotebookID {
             if removed.contains(open) {

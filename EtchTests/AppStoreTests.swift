@@ -646,4 +646,82 @@ struct PracticeNotebookTests {
         #expect(redrawn.pages.first?.backgroundAsset != practice.pages.first?.backgroundAsset, "sheet redrawn")
         #expect(!store.library.notebooks.contains { $0.id == doomed })
     }
+
+}
+
+extension AppStoreTests {
+    // Library saves reach the repository actor from tasks of different priorities, and an actor runs queued work
+    // highest priority first. An older snapshot queued at low priority then landed after a newer one.
+    @Test func aLibrarySaveQueuedAtLowPriorityNeverLandsOverANewerOne() async throws {
+        for attempt in 0..<5 {
+            let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+            let files = RepositoryGate()
+            let repository = NoteRepository(rootURL: root, fileManager: files.fileManager())
+            let store = AppStore(repository: repository)
+            await store.load()
+            let quick = try #require(store.selectedNotebookID)
+
+            // A sync's page write holds the repository, so both library saves below queue up behind it.
+            files.arm()
+            let hold = Task.detached { try? await repository.saveDrawing(Data([1]), notebookID: quick, pageID: UUID()) }
+            try await files.waitUntilHeld()
+            let older = Task(priority: .background) { await store.renameNotebook(id: quick, name: "Older") }
+            while store.library.notebooks.first(where: { $0.id == quick })?.name != "Older" { await Task.yield() }
+            let newer = Task(priority: .userInitiated) { await store.createNotebook(name: "Newer") }
+            while !store.library.notebooks.contains(where: { $0.name == "Newer" }) { await Task.yield() }
+            try await Task.sleep(for: .milliseconds(50))
+            files.release()
+            await hold.value
+            await older.value
+            _ = await newer.value
+
+            let onDisk = try await NoteRepository(rootURL: root).loadLibrary()
+            #expect(onDisk.notebooks.contains { $0.name == "Newer" }, "attempt \(attempt): the newest library is on disk")
+            #expect(onDisk.notebooks.contains { $0.name == "Older" }, "attempt \(attempt)")
+        }
+    }
+}
+
+// Holds the repository actor inside its next page write until released, so other calls queue up behind it.
+final class RepositoryGate: @unchecked Sendable {
+    private let lock = NSLock()
+    private var armed = false
+    private var held = false
+    private let gate = DispatchSemaphore(value: 0)
+
+    func arm() { lock.withLock { armed = true } }
+    func release() { gate.signal() }
+
+    func waitUntilHeld() async throws {
+        let deadline = ContinuousClock.now + .seconds(10)
+        while !lock.withLock({ held }) {
+            guard ContinuousClock.now < deadline else { throw CancellationError() }
+            try await Task.sleep(for: .milliseconds(5))
+        }
+    }
+
+    fileprivate func pass() {
+        let hold = lock.withLock { () -> Bool in
+            defer { armed = false }
+            held = held || armed
+            return armed
+        }
+        if hold { gate.wait() }
+    }
+
+    func fileManager() -> FileManager { GatedFileManager(gate: self) }
+}
+
+private final class GatedFileManager: FileManager {
+    let gate: RepositoryGate
+    init(gate: RepositoryGate) {
+        self.gate = gate
+        super.init()
+    }
+
+    // keepVersion asks for the page's attributes on every saveDrawing.
+    override func attributesOfItem(atPath path: String) throws -> [FileAttributeKey: Any] {
+        gate.pass()
+        return try super.attributesOfItem(atPath: path)
+    }
 }
