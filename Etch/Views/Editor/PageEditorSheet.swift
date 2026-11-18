@@ -25,7 +25,8 @@ struct PageEditorSheet: View {
     @State private var choosingPhoto = false
     @State private var photoItem: PhotosPickerItem?
     @State private var choosingPDF = false
-    @State private var note: (text: String, undoable: Bool)?
+    // What the last change did, and how to take it back when it can be.
+    @State private var note: EditNote?
     @State private var working: String?
     private let logger = Logger(subsystem: "com.cadenwarren.etch", category: "page-editor")
 
@@ -202,15 +203,20 @@ struct PageEditorSheet: View {
         }
     }
 
-    private func noteLine(_ note: (text: String, undoable: Bool)) -> some View {
+    struct EditNote {
+        let text: String
+        var undo: (@MainActor () async -> Void)?
+    }
+
+    private func noteLine(_ note: EditNote) -> some View {
         HStack(spacing: 14) {
             Text(note.text)
                 .font(.graphiteLabel(size: 17))
                 .foregroundStyle(GraphitePalette.graphiteSoft)
-            if note.undoable {
+            if let undo = note.undo {
                 Button {
-                    onUndo()
-                    self.note = (text: "Page back", undoable: false)
+                    self.note = nil
+                    Task { await undo() }
                 } label: {
                     Text("undo")
                         .font(.graphiteLabel(size: 17))
@@ -352,9 +358,13 @@ struct PageEditorSheet: View {
     }
 
     private func move(_ pageID: UUID, to index: Int) async {
-        guard index >= 0, index < pages.count else { return }
+        guard index >= 0, index < pages.count, let from = pages.firstIndex(where: { $0.id == pageID }), from != index else { return }
         await store.movePage(notebookID: notebookID, pageID: pageID, to: index)
-        show("Moved to page \(index + 1)")
+        // Asked for on the iPad: a reorder can be taken back, like a delete.
+        show("Moved to page \(index + 1)") { [notebookID, store, logger] in
+            logger.info("Page editor undoes moving \(pageID.uuidString, privacy: .public) back to \(from + 1)")
+            await store.movePage(notebookID: notebookID, pageID: pageID, to: from)
+        }
     }
 
     private func addPage(after index: Int?) async {
@@ -366,8 +376,13 @@ struct PageEditorSheet: View {
 
     private func setPaper(_ paper: PaperStyle, on pageID: UUID) async {
         logger.info("Page editor sets \(paper.rawValue, privacy: .public) paper on \(pageID.uuidString, privacy: .public)")
+        let old = pages.first { $0.id == pageID }?.paper
         await store.updatePagePaper(notebookID: notebookID, pageID: pageID, paper: paper)
-        show("\(paper.title) paper")
+        guard let old, old != paper else { show("\(paper.title) paper"); return }
+        show("\(paper.title) paper") { [notebookID, store, logger] in
+            logger.info("Page editor undoes the paper change on \(pageID.uuidString, privacy: .public): back to \(old.rawValue, privacy: .public)")
+            await store.updatePagePaper(notebookID: notebookID, pageID: pageID, paper: old)
+        }
     }
 
     private func clearBackground(_ pageID: UUID) async {
@@ -382,7 +397,7 @@ struct PageEditorSheet: View {
         }
         guard await onDelete(pageID) else { return }
         selectedID = next
-        show("Page \(number) deleted", undoable: true)
+        show("Page \(number) deleted") { [onUndo] in onUndo() }
     }
 
     private func choosePicture() {
@@ -446,8 +461,8 @@ struct PageEditorSheet: View {
         show(added.count == 1 ? "Added 1 pdf page" : "Added \(added.count) pdf pages")
     }
 
-    private func show(_ text: String, undoable: Bool = false) {
-        withAnimation(GraphiteMotion.motion(GraphiteMotion.sketch, reduceMotion: reduceMotion)) { note = (text, undoable) }
+    private func show(_ text: String, undo: (@MainActor () async -> Void)? = nil) {
+        withAnimation(GraphiteMotion.motion(GraphiteMotion.sketch, reduceMotion: reduceMotion)) { note = EditNote(text: text, undo: undo) }
     }
 
     // Small pictures of every page that changed, drawn one by one off the main thread.

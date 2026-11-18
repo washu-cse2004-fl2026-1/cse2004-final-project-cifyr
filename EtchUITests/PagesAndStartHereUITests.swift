@@ -123,6 +123,28 @@ final class PagesAndStartHereUITests: XCTestCase {
         XCTAssertTrue(predicate(timeout: 5) { pages.count == 4 })
         XCTAssertEqual(pages.element(boundBy: 0).value as? String, "picture", "undo puts the page back where it was")
 
+        // Asked for on the iPad: a reorder and a paper change can be taken back too. A second tap on the chosen page
+        // opens it, so only a page not yet chosen is tapped.
+        func choose(_ index: Int) {
+            let page = pages.element(boundBy: index)
+            if !page.isSelected { page.tap() }
+            XCTAssertTrue(predicate(timeout: 3) { page.isSelected })
+        }
+        choose(0)
+        app.buttons["page-editor-later"].tap()
+        XCTAssertTrue(predicate(timeout: 5) { pages.element(boundBy: 1).value as? String == "picture" })
+        app.buttons["page-editor-undo"].tap()
+        XCTAssertTrue(predicate(timeout: 5) { pages.element(boundBy: 0).value as? String == "picture" }, "the move is undone")
+        choose(1)
+        let paperBefore = pages.element(boundBy: 1).value as? String
+        app.buttons["page-editor-paper"].tap()
+        let grid = app.buttons["page-editor-paper-\(paperBefore == "grid" ? "ruled" : "grid")"]
+        XCTAssertTrue(grid.waitForExistence(timeout: 3))
+        grid.tap()
+        XCTAssertTrue(predicate(timeout: 5) { pages.element(boundBy: 1).value as? String != paperBefore })
+        app.buttons["page-editor-undo"].tap()
+        XCTAssertTrue(predicate(timeout: 5) { pages.element(boundBy: 1).value as? String == paperBefore }, "the paper is back to \(paperBefore ?? "?")")
+
         // Tapping the chosen page again goes to it: the tall PDF page, last.
         pages.element(boundBy: 3).tap()
         pages.element(boundBy: 3).tap()
