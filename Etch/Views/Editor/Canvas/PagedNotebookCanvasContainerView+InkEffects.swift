@@ -97,7 +97,10 @@ extension PagedNotebookCanvasContainerView {
     // Same rule the session applies at lift, so a preview never promises an erase that won't happen.
     private func scratchOut(_ pagePoints: [CGPoint], hand: [CGPoint], held: Bool, on surface: NotebookPageSurfaceView) -> Set<UUID> {
         let area = pagePoints.bounds.insetBy(dx: -12, dy: -12)
-        let content = surface.drawing.strokes.filter { $0.renderBounds.intersects(area) }.map(InkGestureSession.record(for:))
+        // Sampled as the session samples ink under a scratch at lift (scratchRecords), or zoomed in the preview would
+        // fade fewer strokes than the lift erases.
+        let spacing = InkGestureSession.scratchInkSpacing(scale: InkGestureSession.gestureScale(forZoom: scrollView.zoomScale))
+        let content = surface.drawing.strokes.filter { $0.renderBounds.intersects(area) }.map { InkGestureSession.record(for: $0, spacing: spacing) }
         return InkShapeRecognizer.scratchOut(pagePoints, hand: hand, held: held, content: content)
     }
 

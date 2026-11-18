@@ -960,6 +960,13 @@ struct GestureFalseStartTests {
         #expect(harness.session.proposal?.proposal.kind == .cycleColor)
     }
 
+    // The live erase preview and the lift sample the ink under a scratch the same way; zoomed in, more finely.
+    @Test func scratchInkIsSampledFinerZoomedIn() {
+        #expect(InkGestureSession.scratchInkSpacing(scale: 1) == 8)
+        #expect(InkGestureSession.scratchInkSpacing(scale: 0.5) == 8, "zoomed out keeps the cached records' spacing")
+        #expect(InkGestureSession.scratchInkSpacing(scale: 4) == 2)
+    }
+
     // "|| pause |": the proposal shows only after the pause, so the third bar still steps back.
     @Test func thirdBarWhileTheColorWaitsStepsBack() async throws {
         let harness = GestureHarness()

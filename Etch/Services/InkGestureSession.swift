@@ -2715,12 +2715,16 @@ final class InkGestureSession: ObservableObject {
     // finely, for the hand, as at the fit zoom (3 and 8 points); in page points a small letter is a step or two across.
     private var scratchSpacing: CGFloat { 3 / max(gestureScale, 1) }
 
+    // Page points between samples of the ink under a scratch; the canvas's live erase preview uses it too.
+    static func scratchInkSpacing(scale: CGFloat) -> CGFloat { scale > 1 ? 8 / scale : 8 }
+
     private func scratchRecords(in drawing: PKDrawing, near area: CGRect) -> [InkGestureStrokeRecord] {
         let scale = gestureScale
         guard scale > 1, !area.isNull else { return strokeRecords(in: drawing, near: area) }
         let reach = area.insetBy(dx: -12, dy: -12)
+        let spacing = Self.scratchInkSpacing(scale: scale)
         return drawing.strokes.compactMap { stroke in
-            stroke.renderBounds.intersects(reach) ? Self.record(for: stroke, spacing: 8 / scale) : nil
+            stroke.renderBounds.intersects(reach) ? Self.record(for: stroke, spacing: spacing) : nil
         }
     }
 
