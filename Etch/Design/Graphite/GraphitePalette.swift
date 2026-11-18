@@ -1,7 +1,5 @@
-import CoreGraphics
 import OSLog
 import SwiftUI
-import UIKit
 
 let graphiteLogger = Logger(subsystem: "com.cadenwarren.etch", category: "graphite")
 

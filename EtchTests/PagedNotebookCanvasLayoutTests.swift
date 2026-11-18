@@ -1,7 +1,5 @@
-import CoreGraphics
 import PencilKit
 import SwiftUI
-import UIKit
 import Testing
 @testable import Etch
 

@@ -1,6 +1,5 @@
 import OSLog
 import SwiftUI
-import UIKit
 
 enum EtchTheme {
     enum Space {

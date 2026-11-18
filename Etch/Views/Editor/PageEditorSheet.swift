@@ -1,5 +1,4 @@
 import OSLog
-import PencilKit
 import PhotosUI
 import SwiftUI
 import UniformTypeIdentifiers

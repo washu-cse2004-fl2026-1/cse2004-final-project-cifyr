@@ -1,6 +1,5 @@
 import PencilKit
 import SwiftUI
-import UIKit
 
 // Bumped as the page scrolls or zooms, for the overlay that pins proposals, selections and the menu to the ink.
 @MainActor

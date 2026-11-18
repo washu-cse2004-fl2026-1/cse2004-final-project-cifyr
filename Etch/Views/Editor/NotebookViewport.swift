@@ -1,5 +1,3 @@
-import CoreGraphics
-import Foundation
 import UIKit
 
 // Where a notebook was being looked at: the page, the point of it at the middle of the screen (page points), and the

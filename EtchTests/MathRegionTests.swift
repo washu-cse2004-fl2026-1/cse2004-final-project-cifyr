@@ -1,4 +1,3 @@
-import CoreGraphics
 import PencilKit
 import Testing
 @testable import Etch

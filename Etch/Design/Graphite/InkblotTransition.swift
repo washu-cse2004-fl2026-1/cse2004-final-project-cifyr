@@ -1,7 +1,5 @@
 import OSLog
-import QuartzCore
 import SwiftUI
-import UIKit
 
 private let inkblotLog = Logger(subsystem: "com.cadenwarren.etch", category: "inkblot")
 

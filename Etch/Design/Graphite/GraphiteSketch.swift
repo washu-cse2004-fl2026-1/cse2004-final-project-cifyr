@@ -1,4 +1,3 @@
-import CoreGraphics
 import SwiftUI
 
 // Port of the Etch Graphite prototype's pencil generator (design-lab/2026-11-16/b-graphite/index.html:

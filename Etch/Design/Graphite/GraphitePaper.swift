@@ -1,6 +1,4 @@
-import CoreGraphics
 import SwiftUI
-import UIKit
 
 /// Drawing-paper tooth, generated once in code. Stands in for the prototype's two feTurbulence layers: a fine
 /// fractal grain (220 px tile, alpha 1.25n - 0.6) and a faint low-frequency mottling (alpha 0 to 0.05).

@@ -1,6 +1,5 @@
 import OSLog
 import SwiftUI
-import UIKit
 
 // The endless canvas surface reaches past the content view, left of and above the sheet; UIKit's hit test would stop
 // at the content view's bounds there and touches would never reach the canvas.

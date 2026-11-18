@@ -1,6 +1,5 @@
 import CoreGraphics
 import Foundation
-import PencilKit
 import Testing
 @testable import Etch
 
