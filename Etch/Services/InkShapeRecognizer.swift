@@ -715,31 +715,38 @@ enum InkShapeRecognizer {
     }
 
     // A tick: a short leg down and to the right to its lowest point, then a longer, steeper leg up and to the right,
-    // both roughly straight. A "v" has legs alike; a "√" runs on along its top.
-    static func isCheckMark(_ points: [CGPoint]) -> Bool {
+    // both roughly straight. A "v" has legs alike; a "√" runs on along its top. Points are page points; `scale` is the
+    // zoom (screen points per page point), which only the smallest-mark limits use: the size of what's written on the
+    // page doesn't change when the iPad zooms, and on the iPad it changed between ticking a box and tapping it.
+    static func isCheckMark(_ points: [CGPoint], scale: CGFloat = 1) -> Bool {
         guard points.count >= 3, let first = points.first, let last = points.last else { return false }
         let size = max(points.bounds.width, points.bounds.height)
-        // Screen points: a tick written zoomed in on the iPad measured 215 (2.6 box-heights of upstroke).
-        guard size >= 10, size <= 280, let lowest = points.indices.max(by: { points[$0].y < points[$1].y }) else { return false }
+        let slack = 4 / scale
+        // No upper bound: a tick only counts in a box (isCheckBox), which holds it to four times the box's size.
+        guard size * scale >= 10, let lowest = points.indices.max(by: { points[$0].y < points[$1].y }) else { return false }
         let vertex = points[lowest]
         let down = Array(points[...lowest]), up = Array(points[lowest...])
         let shortLeg = first.distance(to: vertex), longLeg = vertex.distance(to: last)
         guard first.x < vertex.x, vertex.x < last.x,
               vertex.y - first.y >= size * 0.15, vertex.y - last.y >= size * 0.5, last.y <= first.y + size * 0.1,
               shortLeg >= size * 0.15, longLeg >= shortLeg * 1.2 else { return false }
-        return down.pathLength <= shortLeg * 1.35 + 4 && up.pathLength <= longLeg * 1.25 + 4
+        return down.pathLength <= shortLeg * 1.35 + slack && up.pathLength <= longLeg * 1.25 + slack
     }
+
+    // Largest box, in page points: the iPad's boxes were 15 to 43.
+    static let checkBoxLimit: CGFloat = 120
 
     // A small box (or ring) drawn in one stroke, with the tick begun in or just above it and bottoming out inside it.
     // The upstroke goes wherever the hand flicks it: on the iPad it swung 2.6 box-heights up and past the right side.
-    static func isCheckBox(_ box: InkGestureStrokeRecord, holding tick: [CGPoint]) -> Bool {
+    // Page points, with `scale` as for isCheckMark.
+    static func isCheckBox(_ box: InkGestureStrokeRecord, holding tick: [CGPoint], scale: CGFloat = 1) -> Bool {
         let bounds = box.bounds
         let small = min(bounds.width, bounds.height), large = max(bounds.width, bounds.height)
-        guard small >= 10, large <= 180, large / small <= 1.8,
-              let first = box.points.first, let last = box.points.last, first.distance(to: last) <= max(8, small * 0.35),
+        guard small * scale >= 10, large <= checkBoxLimit, large / small <= 1.8,
+              let first = box.points.first, let last = box.points.last, first.distance(to: last) <= max(8 / scale, small * 0.35),
               box.pathLength >= (bounds.width + bounds.height) * 1.6,
-              let vertex = tick.max(by: { $0.y < $1.y }), bounds.insetBy(dx: -4, dy: -6).contains(vertex),
-              let start = tick.first, tick.bounds.height <= bounds.height * 4 else { return false }
+              let vertex = tick.max(by: { $0.y < $1.y }), bounds.insetBy(dx: -4 / scale, dy: -6 / scale).contains(vertex),
+              let start = tick.first, tick.bounds.height <= bounds.height * 4, tick.bounds.width <= bounds.width * 4 else { return false }
         let entry = bounds.insetBy(dx: -small * 0.3, dy: 0).union(bounds.offsetBy(dx: 0, dy: -small * 0.5))
         return entry.contains(start)
     }

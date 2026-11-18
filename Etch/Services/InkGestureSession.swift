@@ -724,9 +724,9 @@ final class InkGestureSession: ObservableObject {
     // through that writing in its own ink and width; the tick stays, and both are one undo step. Writing already struck
     // through isn't struck again.
     private func checkOff(_ tick: PKStroke, record: InkGestureStrokeRecord, commit: NotebookStrokeCommit) -> Bool {
-        guard InkShapeRecognizer.isCheckMark(handScaled(record.points)) else { return false }
+        guard InkShapeRecognizer.isCheckMark(record.points, scale: gestureScale) else { return false }
         let near = strokeRecords(in: commit.before, near: record.bounds)
-        guard let box = near.first(where: { InkShapeRecognizer.isCheckBox(handScaled($0), holding: handScaled(record.points)) }) else {
+        guard let box = near.first(where: { InkShapeRecognizer.isCheckBox($0, holding: record.points, scale: gestureScale) }) else {
             logger.debug("Tick at \(Self.describe(record.bounds), privacy: .public) isn't in a drawn box; keeping it as writing")
             return false
         }
@@ -777,13 +777,19 @@ final class InkGestureSession: ObservableObject {
     }
 
     // A finger tap on a ticked box takes the tick back: the tick and the strike through its line leave, one undo step.
+    // On the iPad the tap often lands on the tick's upstroke, above the box, so a tap on the tick counts as well.
     private func uncheck(at point: CGPoint, pageID: UUID, padding: CGFloat) -> Bool {
         let drawing = environment.drawing(pageID)
-        let near = strokeRecords(in: drawing, near: CGRect(origin: point, size: .zero).insetBy(dx: -60, dy: -60))
-        for box in near where box.bounds.insetBy(dx: -padding * 0.5, dy: -padding * 0.5).contains(point) {
-            let ticks = near.filter { $0.id != box.id && InkShapeRecognizer.isCheckMark(handScaled($0.points))
-                && InkShapeRecognizer.isCheckBox(handScaled(box), holding: handScaled($0.points)) }
-            guard !ticks.isEmpty else { continue }
+        let near = strokeRecords(in: drawing, near: CGRect(origin: point, size: .zero).insetBy(dx: -200, dy: -200))
+        let marks = near.filter { InkShapeRecognizer.isCheckMark($0.points, scale: gestureScale) }
+        guard !marks.isEmpty else { return false }
+        for box in near {
+            let ticks = marks.filter { $0.id != box.id && InkShapeRecognizer.isCheckBox(box, holding: $0.points, scale: gestureScale) }
+            let onBox = box.bounds.insetBy(dx: -padding * 0.5, dy: -padding * 0.5).contains(point)
+            let onTick = ticks.contains { tick in
+                zip(tick.points, tick.points.dropFirst()).contains { point.distance(toSegment: $0.0, $0.1) <= padding }
+            }
+            guard !ticks.isEmpty, onBox || onTick else { continue }
             let removed = uncheckedIDs(box: box, ticks: ticks, in: drawing)
             let after = removing(removed, from: drawing)
             environment.dissolveInk(drawing.strokes.filter { removed.contains($0.id) }, pageID)
@@ -812,7 +818,7 @@ final class InkGestureSession: ObservableObject {
         var reach = band.maxX + max(band.width * 3, 60)
         for candidate in candidates {
             guard candidate.bounds.minX <= reach else { break }
-            if line.count > 0, InkShapeRecognizer.isCheckBox(cachedRecord(candidate.stroke), holding: [CGPoint(x: candidate.bounds.midX, y: candidate.bounds.midY)]) { break }
+            if line.count > 0, InkShapeRecognizer.isCheckBox(cachedRecord(candidate.stroke), holding: [CGPoint(x: candidate.bounds.midX, y: candidate.bounds.midY)], scale: gestureScale) { break }
             line.append(candidate.stroke)
             reach = max(reach, candidate.bounds.maxX + max(height * 2.5, 50))
         }
@@ -836,8 +842,8 @@ final class InkGestureSession: ObservableObject {
         var erasing = covered
         // A tick scratched out takes back the strike it made through its line.
         let near = strokeRecords(in: commit.before, near: points.bounds.insetBy(dx: -40, dy: -40))
-        for tick in near where covered.contains(tick.id) && InkShapeRecognizer.isCheckMark(handScaled(tick.points)) {
-            guard let box = near.first(where: { $0.id != tick.id && InkShapeRecognizer.isCheckBox(handScaled($0), holding: handScaled(tick.points)) }) else { continue }
+        for tick in near where covered.contains(tick.id) && InkShapeRecognizer.isCheckMark(tick.points, scale: gestureScale) {
+            guard let box = near.first(where: { $0.id != tick.id && InkShapeRecognizer.isCheckBox($0, holding: tick.points, scale: gestureScale) }) else { continue }
             erasing.formUnion(uncheckedIDs(box: box, ticks: [tick], in: commit.before))
         }
         let cleaned = removing(erasing.union([stroke.id]), from: commit.after)

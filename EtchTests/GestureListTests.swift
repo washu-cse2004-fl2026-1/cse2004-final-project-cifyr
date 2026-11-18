@@ -631,6 +631,23 @@ struct CheckboxTests {
         #expect(strike.renderBounds.intersects(InkGestureSynthesizer.bounds(of: words)))
     }
 
+    // Seen on the iPad: zoomed further in, a tap on the tick's upstroke above the box selected the tick instead.
+    @Test func aTapOnTheTickZoomedInUnticksIt() async throws {
+        let harness = GestureHarness()
+        harness.session.environment.gestureScale = { 2.48 }
+        let box = InkGestureSynthesizer.polyline(Self.tracedBox, pointsPerSecond: 140)
+        let words = InkGestureSynthesizer.handwriting("buy milk", origin: CGPoint(x: 612, y: 556))
+        harness.pencil([box] + words)
+        harness.session.flushDeferred()
+        let before = harness.drawing.strokes.map(\.id)
+        harness.pencil([InkGestureSynthesizer.polyline(Self.tracedTick, start: Date().addingTimeInterval(2), pointsPerSecond: 400)])
+        #expect(harness.drawing.strokes.count == before.count + 2)
+        harness.session.environment.gestureScale = { 5.61 }
+        await harness.session.fingerTap(pageID: harness.pageID, point: CGPoint(x: 602.9, y: 481.8))
+        #expect(harness.drawing.strokes.map(\.id) == before, "the tick and its strike leave")
+        #expect(harness.session.selection == nil, "nothing is selected")
+    }
+
     @Test func aTickBesideTheBoxIsWriting() async throws {
         let harness = GestureHarness()
         harness.session.environment.gestureScale = { 2.48 }
