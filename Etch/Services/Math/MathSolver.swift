@@ -32,9 +32,12 @@ enum MathSolver {
         guard case .answer(let display, let reading) = result else { return result }
         let problemIDs = Set(region.problem.map(\.id))
         let problemStrokes = strokes.filter { problemIDs.contains($0.id) }
+        // Asked for on the iPad: the AI's answer is written even when the page's digits or a second look disagree, with
+        // a "?" after it, rather than nothing. Answers the device's own math contradicts are still never written.
+        var unsure = false
         if let veto = dotVeto(problem: region.problem, reading: reading) {
-            note("math-digits", ["latex": reading.latex, "issue": veto])
-            return .noAnswer(status: "Not sure I read that right", reading: reading)
+            note("math-digits", ["latex": reading.latex, "issue": veto, "written": "unsure"])
+            unsure = true
         }
         // Whether the device's own recognizer vouches for every digit, in which case a second look adds nothing: on
         // real handwriting the misreadings the looks shared were exactly the ones the digit check catches.
@@ -45,8 +48,8 @@ enum MathSolver {
             let linear = digitChecked.contains(reading.kind) && !hasCalculus(reading)
             switch judgeDigits(page: page, reading: reading, linear: linear, raisedDots: dotsRaised(region.problem) ?? false) {
             case .veto(let why):
-                note("math-digits", ["page": page, "latex": reading.latex, "issue": why])
-                return .noAnswer(status: "Not sure I read that right", reading: reading)
+                note("math-digits", ["page": page, "latex": reading.latex, "issue": why, "written": "unsure"])
+                unsure = true
             case .doubt(let why):
                 // A disagreement the recognizer often causes itself: the model has to read it the same way twice.
                 note("math-digits", ["page": page, "latex": reading.latex, "issue": why, "settled by": "second look"])
@@ -55,9 +58,10 @@ enum MathSolver {
                 vouched = linear && !digits(page).isEmpty
             }
         }
-        if (secondLook && !vouched) || doubted,
+        // Already marked unsure, a second look would only cost another read.
+        if !unsure, (secondLook && !vouched) || doubted,
            !(await confirmed(display, strokes: strokes, region: region, reader: reader, note: note)) {
-            return .noAnswer(status: "Not sure I read that right", reading: reading)
+            unsure = true
         }
         // After "x =" the answer continues the writer's line, so it must be the letter they wrote. The device's
         // recognizer reads that letter itself; a digit there ("4 =" under an equation) asks for nothing.
@@ -75,7 +79,16 @@ enum MathSolver {
             note("math-variable", ["display": display.joined(separator: " | "), "written": written ?? "?"])
             return .noAnswer(status: "Not sure I read that right", reading: reading)
         }
-        return .answer(lines: lines, reading: reading)
+        if unsure { solverLog.notice("Writing \(lines.joined(separator: " | "), privacy: .public) marked unsure") }
+        return .answer(lines: unsure ? marked(lines) : lines, reading: reading)
+    }
+
+    static let unsureMark = "?"
+
+    // The "?" goes after the last line, where the answer ends.
+    static func marked(_ lines: [String]) -> [String] {
+        guard let last = lines.last else { return lines }
+        return lines.dropLast() + [last + " " + unsureMark]
     }
 
     // Both looks come from one model and can share a misreading (a 0 taken for a 6, a times dot for a decimal point).
@@ -345,6 +358,12 @@ enum MathSolver {
         case .verified(let display):
             solverLog.info("Verified \(reading.latex, privacy: .public): \(display.joined(separator: " | "), privacy: .public)")
             note("math-remote", ["latex": reading.latex, "answer": display.joined(separator: " | ")])
+            return .answer(lines: display, reading: reading)
+        case .unverifiable(let reason) where reading.readable && !(reading.answer?.displayLines.isEmpty ?? true):
+            // Asked for on the iPad: any math the AI can answer, not only the kinds the device can check.
+            let display = reading.answer?.displayLines ?? []
+            solverLog.info("Writing the reader's unchecked answer to \(reading.latex, privacy: .public) (\(reason, privacy: .public)): \(display.joined(separator: " | "), privacy: .public)")
+            note("math-remote", ["latex": reading.latex, "answer": display.joined(separator: " | "), "unchecked": reason])
             return .answer(lines: display, reading: reading)
         case .rejected(let reason), .unverifiable(let reason):
             solverLog.notice("Not offering the reader's answer to \(reading.latex, privacy: .public): \(reason, privacy: .public)")

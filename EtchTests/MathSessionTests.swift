@@ -162,13 +162,14 @@ struct MathSessionTests {
         #expect(pictures.count == 2 && pictures[0] != pictures[1], "the second look is a different rendering")
     }
 
-    @Test func twoReadingsThatDisagreeOfferNothing() async {
+    // Asked for on the iPad: readings that disagree still write the first one, marked unsure, instead of nothing.
+    @Test func twoReadingsThatDisagreeAreWrittenMarkedUnsure() async {
         let calls = Calls()
         let harness = secondLookHarness([Self.integral, Self.misread], calls: calls)
         harness.pencil(InkGestureSynthesizer.handwriting("x2=", origin: CGPoint(x: 100, y: 300)))
         await ask(harness)
-        await waitUntil { failure(harness) != nil }
-        #expect(failure(harness) == "Not sure I read that right")
+        await waitUntil { readyLines(harness) != nil }
+        #expect(readyLines(harness) == ["x^2 + C ?"])
     }
 
     @Test func aSecondLookThatFailsIsSettledByAThird() async {
@@ -181,8 +182,9 @@ struct MathSessionTests {
         #expect(await calls.pictures.count == 3)
     }
 
-    // The model reads 1/1000000 as 1/1600000 twice; the device's own recognizer sees six zeros and vetoes it.
-    @Test func theDevicesRecognizerVetoesDigitsTheModelMisread() async throws {
+    // The model reads 1/1000000 as 1/1600000 twice; the device's own recognizer sees six zeros, so the answer is
+    // written with a "?" after it (asked for on the iPad: marked, not withheld).
+    @Test func theDevicesRecognizerMarksDigitsTheModelMisread() async throws {
         let strokes = InkGestureSynthesizer.handwriting("1/1000000=", origin: CGPoint(x: 100, y: 300), style: .init(xHeight: 20))
         let records = strokes.map(InkGestureSession.record(for:))
         let equals = Array(records.suffix(2))
@@ -192,23 +194,42 @@ struct MathSessionTests {
                                   equation: nil, lower: nil, upper: nil, matrixOperation: nil, matrices: nil, answer: misread.answer)
         let vetoed = await MathSolver.solve(strokes: strokes, region: region, reader: { _, _ in reading }, secondLook: true,
                                             transcribe: { _ in "1/1000000" })
-        guard case .noAnswer(let status, _) = vetoed else {
-            Issue.record("a misread the recognizer contradicts was offered")
+        guard case .answer(let lines, _) = vetoed else {
+            Issue.record("a misread the recognizer contradicts should still be written, marked")
             return
         }
-        #expect(status == "Not sure I read that right")
+        #expect(lines.last?.hasSuffix(" ?") == true, "marked unsure: \(lines)")
         let agreed = await MathSolver.solve(strokes: strokes, region: region, reader: { _, _ in reading }, secondLook: true,
                                             transcribe: { _ in "1/1600000" })
-        guard case .answer = agreed else {
+        guard case .answer(let agreedLines, _) = agreed else {
             Issue.record("digits that agree should pass")
             return
         }
+        #expect(agreedLines.allSatisfy { !$0.hasSuffix("?") }, "agreeing digits aren't marked")
         let unread = await MathSolver.solve(strokes: strokes, region: region, reader: { _, _ in reading }, secondLook: true,
                                             transcribe: { _ in nil })
         guard case .answer = unread else {
             Issue.record("no transcription means no veto")
             return
         }
+    }
+
+    // Asked for on the iPad: math the device can't check (here a proof-style "other" reading) is still answered.
+    @Test func anAnswerTheDeviceCantCheckIsWritten() async throws {
+        let strokes = InkGestureSynthesizer.handwriting("2+2=", origin: CGPoint(x: 100, y: 300), style: .init(xHeight: 20))
+        let records = strokes.map(InkGestureSession.record(for:))
+        let equals = Array(records.suffix(2))
+        let region = try #require(MathRegion.region(leftOf: equals.reduce(CGRect.null) { $0.union($1.bounds) }, equalsStrokes: equals, in: Array(records.dropLast(2))))
+        let other = Self.reading(kind: .other, display: ["a pretty answer"], values: [])
+        let reading = MathReading(readable: true, kind: .other, latex: "2+2", variable: nil, expression: nil,
+                                  equation: nil, lower: nil, upper: nil, matrixOperation: nil, matrices: nil, answer: other.answer)
+        let result = await MathSolver.solve(strokes: strokes, region: region, reader: { _, _ in reading }, secondLook: false,
+                                            transcribe: { _ in "2+2" })
+        guard case .answer(let lines, _) = result else {
+            Issue.record("an unchecked answer should be written")
+            return
+        }
+        #expect(lines == ["a pretty answer"])
     }
 
     @Test func aDecimalPointTheRecognizerDidntSeeIsATimesDot() {
