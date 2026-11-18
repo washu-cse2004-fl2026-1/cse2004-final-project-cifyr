@@ -54,6 +54,16 @@ struct MathFormatTests {
         #expect(MathFormat.number(.infinity) == nil)
     }
 
+    // Within 1e-12 relative of a large value there is nearly always some p/q with q up to 1000: sqrt(1e13) was
+    // written 1135257680/359 and 1e7 sqrt(2) 4171930009/295, both verified as exact.
+    @Test func largeIrrationalValuesAreNotFractions() throws {
+        #expect(MathFormat.number(1e13.squareRoot()) == "3162277.7")
+        #expect(MathFormat.number(1e7 * 2.0.squareRoot()) == "14142135.6")
+        #expect(MathFormat.number(1_000_000.5) == "2000001/2")
+        #expect(MathReading.simplifiedPolynomial(try MathExpression("sqrt(1e13)x + 1")) == nil)
+        #expect(MathReading.simplifiedPolynomial(try MathExpression("(x + 1/3)^2")) == "x^2 + (2/3)x + 1/9")
+    }
+
     @Test func formattedDecimalsReadAsApproximations() {
         #expect(DecimalLiteral(MathFormat.decimal(4.925940001))?.isApproximation == true)
         #expect(DecimalLiteral(MathFormat.decimal(1234567.89123))?.isApproximation == true)

@@ -135,7 +135,7 @@ extension MathReading {
         var terms: [String] = []
         for power in stride(from: coefficients.count - 1, through: 0, by: -1) {
             let c = coefficients[power]
-            guard let exact = Rational.approximating(c, maximumDenominator: 1000, tolerance: 1e-12 * max(1, abs(c))) else { return nil }
+            guard let exact = MathFormat.fraction(c, tolerance: 1e-12 * max(1, abs(c))) else { return nil }
             if exact.isZero { continue }
             let magnitude = Rational(abs(exact.numerator), exact.denominator)!
             let variable = power == 0 ? "" : power == 1 ? name : "\(name)^\(power)"
@@ -386,13 +386,22 @@ enum MathFormat {
         if let noise, abs(x) <= noise { return "0" }
         if x == x.rounded(), abs(x) < 0x1p53 { return String(Int64(x)) }
         let tolerance = noise.map { max($0, 1e-12 * abs(x)) } ?? 1e-12 * max(1, abs(x))
-        if let fraction = Rational.approximating(x, maximumDenominator: largestDenominator, tolerance: tolerance) {
-            return fraction.description
-        }
+        if let fraction = fraction(x, tolerance: tolerance) { return fraction.description }
         // Past 2^53 a Double no longer holds every digit, and below 1e-24 six figures need more than decimal's 30
         // places: either way the digits written would be invented.
         guard abs(x) < 0x1p53, abs(x) >= 1e-24 else { return nil }
         return decimal(x)
+    }
+
+    // A fraction with a denominator up to 1000 within `tolerance` of x, and closer than chance would put one: every x
+    // lies within about 1/q^2 of some p/q, so for a large x the tolerance alone took sqrt(1e13) for 1135257680/359.
+    static func fraction(_ x: Double, tolerance: Double) -> Rational? {
+        guard let fraction = Rational.approximating(x, maximumDenominator: largestDenominator, tolerance: tolerance) else {
+            return nil
+        }
+        // A whole number may also be a few roundings off: the root of 1.6e-19 x = 3.2e-7 comes out 2e12 + 2.4e-4.
+        let q = Double(fraction.denominator), miss = abs(fraction.double - x)
+        return fraction.isZero || miss * q * q <= 1e-6 || (q == 1 && miss <= 1e-15 * abs(x)) ? fraction : nil
     }
 
     static func decimal(_ x: Double) -> String {
