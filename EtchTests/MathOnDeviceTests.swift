@@ -154,6 +154,22 @@ struct MathOnDeviceTests {
         #expect(MathVerifier.verify(undefined.recomputingOnDevice()) == .verified(display: ["undefined"]))
     }
 
+    // 6.63e-34 * 3e8 / 5e-7 is 3.978e-19, which sat within 1e-12 of 0 and was written "0", verified. 3^50 was written
+    // "717897987691852578422784.0", its last eight digits invented, and as that couldn't be checked the reader's
+    // wrong 123 was written in its place.
+    @Test func valuesPastDoublesDigitsAreNeitherZeroNorInvented() {
+        let photon = reading(.arithmetic, expression: "6.63e-34 * 3e8 / 5e-7", display: ["5"], values: ["5"])
+        #expect(photon.recomputingOnDevice().answer?.values == ["0.000000000000000000397800"])
+        let sine = reading(.evaluate, expression: "sin(pi)", display: ["1"], values: ["1"])
+        #expect(MathVerifier.verify(sine.recomputingOnDevice()) == .verified(display: ["0"]), "rounding noise is still zero")
+        let tiny = reading(.arithmetic, expression: "2^-100", display: ["1"], values: ["1"])
+        #expect(tiny.deviceAnswer() == nil, "six figures of 7.9e-31 don't fit in 30 places")
+        let power = reading(.arithmetic, expression: "3^50", display: ["123"], values: ["123"])
+        #expect(power.deviceAnswer() == nil)
+        #expect(isRejected(MathVerifier.verify(power.recomputingOnDevice())))
+        #expect(MathFormat.number(1e300) == nil)
+    }
+
     @Test func aQuadraticWithAWrongRootIsFixed() {
         let read = reading(.solve, equation: ("x^2-5x+6", "0"), display: ["x = 2", "x = 4"], values: ["2", "4"])
         let fixed = read.recomputingOnDevice()

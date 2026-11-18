@@ -60,7 +60,7 @@ extension MathReading {
             guard !evaluation.overflowed, !evaluation.inconclusive else { return nil }
             return Answer(displayLines: ["undefined"], values: [], expression: nil, matrix: nil)
         }
-        guard let shown = MathFormat.number(evaluation.value) else { return nil }
+        guard let shown = MathFormat.number(evaluation.value, noise: 4 * evaluation.roundingError) else { return nil }
         return Answer(displayLines: [shown], values: [shown], expression: nil, matrix: nil)
     }
 
@@ -202,7 +202,7 @@ extension MathReading {
         }
         if operation == .eigenvalues {
             guard operands.count == 1, let eigenvalues = ExactMatrix.realEigenvalues(operands[0]) else { return nil }
-            let values = eigenvalues.compactMap(MathFormat.number)
+            let values = eigenvalues.compactMap { MathFormat.number($0) }
             guard values.count == eigenvalues.count else { return nil }
             return Answer(displayLines: [values.joined(separator: ", ")], values: values, expression: nil, matrix: nil)
         }
@@ -379,12 +379,19 @@ enum MathFormat {
         value.denominator <= largestDenominator ? value.description : decimal(value.double)
     }
 
-    static func number(_ x: Double) -> String? {
-        guard x.isFinite else { return nil }
+    // `noise` bounds how far rounding may have moved x (an Evaluation's roundingError): within it of zero is zero, and
+    // past it nothing is. Without one, anything within 1e-12 of zero is zero, so 3.98e-19 was written "0".
+    static func number(_ x: Double, noise: Double? = nil) -> String? {
+        guard x.isFinite, noise?.isFinite ?? true else { return nil }
+        if let noise, abs(x) <= noise { return "0" }
         if x == x.rounded(), abs(x) < 0x1p53 { return String(Int64(x)) }
-        if let fraction = Rational.approximating(x, maximumDenominator: largestDenominator, tolerance: 1e-12 * max(1, abs(x))) {
+        let tolerance = noise.map { max($0, 1e-12 * abs(x)) } ?? 1e-12 * max(1, abs(x))
+        if let fraction = Rational.approximating(x, maximumDenominator: largestDenominator, tolerance: tolerance) {
             return fraction.description
         }
+        // Past 2^53 a Double no longer holds every digit, and below 1e-24 six figures need more than decimal's 30
+        // places: either way the digits written would be invented.
+        guard abs(x) < 0x1p53, abs(x) >= 1e-24 else { return nil }
         return decimal(x)
     }
 
