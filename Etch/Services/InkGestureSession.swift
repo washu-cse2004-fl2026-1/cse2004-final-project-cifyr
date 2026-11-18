@@ -193,6 +193,11 @@ final class InkGestureSession: ObservableObject {
     // The page whose selected ink is off it for a drag; persistableDrawing puts that ink back for saves.
     var liftedPageID: UUID? { drag?.pageID }
     private var recordCache: [UUID: InkGestureStrokeRecord] = [:]
+    private var boundsCache = StrokeBoundsCache()
+    // The stroke each page was last written with, so an "=" finds the stroke before it without reading every date.
+    private var lastWritten: [UUID: PKStroke] = [:]
+    // Off only in tests, which run every cached path against the plain one it replaces.
+    var usesStrokeCaches = true
 
     // A move or resize in progress. The selected strokes leave the page while a picture of them follows the finger;
     // they come back once, transformed, against the page as it is then, so ink written mid-drag survives and a drag the
@@ -276,6 +281,8 @@ final class InkGestureSession: ObservableObject {
         }
         // Cached, so the next strokes written around this one find it ready when they look for ink nearby.
         let records = commit.addedStrokes.map(cachedRecord)
+        let previouslyWritten = lastWritten[pageID]
+        if let newest = commit.addedStrokes.last { lastWritten[pageID] = newest }
         strokeSerial &+= 1
         logger.debug("Stroke commit on page \(pageID.uuidString, privacy: .public): +\(records.count) -\(commit.removedStrokeIDs.count) \(records.map(Self.describe).joined(separator: " | "), privacy: .public)")
         trace.log("stroke", pageID: pageID, fields: [
@@ -343,7 +350,9 @@ final class InkGestureSession: ObservableObject {
         }
         if tools.tool == .pen { environment.handwriting?.observe(commit.addedStrokes, pageID: pageID) }
         processSingleInteraction(commit, records: records)
-        if records.count == 1, let record = records.first { checkForEquation(record, pageID: pageID, before: commit.before) }
+        if records.count == 1, let record = records.first {
+            checkForEquation(record, pageID: pageID, before: commit.before, written: previouslyWritten)
+        }
     }
 
     // "12+7=": once the writer pauses after an "=" that follows writing, the "=" is offered with still dashes and "Tap
@@ -351,10 +360,10 @@ final class InkGestureSession: ObservableObject {
     // is the writer's own Ollama the picture is read ahead, so the answer is often there by the tap; Claude is asked
     // only after it. A tap shows the answer faintly in place, after "Working it out…" while it isn't back; a second tap
     // writes it. Remote answers are offered only once MathVerifier has checked them.
-    private func checkForEquation(_ record: InkGestureStrokeRecord, pageID: UUID, before: PKDrawing) {
+    private func checkForEquation(_ record: InkGestureStrokeRecord, pageID: UUID, before: PKDrawing, written: PKStroke?) {
         // Most strokes aren't a bar, so the page isn't searched for the stroke before them.
         guard tools.tool == .pen, proposal == nil, InkMath.isEqualsBar(record),
-              let previousStroke = before.strokes.max(by: { $0.path.creationDate < $1.path.creationDate }) else { return }
+              let previousStroke = newestStroke(in: before, written: written) else { return }
         let previous = cachedRecord(previousStroke)
         guard InkMath.isEqualsSign(previous, record) else { return }
         let equals = previous.bounds.union(record.bounds)
@@ -808,7 +817,12 @@ final class InkGestureSession: ObservableObject {
     private func checklistLine(beside box: InkGestureStrokeRecord, in drawing: PKDrawing) -> [PKStroke] {
         let band = box.bounds
         let height = max(band.height, 12)
-        let candidates = drawing.strokes.compactMap { stroke -> (stroke: PKStroke, bounds: CGRect)? in
+        // Records only for ink that can pass the test below: right of the box, its points no further above or below
+        // than a centered stroke 3.5 boxes tall reaches (render bounds hold the points, padded for safety).
+        let rows = band.midY - height * 2.65 - 8
+        let reachable = CGRect(x: band.maxX - 10, y: rows, width: .greatestFiniteMagnitude / 4, height: height * 5.3 + 16)
+        let nearby = usesStrokeCaches ? drawing.strokes.filter { renderBounds(of: $0).intersects(reachable) } : drawing.strokes
+        let candidates = nearby.compactMap { stroke -> (stroke: PKStroke, bounds: CGRect)? in
             guard stroke.id != box.id, !ShapeFill.isFill(stroke) else { return nil }
             let bounds = cachedRecord(stroke).bounds
             guard bounds.minX >= band.maxX - 2, abs(bounds.midY - band.midY) <= height * 0.9, bounds.height <= height * 3.5 else { return nil }
@@ -862,7 +876,8 @@ final class InkGestureSession: ObservableObject {
 
     // An eraser tap that removed ink may be the start of the taps back to the pen; keep it so it can be put back.
     private func recordErasure(_ commit: NotebookStrokeCommit) {
-        let entry = recordDrawingChange(pageID: commit.pageID, before: commit.before, after: commit.after, name: "Erase")
+        let entry = recordDrawingChange(pageID: commit.pageID, before: commit.before, after: commit.after, name: "Erase",
+                                        changed: commit.changesStrokes)
         guard tools.tool == .eraser else { return }
         let now = environment.now()
         recentErasures.removeAll { now - $0.time > 1.2 }
@@ -1802,7 +1817,7 @@ final class InkGestureSession: ObservableObject {
                 return
             }
         }
-        recordDrawingChange(pageID: commit.pageID, before: commit.before, after: commit.after, name: "Write")
+        recordDrawingChange(pageID: commit.pageID, before: commit.before, after: commit.after, name: "Write", changed: commit.changesStrokes)
     }
 
     // A loop with no ink inside still offers to select the pictures in it, or on a PDF or picture page the area itself,
@@ -1863,7 +1878,7 @@ final class InkGestureSession: ObservableObject {
             let bounds = records.reduce(into: CGRect.null) { $0 = $0.union($1.bounds) }
             let loop = InkShapeRecognizer.isControlCircle(previousHand.points) ? previous.record : currentRecord
             let margin = (loop.bounds.width + loop.bounds.height) / 2 * 0.35
-            if previous.before.strokes.contains(where: { $0.renderBounds.intersects(bounds.insetBy(dx: -margin, dy: -margin)) }) {
+            if hasInk(in: previous.before, intersecting: bounds.insetBy(dx: -margin, dy: -margin)) {
                 logger.debug("Circle-and-line control rejected: other ink is close by, so it is probably a symbol")
             } else {
                 logger.debug("Circle-and-line control \(String(describing: control), privacy: .public); waiting for a pause")
@@ -1888,7 +1903,7 @@ final class InkGestureSession: ObservableObject {
                 // half its height on each side, as wide as a letter at that size.
                 let height = records.map(\.bounds.height).max() ?? 0
                 let markBounds = records.reduce(into: CGRect.null) { $0 = $0.union($1.bounds) }.insetBy(dx: -max(10, height * 0.5), dy: -6)
-                if previous.before.strokes.contains(where: { $0.renderBounds.intersects(markBounds) }) {
+                if hasInk(in: previous.before, intersecting: markBounds) {
                     logger.debug("Color-cycle bars rejected: they touch existing ink, so they are probably letter stems")
                     return false
                 }
@@ -2507,9 +2522,10 @@ final class InkGestureSession: ObservableObject {
     }
 
     @discardableResult
-    private func recordDrawingChange(pageID: UUID, before: PKDrawing, after: PKDrawing, name: String) -> UUID? {
+    private func recordDrawingChange(pageID: UUID, before: PKDrawing, after: PKDrawing, name: String, changed: Bool = false) -> UUID? {
         // PKDrawing equality is not by content, so rebuilt drawings with the same strokes would add a step undo can't show.
-        guard !before.hasSameStrokes(as: after) else { return nil }
+        // A commit that added or removed strokes has already shown the change, and reading both pages' strokes isn't free.
+        guard (changed && usesStrokeCaches) || !before.hasSameStrokes(as: after) else { return nil }
         return history.record(name: name) { [weak self] in
             self?.environment.applyDrawing(before, pageID)
         } redo: { [weak self] in
@@ -2638,7 +2654,7 @@ final class InkGestureSession: ObservableObject {
     private func isMenuLine(_ record: InkGestureStrokeRecord, existing: PKDrawing) -> Bool {
         guard isMenuLength(record) else { return false }
         let clearance = record.bounds.insetBy(dx: -8, dy: -32)
-        return !existing.strokes.contains { $0.renderBounds.intersects(clearance) }
+        return !hasInk(in: existing, intersecting: clearance)
     }
 
     private func setRejection(_ rejection: String?) {
@@ -2707,7 +2723,7 @@ final class InkGestureSession: ObservableObject {
         guard !area.isNull else { return [] }
         let reach = area.insetBy(dx: -12, dy: -12)
         return drawing.strokes.compactMap { stroke in
-            stroke.renderBounds.intersects(reach) ? cachedRecord(stroke) : nil
+            renderBounds(of: stroke).intersects(reach) ? cachedRecord(stroke) : nil
         }
     }
 
@@ -2724,8 +2740,26 @@ final class InkGestureSession: ObservableObject {
         let reach = area.insetBy(dx: -12, dy: -12)
         let spacing = Self.scratchInkSpacing(scale: scale)
         return drawing.strokes.compactMap { stroke in
-            stroke.renderBounds.intersects(reach) ? Self.record(for: stroke, spacing: spacing) : nil
+            renderBounds(of: stroke).intersects(reach) ? Self.record(for: stroke, spacing: spacing) : nil
         }
+    }
+
+    // Writing appends, so the stroke last written on the page is normally its last; when ink was added, removed or put
+    // back since, every stroke's date is read.
+    private func newestStroke(in drawing: PKDrawing, written: PKStroke?) -> PKStroke? {
+        let strokes = drawing.strokes
+        if usesStrokeCaches, let written, strokes.last?.id == written.id { return written }
+        return strokes.max { $0.path.creationDate < $1.path.creationDate }
+    }
+
+    private func renderBounds(of stroke: PKStroke) -> CGRect {
+        usesStrokeCaches ? boundsCache.bounds(of: stroke) : stroke.renderBounds
+    }
+
+    private func hasInk(in drawing: PKDrawing, intersecting area: CGRect) -> Bool {
+        usesStrokeCaches
+            ? boundsCache.containsStroke(in: drawing, intersecting: area)
+            : drawing.strokes.contains { $0.renderBounds.intersects(area) }
     }
 
     // A stroke never changes under its ID (moves and resizes make new strokes), so its record can be kept.

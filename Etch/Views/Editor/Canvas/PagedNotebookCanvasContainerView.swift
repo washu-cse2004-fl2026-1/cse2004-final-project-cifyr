@@ -48,6 +48,8 @@ final class PagedNotebookCanvasContainerView: UIView {
     var holdPreviewLayers: [CALayer] = []
     // The strokes a scratch-out being drawn is fading, so the preview is redrawn only when that changes.
     var scratchPreview: Set<UUID> = []
+    // Page ink bounds for that check, which runs every 120 ms while a scribble is drawn.
+    var scratchInkBounds = StrokeBoundsCache()
     // A held stroke that snapped to a clean shape, following the tip until it lifts.
     var liveShape: LiveShape?
     // The snap took this touch's ink from PencilKit, so no stroke will land for it.
