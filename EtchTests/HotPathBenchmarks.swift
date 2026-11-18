@@ -47,6 +47,24 @@ struct HotPathBenchmarks {
         #expect(commit.median < 500)
     }
 
+    // What the main actor spends on one stroke's gesture trace line with diagnostics on (the file write is not
+    // counted once it moves off the main actor).
+    @Test func traceLinePerStroke() {
+        let suite = "EtchBenchTrace-\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suite)!
+        defaults.set(true, forKey: InkGestureTrace.enabledKey)
+        let trace = InkGestureTrace(defaults: defaults, fileURL: FileManager.default.temporaryDirectory.appendingPathComponent("\(suite).jsonl"))
+        let records = BenchPage.lineOfWriting(at: CGPoint(x: 60, y: 200), strokes: 60).map { stroke in
+            InkGestureStrokeRecord(points: stroke.path.map(\.location), beganAt: 0, endedAt: 0.2)
+        }
+        let clock = ContinuousClock()
+        let samples = records.map { record in
+            clock.measure { trace.log("stroke", pageID: UUID(), fields: ["kind": "plain", "points": "\(record.points.count)"], strokes: [record]) }
+        }
+        let result = Bench.report("trace.log-stroke", samples)
+        #expect(result.median < 500)
+    }
+
     // Runs plain-writing commits on a 3000-stroke page for about ten seconds so a sampler can attach
     // (TEST_RUNNER_ETCH_BENCH_PROFILE=1 xcodebuild test ..., then `sample Etch 5`).
     @Test(.enabled(if: BenchPage.profiling))

@@ -198,6 +198,7 @@ struct SettingsNotebookView: View {
             return
         }
         let url = Self.traceURL
+        InkGestureTrace.drain()
         guard FileManager.default.fileExists(atPath: url.path) else {
             logger.info("No gesture trace to share yet at \(url.path, privacy: .public)")
             traceProblem = "Nothing recorded yet. Try a gesture, then share."

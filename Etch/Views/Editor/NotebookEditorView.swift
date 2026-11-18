@@ -240,6 +240,7 @@ struct NotebookEditorView: View {
                 },
                 onShareGestureTrace: {
                     showingControls = false
+                    InkGestureTrace.drain()
                     shareURL = session.trace.fileURL
                 },
                 onEditPages: {
