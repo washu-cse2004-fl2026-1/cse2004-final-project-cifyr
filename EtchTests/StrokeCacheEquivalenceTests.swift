@@ -58,8 +58,11 @@ struct StrokeCacheEquivalenceTests {
             harness.session.environment.mathReader = { { _, _ in throw CancellationError() } }
         }
         var outcomes: [String: Int] = [:]
+        var clock = Date()
         for step in 0..<28 {
-            let gesture = Self.gesture(step: step, page: page, random: &random)
+            // After every stroke already on the page, the session's own included (those are dated when made).
+            let gesture = Self.gesture(step: step, start: max(clock, Date()), random: &random)
+            clock = gesture.strokes.flatMap { $0 }.map(\.path.creationDate).max()!.addingTimeInterval(30)
             inputs.formUnion(gesture.strokes.flatMap { $0 }.map(\.id))
             for harness in [cached, plain] {
                 for part in gesture.strokes {
@@ -84,48 +87,54 @@ struct StrokeCacheEquivalenceTests {
         print("ETCH-EQUIV seed \(seed) outcomes \(outcomes.sorted { $0.key < $1.key })")
     }
 
+    // Strokes are dated in the order written, as PencilKit dates them: the page in the past, each gesture after all ink
+    // before it. Left to the synthesizer, page ink would be dated seconds ahead and an "=" bar would not be the newest.
+    private static let written = Date().addingTimeInterval(-1_000_000)
+
     // Each kind of gesture the changed paths judge, in turn, at random places on and off the page's writing.
-    private static func gesture(step: Int, page: PKDrawing, random: inout StoreFuzzTests.SeededRandom) -> (name: String, strokes: [[PKStroke]]) {
+    private static func gesture(step: Int, start: Date, random: inout StoreFuzzTests.SeededRandom) -> (name: String, strokes: [[PKStroke]]) {
+        let later = start.addingTimeInterval(20)
         let inWriting = CGPoint(x: CGFloat.random(in: 80...1_100, using: &random), y: CGFloat.random(in: 120...700, using: &random))
         let open = CGPoint(x: CGFloat.random(in: 80...900, using: &random), y: CGFloat.random(in: 1_100...1_400, using: &random))
         let spot = Bool.random(using: &random) ? inWriting : open
         switch step % 9 {
         case 0:
-            return ("word", [InkGestureSynthesizer.handwriting(["ion", "milk", "flux", "ab"].randomElement(using: &random)!, origin: spot)])
+            return ("word", [InkGestureSynthesizer.handwriting(["ion", "milk", "flux", "ab"].randomElement(using: &random)!, origin: spot, start: start)])
         case 1:
             // Most in rows of their own, where the = is offered; some among writing, where it mostly isn't.
             let row = CGPoint(x: min(spot.x, 600), y: 1_700 + CGFloat(step / 9) * 90)
             let origin = step % 27 == 19 ? spot : row
-            return ("equals", [InkGestureSynthesizer.handwriting(["12+7=", "3+4=", "9-5="].randomElement(using: &random)!, origin: origin)])
+            return ("equals", [InkGestureSynthesizer.handwriting(["12+7=", "3+4=", "9-5="].randomElement(using: &random)!, origin: origin, start: start)])
         case 2:
             let box = CGRect(x: spot.x, y: spot.y, width: 26, height: 26)
             let boxStroke = InkGestureSynthesizer.polyline([
                 CGPoint(x: box.minX, y: box.minY), CGPoint(x: box.maxX, y: box.minY + 1), CGPoint(x: box.maxX - 1, y: box.maxY),
                 CGPoint(x: box.minX + 1, y: box.maxY - 1), CGPoint(x: box.minX, y: box.minY + 3)
-            ])
-            let words = InkGestureSynthesizer.handwriting("buy milk", origin: CGPoint(x: box.maxX + 16, y: box.maxY - 4))
-            return ("tick", [[boxStroke] + words, [CheckboxTests.tick(in: boxStroke.renderBounds)]])
+            ], start: start)
+            let words = InkGestureSynthesizer.handwriting("buy milk", origin: CGPoint(x: box.maxX + 16, y: box.maxY - 4), start: start.addingTimeInterval(2))
+            return ("tick", [[boxStroke] + words, [CheckboxTests.tick(in: boxStroke.renderBounds, start: later)]])
         case 3:
-            let word = InkGestureSynthesizer.handwriting("milk", origin: spot)
+            let word = InkGestureSynthesizer.handwriting("milk", origin: spot, start: start)
             let bounds = InkGestureSynthesizer.bounds(of: word)
             let wiggle = QuickWiggleEraseTests.wiggle(at: CGPoint(x: bounds.minX - 4, y: bounds.minY - 4), passes: 9,
-                                                      amplitude: bounds.height + 8, width: bounds.width + 8, duration: 0.5)
+                                                      amplitude: bounds.height + 8, width: bounds.width + 8, duration: 0.5, start: later)
             return ("scratch", [word, [wiggle]])
         case 4:
             let length = CGFloat.random(in: 120...400, using: &random)
-            return ("line", [[InkGestureSynthesizer.line(from: spot, to: CGPoint(x: spot.x + length, y: spot.y + 2))]])
+            return ("line", [[InkGestureSynthesizer.line(from: spot, to: CGPoint(x: spot.x + length, y: spot.y + 2), start: start)]])
         case 5:
-            return ("bars", [ColorBarVariantTests.pair(ColorBarVariantTests.Bars(name: "upright"), x: spot.x, top: spot.y)])
+            return ("bars", [ColorBarVariantTests.pair(ColorBarVariantTests.Bars(name: "upright"), x: spot.x, top: spot.y, start: start)])
         case 6:
-            let circle = InkGestureSynthesizer.loop(around: CGRect(origin: spot, size: .zero), padding: 42, gapFraction: 0.02)
+            let circle = InkGestureSynthesizer.loop(around: CGRect(origin: spot, size: .zero), padding: 42, gapFraction: 0.02, start: start)
             let stem = InkGestureSynthesizer.line(from: CGPoint(x: spot.x - 46, y: spot.y), to: CGPoint(x: spot.x + 46, y: spot.y),
-                                                  start: Date().addingTimeInterval(0.6))
+                                                  start: start.addingTimeInterval(0.6))
             return ("dial", [[circle, stem]])
         case 7:
             let area = CGRect(x: spot.x, y: spot.y, width: CGFloat.random(in: 60...240, using: &random), height: 50)
-            return ("loop", [[InkGestureSynthesizer.loop(around: area)]])
+            return ("loop", [[InkGestureSynthesizer.loop(around: area, start: start)]])
         default:
-            return ("taps", [[InkGestureSynthesizer.tap(at: spot), InkGestureSynthesizer.tap(at: CGPoint(x: spot.x + 4, y: spot.y + 2))]])
+            return ("taps", [[InkGestureSynthesizer.tap(at: spot, start: start),
+                              InkGestureSynthesizer.tap(at: CGPoint(x: spot.x + 4, y: spot.y + 2), start: start.addingTimeInterval(0.2))]])
         }
     }
 
@@ -135,7 +144,8 @@ struct StrokeCacheEquivalenceTests {
         var strokes: [PKStroke] = []
         while strokes.count < count {
             let origin = CGPoint(x: CGFloat.random(in: 40...1_100, using: &random), y: CGFloat.random(in: 100...760, using: &random))
-            var written = InkGestureSynthesizer.handwriting(phrases.randomElement(using: &random)!, origin: origin)
+            var written = InkGestureSynthesizer.handwriting(phrases.randomElement(using: &random)!, origin: origin,
+                                                            start: Self.written.addingTimeInterval(Double(strokes.count) * 10))
             if Int.random(in: 0..<5, using: &random) == 0 {
                 let shift = CGAffineTransform(translationX: CGFloat.random(in: -30...30, using: &random), y: CGFloat.random(in: -20...20, using: &random))
                 written = written.map { InkGestureSession.copy($0, transformedBy: shift) }

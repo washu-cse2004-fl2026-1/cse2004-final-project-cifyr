@@ -194,6 +194,8 @@ final class InkGestureSession: ObservableObject {
     var liftedPageID: UUID? { drag?.pageID }
     private var recordCache: [UUID: InkGestureStrokeRecord] = [:]
     private var boundsCache = StrokeBoundsCache()
+    // The stroke each page was last written with, so an "=" finds the stroke before it without reading every date.
+    private var lastWritten: [UUID: PKStroke] = [:]
     // Off only in tests, which run every cached path against the plain one it replaces.
     var usesStrokeCaches = true
 
@@ -279,6 +281,8 @@ final class InkGestureSession: ObservableObject {
         }
         // Cached, so the next strokes written around this one find it ready when they look for ink nearby.
         let records = commit.addedStrokes.map(cachedRecord)
+        let previouslyWritten = lastWritten[pageID]
+        if let newest = commit.addedStrokes.last { lastWritten[pageID] = newest }
         strokeSerial &+= 1
         logger.debug("Stroke commit on page \(pageID.uuidString, privacy: .public): +\(records.count) -\(commit.removedStrokeIDs.count) \(records.map(Self.describe).joined(separator: " | "), privacy: .public)")
         trace.log("stroke", pageID: pageID, fields: [
@@ -346,7 +350,9 @@ final class InkGestureSession: ObservableObject {
         }
         if tools.tool == .pen { environment.handwriting?.observe(commit.addedStrokes, pageID: pageID) }
         processSingleInteraction(commit, records: records)
-        if records.count == 1, let record = records.first { checkForEquation(record, pageID: pageID, before: commit.before) }
+        if records.count == 1, let record = records.first {
+            checkForEquation(record, pageID: pageID, before: commit.before, written: previouslyWritten)
+        }
     }
 
     // "12+7=": once the writer pauses after an "=" that follows writing, the "=" is offered with still dashes and "Tap
@@ -354,10 +360,10 @@ final class InkGestureSession: ObservableObject {
     // is the writer's own Ollama the picture is read ahead, so the answer is often there by the tap; Claude is asked
     // only after it. A tap shows the answer faintly in place, after "Working it out…" while it isn't back; a second tap
     // writes it. Remote answers are offered only once MathVerifier has checked them.
-    private func checkForEquation(_ record: InkGestureStrokeRecord, pageID: UUID, before: PKDrawing) {
+    private func checkForEquation(_ record: InkGestureStrokeRecord, pageID: UUID, before: PKDrawing, written: PKStroke?) {
         // Most strokes aren't a bar, so the page isn't searched for the stroke before them.
         guard tools.tool == .pen, proposal == nil, InkMath.isEqualsBar(record),
-              let previousStroke = before.strokes.max(by: { $0.path.creationDate < $1.path.creationDate }) else { return }
+              let previousStroke = newestStroke(in: before, written: written) else { return }
         let previous = cachedRecord(previousStroke)
         guard InkMath.isEqualsSign(previous, record) else { return }
         let equals = previous.bounds.union(record.bounds)
@@ -2736,6 +2742,14 @@ final class InkGestureSession: ObservableObject {
         return drawing.strokes.compactMap { stroke in
             renderBounds(of: stroke).intersects(reach) ? Self.record(for: stroke, spacing: spacing) : nil
         }
+    }
+
+    // Writing appends, so the stroke last written on the page is normally its last; when ink was added, removed or put
+    // back since, every stroke's date is read.
+    private func newestStroke(in drawing: PKDrawing, written: PKStroke?) -> PKStroke? {
+        let strokes = drawing.strokes
+        if usesStrokeCaches, let written, strokes.last?.id == written.id { return written }
+        return strokes.max { $0.path.creationDate < $1.path.creationDate }
     }
 
     private func renderBounds(of stroke: PKStroke) -> CGRect {
