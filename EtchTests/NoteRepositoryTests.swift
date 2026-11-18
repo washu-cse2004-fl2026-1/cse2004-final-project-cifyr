@@ -220,4 +220,19 @@ struct NoteRepositoryTests {
 
         #expect(try await repository.loadLibrary() == first)
     }
+
+    @Test func aLibrarySnapshotOlderThanTheOneWrittenIsDropped() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        let repository = NoteRepository(rootURL: root)
+        let older = LibrarySnapshot(notebooks: [Notebook.make(name: "Older")])
+        let newer = LibrarySnapshot(notebooks: [Notebook.make(name: "Newer")])
+
+        try await repository.saveLibrary(newer, sequence: 2)
+        try await repository.saveLibrary(older, sequence: 1)
+        #expect(try await repository.loadLibrary().notebooks.map(\.name) == ["Newer"])
+
+        let newest = LibrarySnapshot(notebooks: [Notebook.make(name: "Newest")])
+        try await repository.saveLibrary(newest, sequence: 3)
+        #expect(try await repository.loadLibrary().notebooks.map(\.name) == ["Newest"])
+    }
 }

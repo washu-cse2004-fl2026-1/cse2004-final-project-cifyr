@@ -28,6 +28,9 @@ actor NoteRepository {
     private var knownDirectories: Set<URL> = []
     // When each page's newest kept version was taken (distantPast for none), so most saves skip listing its folder.
     private var newestVersionDates: [URL: Date] = [:]
+    // The newest library snapshot written, by its caller's number. This actor runs queued calls highest priority
+    // first, so a snapshot taken earlier on a lower-priority task can arrive after a newer one; it is dropped.
+    private var newestLibrarySequence: UInt64 = 0
 
     init(rootURL: URL? = nil, fileManager: FileManager = .default) {
         self.fileManager = fileManager
@@ -66,9 +69,14 @@ actor NoteRepository {
         }
     }
 
-    func saveLibrary(_ snapshot: LibrarySnapshot) throws {
+    // `sequence` numbers snapshots in the order they were taken; nil always writes.
+    func saveLibrary(_ snapshot: LibrarySnapshot, sequence: UInt64? = nil) throws {
+        if let sequence, sequence <= newestLibrarySequence {
+            logger.info("Dropping library snapshot \(sequence): newer snapshot \(self.newestLibrarySequence) is already written")
+            return
+        }
         try prepareRoot()
-        logger.debug("Saving library with \(snapshot.notebooks.count) notebooks and \(snapshot.folders.count) folders")
+        logger.debug("Saving library snapshot \(sequence.map(String.init) ?? "unnumbered", privacy: .public) with \(snapshot.notebooks.count) notebooks and \(snapshot.folders.count) folders")
         let data = try encoder.encode(snapshot)
         let libraryURL = rootURL.appendingPathComponent("library.json")
         let backupURL = rootURL.appendingPathComponent("library.backup.json")
@@ -79,6 +87,7 @@ actor NoteRepository {
             try fileManager.copyItem(at: libraryURL, to: backupURL)
         }
         try data.write(to: libraryURL, options: .atomic)
+        if let sequence { newestLibrarySequence = sequence }
     }
 
     func saveDrawing(_ data: Data, notebookID: UUID, pageID: UUID, now: Date = .now) throws {

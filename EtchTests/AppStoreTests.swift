@@ -646,4 +646,153 @@ struct PracticeNotebookTests {
         #expect(redrawn.pages.first?.backgroundAsset != practice.pages.first?.backgroundAsset, "sheet redrawn")
         #expect(!store.library.notebooks.contains { $0.id == doomed })
     }
+
+}
+
+extension AppStoreTests {
+    // Library saves reach the repository actor from tasks of different priorities, and an actor runs queued work
+    // highest priority first. An older snapshot queued at low priority then landed after a newer one.
+    @Test func aLibrarySaveQueuedAtLowPriorityNeverLandsOverANewerOne() async throws {
+        for attempt in 0..<5 {
+            let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+            let files = RepositoryGate()
+            let repository = NoteRepository(rootURL: root, fileManager: files.fileManager())
+            let store = AppStore(repository: repository)
+            await store.load()
+            let quick = try #require(store.selectedNotebookID)
+
+            // A sync's page write holds the repository, so both library saves below queue up behind it.
+            files.arm()
+            let hold = Task.detached { try? await repository.saveDrawing(Data([1]), notebookID: quick, pageID: UUID()) }
+            try await files.waitUntilHeld()
+            let older = Task(priority: .background) { await store.renameNotebook(id: quick, name: "Older") }
+            while store.library.notebooks.first(where: { $0.id == quick })?.name != "Older" { await Task.yield() }
+            let newer = Task(priority: .userInitiated) { await store.createNotebook(name: "Newer") }
+            while !store.library.notebooks.contains(where: { $0.name == "Newer" }) { await Task.yield() }
+            try await Task.sleep(for: .milliseconds(50))
+            files.release()
+            await hold.value
+            await older.value
+            _ = await newer.value
+
+            let onDisk = try await NoteRepository(rootURL: root).loadLibrary()
+            #expect(onDisk.notebooks.contains { $0.name == "Newer" }, "attempt \(attempt): the newest library is on disk")
+            #expect(onDisk.notebooks.contains { $0.name == "Older" }, "attempt \(attempt)")
+        }
+    }
+
+    // The editor's flush saved every page it touched since its last flush, changed or not. When iCloud sync pulled
+    // another iPad's ink under a page after its last save, the flush wrote the editor's older copy back, and the
+    // next round pushed it as a local edit.
+    @Test func aFlushOfUnchangedInkNeverWritesOverInkSyncPulledUnderIt() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        let repository = NoteRepository(rootURL: root)
+        let store = AppStore(repository: repository)
+        await store.load()
+        let notebook = try #require(store.selectedNotebook)
+        let pageID = try #require(notebook.pages.first?.id)
+        let session = GestureHarness().session
+        let mine = PKDrawing(strokes: InkGestureSynthesizer.handwriting("mine", origin: CGPoint(x: 80, y: 120)))
+        let theirs = PKDrawing(strokes: InkGestureSynthesizer.handwriting("mine and theirs", origin: CGPoint(x: 80, y: 120)))
+
+        // The editor as it stands after a stroke: the page marked for the next flush and its ink handed over.
+        let drawings = PageDrawings()
+        drawings.markLoaded(pageID)
+        drawings[pageID] = mine
+        let unsaved = PageIDSet()
+        unsaved.ids.insert(pageID)
+        let handed = HandedInk()
+        handed.record(mine, for: pageID)
+        store.scheduleDrawingSave(notebookID: notebook.id, pageID: pageID, drawing: mine)
+        await store.saveUnsavedDrawings(reason: "debounced save", whileWriting: true)
+
+        let local = AppStoreSyncLocal(store: store, repository: repository)
+        #expect(try await local.writeDrawing(theirs.dataRepresentation(), notebookID: notebook.id, pageID: pageID) != nil)
+        // The editor rebuilt for the pulled ink flushes on its way out, still holding the ink from before the pull.
+        await NotebookEditorView.flush(drawings, unsaved: unsaved, handed: handed, session: session, store: store, notebookID: notebook.id)
+        #expect(try await repository.loadDrawing(notebookID: notebook.id, pageID: pageID) == theirs.dataRepresentation(), "the pulled ink stays")
+
+        // Ink that changed since it was handed over is still written.
+        var more = mine
+        more.strokes += InkGestureSynthesizer.handwriting("new", origin: CGPoint(x: 80, y: 300))
+        drawings[pageID] = more
+        unsaved.ids.insert(pageID)
+        await NotebookEditorView.flush(drawings, unsaved: unsaved, handed: handed, session: session, store: store, notebookID: notebook.id)
+        #expect(try await repository.loadDrawing(notebookID: notebook.id, pageID: pageID) == more.dataRepresentation())
+
+        // A new editor that lands on ink the store wrote earlier (erasing what another iPad added) still saves it.
+        let local2 = AppStoreSyncLocal(store: store, repository: repository)
+        #expect(try await local2.writeDrawing(theirs.dataRepresentation(), notebookID: notebook.id, pageID: pageID) != nil)
+        let next = PageDrawings()
+        next.markLoaded(pageID)
+        next[pageID] = more
+        let nextUnsaved = PageIDSet()
+        nextUnsaved.ids.insert(pageID)
+        await NotebookEditorView.flush(next, unsaved: nextUnsaved, handed: HandedInk(), session: session, store: store, notebookID: notebook.id)
+        #expect(try await repository.loadDrawing(notebookID: notebook.id, pageID: pageID) == more.dataRepresentation())
+    }
+
+    // One finished debounce task per page used to stay in the store for the app's life.
+    @Test func debouncedSavesLeaveNoTasksBehind() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        let store = AppStore(repository: NoteRepository(rootURL: root))
+        await store.load()
+        let notebookID = try #require(store.selectedNotebookID)
+        let pages = [try #require(store.selectedNotebook?.pages.first?.id)]
+            + [try #require(await store.addPage(to: notebookID)), try #require(await store.addPage(to: notebookID))]
+        let drawing = PKDrawing(strokes: InkGestureSynthesizer.handwriting("ink", origin: CGPoint(x: 80, y: 120)))
+
+        for pageID in pages { store.scheduleDrawingSave(notebookID: notebookID, pageID: pageID, drawing: drawing) }
+        while store.hasUnsavedDrawings { try await Task.sleep(for: .milliseconds(50)) }
+        try await Task.sleep(for: .milliseconds(50))
+        #expect(store.scheduledSaveCount == 0, "debounced saves that ran")
+
+        for pageID in pages { store.scheduleDrawingSave(notebookID: notebookID, pageID: pageID, drawing: drawing) }
+        await store.saveUnsavedDrawings(reason: "notebook closed")
+        #expect(store.scheduledSaveCount == 0, "debounced saves a flush took over")
+    }
+}
+
+// Holds the repository actor inside its next page write until released, so other calls queue up behind it.
+final class RepositoryGate: @unchecked Sendable {
+    private let lock = NSLock()
+    private var armed = false
+    private var held = false
+    private let gate = DispatchSemaphore(value: 0)
+
+    func arm() { lock.withLock { armed = true } }
+    func release() { gate.signal() }
+
+    func waitUntilHeld() async throws {
+        let deadline = ContinuousClock.now + .seconds(10)
+        while !lock.withLock({ held }) {
+            guard ContinuousClock.now < deadline else { throw CancellationError() }
+            try await Task.sleep(for: .milliseconds(5))
+        }
+    }
+
+    fileprivate func pass() {
+        let hold = lock.withLock { () -> Bool in
+            defer { armed = false }
+            held = held || armed
+            return armed
+        }
+        if hold { gate.wait() }
+    }
+
+    func fileManager() -> FileManager { GatedFileManager(gate: self) }
+}
+
+private final class GatedFileManager: FileManager {
+    let gate: RepositoryGate
+    init(gate: RepositoryGate) {
+        self.gate = gate
+        super.init()
+    }
+
+    // keepVersion asks for the page's attributes on every saveDrawing.
+    override func attributesOfItem(atPath path: String) throws -> [FileAttributeKey: Any] {
+        gate.pass()
+        return try super.attributesOfItem(atPath: path)
+    }
 }
