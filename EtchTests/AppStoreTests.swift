@@ -680,6 +680,57 @@ extension AppStoreTests {
             #expect(onDisk.notebooks.contains { $0.name == "Older" }, "attempt \(attempt)")
         }
     }
+
+    // The editor's flush saved every page it touched since its last flush, changed or not. When iCloud sync pulled
+    // another iPad's ink under a page after its last save, the flush wrote the editor's older copy back, and the
+    // next round pushed it as a local edit.
+    @Test func aFlushOfUnchangedInkNeverWritesOverInkSyncPulledUnderIt() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        let repository = NoteRepository(rootURL: root)
+        let store = AppStore(repository: repository)
+        await store.load()
+        let notebook = try #require(store.selectedNotebook)
+        let pageID = try #require(notebook.pages.first?.id)
+        let session = GestureHarness().session
+        let mine = PKDrawing(strokes: InkGestureSynthesizer.handwriting("mine", origin: CGPoint(x: 80, y: 120)))
+        let theirs = PKDrawing(strokes: InkGestureSynthesizer.handwriting("mine and theirs", origin: CGPoint(x: 80, y: 120)))
+
+        // The editor as it stands after a stroke: the page marked for the next flush and its ink handed over.
+        let drawings = PageDrawings()
+        drawings.markLoaded(pageID)
+        drawings[pageID] = mine
+        let unsaved = PageIDSet()
+        unsaved.ids.insert(pageID)
+        let handed = HandedInk()
+        handed.record(mine, for: pageID)
+        store.scheduleDrawingSave(notebookID: notebook.id, pageID: pageID, drawing: mine)
+        await store.saveUnsavedDrawings(reason: "debounced save", whileWriting: true)
+
+        let local = AppStoreSyncLocal(store: store, repository: repository)
+        #expect(try await local.writeDrawing(theirs.dataRepresentation(), notebookID: notebook.id, pageID: pageID) != nil)
+        // The editor rebuilt for the pulled ink flushes on its way out, still holding the ink from before the pull.
+        await NotebookEditorView.flush(drawings, unsaved: unsaved, handed: handed, session: session, store: store, notebookID: notebook.id)
+        #expect(try await repository.loadDrawing(notebookID: notebook.id, pageID: pageID) == theirs.dataRepresentation(), "the pulled ink stays")
+
+        // Ink that changed since it was handed over is still written.
+        var more = mine
+        more.strokes += InkGestureSynthesizer.handwriting("new", origin: CGPoint(x: 80, y: 300))
+        drawings[pageID] = more
+        unsaved.ids.insert(pageID)
+        await NotebookEditorView.flush(drawings, unsaved: unsaved, handed: handed, session: session, store: store, notebookID: notebook.id)
+        #expect(try await repository.loadDrawing(notebookID: notebook.id, pageID: pageID) == more.dataRepresentation())
+
+        // A new editor that lands on ink the store wrote earlier (erasing what another iPad added) still saves it.
+        let local2 = AppStoreSyncLocal(store: store, repository: repository)
+        #expect(try await local2.writeDrawing(theirs.dataRepresentation(), notebookID: notebook.id, pageID: pageID) != nil)
+        let next = PageDrawings()
+        next.markLoaded(pageID)
+        next[pageID] = more
+        let nextUnsaved = PageIDSet()
+        nextUnsaved.ids.insert(pageID)
+        await NotebookEditorView.flush(next, unsaved: nextUnsaved, handed: HandedInk(), session: session, store: store, notebookID: notebook.id)
+        #expect(try await repository.loadDrawing(notebookID: notebook.id, pageID: pageID) == more.dataRepresentation())
+    }
 }
 
 // Holds the repository actor inside its next page write until released, so other calls queue up behind it.

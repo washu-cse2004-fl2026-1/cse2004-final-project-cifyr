@@ -20,6 +20,7 @@ struct NotebookEditorView: View {
     @State private var drawingsRevision: UInt64 = 0
     // Pages changed since the last flush; a reference so marking one doesn't re-render the editor.
     @State private var unsavedPages = PageIDSet()
+    @State private var handedInk = HandedInk()
     // Names this editor's suspend hook in the store, so a closing editor never clears the next one's.
     @State private var editorID = UUID()
     @State private var assetURLs: [UUID: URL] = [:]
@@ -680,10 +681,10 @@ struct NotebookEditorView: View {
                 || session.isDictating || session.shapeEdit.target != nil
         }
         // Captures only references: the store outlives this view and must not keep it alive.
-        store.setSuspendPreparation(owner: editorID) { [session, drawings, unsavedPages, store, notebookID, canvasController, viewportGate] in
+        store.setSuspendPreparation(owner: editorID) { [session, drawings, unsavedPages, handedInk, store, notebookID, canvasController, viewportGate] in
             Self.rememberViewport(canvasController, gate: viewportGate, store: store, notebookID: notebookID)
             Self.settle(session)
-            await Self.flush(drawings, unsaved: unsavedPages, session: session, store: store, notebookID: notebookID)
+            await Self.flush(drawings, unsaved: unsavedPages, handed: handedInk, session: session, store: store, notebookID: notebookID)
         }
     }
 
@@ -1028,7 +1029,9 @@ struct NotebookEditorView: View {
             logger.debug("Page \(pageID.uuidString, privacy: .public) changed before its stored ink loaded; saving after the load")
             return
         }
-        store.scheduleDrawingSave(notebookID: notebookID, pageID: pageID, drawing: session.persistableDrawing(for: pageID, shown: drawing))
+        let ink = session.persistableDrawing(for: pageID, shown: drawing)
+        handedInk.record(ink, for: pageID)
+        store.scheduleDrawingSave(notebookID: notebookID, pageID: pageID, drawing: ink)
     }
 
     private func strokeCommitted(pageID: UUID, before: PKDrawing, after: PKDrawing, penHold: TimeInterval) {
@@ -1232,15 +1235,15 @@ struct NotebookEditorView: View {
         if let activePageID { store.setLastPageID(activePageID, for: notebookID) }
     }
 
-    // Saves only pages changed since the last flush, each as it stands when its turn comes, so ink written while an
-    // earlier page saves isn't overwritten by an older copy.
+    // Saves only pages changed since the last flush and since their ink was last handed to the store, each as it
+    // stands when its turn comes, so ink written while an earlier page saves isn't overwritten by an older copy.
     private func flushAllDrawings() async {
-        await Self.flush(drawings, unsaved: unsavedPages, session: session, store: store, notebookID: notebookID)
+        await Self.flush(drawings, unsaved: unsavedPages, handed: handedInk, session: session, store: store, notebookID: notebookID)
     }
 
     // Static so the store's suspend hook can run it without holding the view.
     // The library records the pages once at the end, not once per page.
-    private static func flush(_ drawings: PageDrawings, unsaved: PageIDSet, session: InkGestureSession, store: AppStore, notebookID: UUID) async {
+    static func flush(_ drawings: PageDrawings, unsaved: PageIDSet, handed: HandedInk, session: InkGestureSession, store: AppStore, notebookID: UUID) async {
         let pageIDs = unsaved.ids
         unsaved.ids.removeAll()
         await store.recordingSavesTogether {
@@ -1251,7 +1254,13 @@ struct NotebookEditorView: View {
                     continue
                 }
                 guard let drawing = drawings[pageID] else { continue }
-                await store.saveDrawingImmediately(notebookID: notebookID, pageID: pageID, drawing: session.persistableDrawing(for: pageID, shown: drawing))
+                let ink = session.persistableDrawing(for: pageID, shown: drawing)
+                guard !handed.isHanded(ink, for: pageID) else {
+                    Logger(subsystem: "com.cadenwarren.etch", category: "editor").debug("Flush skips page \(pageID.uuidString, privacy: .public): unchanged since it was handed to the store")
+                    continue
+                }
+                handed.record(ink, for: pageID)
+                await store.saveDrawingImmediately(notebookID: notebookID, pageID: pageID, drawing: ink)
             }
         }
     }

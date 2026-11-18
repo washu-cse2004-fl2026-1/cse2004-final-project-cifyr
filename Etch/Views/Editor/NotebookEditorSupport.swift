@@ -55,6 +55,19 @@ final class PageIDSet {
     var ids: Set<UUID> = []
 }
 
+// The ink this editor last handed the store, per page. A flush skips a page still holding it: the store already has
+// that ink, and iCloud sync may have pulled another iPad's ink under the page since, which a rewrite would undo.
+// Kept per editor, so a new editor that lands on the same ink (erasing what sync added) still saves it.
+final class HandedInk {
+    private var byPage: [UUID: PKDrawing] = [:]
+
+    func isHanded(_ drawing: PKDrawing, for pageID: UUID) -> Bool { byPage[pageID] == drawing }
+
+    func record(_ drawing: PKDrawing, for pageID: UUID) {
+        byPage[pageID] = drawing
+    }
+}
+
 // Enabled while a stroke is still held back for a possible gesture, so a tap right after writing undoes it. Watches
 // the held stroke itself, so holding one back doesn't re-render the editor.
 struct IslandUndoButton: View {
