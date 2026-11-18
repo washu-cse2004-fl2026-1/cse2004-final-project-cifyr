@@ -50,6 +50,22 @@ struct MathReading: Codable, Equatable, Sendable {
         enum CodingKeys: String, CodingKey {
             case displayLines = "display_lines", values, expression, matrix
         }
+
+        init(displayLines: [String], values: [String], expression: String?, matrix: [[String]]?) {
+            self.displayLines = displayLines
+            self.values = values
+            self.expression = expression
+            self.matrix = matrix
+        }
+
+        // The local model's compact replies leave out keys it has nothing for.
+        init(from decoder: Decoder) throws {
+            let container = try decoder.container(keyedBy: CodingKeys.self)
+            displayLines = try container.decode([String].self, forKey: .displayLines)
+            values = try container.decodeIfPresent([String].self, forKey: .values) ?? []
+            expression = try container.decodeIfPresent(String.self, forKey: .expression)
+            matrix = try container.decodeIfPresent([[String]].self, forKey: .matrix)
+        }
     }
 
     // False when the image isn't a math problem Claude could read with confidence.

@@ -1,5 +1,6 @@
 import PencilKit
 import Testing
+import UIKit
 @testable import Etch
 
 @MainActor
@@ -109,6 +110,31 @@ struct MathRegionTests {
         #expect(ids.isDisjoint(with: older.map(\.id)))
     }
 
+    // The writer's own ∫₀⁴ x² dx, written zoomed in with red ink: the iPad sent it as pressure-shaped red strokes that
+    // closed the raised 2 into a blob the model read as 0. The picture redraws every stroke as an even black line.
+    @Test func thePictureRedrawsColoredPenInkAsEvenBlackLines() throws {
+        let url = try #require(Bundle(for: MathFixtureMarker.self).url(forResource: "ipad-raised-two", withExtension: "drawing"))
+        let strokes = try PKDrawing(data: Data(contentsOf: url)).strokes
+        #expect(strokes.contains { $0.ink.color.redness > 0.3 }, "the fixture is the writer's red ink")
+        let png = try #require(MathRegion.picture(of: strokes))
+        let pixels = try #require(RGBAPixels(png: png))
+        #expect(pixels.colored == 0, "only gray levels: \(pixels.colored) colored pixels")
+        #expect(pixels.dark > 100, "the ink is drawn: \(pixels.dark) dark pixels of \(pixels.total)")
+        let thinned = MathRegion.pictureStrokes(strokes)
+        let before = strokes.flatMap { $0.path.map(\.size.width) }.max() ?? 0
+        let after = thinned.flatMap { $0.path.map(\.size.width) }.max() ?? 0
+        #expect(after < before * 0.8, "thinner than the writer's pen at 1.75x zoom: \(before) -> \(after)")
+        #expect(zip(strokes, thinned).allSatisfy { $0.path.count == $1.path.count && $0.transform == $1.transform })
+    }
+
+    // Large writing in a pen that's light for its size keeps its width: thinning it made a written 4 read as a 9.
+    @Test func writingWithALightPenKeepsItsWidth() {
+        let strokes = InkGestureSynthesizer.handwriting("40x67=", origin: CGPoint(x: 100, y: 300), style: .init(xHeight: 30))
+        let widths = strokes.flatMap { $0.path.map(\.size.width) }
+        let kept = MathRegion.pictureStrokes(strokes).flatMap { $0.path.map(\.size.width) }
+        #expect(widths == kept)
+    }
+
     @Test func nothingBeforeTheEqualsIsNoProblem() {
         let lone = line("=", at: CGPoint(x: 400, y: 300))
         let farAway = records(InkGestureSynthesizer.handwriting("12", origin: CGPoint(x: 60, y: 300), style: style))
@@ -117,3 +143,36 @@ struct MathRegionTests {
 }
 
 private final class MathFixtureMarker {}
+
+private extension UIColor {
+    var redness: CGFloat {
+        var red: CGFloat = 0, green: CGFloat = 0, blue: CGFloat = 0, alpha: CGFloat = 0
+        getRed(&red, green: &green, blue: &blue, alpha: &alpha)
+        return red - max(green, blue)
+    }
+}
+
+// Counts of a PNG's pixels: dark (any channel under 128) and colored (channels more than 24 apart).
+struct RGBAPixels {
+    let dark: Int
+    let colored: Int
+    let total: Int
+
+    init?(png: Data) {
+        guard let image = UIImage(data: png)?.cgImage else { return nil }
+        let width = image.width, height = image.height
+        var bytes = [UInt8](repeating: 0, count: width * height * 4)
+        guard let context = CGContext(data: &bytes, width: width, height: height, bitsPerComponent: 8, bytesPerRow: width * 4,
+                                      space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return nil }
+        context.draw(image, in: CGRect(x: 0, y: 0, width: width, height: height))
+        var dark = 0, colored = 0
+        for index in stride(from: 0, to: bytes.count, by: 4) {
+            let channels = bytes[index..<index + 3]
+            if channels.contains(where: { $0 < 128 }) { dark += 1 }
+            if Int(channels.max()!) - Int(channels.min()!) > 24 { colored += 1 }
+        }
+        self.dark = dark
+        self.colored = colored
+        total = width * height
+    }
+}

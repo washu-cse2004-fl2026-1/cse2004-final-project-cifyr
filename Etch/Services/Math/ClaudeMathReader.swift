@@ -8,6 +8,15 @@ enum MathHint: Equatable, Sendable {
     // The writer wrote "x =" under an equation that's above it in the picture. The letter is nil when the device
     // couldn't tell which one it is (MathRegion only knows it's a lone letter); Claude then reads it.
     case solveFor(variable: String?)
+    // A second read after the device's own recognizer saw digits the first reading lacked: its text goes with the
+    // request so the model looks for what it missed (a "/2" under a fraction bar it read as plain division).
+    indirect case recheck(MathHint, recognized: String)
+
+    // The request itself, without a recheck's recognizer text.
+    var base: MathHint {
+        if case .recheck(let hint, _) = self { return hint.base }
+        return self
+    }
 }
 
 enum ClaudeMathError: Error, Equatable, LocalizedError {
@@ -376,7 +385,13 @@ enum ClaudeMathSchema {
     // Every property is required and nullable ones use a union with null, because each optional property and union
     // multiplies the grammar the API compiles (limits: 24 optional, 16 unions; this uses 0 and 12). Properties are
     // listed in the order Claude writes them, so it reads the problem before it answers.
-    static var reading: JSONValue {
+    static var reading: JSONValue { reading(compact: false) }
+
+    // For the writer's own Ollama, which generates every key it's made to write at about 20 tokens a second: only the
+    // reading's core is required, so an arithmetic reply skips a dozen nulls (about 100 tokens down to 40).
+    static var compactReading: JSONValue { reading(compact: true) }
+
+    private static func reading(compact: Bool) -> JSONValue {
         object([
             ("readable", .object([("type", .string("boolean"))])),
             ("kind", .object([
@@ -401,8 +416,8 @@ enum ClaudeMathSchema {
                 ("values", array(string)),
                 ("expression", nullableString),
                 ("matrix", nullable(array(array(string)))),
-            ]))),
-        ])
+            ], required: compact ? ["display_lines"] : nil))),
+        ], required: compact ? ["readable", "kind", "latex"] : nil)
     }
 
     private static let string: JSONValue = .object([("type", .string("string"))])
@@ -416,11 +431,12 @@ enum ClaudeMathSchema {
         .object([("anyOf", .array([schema, .object([("type", .string("null"))])]))])
     }
 
-    private static func object(_ properties: [(String, JSONValue)]) -> JSONValue {
+    // Every property is required unless `required` names fewer.
+    private static func object(_ properties: [(String, JSONValue)], required: [String]? = nil) -> JSONValue {
         .object([
             ("type", .string("object")),
             ("properties", .object(properties)),
-            ("required", .array(properties.map { .string($0.0) })),
+            ("required", .array((required ?? properties.map(\.0)).map { .string($0) })),
             ("additionalProperties", .bool(false)),
         ])
     }

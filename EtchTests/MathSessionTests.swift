@@ -214,6 +214,64 @@ struct MathSessionTests {
         }
     }
 
+    // The writer's (3×4÷1)/2: the model read only the top line and answered 12. The recognizer saw the 2 under the bar,
+    // so the picture is read once more with its text, and that reading's 6 is written.
+    @Test func aReadingThatLostDigitsIsReadAgainWithThePagesText() async throws {
+        let strokes = InkGestureSynthesizer.handwriting("3x4/2=", origin: CGPoint(x: 100, y: 300), style: .init(xHeight: 20))
+        let records = strokes.map(InkGestureSession.record(for:))
+        let equals = Array(records.suffix(2))
+        let region = try #require(MathRegion.region(leftOf: equals.reduce(CGRect.null) { $0.union($1.bounds) }, equalsStrokes: equals, in: Array(records.dropLast(2))))
+        let page = "3x4:1 / 2"
+        let topOnly = MathReading(readable: true, kind: .arithmetic, latex: "3\\times 4\\div 1", variable: nil, expression: "3*4/1",
+                                  equation: nil, lower: nil, upper: nil, matrixOperation: nil, matrices: nil,
+                                  answer: Self.reading(kind: .arithmetic, display: ["12"], values: ["12"]).answer)
+        let whole = MathReading(readable: true, kind: .arithmetic, latex: "\\frac{3\\times 4\\div 1}{2}", variable: nil, expression: "(3*4/1)/2",
+                                equation: nil, lower: nil, upper: nil, matrixOperation: nil, matrices: nil,
+                                answer: Self.reading(kind: .arithmetic, display: ["6"], values: ["6"]).answer)
+        let fixed = await MathSolver.solve(strokes: strokes, region: region, reader: { _, hint in
+            if case .recheck(.equals, let recognized) = hint, recognized == page { return whole }
+            return topOnly
+        }, secondLook: true, transcribe: { _ in page })
+        guard case .answer(let lines, _) = fixed else { Issue.record("the reread's answer should be written"); return }
+        #expect(lines == ["6"])
+
+        let stillShort = await MathSolver.solve(strokes: strokes, region: region, reader: { _, _ in topOnly }, secondLook: true,
+                                                transcribe: { _ in page })
+        guard case .answer(let shortLines, _) = stillShort else { Issue.record("a reread that loses the 2 again is still written, marked"); return }
+        #expect(shortLines == ["12 ?"])
+    }
+
+    // The MathWriting set's 3/4·100: the recognizer saw 140 and, given its text, the model wrote 140 too. A digit the
+    // two read differently isn't a dropped one, so there's no reread and the first reading is written, marked.
+    @Test func aDigitReadDifferentlyIsNotReadAgain() async throws {
+        let strokes = InkGestureSynthesizer.handwriting("3/4x100=", origin: CGPoint(x: 100, y: 300), style: .init(xHeight: 20))
+        let records = strokes.map(InkGestureSession.record(for:))
+        let equals = Array(records.suffix(2))
+        let region = try #require(MathRegion.region(leftOf: equals.reduce(CGRect.null) { $0.union($1.bounds) }, equalsStrokes: equals, in: Array(records.dropLast(2))))
+        func reading(_ latex: String, _ expression: String, _ answer: String) -> MathReading {
+            MathReading(readable: true, kind: .arithmetic, latex: latex, variable: nil, expression: expression, equation: nil, lower: nil,
+                        upper: nil, matrixOperation: nil, matrices: nil, answer: Self.reading(kind: .arithmetic, display: [answer], values: [answer]).answer)
+        }
+        let right = reading("\\frac{3}{4}\\cdot 100", "3/4*100", "75")
+        let copied = reading("\\frac{3}{4}\\cdot 140", "3/4*140", "105")
+        let result = await MathSolver.solve(strokes: strokes, region: region, reader: { _, hint in
+            if case .recheck = hint { return copied }
+            return right
+        }, secondLook: false, transcribe: { _ in "3/4⋅140" })
+        guard case .answer(let lines, _) = result else { Issue.record("the first reading is written, marked"); return }
+        #expect(lines == ["75 ?"])
+        #expect(MathSolver.onlyDropped(page: "3x4:1 / 2", reading: "3\\times 4\\div 1"))
+        #expect(!MathSolver.onlyDropped(page: "3/4⋅140", reading: "\\frac{3}{4}\\cdot 100"))
+        #expect(!MathSolver.onlyDropped(page: "3+3", reading: "3+3"))
+    }
+
+    @Test func aRecheckAsksWithTheRecognizersText() {
+        let request = ClaudeMathPrompt.request(for: .recheck(.equals, recognized: "3x4:1 / 2"))
+        #expect(request.hasPrefix(ClaudeMathPrompt.request(for: .equals)))
+        #expect(request.contains("3x4:1 / 2"))
+        #expect(MathHint.recheck(.solveFor(variable: "x"), recognized: "2x=4").base == .solveFor(variable: "x"))
+    }
+
     // The device works 3^50 out to Double's 16 digits, enough to show 123 is wrong: it isn't written. It was, once the
     // device's own 24-digit answer turned out to be uncheckable.
     @Test func anAnswerTheDevicesMathContradictsIsNotWritten() async throws {

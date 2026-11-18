@@ -1,5 +1,6 @@
 import Foundation
 import OSLog
+import UIKit
 
 enum OllamaMathError: Error, Equatable, LocalizedError {
     case notConfigured
@@ -102,6 +103,31 @@ struct OllamaMathReader: Sendable {
         return reading
     }
 
+    // Loads the model and the fixed prompt on the writer's Mac ahead of the first "=": a cold read pays about 4 s of
+    // loading, 3 s of first-use GPU setup and the whole prompt (10 s on battery), a warm one only the picture.
+    func warm() async throws {
+        let started = ContinuousClock.now
+        let body = Self.requestBody(image: Self.blankPicture, hint: .equals, model: server.model, predictLimit: 1).serialized()
+        var request = makeRequest(image: Self.blankPicture, hint: .equals)
+        request.httpBody = body
+        let (data, response) = try await session.data(for: request)
+        let status = (response as? HTTPURLResponse)?.statusCode ?? -1
+        guard status == 200 else {
+            throw Self.httpError(status: status, body: data, ngrokError: (response as? HTTPURLResponse)?.value(forHTTPHeaderField: "ngrok-error-code"), model: server.model)
+        }
+        Self.logger.info("Warmed \(server.model, privacy: .public) at \(server.baseURL.host() ?? "?", privacy: .public) in \(String(describing: ContinuousClock.now - started), privacy: .public)")
+    }
+
+    static let blankPicture: Data = {
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        format.opaque = true
+        return UIGraphicsImageRenderer(size: CGSize(width: 64, height: 64), format: format).pngData { context in
+            UIColor.white.setFill()
+            context.fill(CGRect(x: 0, y: 0, width: 64, height: 64))
+        }
+    }()
+
     static let retryPause: Duration = .seconds(1)
     static let transient: Set<URLError.Code> = [.networkConnectionLost, .cannotConnectToHost, .secureConnectionFailed, .notConnectedToInternet]
 
@@ -118,29 +144,34 @@ struct OllamaMathReader: Sendable {
         return request
     }
 
-    static func requestBody(image: Data, hint: MathHint, model: String) -> JSONValue {
+    static func requestBody(image: Data, hint: MathHint, model: String, predictLimit: Int? = nil) -> JSONValue {
+        var options: [(String, JSONValue)] = [("temperature", .int(0)), ("num_ctx", .int(8192))]
+        if let predictLimit { options.append(("num_predict", .int(predictLimit))) }
+        return
         .object([
             ("model", .string(model)),
             ("stream", .bool(false)),
             ("messages", .array([
-                .object([("role", .string("system")), ("content", .string(OllamaMathPrompt.system))]),
+                .object([("role", .string("system")), ("content", .string(OllamaMathPrompt.system + schemaInstruction))]),
                 .object([
                     ("role", .string("user")),
-                    ("content", .string(ClaudeMathPrompt.request(for: hint) + schemaInstruction)),
+                    ("content", .string(ClaudeMathPrompt.request(for: hint))),
                     ("images", .array([.string(image.base64EncodedString())])),
                 ]),
             ])),
-            ("format", ClaudeMathSchema.reading),
+            ("format", ClaudeMathSchema.compactReading),
             // Thinking models (qwen3-vl's default) spend a minute reasoning first; the verifier checks the answer instead.
             ("think", .bool(false)),
-            ("options", .object([("temperature", .int(0)), ("num_ctx", .int(8192))])),
+            ("options", .object(options)),
             // Kept in memory between problems written a few minutes apart, so only the first read pays the load.
             ("keep_alive", .string("30m")),
         ])
     }
 
-    // Worked examples after the request: small local models put the answer where the problem belongs unless shown, and
-    // they copy the key layout, so every example carries every key. `format` holds the schema itself.
+    // Worked examples: small local models put the answer where the problem belongs unless shown, and they copy the key
+    // layout, so the examples leave out what the compact schema lets them skip. `format` holds the schema itself. They sit in the system message,
+    // before the picture, so Ollama's prompt cache keeps them between reads; after the picture they were re-read
+    // every time, about 850 tokens or 4 s on a Mac running on battery.
     static var schemaInstruction: String { OllamaMathPrompt.examples }
 
     // A result the model wrote only as a display line is taken from that line. Safe: MathVerifier checks the result
@@ -194,13 +225,13 @@ struct OllamaMathReader: Sendable {
         // The writer's own "=" read into the problem ("\sqrt{10} =" with "=" as its right side) leaves nothing after it.
         let right = reading.equation.map { $0.right.trimmingCharacters(in: CharacterSet.whitespaces.union(["="])) }
         // "(x + 2)^2 =" read as the equation (x + 2)^2 = 0: the writer asked for the left side, not its roots.
-        if hint == .equals, kind == .solve, reading.equations == nil, right.map({ ["", "0"].contains($0) }) ?? true {
+        if hint.base == .equals, kind == .solve, reading.equations == nil, right.map({ ["", "0"].contains($0) }) ?? true {
             expression = reading.equation?.left ?? expression
             kind = .simplify
         }
         // "d/dx 7 =" read as a differential equation with nothing on its right: a derivative to take. Only when the
         // function is in that variable or constant, since "d/dx u" more likely misread the x.
-        if hint == .equals, kind == .differentialEquation, reading.equations == nil, right == "",
+        if hint.base == .equals, kind == .differentialEquation, reading.equations == nil, right == "",
            let left = reading.equation?.left,
            let match = MathLatex.calculatorSyntax(left).wholeMatch(of: /\s*d\s*\/\s*d([a-z])\s*(.+)/),
            let function = try? MathExpression(String(match.output.2)),
@@ -481,6 +512,40 @@ struct OllamaMathReader: Sendable {
     }
 }
 
+// Keeps the writer's model loaded while they write: at most one warm-up per `interval`, inside Ollama's 30-minute
+// keep_alive, so a page of notes with no math for an hour still finds the model ready at the next "=".
+@MainActor
+final class MathWarmup {
+    static let shared = MathWarmup()
+    static let interval: TimeInterval = 20 * 60
+    private static let logger = Logger(subsystem: "com.cadenwarren.etch", category: "math-warmup")
+
+    private var lastStarted: TimeInterval?
+    private var task: Task<Void, Never>?
+    var isWarming: Bool { task != nil }
+
+    // `now` is seconds of uptime. `makeWarm` runs only when a warm-up is due (it reads settings and the Keychain, too
+    // slow for every stroke) and returns nil when no reader on the writer's Mac is set up. Returns whether one started.
+    @discardableResult
+    func warmIfIdle(now: TimeInterval = ProcessInfo.processInfo.systemUptime,
+                    _ makeWarm: () -> (@Sendable () async throws -> Void)?) -> Bool {
+        if let lastStarted, now - lastStarted < Self.interval { return false }
+        guard task == nil else { return false }
+        lastStarted = now
+        guard let warm = makeWarm() else { return false }
+        Self.logger.info("Warming the math model")
+        task = Task { [weak self] in
+            do {
+                try await warm()
+            } catch {
+                Self.logger.notice("Couldn't warm the math model: \(error.localizedDescription, privacy: .public)")
+            }
+            self?.task = nil
+        }
+        return true
+    }
+}
+
 // A short system prompt for local models: each request pays for every prompt token on the writer's Mac, so this keeps
 // only what changed live results (reading rules, field roles, calculator syntax, display formats). Claude keeps the
 // full ClaudeMathPrompt.system, whose bytes stay fixed for its prompt cache.
@@ -498,7 +563,7 @@ enum OllamaMathPrompt {
     values and display, "(2e-6 C)*(3e-6 C)/(0.05 m)^2", answer "21.6 N"; μ is u, Ω is ohm; constants k_e q_e N_A R c \
     g_n; molar_mass(H2SO4); pH(0.001 M) for the pH of a concentration); other.
 
-    Fields: include every key, null when unused. expression is the problem as written, never the answer: the integrand, \
+    Fields: leave out keys you have nothing for. expression is the problem as written, never the answer: the integrand, \
     the function differentiated, the limit's function (lower is its point, inf for ∞). equation {left, right} for solve \
     and differential_equation; equations for system. variables for system and gradient. matrices: each operand as rows; \
     rows stacked in one pair of brackets are ONE matrix; a vector (1, 2, 3) is one row. matrix_operation: multiply, \
@@ -524,30 +589,22 @@ enum OllamaMathPrompt {
 
     Examples:
     ∫ with 0 below and 9 above, 2x^2 dx = gives
-    {"readable":true,"kind":"definite_integral","latex":"\\\\int_0^9 2x^2\\\\,dx","variable":"x","variables":null,\
-    "expression":"2x^2","equation":null,"equations":null,"lower":"0","upper":"9","matrix_operation":null,"matrices":null,\
-    "answer":{"display_lines":["486"],"values":["486"],"expression":null,"matrix":null}}
+    {"readable":true,"kind":"definite_integral","latex":"\\\\int_0^9 2x^2\\\\,dx","variable":"x","expression":"2x^2","lower":"0","upper":"9","answer":{"display_lines":["486"],"values":["486"]}}
     (8.99e9 N m^2/C^2)(2e-6 C)(3e-6 C)/(0.05 m)^2 = gives
     {"readable":true,"kind":"quantity","latex":"(8.99e9\\\\,N m^2/C^2)(2e-6\\\\,C)(3e-6\\\\,C)/(0.05\\\\,m)^2",\
-    "variable":null,"variables":null,"expression":"(8.99e9 N*m^2/C^2)*(2e-6 C)*(3e-6 C)/(0.05 m)^2","equation":null,\
-    "equations":null,"lower":null,"upper":null,"matrix_operation":null,"matrices":null,\
-    "answer":{"display_lines":["21.6 N"],"values":["21.6 N"],"expression":null,"matrix":null}}
+    "expression":"(8.99e9 N*m^2/C^2)*(2e-6 C)*(3e-6 C)/(0.05 m)^2","answer":{"display_lines":["21.6 N"],"values":["21.6 N"]}}
     (∫ from 0 to 3 of x^3 dx) / x = gives
-    {"readable":true,"kind":"simplify","latex":"\\\\frac{\\\\int_0^3 x^3\\\\,dx}{x}","variable":"x","variables":null,\
-    "expression":"int(x^3, x, 0, 3)/x","equation":null,"equations":null,"lower":null,"upper":null,\
-    "matrix_operation":null,"matrices":null,"answer":{"display_lines":["81/(4x)"],"values":[],"expression":"81/(4x)","matrix":null}}
+    {"readable":true,"kind":"simplify","latex":"\\\\frac{\\\\int_0^3 x^3\\\\,dx}{x}","variable":"x","expression":"int(x^3, x, 0, 3)/x","answer":{"display_lines":["81/(4x)"],"values":[],"expression":"81/(4x)"}}
     Two ∫ signs, 0 to 1 then 0 to 2, before xy dy dx = gives
-    {"readable":true,"kind":"evaluate","latex":"\\\\int_0^1\\\\int_0^2 xy\\\\,dy\\\\,dx","variable":null,"variables":null,\
-    "expression":"int(int(x*y, y, 0, 2), x, 0, 1)","equation":null,"equations":null,"lower":null,"upper":null,\
-    "matrix_operation":null,"matrices":null,"answer":{"display_lines":["1"],"values":["1"],"expression":null,"matrix":null}}
+    {"readable":true,"kind":"evaluate","latex":"\\\\int_0^1\\\\int_0^2 xy\\\\,dy\\\\,dx","expression":"int(int(x*y, y, 0, 2), x, 0, 1)","answer":{"display_lines":["1"],"values":["1"]}}
     Σ with n=6 below and 9 above, then 35 + 2n, then = gives
-    {"readable":true,"kind":"evaluate","latex":"\\\\sum_{n=6}^{9} (35+2n)","variable":null,"variables":null,\
-    "expression":"sum(35 + 2n, n, 6, 9)","equation":null,"equations":null,"lower":null,"upper":null,\
-    "matrix_operation":null,"matrices":null,"answer":{"display_lines":["200"],"values":["200"],"expression":null,"matrix":null}}
+    {"readable":true,"kind":"evaluate","latex":"\\\\sum_{n=6}^{9} (35+2n)","expression":"sum(35 + 2n, n, 6, 9)","answer":{"display_lines":["200"],"values":["200"]}}
+    ∫ 3x^2 dx = gives
+    {"readable":true,"kind":"indefinite_integral","latex":"\\\\int 3x^2\\\\,dx","variable":"x","expression":"3x^2","answer":{"display_lines":["x^3 + C"],"values":[],"expression":"x^3"}}
+    [2 0] over [1 3] in brackets, then [1 4] over [2 5] in brackets, then = gives
+    {"readable":true,"kind":"matrix","latex":"\\\\begin{bmatrix}2&0\\\\\\\\1&3\\\\end{bmatrix}\\\\begin{bmatrix}1&4\\\\\\\\2&5\\\\end{bmatrix}","matrix_operation":"multiply","matrices":[[["2","0"],["1","3"]],[["1","4"],["2","5"]]],"answer":{"display_lines":["[2 8]","[7 19]"],"values":[],"matrix":[["2","8"],["7","19"]]}}
     2x + y = 7 above x - y = 2, then x = gives
-    {"readable":true,"kind":"system","latex":"2x+y=7, x-y=2","variable":null,"variables":["x","y"],"expression":null,\
-    "equation":null,"equations":[{"left":"2x+y","right":"7"},{"left":"x-y","right":"2"}],"lower":null,"upper":null,\
-    "matrix_operation":null,"matrices":null,"answer":{"display_lines":["x = 3","y = 1"],"values":["3","1"],"expression":null,"matrix":null}}
+    {"readable":true,"kind":"system","latex":"2x+y=7, x-y=2","variables":["x","y"],"equations":[{"left":"2x+y","right":"7"},{"left":"x-y","right":"2"}],"answer":{"display_lines":["x = 3","y = 1"],"values":["3","1"]}}
     """
 }
 

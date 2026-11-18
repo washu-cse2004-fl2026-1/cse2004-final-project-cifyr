@@ -106,12 +106,42 @@ struct OllamaMathReaderTests {
         #expect(body["model"] as? String == "qwen3-vl:8b")
         #expect(body["stream"] as? Bool == false)
         let format = try #require(body["format"] as? [String: Any])
-        #expect((format["required"] as? [String])?.contains("answer") == true, "the reading schema constrains the output")
+        #expect((format["properties"] as? [String: Any])?["answer"] != nil, "the reading schema constrains the output")
         let messages = try #require(body["messages"] as? [[String: Any]])
         #expect(messages.first?["role"] as? String == "system")
         #expect(messages.last?["images"] as? [String] == [Self.png.base64EncodedString()])
         #expect((messages.last?["content"] as? String)?.contains("x =") == true)
-        #expect((messages.last?["content"] as? String)?.contains("\"display_lines\"") == true, "the schema is in the prompt too")
+        #expect((messages.first?["content"] as? String)?.contains("\"display_lines\"") == true, "the schema is in the prompt too")
+        let request = try #require(messages.last?["content"] as? String)
+        #expect(request.count < 600, "only the per-request words follow the picture, so the cached prompt covers the examples")
+    }
+
+    @Test func theLocalModelMayLeaveOutKeysItHasNothingFor() throws {
+        let schema = try #require(try JSONSerialization.jsonObject(with: ClaudeMathSchema.compactReading.serialized()) as? [String: Any])
+        #expect(schema["required"] as? [String] == ["readable", "kind", "latex"])
+        let full = try #require(try JSONSerialization.jsonObject(with: ClaudeMathSchema.reading.serialized()) as? [String: Any])
+        #expect((full["required"] as? [String])?.count == 13, "Claude's schema still requires every key")
+        let reply = #"{"readable":true,"kind":"arithmetic","latex":"3+3","expression":"3+3","answer":{"display_lines":["6"]}}"#
+        let reading = try JSONDecoder().decode(MathReading.self, from: Data(reply.utf8))
+        #expect(reading.answer?.values == [] && reading.variable == nil && reading.matrices == nil)
+        #expect(MathVerifier.verify(reading.recomputingOnDevice()) == .verified(display: ["6"]))
+    }
+
+    @Test func warmingAsksForOneTokenWithTheSameFixedPrompt() async throws {
+        OllamaStubProtocol.reset([.init(body: Self.chat("{"))])
+        try await reader().warm()
+        let sent = try #require(OllamaStubProtocol.requests.first)
+        #expect(sent.request.value(forHTTPHeaderField: "x-etch-token") == "secret-token")
+        let body = try #require(try JSONSerialization.jsonObject(with: sent.body) as? [String: Any])
+        #expect((body["options"] as? [String: Any])?["num_predict"] as? Int == 1)
+        let messages = try #require(body["messages"] as? [[String: Any]])
+        #expect(messages.first?["content"] as? String == OllamaMathPrompt.system + OllamaMathReader.schemaInstruction,
+                "the prefix a real read starts with, so the prompt cache holds it")
+    }
+
+    @Test func aWarmUpTurnedAwayThrows() async {
+        OllamaStubProtocol.reset([.init(status: 403, headers: ["content-type": "text/plain"], body: Data("Forbidden".utf8))])
+        await #expect(throws: OllamaMathError.self) { try await reader().warm() }
     }
 
     @Test func noTokenSendsNoTokenHeader() async throws {
@@ -460,6 +490,51 @@ struct OllamaMathLiveTests {
         let verdict = conflict.map { MathVerifier.Verdict.rejected(reason: $0) } ?? MathVerifier.verify(reading.recomputingOnDevice())
         print("ETCH-LIVE-JSON \(String(decoding: try JSONEncoder().encode(reading), as: UTF8.self))")
         print("ETCH-LIVE \(model) real ∫(0→1) 14^2: read \(reading.plainProblem ?? "?") -> \(verdict)")
+
+        // Written zoomed in with red ink: the small 2s came out as blobs read as 0 and a until the picture thinned them.
+        for (name, expected) in [("ipad-raised-two", "x^2"), ("ipad-two-under-a-bar", "x/2")] {
+            let url = try #require(Bundle(for: OllamaFixtureMarker.self).url(forResource: name, withExtension: "drawing"))
+            let written = try PKDrawing(data: Data(contentsOf: url)).strokes.sorted { $0.path.creationDate < $1.path.creationDate }
+            let marks = written.map(InkGestureSession.record(for:))
+            let sign = Array(marks.suffix(2))
+            let area = try #require(MathRegion.region(leftOf: sign.reduce(CGRect.null) { $0.union($1.bounds) },
+                                                      equalsStrokes: sign, in: Array(marks.dropLast(2))))
+            let kept = Set(area.strokes.map { $0.id })
+            let png = try #require(MathRegion.picture(of: written.filter { kept.contains(InkGestureSession.record(for: $0).id) }))
+            let read = try await reader.read(image: png, hint: .equals)
+            print("ETCH-LIVE \(model) real \(name): \(read.latex)")
+            #expect(read.expression?.replacingOccurrences(of: " ", with: "") == expected, "\(name) read as \(read.latex)")
+        }
+    }
+}
+
+@MainActor
+struct MathWarmupTests {
+    @Test func warmsOncePerIntervalAndLooksUpTheReaderOnlyWhenDue() async {
+        let warmup = MathWarmup()
+        let (calls, counter) = AsyncStream<Void>.makeStream()
+        var lookups = 0
+        let warm: () -> (@Sendable () async throws -> Void)? = {
+            lookups += 1
+            return { counter.yield() }
+        }
+        #expect(warmup.warmIfIdle(now: 100, warm))
+        var iterator = calls.makeAsyncIterator()
+        _ = await iterator.next()
+        while warmup.isWarming { await Task.yield() }
+        #expect(!warmup.warmIfIdle(now: 100 + MathWarmup.interval - 1, warm))
+        #expect(lookups == 1, "strokes in between don't touch settings or the Keychain")
+        #expect(warmup.warmIfIdle(now: 100 + MathWarmup.interval, warm))
+        _ = await iterator.next()
+        #expect(lookups == 2)
+    }
+
+    @Test func noReaderSetUpWaitsTheIntervalBeforeLookingAgain() {
+        let warmup = MathWarmup()
+        var lookups = 0
+        #expect(!warmup.warmIfIdle(now: 0) { lookups += 1; return nil })
+        #expect(!warmup.warmIfIdle(now: 60) { lookups += 1; return nil })
+        #expect(lookups == 1)
     }
 }
 

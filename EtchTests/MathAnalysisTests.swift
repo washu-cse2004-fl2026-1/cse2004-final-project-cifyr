@@ -116,21 +116,23 @@ struct OllamaCompactPromptTests {
     @Test func theLocalPromptIsCompactAndKeepsTheRulesThatMattered() {
         let system = OllamaMathPrompt.system, examples = OllamaMathPrompt.examples
         print("ETCH-PROMPT ollama system \(system.count) chars, examples \(examples.count) chars")
-        #expect(system.count / 4 + examples.count / 3 <= 1500)
+        #expect(system.count / 4 + examples.count / 3 <= 1800)
         #expect(system.count < ClaudeMathPrompt.system.count / 2)
         for rule in ["never the answer", "ONE matrix", "capital sigma", "exponent", "No dx means x", "int(f, x, a, b)",
                      "however small", "keep every one", "differential_equation", "x*y", "mid-height"] {
             #expect(system.contains(rule), "missing rule: \(rule)")
         }
+        // The compact schema lets the model skip keys, so a key needs only to be shown once, in an example or a rule.
         for key in MathReading.CodingKeys.allKeyNames {
-            #expect(examples.contains("\"\(key)\""), "examples should show the key \(key)")
+            #expect(examples.contains("\"\(key)\"") || system.contains(key), "the prompt should name the key \(key)")
         }
+        #expect(!examples.contains(":null"), "the examples model the compact replies")
         #expect(!system.contains("\\\n"), "line continuations must not leak into the prompt")
     }
 
     @Test func everyExampleDecodesAndVerifies() throws {
         let lines = OllamaMathPrompt.examples.components(separatedBy: "\n").filter { $0.hasPrefix("{") }
-        #expect(lines.count == 6)
+        #expect(lines.count == 8)
         for line in lines {
             let reading = try JSONDecoder().decode(MathReading.self, from: Data(line.utf8))
             #expect(MathVerifier.verify(reading) == .verified(display: reading.answer?.displayLines ?? []), "\(line)")

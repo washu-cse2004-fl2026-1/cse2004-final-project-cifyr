@@ -44,6 +44,8 @@ final class InkGestureSession: ObservableObject {
         var prefetchesMath: () -> Bool = { false }
         // A second, independent reading must reach the same answer; worth it for a small local model, not for Claude.
         var mathSecondLook: () -> Bool = { false }
+        // Called as the writer writes, so a reader on the writer's own Mac can load ahead of the first "=".
+        var warmMath: () -> Void = {}
         // The writer's learned hand: answers are written in it, confirmed math readings and plain writing teach it.
         // Nil writes in the stock hand and learns nothing.
         var handwriting: HandwritingStore? = nil
@@ -296,6 +298,7 @@ final class InkGestureSession: ObservableObject {
             "gestureScale": String(format: "%.2f", gestureScale),
             "tool": tools.tool.rawValue
         ], strokes: records)
+        if !records.isEmpty { environment.warmMath() }
 
         if records.count == 1, let record = records.first, isTapMark(record),
            environment.now() < suppressTapMarksUntil {

@@ -131,6 +131,14 @@ enum ClaudeMathPrompt {
 
     static func request(for hint: MathHint) -> String {
         switch hint {
+        case .recheck(let base, let recognized):
+            return request(for: base) + """
+
+            The iPad's own handwriting recognizer read the same ink as: \(recognized)
+            It often mistakes symbols (÷ as :, × as x, a fraction bar as /) but rarely invents digits. Every digit it \
+            saw belongs somewhere in the problem, such as a denominator under a fraction bar or a small exponent. Read \
+            the picture again and account for each one.
+            """
         case .equals:
             return """
             The writer wrote "=" after a problem. Read the problem to the left of that "=" and answer it.

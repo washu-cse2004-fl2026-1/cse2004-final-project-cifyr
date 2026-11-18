@@ -211,10 +211,14 @@ enum MathRegion {
         return nil
     }
 
+    // Pen width as a share of a mark's size: writing is thinned to this when its pen is heavier, never thickened.
+    static let pictureInkToMarkRatio: CGFloat = 0.14
+
     // Black-on-white ink with a margin, light mode regardless of the app's, at up to 2x and at most `longestSide` px.
     @MainActor
-    static func picture(of strokes: [PKStroke], margin: CGFloat = 24, longestSide: CGFloat = 1568) -> Data? {
-        let drawing = PKDrawing(strokes: strokes)
+    static func picture(of strokes: [PKStroke], margin: CGFloat = 24, longestSide: CGFloat = 1568,
+                        inkRatio: CGFloat = pictureInkToMarkRatio) -> Data? {
+        let drawing = PKDrawing(strokes: pictureStrokes(strokes, inkRatio: inkRatio))
         let area = drawing.bounds.insetBy(dx: -margin, dy: -margin)
         guard !strokes.isEmpty, area.width > 0, area.height > 0 else { return nil }
         let scale = min(2, longestSide / max(area.width, area.height))
@@ -233,6 +237,27 @@ enum MathRegion {
         let data = image.pngData()
         logger.debug("Drew \(strokes.count) strokes over \(Int(area.width))x\(Int(area.height)) pt at \(scale)x: \(data?.count ?? 0) PNG bytes")
         return data
+    }
+
+    // The strokes in black pen, as thin as `inkRatio` of the median mark when the writer's pen is heavier. The pen keeps
+    // its page width when they zoom in, so small zoomed writing came out with a raised 2 closed into a blob the model
+    // read as 0 or a; thinning every stroke, as for large writing on the MathWriting set, made a 4 read as a 9.
+    static func pictureStrokes(_ strokes: [PKStroke], inkRatio: CGFloat = pictureInkToMarkRatio) -> [PKStroke] {
+        let sizes = strokes.map { max($0.renderBounds.width, $0.renderBounds.height) }.sorted()
+        let widths = strokes.flatMap { $0.path.map(\.size.width) }.sorted()
+        guard !sizes.isEmpty, !widths.isEmpty else { return strokes }
+        let pen = widths[widths.count / 2]
+        let factor = pen > 0 ? min(1, max(1, sizes[sizes.count / 2] * inkRatio) / pen) : 1
+        let ink = PKInk(.pen, color: .black)
+        return strokes.map { stroke in
+            let points = stroke.path.map { point in
+                PKStrokePoint(location: point.location, timeOffset: point.timeOffset,
+                              size: CGSize(width: point.size.width * factor, height: point.size.height * factor),
+                              opacity: point.opacity, force: point.force, azimuth: point.azimuth, altitude: point.altitude)
+            }
+            return PKStroke(ink: ink, path: PKStrokePath(controlPoints: points, creationDate: stroke.path.creationDate),
+                            transform: stroke.transform, mask: stroke.mask)
+        }
     }
 
     // The writer's own letter size, from the marks on the "=" line; digits are 1.4 x-heights tall in the answer's hand.

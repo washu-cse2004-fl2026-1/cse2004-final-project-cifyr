@@ -672,6 +672,7 @@ struct NotebookEditorView: View {
             mathReader: { mathReader() },
             prefetchesMath: { MathEngine.current() == .ollama },
             mathSecondLook: { MathEngine.current() == .ollama },
+            warmMath: { warmMath() },
             handwriting: .shared,
             makeDictation: { SpeechDictation() },
             pageBounds: { pageID in orderedPages.first(where: { $0.id == pageID }).map { CGRect(origin: .zero, size: $0.size.cgSize) } },
@@ -688,6 +689,21 @@ struct NotebookEditorView: View {
             Self.rememberViewport(canvasController, gate: viewportGate, store: store, notebookID: notebookID)
             Self.settle(session)
             await Self.flush(drawings, unsaved: unsavedPages, handed: handedInk, session: session, store: store, notebookID: notebookID)
+        }
+    }
+
+    private func warmMath() {
+        MathWarmup.shared.warmIfIdle {
+            guard MathEngine.current() == .ollama else { return nil }
+            let token: String?
+            do {
+                token = try MathEngine.tokenStore.load()
+            } catch {
+                logger.error("Couldn't read the Ollama token from the Keychain to warm the model: \(error.localizedDescription, privacy: .public)")
+                return nil
+            }
+            guard let server = MathEngine.ollamaServer(token: token) else { return nil }
+            return { try await OllamaMathReader(server: server).warm() }
         }
     }
 

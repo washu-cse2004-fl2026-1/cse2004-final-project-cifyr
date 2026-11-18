@@ -29,24 +29,47 @@ enum MathSolver {
         note: Note = { _, _ in }
     ) async -> Result {
         let result = await read(strokes: strokes, region: region, reader: reader, note: note)
-        guard case .answer(let display, let reading) = result else { return result }
+        guard case .answer(var display, var reading) = result else { return result }
         let problemIDs = Set(region.problem.map(\.id))
         let problemStrokes = strokes.filter { problemIDs.contains($0.id) }
         // Asked for on the iPad: the AI's answer is written even when the page's digits or a second look disagree, with
         // a "?" after it, rather than nothing. Answers the device's own math contradicts are still never written.
         var unsure = false
-        if let veto = dotVeto(problem: region.problem, reading: reading) {
-            note("math-digits", ["latex": reading.latex, "issue": veto, "written": "unsure"])
-            unsure = true
-        }
         // Whether the device's own recognizer vouches for every digit, in which case a second look adds nothing: on
         // real handwriting the misreadings the looks shared were exactly the ones the digit check catches.
         var vouched = false, doubted = false
         if let transcribe, reading.kind != .matrix, let page = await transcribe(problemStrokes) {
+            let raisedDots = dotsRaised(region.problem) ?? false
             // Sums, integrals and the like are laid out in two dimensions, where the recognizer misses digits but
             // rarely invents them: there, every digit it saw must be in the reading.
+            func judged(_ reading: MathReading) -> DigitJudgement {
+                judgeDigits(page: page, reading: reading, linear: digitChecked.contains(reading.kind) && !hasCalculus(reading), raisedDots: raisedDots)
+            }
+            var judgement = judged(reading), readAgain = false
+            // A reading that only lost digits the recognizer saw (a "/2" under a fraction bar) is read once more with
+            // the recognizer's text, and replaced only when the new reading accounts for every digit and keeps every
+            // digit it had. Not when the two read a digit differently: the recognizer's 140 for a written 100 was
+            // copied into the reread and written as if checked.
+            if case .veto(let why) = judgement, Self.onlyDropped(page: page, reading: reading.latex) {
+                note("math-digits", ["page": page, "latex": reading.latex, "issue": why, "settled by": "reading with the page's text"])
+                if case .answer(let again, let reread) = await read(strokes: strokes, region: region, reader: reader, note: note, recognized: page) {
+                    let second = judged(reread)
+                    if !Self.contains(digits(reread.latex), digits(reading.latex)) {
+                        solverLog.notice("The reread \(reread.latex, privacy: .public) lost digits of \(reading.latex, privacy: .public); keeping the first")
+                    } else if case .veto = second {
+                        solverLog.notice("The reread \(reread.latex, privacy: .public) still disagrees with the page's \(page, privacy: .public)")
+                    } else {
+                        solverLog.info("The reread with the page's text \(page, privacy: .public) fixed \(reading.latex, privacy: .public) to \(reread.latex, privacy: .public)")
+                        note("math-reread", ["page": page, "first": reading.latex, "latex": reread.latex, "answer": again.joined(separator: " | ")])
+                        display = again
+                        reading = reread
+                        judgement = second
+                        readAgain = true
+                    }
+                }
+            }
             let linear = digitChecked.contains(reading.kind) && !hasCalculus(reading)
-            switch judgeDigits(page: page, reading: reading, linear: linear, raisedDots: dotsRaised(region.problem) ?? false) {
+            switch judgement {
             case .veto(let why):
                 note("math-digits", ["page": page, "latex": reading.latex, "issue": why, "written": "unsure"])
                 unsure = true
@@ -55,8 +78,14 @@ enum MathSolver {
                 note("math-digits", ["page": page, "latex": reading.latex, "issue": why, "settled by": "second look"])
                 doubted = true
             case .pass:
-                vouched = linear && !digits(page).isEmpty
+                // A reread that now has every digit the recognizer saw was read twice already; a plain second look
+                // without the page's text would only lose the same part again.
+                vouched = (linear || readAgain) && !digits(page).isEmpty
             }
+        }
+        if let veto = dotVeto(problem: region.problem, reading: reading) {
+            note("math-digits", ["latex": reading.latex, "issue": veto, "written": "unsure"])
+            unsure = true
         }
         // Already marked unsure, a second look would only cost another read.
         if !unsure, (secondLook && !vouched) || doubted,
@@ -81,6 +110,16 @@ enum MathSolver {
         }
         if unsure { solverLog.notice("Writing \(lines.joined(separator: " | "), privacy: .public) marked unsure") }
         return .answer(lines: unsure ? marked(lines) : lines, reading: reading)
+    }
+
+    // Every digit of the reading is on the page and the page has more: the reading dropped digits and changed none.
+    static func onlyDropped(page: String, reading: String) -> Bool {
+        let seen = digits(page), read = digits(reading)
+        return contains(seen, read) && seen.values.reduce(0, +) > read.values.reduce(0, +)
+    }
+
+    static func contains(_ larger: [Character: Int], _ smaller: [Character: Int]) -> Bool {
+        smaller.allSatisfy { digit, count in larger[digit, default: 0] >= count }
     }
 
     static let unsureMark = "?"
@@ -299,12 +338,13 @@ enum MathSolver {
             && page.contains(where: { $0.isNumber })
     }
 
-    private static func read(strokes: [PKStroke], region: MathRegion.Region, reader: Reader, note: Note) async -> Result {
+    private static func read(strokes: [PKStroke], region: MathRegion.Region, reader: Reader, note: Note, recognized: String? = nil) async -> Result {
         guard let picture = await MathRegion.picture(of: strokes) else {
             solverLog.error("Couldn't draw \(strokes.count) strokes of math as a PNG")
             return .noAnswer(status: "Couldn't read that", reading: nil)
         }
-        let hint: MathHint = region.request == .solveFor ? .solveFor(variable: nil) : .equals
+        let request: MathHint = region.request == .solveFor ? .solveFor(variable: nil) : .equals
+        let hint = recognized.map { MathHint.recheck(request, recognized: $0) } ?? request
         return await readAndCheck(picture, hint: hint, region: region, reader: reader, note: note)
     }
 
