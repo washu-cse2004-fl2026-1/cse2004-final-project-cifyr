@@ -28,17 +28,24 @@ enum MathSolver {
         transcribe: Transcriber? = nil,
         note: Note = { _, _ in }
     ) async -> Result {
-        let result = await read(strokes: strokes, region: region, reader: reader, note: note)
-        guard case .answer(var display, var reading) = result else { return result }
         let problemIDs = Set(region.problem.map(\.id))
         let problemStrokes = strokes.filter { problemIDs.contains($0.id) }
+        // The recognizer runs on its own actor while the model reads, rather than after it.
+        let recognizing = transcribe.map { transcribe in Task { await transcribe(problemStrokes) } }
+        let result = await read(strokes: strokes, region: region, reader: reader, note: note)
+        guard case .answer(var display, var reading) = result else {
+            recognizing?.cancel()
+            return result
+        }
+        let recognized = await recognizing?.value
+        solverLog.debug("The page's own recognizer read \(recognized ?? "nothing", privacy: .public)")
         // Asked for on the iPad: the AI's answer is written even when the page's digits or a second look disagree, with
         // a "?" after it, rather than nothing. Answers the device's own math contradicts are still never written.
         var unsure = false
         // Whether the device's own recognizer vouches for every digit, in which case a second look adds nothing: on
         // real handwriting the misreadings the looks shared were exactly the ones the digit check catches.
         var vouched = false, doubted = false
-        if let transcribe, reading.kind != .matrix, let page = await transcribe(problemStrokes) {
+        if reading.kind != .matrix, let page = recognized {
             let raisedDots = dotsRaised(region.problem) ?? false
             // Sums, integrals and the like are laid out in two dimensions, where the recognizer misses digits but
             // rarely invents them: there, every digit it saw must be in the reading.
@@ -95,7 +102,7 @@ enum MathSolver {
         // After "x =" the answer continues the writer's line, so it must be the letter they wrote. The device's
         // recognizer reads that letter itself; a digit there ("4 =" under an equation) asks for nothing.
         var written = reading.variable
-        if region.request == .solveFor, let transcribe, let text = await transcribe(problemStrokes) {
+        if region.request == .solveFor, let text = recognized {
             let mark = text.trimmingCharacters(in: .whitespacesAndNewlines).replacingOccurrences(of: "×", with: "x")
             if !mark.isEmpty, mark.allSatisfy(\.isNumber) {
                 solverLog.notice("The mark before the = reads as \(mark, privacy: .public), a number, not a letter to solve for")

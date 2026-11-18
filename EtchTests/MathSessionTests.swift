@@ -241,6 +241,38 @@ struct MathSessionTests {
         #expect(shortLines == ["12 ?"])
     }
 
+    actor Events {
+        var order: [String] = []
+        func add(_ event: String) { order.append(event) }
+    }
+
+    // The page's recognizer reads once, while the model does, not after it.
+    @Test func theRecognizerReadsOnceWhileTheModelReads() async throws {
+        let strokes = InkGestureSynthesizer.handwriting("3x4=", origin: CGPoint(x: 100, y: 300), style: .init(xHeight: 20))
+        let records = strokes.map(InkGestureSession.record(for:))
+        let equals = Array(records.suffix(2))
+        let region = try #require(MathRegion.region(leftOf: equals.reduce(CGRect.null) { $0.union($1.bounds) }, equalsStrokes: equals, in: Array(records.dropLast(2))))
+        let events = Events()
+        let reading = MathReading(readable: true, kind: .arithmetic, latex: "3\\times 4", variable: nil, expression: "3*4",
+                                  equation: nil, lower: nil, upper: nil, matrixOperation: nil, matrices: nil,
+                                  answer: Self.reading(kind: .arithmetic, display: ["12"], values: ["12"]).answer)
+        let result = await MathSolver.solve(strokes: strokes, region: region, reader: { _, _ in
+            await events.add("read started")
+            try await Task.sleep(for: .milliseconds(300))
+            await events.add("read finished")
+            return reading
+        }, secondLook: false, transcribe: { _ in
+            await events.add("recognized")
+            return "3x4"
+        })
+        guard case .answer(let lines, _) = result else { Issue.record("3×4 should be answered"); return }
+        #expect(lines == ["12"])
+        let order = await events.order
+        #expect(order.filter { $0 == "recognized" }.count == 1)
+        let recognized = try #require(order.firstIndex(of: "recognized")), finished = try #require(order.firstIndex(of: "read finished"))
+        #expect(recognized < finished, "the recognizer waited for the model: \(order)")
+    }
+
     // The MathWriting set's 3/4·100: the recognizer saw 140 and, given its text, the model wrote 140 too. A digit the
     // two read differently isn't a dropped one, so there's no reread and the first reading is written, marked.
     @Test func aDigitReadDifferentlyIsNotReadAgain() async throws {
