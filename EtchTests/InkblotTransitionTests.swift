@@ -184,6 +184,22 @@ struct InkblotTransitionTests {
         #expect(!controller.isActive)
     }
 
+    // Opening a notebook should feel immediate: the sweep is about a fifth of a second, the Reduce Motion fade shorter.
+    @Test func aSwitchSweepsQuickly() async {
+        #expect(InkblotMath.defaultDuration <= 0.25, "the sweep was halved from 0.42 s")
+        #expect(InkblotMath.reducedMotionDuration < InkblotMath.defaultDuration)
+        #expect(InkblotMath.solidRelease < InkblotMath.defaultDuration / 4)
+        let controller = InkblotTransitionController()
+        controller.reduceMotionOverride = false
+        #expect(controller.duration == InkblotMath.defaultDuration)
+        var completed = false
+        let start = Date()
+        controller.run(snapshot: image()) { completed = true }
+        #expect(await waitUntil { completed })
+        // Generous for a loaded simulator; the old 0.42 s sweep plus a display link's start-up came in near 0.5 s.
+        #expect(Date().timeIntervalSince(start) < 0.45, "took \(Date().timeIntervalSince(start)) s")
+    }
+
     @Test func revealWithoutCoverStillCompletes() {
         let controller = InkblotTransitionController()
         var completed = false
