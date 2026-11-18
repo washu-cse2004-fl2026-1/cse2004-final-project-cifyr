@@ -1409,20 +1409,13 @@ final class EtchUITests: XCTestCase {
         XCTAssertTrue(waitForValue(containing: "Page 2 of 3", of: workspace), "value: \(page())")
         sleep(3)
 
-        // Known: scrolled there by finger (the page list that jumped there sat behind the ink menu's "…", now gone), the
-        // first rotation keeps page 2 but the canvas then settles on page 3. Left for the canvas owners; non-strict, so
-        // this test still passes once they fix it.
-        let options = XCTExpectedFailure.Options()
-        options.isStrict = false
-        XCTExpectFailure("rotating after a finger scroll lands on the next page (canvas)", options: options) {
-            for orientation in [UIDeviceOrientation.landscapeLeft, .portrait, .landscapeRight, .portrait] {
-                XCUIDevice.shared.orientation = orientation
-                Thread.sleep(forTimeInterval: 1.2)
-                XCTAssertTrue(
-                    waitForValue(containing: "Page 2 of 3", of: workspace),
-                    "after rotating to \(orientation.rawValue): \(workspace.value ?? "nil")"
-                )
-            }
+        for orientation in [UIDeviceOrientation.landscapeLeft, .portrait, .landscapeRight, .portrait] {
+            XCUIDevice.shared.orientation = orientation
+            Thread.sleep(forTimeInterval: 1.2)
+            XCTAssertTrue(
+                waitForValue(containing: "Page 2 of 3", of: workspace),
+                "after rotating to \(orientation.rawValue): \(workspace.value ?? "nil")"
+            )
         }
         keepScreenshot(of: app, named: "Etch Page Two After Rotation")
         let gutters = try XCTUnwrap(paperGutters(in: app.screenshot().image))
