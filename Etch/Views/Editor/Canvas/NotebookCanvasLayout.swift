@@ -26,6 +26,9 @@ struct NotebookStrokeCommit {
     let addedStrokes: [PKStroke]
     let removedStrokeIDs: [UUID]
 
+    // True means the pages hold different strokes. False can still be a reordering of the same strokes.
+    var changesStrokes: Bool { !addedStrokes.isEmpty || !removedStrokeIDs.isEmpty }
+
     init(pageID: UUID, before: PKDrawing, after: PKDrawing) {
         self.pageID = pageID
         self.before = before

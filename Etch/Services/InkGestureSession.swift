@@ -870,7 +870,8 @@ final class InkGestureSession: ObservableObject {
 
     // An eraser tap that removed ink may be the start of the taps back to the pen; keep it so it can be put back.
     private func recordErasure(_ commit: NotebookStrokeCommit) {
-        let entry = recordDrawingChange(pageID: commit.pageID, before: commit.before, after: commit.after, name: "Erase")
+        let entry = recordDrawingChange(pageID: commit.pageID, before: commit.before, after: commit.after, name: "Erase",
+                                        changed: commit.changesStrokes)
         guard tools.tool == .eraser else { return }
         let now = environment.now()
         recentErasures.removeAll { now - $0.time > 1.2 }
@@ -1810,7 +1811,7 @@ final class InkGestureSession: ObservableObject {
                 return
             }
         }
-        recordDrawingChange(pageID: commit.pageID, before: commit.before, after: commit.after, name: "Write")
+        recordDrawingChange(pageID: commit.pageID, before: commit.before, after: commit.after, name: "Write", changed: commit.changesStrokes)
     }
 
     // A loop with no ink inside still offers to select the pictures in it, or on a PDF or picture page the area itself,
@@ -2515,9 +2516,10 @@ final class InkGestureSession: ObservableObject {
     }
 
     @discardableResult
-    private func recordDrawingChange(pageID: UUID, before: PKDrawing, after: PKDrawing, name: String) -> UUID? {
+    private func recordDrawingChange(pageID: UUID, before: PKDrawing, after: PKDrawing, name: String, changed: Bool = false) -> UUID? {
         // PKDrawing equality is not by content, so rebuilt drawings with the same strokes would add a step undo can't show.
-        guard !before.hasSameStrokes(as: after) else { return nil }
+        // A commit that added or removed strokes has already shown the change, and reading both pages' strokes isn't free.
+        guard (changed && usesStrokeCaches) || !before.hasSameStrokes(as: after) else { return nil }
         return history.record(name: name) { [weak self] in
             self?.environment.applyDrawing(before, pageID)
         } redo: { [weak self] in

@@ -94,7 +94,7 @@ struct StrokeCacheEquivalenceTests {
             return ("word", [InkGestureSynthesizer.handwriting(["ion", "milk", "flux", "ab"].randomElement(using: &random)!, origin: spot)])
         case 1:
             // Most in rows of their own, where the = is offered; some among writing, where it mostly isn't.
-            let row = CGPoint(x: min(spot.x, 600), y: 880 + CGFloat(step / 9) * 70)
+            let row = CGPoint(x: min(spot.x, 600), y: 1_700 + CGFloat(step / 9) * 90)
             let origin = step % 27 == 19 ? spot : row
             return ("equals", [InkGestureSynthesizer.handwriting(["12+7=", "3+4=", "9-5="].randomElement(using: &random)!, origin: origin)])
         case 2:
