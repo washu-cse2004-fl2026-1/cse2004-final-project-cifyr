@@ -333,6 +333,36 @@ struct OllamaMathReaderTests {
         #expect(server.token == "t")
     }
 
+    @Test func aFirstLaunchUsesOllamaOnTheMacThroughFunnel() throws {
+        let defaults = try #require(UserDefaults(suiteName: "OllamaMathReaderTests-\(UUID().uuidString)"))
+        MathEngine.adoptDefaults(defaults)
+        #expect(MathEngine.current(defaults) == .ollama)
+        let server = try #require(MathEngine.ollamaServer(defaults, token: "t"))
+        #expect(server.baseURL.absoluteString == MathEngine.defaultOllamaURL)
+        #expect(server.baseURL.scheme == "https", "Funnel answers off the tailnet only over https")
+    }
+
+    @Test func anNgrokAddressMovesToFunnelButAChosenEngineStays() throws {
+        let defaults = try #require(UserDefaults(suiteName: "OllamaMathReaderTests-\(UUID().uuidString)"))
+        defaults.set(MathEngine.claude.rawValue, forKey: MathEngine.storageKey)
+        defaults.set("https://958b.ngrok-free.app", forKey: MathEngine.ollamaURLKey)
+        MathEngine.adoptDefaults(defaults)
+        #expect(MathEngine.current(defaults) == .claude)
+        #expect(defaults.string(forKey: MathEngine.ollamaURLKey) == MathEngine.defaultOllamaURL)
+    }
+
+    @Test func theDefaultsAreAdoptedOnceSoLaterChoicesStick() throws {
+        let defaults = try #require(UserDefaults(suiteName: "OllamaMathReaderTests-\(UUID().uuidString)"))
+        defaults.set("https://ollama.example.com", forKey: MathEngine.ollamaURLKey)
+        MathEngine.adoptDefaults(defaults)
+        #expect(defaults.string(forKey: MathEngine.ollamaURLKey) == "https://ollama.example.com", "an address of the writer's own stays")
+        defaults.set(MathEngine.claude.rawValue, forKey: MathEngine.storageKey)
+        defaults.set("https://abc.ngrok-free.app", forKey: MathEngine.ollamaURLKey)
+        MathEngine.adoptDefaults(defaults)
+        #expect(MathEngine.current(defaults) == .claude)
+        #expect(defaults.string(forKey: MathEngine.ollamaURLKey) == "https://abc.ngrok-free.app")
+    }
+
     @Test func theWritersOwnEqualsSignLeavesAProblemToWorkOut() {
         func read(_ kind: MathReading.Kind, latex: String, left: String) -> MathReading {
             MathReading(readable: true, kind: kind, latex: latex, variable: nil, expression: nil,

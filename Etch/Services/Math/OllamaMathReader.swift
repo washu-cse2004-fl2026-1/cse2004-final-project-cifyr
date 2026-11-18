@@ -563,6 +563,28 @@ enum MathEngine: String, CaseIterable, Identifiable, Sendable {
     static let ollamaURLKey = "mathOllamaURL"
     static let ollamaModelKey = "mathOllamaModel"
     static let tokenStore = MathKeyStore(service: "com.cadenwarren.etch.ollama", account: "tunnel-token")
+    // The writer's Mac through Tailscale Funnel: public https, so it answers on any network without Tailscale on the
+    // iPad. The proxy behind it turns away any request without the tunnel token.
+    static let defaultOllamaURL = "https://cadens-macbook-pro.tail104c7c.ts.net"
+    static let defaultsAdoptedKey = "mathDefaultsAdopted"
+    private static let logger = Logger(subsystem: "com.cadenwarren.etch", category: "math-engine")
+
+    // Once per install, asked for on the iPad: Ollama on the writer's Mac without typing its address. An unset engine
+    // becomes Ollama, and an empty or ngrok address (campus Wi-Fi breaks ngrok's TLS) becomes the Funnel one; anything
+    // chosen afterwards stays.
+    static func adoptDefaults(_ defaults: UserDefaults = .standard) {
+        guard !defaults.bool(forKey: defaultsAdoptedKey) else { return }
+        defaults.set(true, forKey: defaultsAdoptedKey)
+        if defaults.string(forKey: storageKey) == nil {
+            defaults.set(MathEngine.ollama.rawValue, forKey: storageKey)
+            logger.info("No math engine chosen yet; using Ollama")
+        }
+        let saved = defaults.string(forKey: ollamaURLKey)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        if saved.isEmpty || saved.contains("ngrok") {
+            defaults.set(defaultOllamaURL, forKey: ollamaURLKey)
+            logger.info("Ollama address \(saved.isEmpty ? "unset" : saved, privacy: .public) replaced by \(defaultOllamaURL, privacy: .public)")
+        }
+    }
 
     static func current(_ defaults: UserDefaults = .standard) -> MathEngine {
         defaults.string(forKey: storageKey).flatMap(MathEngine.init(rawValue:)) ?? .claude
