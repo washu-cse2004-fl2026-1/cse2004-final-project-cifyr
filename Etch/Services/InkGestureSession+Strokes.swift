@@ -66,7 +66,7 @@ extension InkGestureSession {
         proposal.drawingWithGesture.strokes
             .filter { proposal.proposal.triggerStrokeIDs.contains($0.id) }
             .sorted { $0.path.creationDate < $1.path.creationDate }
-            .flatMap(finePoints(of:))
+            .flatMap { finePoints(of: $0) }
     }
 
     static func center(of record: InkGestureStrokeRecord) -> CGPoint {
@@ -111,8 +111,8 @@ extension InkGestureSession {
         return PKDrawing(strokes: result)
     }
 
-    static func finePoints(of stroke: PKStroke) -> [CGPoint] {
-        stroke.path.interpolatedPoints(by: .distance(3)).map { $0.location.applying(stroke.transform) }
+    static func finePoints(of stroke: PKStroke, spacing: CGFloat = 3) -> [CGPoint] {
+        stroke.path.interpolatedPoints(by: .distance(spacing)).map { $0.location.applying(stroke.transform) }
     }
 
     // Seconds the Pencil stayed within `distance` page points (4 at the tuned zoom) of where it lifted.
@@ -150,7 +150,11 @@ extension InkGestureSession {
     }
 
     static func record(for stroke: PKStroke) -> InkGestureStrokeRecord {
-        let points = stroke.path.interpolatedPoints(by: .distance(8)).map { $0.location.applying(stroke.transform) }
+        record(for: stroke, spacing: 8)
+    }
+
+    static func record(for stroke: PKStroke, spacing: CGFloat) -> InkGestureStrokeRecord {
+        let points = stroke.path.interpolatedPoints(by: .distance(spacing)).map { $0.location.applying(stroke.transform) }
         let began = stroke.path.creationDate.timeIntervalSinceReferenceDate
         let duration = max(stroke.path.last?.timeOffset ?? 0, 0.01)
         return InkGestureStrokeRecord(id: stroke.id, points: points, beganAt: began, endedAt: began + duration)

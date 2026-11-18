@@ -644,14 +644,22 @@ enum InkShapeRecognizer {
 
     // What lifting the Pencil would erase. `points` are in page points; `hand` is the same stroke at the tuned zoom.
     // Without a hold only an unmistakable scratch erases: dense, or a quick wiggle (`quick`, see isQuickWiggle). A held
-    // zigzag needs less.
+    // zigzag needs less. How close a pass must come to ink is the hand's precision, so zoomed in the ink is measured at
+    // the tuned zoom too: at 4.69x on the iPad, reaches in page points took the letters beside a small scratched-out one.
     static func scratchOut(_ points: [CGPoint], hand: [CGPoint], held: Bool, quick: Bool = false, content: [InkGestureStrokeRecord]) -> Set<UUID> {
+        let scale = points.pathLength > 0 ? hand.pathLength / points.pathLength : 1
+        let zoomedIn = scale > 1.001
+        let scribble = zoomedIn ? hand : points
+        let ink = !zoomedIn ? content : content.map { record in
+            InkGestureStrokeRecord(id: record.id, points: record.points.map { CGPoint(x: $0.x * scale, y: $0.y * scale) },
+                                   beganAt: record.beganAt, endedAt: record.endedAt)
+        }
         if isLoopScratch(hand) {
-            let covered = loopedOut(by: points, content: content)
+            let covered = loopedOut(by: scribble, content: ink)
             if !covered.isEmpty { return covered }
         }
         guard isDenseScribble(hand) || (held && isScribble(hand)) || (quick && isScribble(hand)) else { return [] }
-        return scratchedOut(by: points, content: content, minimumCrossings: held ? 2 : 3)
+        return scratchedOut(by: scribble, content: ink, minimumCrossings: held ? 2 : 3)
     }
 
     // Asked for on the iPad: a fast wiggle of about half a second erases without the hold. Six or more passes back and

@@ -827,14 +827,14 @@ final class InkGestureSession: ObservableObject {
 
     // Erases the ink a scribble or a pile of loops crosses out (see InkShapeRecognizer.scratchOut).
     private func scratchOut(_ stroke: PKStroke, held: Bool, commit: NotebookStrokeCommit, reason: String) -> Bool {
-        let points = Self.finePoints(of: stroke)
+        let points = Self.finePoints(of: stroke, spacing: scratchSpacing)
         let hand = handScaled(points)
         let loops = InkShapeRecognizer.isLoopScratch(hand)
         let duration = stroke.path.last?.timeOffset ?? 0
         let quick = !held && InkShapeRecognizer.isQuickWiggle(hand, duration: duration)
         // Most strokes are writing; only a scratch-shaped one is worth comparing against the ink under it.
         guard loops || quick || InkShapeRecognizer.isDenseScribble(hand) || (held && InkShapeRecognizer.isScribble(hand)) else { return false }
-        let covered = InkShapeRecognizer.scratchOut(points, hand: hand, held: held, quick: quick, content: strokeRecords(in: commit.before, near: points.bounds))
+        let covered = InkShapeRecognizer.scratchOut(points, hand: hand, held: held, quick: quick, content: scratchRecords(in: commit.before, near: points.bounds))
         guard !covered.isEmpty else {
             logger.debug("\(reason, privacy: .public) (\(loops ? "loops" : quick ? "quick wiggle" : "zigzag", privacy: .public), held: \(held), \(Int(duration * 1000)) ms) at \(Self.describe(stroke.renderBounds), privacy: .public) doesn't cross out the ink under it; keeping it as ink")
             return false
@@ -983,7 +983,7 @@ final class InkGestureSession: ObservableObject {
             return
         }
         let entry = recordDrawingChange(pageID: deferred.pageID, before: deferred.before, after: deferred.after, name: "Write")
-        if Self.menuLineSegment(handScaled(deferred.record)) != nil, let start = deferred.record.points.first, let end = deferred.record.points.last {
+        if isMenuLength(deferred.record), let start = deferred.record.points.first, let end = deferred.record.points.last {
             recentLine = (deferred.pageID, deferred.record.id, start, end, environment.now(), entry)
         }
     }
@@ -2625,9 +2625,18 @@ final class InkGestureSession: ObservableObject {
             record.endedAt - record.beganAt <= 0.15
     }
 
+    // Every menu line in the iPad's trace measured 145 page points or more, at any zoom. Zoomed in, level strokes of
+    // writing 24 to 96 page points long (dashes, a blank after "in", a table rule) passed the 160 on screen and offered it.
+    static let menuLinePageMinimum: CGFloat = 100
+
+    private func isMenuLength(_ record: InkGestureStrokeRecord) -> Bool {
+        guard let segment = Self.menuLineSegment(handScaled(record)) else { return false }
+        return segment.start.distance(to: segment.end) / gestureScale >= Self.menuLinePageMinimum
+    }
+
     // A level line well clear of other ink offers the menu right away; underlines sit too close to their words.
     private func isMenuLine(_ record: InkGestureStrokeRecord, existing: PKDrawing) -> Bool {
-        guard Self.menuLineSegment(handScaled(record)) != nil else { return false }
+        guard isMenuLength(record) else { return false }
         let clearance = record.bounds.insetBy(dx: -8, dy: -32)
         return !existing.strokes.contains { $0.renderBounds.intersects(clearance) }
     }
@@ -2699,6 +2708,19 @@ final class InkGestureSession: ObservableObject {
         let reach = area.insetBy(dx: -12, dy: -12)
         return drawing.strokes.compactMap { stroke in
             stroke.renderBounds.intersects(reach) ? cachedRecord(stroke) : nil
+        }
+    }
+
+    // A scratch-out judges how near each pass comes to the ink, so zoomed in it and the ink under it are sampled as
+    // finely, for the hand, as at the fit zoom (3 and 8 points); in page points a small letter is a step or two across.
+    private var scratchSpacing: CGFloat { 3 / max(gestureScale, 1) }
+
+    private func scratchRecords(in drawing: PKDrawing, near area: CGRect) -> [InkGestureStrokeRecord] {
+        let scale = gestureScale
+        guard scale > 1, !area.isNull else { return strokeRecords(in: drawing, near: area) }
+        let reach = area.insetBy(dx: -12, dy: -12)
+        return drawing.strokes.compactMap { stroke in
+            stroke.renderBounds.intersects(reach) ? Self.record(for: stroke, spacing: 8 / scale) : nil
         }
     }
 

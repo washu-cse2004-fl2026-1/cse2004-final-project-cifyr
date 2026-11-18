@@ -1261,9 +1261,28 @@ struct GestureReviewTests {
     @Test func lineDrawnZoomedInOffersTheMenuByItsLengthOnScreen() async throws {
         let harness = GestureHarness()
         harness.session.environment.gestureScale = { InkGestureSession.gestureScale(forZoom: 2) }
-        harness.pencil([InkGestureSynthesizer.line(from: CGPoint(x: 300, y: 700), to: CGPoint(x: 360, y: 702))])
+        harness.pencil([InkGestureSynthesizer.line(from: CGPoint(x: 300, y: 700), to: CGPoint(x: 420, y: 702))])
         harness.session.flushDeferred()
-        #expect(harness.session.proposal?.proposal.kind == .semantic(.menu))
+        #expect(harness.session.proposal?.proposal.kind == .semantic(.menu), "120 page points, under the 160 a fit-zoom line needs")
+    }
+
+    // Seen on the iPad at 6x: a 73-point blank written after "in" offered the menu, and at 2x an 82-point line did; both
+    // were written past. Every menu line the writer meant was 145 page points or longer.
+    @Test(arguments: [(scale: 6.0, writesFirst: true, length: 73.0), (scale: 2.02, writesFirst: false, length: 82.0)])
+    func shortLevelLineZoomedInStaysWriting(_ zoom: (scale: CGFloat, writesFirst: Bool, length: CGFloat)) async throws {
+        let harness = GestureHarness()
+        harness.session.environment.gestureScale = { zoom.scale }
+        if zoom.writesFirst {
+            harness.pencil(InkGestureSynthesizer.handwriting("in", origin: CGPoint(x: 310, y: 563), style: InkGestureSynthesizer.Style(xHeight: 7)))
+            harness.session.flushDeferred()
+        }
+        let line = InkGestureSynthesizer.line(from: CGPoint(x: 333, y: 559), to: CGPoint(x: 333 + zoom.length, y: 561))
+        harness.pencil([line])
+        harness.session.flushDeferred()
+        #expect(harness.session.proposal == nil)
+        #expect(harness.drawing.strokes.contains { $0.id == line.id }, "the line stays as ink")
+        await harness.session.fingerTap(pageID: harness.pageID, point: CGPoint(x: 333 + zoom.length / 2, y: 560))
+        #expect(harness.session.menu == nil, "a tap on it doesn't open the menu either")
     }
 
     @Test func lineDrawnZoomedOutMustBeLongerOnThePage() async throws {
@@ -1296,6 +1315,28 @@ struct GestureReviewTests {
         zoomed.session.flushDeferred()
         zoomed.pencil([InkGestureSynthesizer.polyline(hatch)])
         #expect(zoomed.drawing.strokes.isEmpty, "zoomed in 4x it is a hard scratch-out on screen")
+    }
+
+    // Seen on the iPad at 4.69x: loops scratched over one small letter took 4 to 6 strokes, the letters beside it too.
+    // The same letters and loops at the fit zoom, written 4.69 times larger on the page, already erased only the "b".
+    @Test(arguments: [(scale: 4.69, xHeight: 8.0), (scale: 1, xHeight: 37.5)])
+    func smallLoopsZoomedInEraseOnlyTheLetterUnderThem(_ zoom: (scale: CGFloat, xHeight: CGFloat)) async throws {
+        let harness = GestureHarness()
+        harness.session.environment.gestureScale = { zoom.scale }
+        let word = InkGestureSynthesizer.handwriting("abc", origin: CGPoint(x: 400, y: 600), style: InkGestureSynthesizer.Style(xHeight: zoom.xHeight))
+        harness.pencil(word)
+        harness.session.flushDeferred()
+        let letter = InkGestureSynthesizer.bounds(of: [word[1], word[2]])
+        let loops = (0...120).map { index -> CGPoint in
+            let angle = CGFloat(index) / 40 * 2 * .pi
+            return CGPoint(x: letter.midX + CGFloat(index) * 0.01 * zoom.xHeight / 8 + cos(angle) * letter.width * 0.5,
+                           y: letter.midY + sin(angle) * letter.height * 0.5)
+        }
+        harness.pencil([InkGestureSynthesizer.polyline(loops, pointsPerSecond: 15 * zoom.xHeight)])
+        let remaining = Set(harness.drawing.strokes.map(\.id))
+        #expect(!remaining.contains(word[1].id) && !remaining.contains(word[2].id), "the b is scratched out")
+        #expect(remaining.contains(word[0].id), "the a beside it stays")
+        #expect(remaining.contains(word[3].id), "the c beside it stays")
     }
 
     @Test func smallDialZoomedInIsADial() async throws {
