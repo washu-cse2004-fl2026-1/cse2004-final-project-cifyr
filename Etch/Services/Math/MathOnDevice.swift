@@ -354,7 +354,8 @@ struct Rational: Hashable, Sendable, CustomStringConvertible {
     }
 
     func power(_ exponent: Int) -> Rational? {
-        guard abs(exponent) <= 64 else { return nil }
+        // magnitude, not abs: abs(Int.min) traps.
+        guard exponent.magnitude <= 64 else { return nil }
         var result = Rational.one
         for _ in 0..<abs(exponent) {
             guard let next = result.multiplying(self) else { return nil }
@@ -455,7 +456,8 @@ extension MathExpression {
     // aren't whole, functions of non-whole values, variables, division by zero or overflow.
     func exactValue() -> Rational? {
         // A whole number written out ("121932631112635269") is exact even past Double's 2^53.
-        if let whole = Int(source.trimmingCharacters(in: .whitespaces)) { return Rational(whole) }
+        // Int.min is refused like any overflow: no Rational can be negated or divided from it.
+        if let whole = Int(source.trimmingCharacters(in: .whitespaces)), whole != .min { return Rational(whole) }
         guard let form = Self.linearForm(root, variables: []), form.isConstant else { return nil }
         return form.constant
     }
@@ -725,7 +727,7 @@ enum ExactMatrix {
             return out
         case .power:
             guard operands.count == 2, operands[1].count == 1, operands[1][0].count == 1,
-                  operands[1][0][0].denominator == 1, abs(operands[1][0][0].numerator) <= 64 else { return nil }
+                  operands[1][0][0].denominator == 1, operands[1][0][0].numerator.magnitude <= 64 else { return nil }
             let exponent = operands[1][0][0].numerator
             var base = operands[0]
             guard base.count == base[0].count else { return nil }

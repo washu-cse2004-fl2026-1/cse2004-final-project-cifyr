@@ -82,6 +82,16 @@ struct RationalTests {
         #expect(Rational(Int.max / 2).multiplying(Rational(3)) == nil)
     }
 
+    // A matrix power read with the exponent -9223372036854775808 reached abs(Int.min), which traps: the app crashed.
+    @Test func theSmallestIntIsRefusedNotTrapped() throws {
+        #expect(try MathExpression("-9223372036854775808").exactValue() == nil)
+        #expect(Rational(2).power(.min) == nil)
+        #expect(ExactMatrix.result(.power, [[[.one]], [[Rational(.min)]]]) == nil)
+        let read = reading(.matrix, variable: nil, operation: .power, matrices: [[["1"]], [["-9223372036854775808"]]],
+                           display: ["[1]"], matrix: [["1"]])
+        #expect(read.deviceAnswer() == nil)
+    }
+
     @Test func literalsBecomeTheFractionsTheyWereWrittenAs() throws {
         #expect(Rational.decimal(0.1) == Rational(1, 10))
         #expect(Rational.decimal(0.333333) == Rational(333_333, 1_000_000))
