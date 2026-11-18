@@ -304,6 +304,28 @@ final class EtchUITests: XCTestCase {
         keepScreenshot(of: app, named: "Etch Canvas Line Menu")
     }
 
+    // Drawn, held until it snaps to a live line, then lifted: the line stays on the page and in the saved ink. On the
+    // iPad it vanished at the lift, since the editor never heard of it and its next update put the old page back.
+    @MainActor
+    func testAHeldLineStaysOnThePageAfterLifting() throws {
+        XCUIDevice.shared.orientation = .portrait
+        let app = launchApp(hasCompletedInkGuide: true, fingerDrawing: true, extraArguments: ["-EtchUITestFingerIsPencil", "YES"])
+        let workspace = app.otherElements["notebook-pages-workspace"]
+        XCTAssertTrue(workspace.waitForExistence(timeout: 5))
+
+        let start = workspace.coordinate(withNormalizedOffset: CGVector(dx: 0.3, dy: 0.6))
+        let end = workspace.coordinate(withNormalizedOffset: CGVector(dx: 0.55, dy: 0.5))
+        start.press(forDuration: 0.05, thenDragTo: end, withVelocity: 500, thenHoldForDuration: 0.8)
+        XCTAssertTrue(waitForValue(containing: "1 strokes", of: workspace), "the snapped line is the page's one stroke")
+        XCTAssertTrue(app.descendants(matching: .any)["shape-handle-0"].waitForExistence(timeout: 3), "the placed line offers its handles")
+
+        Thread.sleep(forTimeInterval: 1)
+        XCTAssertTrue(waitForValue(containing: "1 strokes", of: workspace), "a second after the lift the line is still there")
+        let middle = CGPoint(x: (start.screenPoint.x + end.screenPoint.x) / 2, y: (start.screenPoint.y + end.screenPoint.y) / 2)
+        XCTAssertTrue(hasInk(near: middle, in: app.screenshot().image, radius: 12), "and drawn at \(middle)")
+        keepScreenshot(of: app, named: "Etch Held Line After Lift")
+    }
+
     @MainActor
     func testUndoAndRedoButtonsTakeBackAndRestoreInk() throws {
         XCUIDevice.shared.orientation = .portrait

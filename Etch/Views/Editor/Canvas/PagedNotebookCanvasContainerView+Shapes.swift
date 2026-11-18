@@ -79,7 +79,12 @@ extension PagedNotebookCanvasContainerView {
         surface.setDrawing(after)
         // setDrawing treats the change as the app's and moves the touch's start along with it; this one is the writer's.
         surface.drawingAtInteractionStart = start
-        logger.info("Placed a \(live.shape.name, privacy: .public) on page \(live.pageID.uuidString, privacy: .public)")
+        // setDrawing reports nothing, as for the app's changes, but this is written ink: the editor saves only what the
+        // canvas reports and hands it back on its next update, which took an unreported shape off the page.
+        let placed = surface.drawing
+        surface.noteCanvasDrawing(placed)
+        onDrawingChanged(live.pageID, placed)
+        logger.info("Placed a \(live.shape.name, privacy: .public) on page \(live.pageID.uuidString, privacy: .public); the page holds \(placed.strokes.count) strokes")
         commitInteraction(on: surface, reason: "a held shape landed", hold: 0)
         onShapePlaced(live.pageID, live.shape.name)
     }

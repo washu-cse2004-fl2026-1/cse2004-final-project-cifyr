@@ -211,6 +211,12 @@ final class PagedNotebookCanvasContainerView: UIView {
         pencilTouches.onClaimedMove = { [weak self] location in self?.dragShapeHandle(to: location) }
         pencilTouches.onClaimedEnd = { [weak self] cancelled in self?.releaseShapeHandle(cancelled: cancelled) }
         pencilTouches.holdThreshold = InkGestureSession.holdThreshold
+        #if DEBUG
+        // The simulator has no Pencil; with this a UI test's finger rests, holds and lifts as the Pencil would.
+        if UserDefaults.standard.bool(forKey: "EtchUITestFingerIsPencil") {
+            pencilTouches.allowedTouchTypes += [NSNumber(value: UITouch.TouchType.direct.rawValue)]
+        }
+        #endif
         addGestureRecognizer(pencilTouches)
 
         // Between words the scroll view listens again, and a resting palm that shifts would drag or zoom the page.
