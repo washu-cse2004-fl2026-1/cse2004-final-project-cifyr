@@ -1261,9 +1261,28 @@ struct GestureReviewTests {
     @Test func lineDrawnZoomedInOffersTheMenuByItsLengthOnScreen() async throws {
         let harness = GestureHarness()
         harness.session.environment.gestureScale = { InkGestureSession.gestureScale(forZoom: 2) }
-        harness.pencil([InkGestureSynthesizer.line(from: CGPoint(x: 300, y: 700), to: CGPoint(x: 360, y: 702))])
+        harness.pencil([InkGestureSynthesizer.line(from: CGPoint(x: 300, y: 700), to: CGPoint(x: 420, y: 702))])
         harness.session.flushDeferred()
-        #expect(harness.session.proposal?.proposal.kind == .semantic(.menu))
+        #expect(harness.session.proposal?.proposal.kind == .semantic(.menu), "120 page points, under the 160 a fit-zoom line needs")
+    }
+
+    // Seen on the iPad at 6x: a 73-point blank written after "in" offered the menu, and at 2x an 82-point line did; both
+    // were written past. Every menu line the writer meant was 145 page points or longer.
+    @Test(arguments: [(scale: 6.0, writesFirst: true, length: 73.0), (scale: 2.02, writesFirst: false, length: 82.0)])
+    func shortLevelLineZoomedInStaysWriting(_ zoom: (scale: CGFloat, writesFirst: Bool, length: CGFloat)) async throws {
+        let harness = GestureHarness()
+        harness.session.environment.gestureScale = { zoom.scale }
+        if zoom.writesFirst {
+            harness.pencil(InkGestureSynthesizer.handwriting("in", origin: CGPoint(x: 310, y: 563), style: InkGestureSynthesizer.Style(xHeight: 7)))
+            harness.session.flushDeferred()
+        }
+        let line = InkGestureSynthesizer.line(from: CGPoint(x: 333, y: 559), to: CGPoint(x: 333 + zoom.length, y: 561))
+        harness.pencil([line])
+        harness.session.flushDeferred()
+        #expect(harness.session.proposal == nil)
+        #expect(harness.drawing.strokes.contains { $0.id == line.id }, "the line stays as ink")
+        await harness.session.fingerTap(pageID: harness.pageID, point: CGPoint(x: 333 + zoom.length / 2, y: 560))
+        #expect(harness.session.menu == nil, "a tap on it doesn't open the menu either")
     }
 
     @Test func lineDrawnZoomedOutMustBeLongerOnThePage() async throws {
