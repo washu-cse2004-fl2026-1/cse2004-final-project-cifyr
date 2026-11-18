@@ -162,12 +162,19 @@ struct NotebookCanvasLayout: Equatable {
     // Moves every stroke by changing its transform only, which keeps stroke IDs, so history and gestures still match.
     static func shiftedInk(_ drawing: PKDrawing, by offset: CGFloat) -> PKDrawing {
         guard offset != 0 else { return drawing }
+        return PKDrawing(strokes: shiftedStrokes(drawing.strokes, by: offset))
+    }
+
+    // The strokes shiftedInk would hold, without building a drawing of them (PKDrawing(strokes:) costs a few ms on a
+    // full page) for a caller that builds its own.
+    static func shiftedStrokes(_ strokes: [PKStroke], by offset: CGFloat) -> [PKStroke] {
+        guard offset != 0 else { return strokes }
         let shift = CGAffineTransform(translationX: offset, y: offset)
-        return PKDrawing(strokes: drawing.strokes.map { stroke in
+        return strokes.map { stroke in
             var moved = stroke
             moved.transform = stroke.transform.concatenating(shift)
             return moved
-        })
+        }
     }
 
     // The content view holds just the page; everything else the canvas reaches is scroll inset around it.

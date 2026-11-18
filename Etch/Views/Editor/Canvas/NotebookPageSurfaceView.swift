@@ -123,7 +123,7 @@ final class NotebookPageSurfaceView: UIView, UIPencilInteractionDelegate {
             paperArea = nil
             if !page.strokes.isEmpty {
                 isApplyingDrawing = true
-                canvasView.drawing = NotebookCanvasLayout.shiftedInk(page, by: inkShift)
+                canvasView.drawing = PKDrawing(strokes: NotebookCanvasLayout.shiftedStrokes(page.strokes, by: inkShift))
                 isApplyingDrawing = false
             }
             canvasWindow = nil
@@ -139,7 +139,6 @@ final class NotebookPageSurfaceView: UIView, UIPencilInteractionDelegate {
         let canvas: PKDrawing
         let page: PKDrawing
         let canvasIDs: [UUID]
-        let pageStrokes: [PKStroke]
     }
 
     // The page's ink in page coordinates. Read through here, never from canvasView.drawing. Cached per canvas drawing
@@ -150,18 +149,20 @@ final class NotebookPageSurfaceView: UIView, UIPencilInteractionDelegate {
         if let cache = shiftCache, cache.canvas == shown { return cache.page }
         let shownStrokes = shown.strokes
         let page: PKDrawing
-        let pageStrokes: [PKStroke]
+        let canvasIDs: [UUID]
         if let cache = shiftCache, shownStrokes.count > cache.canvasIDs.count,
            zip(cache.canvasIDs, shownStrokes).allSatisfy({ $0 == $1.id }) {
-            // A stroke written lands at the end; only it needs moving back, not every stroke on the canvas.
-            let added = PKDrawing(strokes: Array(shownStrokes[cache.canvasIDs.count...]))
-            pageStrokes = cache.pageStrokes + NotebookCanvasLayout.shiftedInk(added, by: -inkShift).strokes
-            page = PKDrawing(strokes: pageStrokes)
+            // A stroke written lands at the end; only it is moved back, and appended to the page already read, since
+            // PKDrawing(strokes:) of a full page costs several ms where PencilKit's append copies it in about one.
+            // The appended drawing is new, so there's no shared history for the append to merge.
+            let added = shownStrokes[cache.canvasIDs.count...]
+            page = cache.page.appending(PKDrawing(strokes: NotebookCanvasLayout.shiftedStrokes(Array(added), by: -inkShift)))
+            canvasIDs = cache.canvasIDs + added.map(\.id)
         } else {
-            page = NotebookCanvasLayout.shiftedInk(shown, by: -inkShift)
-            pageStrokes = page.strokes
+            page = PKDrawing(strokes: NotebookCanvasLayout.shiftedStrokes(shownStrokes, by: -inkShift))
+            canvasIDs = shownStrokes.map(\.id)
         }
-        shiftCache = ShiftCache(canvas: shown, page: page, canvasIDs: shownStrokes.map(\.id), pageStrokes: pageStrokes)
+        shiftCache = ShiftCache(canvas: shown, page: page, canvasIDs: canvasIDs)
         return page
     }
     // Endless mode: the page area PencilKit covers, a little more than the screen (NotebookCanvasLayout.canvasWindow)
@@ -283,7 +284,7 @@ final class NotebookPageSurfaceView: UIView, UIPencilInteractionDelegate {
         // A PKDrawing carries its edit history and merges with newer versions of itself: an undo that puts back an
         // older copy gets merged with the canvas's state on the next stroke, and the undone ink returns. A new drawing
         // holding the same strokes has no history to merge, so it replaces the page outright.
-        canvasView.drawing = PKDrawing(strokes: NotebookCanvasLayout.shiftedInk(drawing, by: inkShift).strokes)
+        canvasView.drawing = PKDrawing(strokes: NotebookCanvasLayout.shiftedStrokes(drawing.strokes, by: inkShift))
         // Only strokes PencilKit appends are shifted incrementally; the app's drawings are shifted whole.
         shiftCache = nil
         isApplyingDrawing = false

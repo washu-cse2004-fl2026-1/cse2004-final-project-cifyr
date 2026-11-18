@@ -105,6 +105,76 @@ struct EditorLatencyTests {
         #expect(surface.drawing == page, "an unchanged canvas reads as the same drawing")
     }
 
+    // The endless canvas appends each written stroke to the page it last read instead of rebuilding it. Whatever the
+    // canvas goes through (writing, PencilKit-style appends, erasing, the app setting ink, quiet reads), the page read
+    // must hold exactly the strokes a full shift of the canvas would, and save and load the same.
+    @Test(arguments: Array(UInt64(1)...4))
+    func endlessCanvasPageMatchesAFullShiftThroughAnyEdits(seed: UInt64) throws {
+        var random = StoreFuzzTests.SeededRandom(state: seed &* 104_729)
+        let offset = NotebookCanvasLayout.canvasInkOffset
+        let surface = NotebookPageSurfaceView(pageID: UUID())
+        surface.isEndless = true
+        func writing(_ count: Int) -> [PKStroke] {
+            let origin = CGPoint(x: CGFloat.random(in: -600...1_200, using: &random), y: CGFloat.random(in: -400...900, using: &random))
+            var strokes = InkGestureSynthesizer.handwriting("notes x=4", origin: origin)
+            if Bool.random(using: &random) {
+                let moved = CGAffineTransform(translationX: CGFloat.random(in: -30...30, using: &random), y: 7.3)
+                strokes = strokes.map { InkGestureSession.copy($0, transformedBy: moved) }
+            }
+            return Array(strokes.prefix(count))
+        }
+        func onCanvas(_ strokes: [PKStroke]) -> [PKStroke] { NotebookCanvasLayout.shiftedStrokes(strokes, by: offset) }
+        func expectFullShift(_ step: String) throws {
+            let page = surface.drawing
+            let full = NotebookCanvasLayout.shiftedInk(surface.canvasView.drawing, by: -offset)
+            try Self.expectSameStrokes(page.strokes, full.strokes, step)
+            let saved = page.dataRepresentation(), savedFull = full.dataRepresentation()
+            try Self.expectSameStrokes(try PKDrawing(data: saved).strokes, try PKDrawing(data: savedFull).strokes, "\(step), saved and loaded")
+            #expect(saved.count <= savedFull.count + savedFull.count / 50 + 512, "\(step): appending carries no growing history into the file (\(saved.count) vs \(savedFull.count) bytes)")
+            #expect(surface.drawing == page, "\(step): an unchanged canvas reads as the same drawing")
+        }
+
+        surface.setDrawing(PKDrawing(strokes: (0..<12).flatMap { _ in writing(9) }))
+        try expectFullShift("start")
+        for step in 0..<70 {
+            let canvas = surface.canvasView.drawing
+            switch Int.random(in: 0..<10, using: &random) {
+            case 0..<4:
+                // Written: a stroke or two land at the end, as the test harnesses rebuild it.
+                surface.canvasView.drawing = PKDrawing(strokes: canvas.strokes + onCanvas(writing(Int.random(in: 1...2, using: &random))))
+            case 4..<7:
+                // Written as PencilKit lands a stroke: appended to the canvas's own drawing, history and all.
+                var landed = canvas
+                landed.append(PKDrawing(strokes: onCanvas(writing(1))))
+                surface.canvasView.drawing = landed
+            case 7:
+                var strokes = canvas.strokes
+                if !strokes.isEmpty { strokes.remove(at: Int.random(in: 0..<strokes.count, using: &random)) }
+                surface.canvasView.drawing = PKDrawing(strokes: strokes + (Bool.random(using: &random) ? onCanvas(writing(1)) : []))
+            case 8:
+                // The app sets the page: an undo, a gesture's change, a moved selection.
+                var page = surface.drawing.strokes
+                page.removeLast(min(page.count, Int.random(in: 0...3, using: &random)))
+                surface.setDrawing(PKDrawing(strokes: page + writing(2)))
+            default:
+                break
+            }
+            try expectFullShift("seed \(seed) step \(step)")
+        }
+    }
+
+    private static func expectSameStrokes(_ read: [PKStroke], _ full: [PKStroke], _ step: String) throws {
+        try #require(read.map(\.id) == full.map(\.id), "\(step): the same strokes in the same order")
+        for (a, b) in zip(read, full) {
+            #expect(a.transform == b.transform, "\(step)")
+            #expect(a.ink.inkType == b.ink.inkType && a.ink.color == b.ink.color, "\(step)")
+            #expect(a.path.count == b.path.count && a.path.creationDate == b.path.creationDate, "\(step)")
+            #expect(a.path.first?.location == b.path.first?.location && a.path.last?.size == b.path.last?.size, "\(step)")
+            #expect(a.mask == nil && b.mask == nil, "\(step)")
+            #expect(a.renderBounds == b.renderBounds, "\(step)")
+        }
+    }
+
     @Test func canvasWindowMovesThePencilKitCanvasOnlyWhenItChanges() {
         let surface = NotebookPageSurfaceView(pageID: UUID())
         surface.isEndless = true
