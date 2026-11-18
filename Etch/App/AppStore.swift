@@ -66,6 +66,7 @@ final class AppStore: ObservableObject {
     // The open editor's settle-and-flush, run first by a suspend save so ink a gesture holds is written too.
     private var suspendPreparation: (owner: UUID, run: @MainActor () async -> Void)?
     private(set) var suspendTaskID: UIBackgroundTaskIdentifier = .invalid
+    private var suspendSaveAgain = false
     // Bumped when iCloud sync wrote the open notebook's ink underneath the editor, so RootView builds a fresh one.
     @Published private(set) var editorGeneration = 0
     // A page the open editor should scroll to: pages a PDF added to the notebook that's already open.
@@ -996,7 +997,10 @@ final class AppStore: ObservableObject {
     func saveBeforeSuspending() {
         guard hasUnsavedDrawings || suspendPreparation != nil || !unrecordedSaves.isEmpty else { return }
         guard suspendTaskID == .invalid else {
-            logger.debug("A suspend save is already running")
+            // The app came back and left again while this save ran; ink written in between may be past the list of
+            // pages it took, so it goes round once more before giving the time back.
+            logger.info("Left again while a suspend save runs; it saves once more before ending")
+            suspendSaveAgain = true
             return
         }
         suspendTaskID = UIApplication.shared.beginBackgroundTask(withName: "Save ink") { [weak self] in
@@ -1006,10 +1010,12 @@ final class AppStore: ObservableObject {
             }
         }
         logger.info("Saving before the app is suspended; background task \(self.suspendTaskID.rawValue)")
-        let preparation = suspendPreparation?.run
         Task {
-            await preparation?()
-            await saveUnsavedDrawings(reason: "app left the foreground")
+            repeat {
+                suspendSaveAgain = false
+                await suspendPreparation?.run()
+                await saveUnsavedDrawings(reason: "app left the foreground")
+            } while suspendSaveAgain && suspendTaskID != .invalid
             endSuspendTask()
         }
     }
@@ -1190,9 +1196,14 @@ final class AppStore: ObservableObject {
     }
 
     func importImage(from url: URL, into notebookID: UUID) async -> UUID? {
-        guard let notebookIndex = library.notebooks.firstIndex(where: { $0.id == notebookID }) else { return nil }
+        guard library.notebooks.contains(where: { $0.id == notebookID }) else { return nil }
         do {
             let filename = try await repository.importAsset(from: url, notebookID: notebookID)
+            // Looked up after the copy: notebooks before this one can be deleted meanwhile.
+            guard let notebookIndex = library.notebooks.firstIndex(where: { $0.id == notebookID }) else {
+                logger.error("Notebook \(notebookID.uuidString, privacy: .public) went away while \(url.lastPathComponent, privacy: .public) was copied")
+                return nil
+            }
             let page = NotePage.make(
                 order: library.notebooks[notebookIndex].pages.count,
                 backgroundAsset: PageBackgroundAsset(kind: .image, filename: filename, pageIndex: nil)
