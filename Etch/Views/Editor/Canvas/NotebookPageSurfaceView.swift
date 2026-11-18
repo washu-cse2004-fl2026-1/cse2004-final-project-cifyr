@@ -363,7 +363,7 @@ final class NotebookPageSurfaceView: UIView, UIPencilInteractionDelegate {
     private(set) var requestedRenderZoom: CGFloat = 1
 
     // Capped so a page zoomed far in doesn't ask PencilKit for enormous tiles. The endless canvas's window is only
-    // screen-sized, so it follows the zoom all the way, with a relative tolerance since its zoom reaches 0.05.
+    // screen-sized, so it follows the zoom all the way, with a relative tolerance since its zoom reaches a quarter.
     func setRenderZoom(_ zoom: CGFloat) {
         requestedRenderZoom = zoom
         let clamped = isEndless

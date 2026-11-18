@@ -158,7 +158,7 @@ struct PagedNotebookCanvasLayoutTests {
 
     @Test func recenterFitsAllTheInkWithAMargin() {
         let viewport = CGSize(width: 1_032, height: 1_376)
-        let ink = CGRect(x: -8_000, y: 500, width: 12_000, height: 3_000)
+        let ink = CGRect(x: -2_000, y: 500, width: 3_000, height: 800)
         let target = NotebookCanvasLayout.recenterTarget(inkBounds: ink, pageSize: CGSize(width: 1_536, height: 2_048), viewportSize: viewport, homeZoom: 0.63)
 
         #expect(target.center == CGPoint(x: ink.midX, y: ink.midY))
@@ -186,6 +186,39 @@ struct PagedNotebookCanvasLayoutTests {
 
         let nullInk = NotebookCanvasLayout.recenterTarget(inkBounds: .null, pageSize: page, viewportSize: CGSize(width: 1_032, height: 1_376), homeZoom: 0.63)
         #expect(nullInk.zoom == 0.63)
+    }
+
+    // The iPad's canvas: a night's notes near the sheet, then a few strokes 61,000 points up after the view jumped.
+    @Test func recenterGoesToMostOfTheInkWhenItCantAllFit() {
+        let page = CGSize(width: 1_536, height: 2_048), screen = CGSize(width: 820, height: 1_180)
+        var strokes = (0..<200).map { index in CGRect(x: 3_800 + CGFloat(index % 20) * 40, y: 9_000 + CGFloat(index / 20) * 60, width: 30, height: 40) }
+        strokes += (0..<12).map { index in CGRect(x: 3_900 + CGFloat(index) * 30, y: -50_600, width: 25, height: 40) }
+        let target = NotebookCanvasLayout.recenterTarget(strokeBounds: strokes, pageSize: page, viewportSize: screen, homeZoom: 0.5)
+        let notes = strokes.prefix(200).reduce(CGRect.null) { $0.union($1) }
+        #expect(abs(target.center.x - notes.midX) < 1 && abs(target.center.y - notes.midY) < 1, "centered on \(target.center), not the notes at \(notes)")
+        #expect(target.zoom >= NotebookCanvasLayout.canvasMinimumZoom)
+    }
+
+    // The crash: deleting a 14,410 x 10,660 point stroke rendered it at screen scale for the dissolve, past the GPU's
+    // texture limit (the simulator aborts there too).
+    @Test func aStrokeDrawnFarZoomedOutRendersInsideTheTextureLimit() {
+        let points = [CGPoint(x: -4_594, y: -19_858), CGPoint(x: 9_816, y: -9_198)].map {
+            PKStrokePoint(location: $0, timeOffset: 0, size: CGSize(width: 40, height: 40), opacity: 1, force: 1, azimuth: 0, altitude: .pi / 2)
+        }
+        let drawing = PKDrawing(strokes: [PKStroke(ink: PKInk(.pen, color: .black), path: PKStrokePath(controlPoints: points, creationDate: Date()))])
+        let area = drawing.bounds.insetBy(dx: -6, dy: -6)
+        let image = drawing.lightImage(from: area, scale: 2)
+        let pixels = max(image.size.width, image.size.height) * image.scale
+        #expect(pixels > 0 && pixels <= PKDrawing.maximumImagePixels + 1, "rendered \(pixels) px")
+        #expect(PKDrawing.safeImageScale(for: CGRect(x: 0, y: 0, width: 300, height: 200), wanted: 2) == 2, "ordinary ink keeps its scale")
+    }
+
+    @Test func recenterOnInkThatFitsShowsAllOfIt() {
+        let page = CGSize(width: 1_536, height: 2_048), screen = CGSize(width: 820, height: 1_180)
+        let strokes = [CGRect(x: 100, y: 100, width: 50, height: 50), CGRect(x: 1_200, y: 1_800, width: 50, height: 50)]
+        let byStroke = NotebookCanvasLayout.recenterTarget(strokeBounds: strokes, pageSize: page, viewportSize: screen, homeZoom: 0.5)
+        let whole = NotebookCanvasLayout.recenterTarget(inkBounds: strokes[0].union(strokes[1]), pageSize: page, viewportSize: screen, homeZoom: 0.5)
+        #expect(byStroke.center == whole.center && byStroke.zoom == whole.zoom)
     }
 
     @Test func recenterOnAVastDrawingStopsAtTheMinimumZoom() {

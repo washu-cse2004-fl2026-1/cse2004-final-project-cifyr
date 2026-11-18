@@ -1,5 +1,8 @@
+import OSLog
 import PencilKit
 import UIKit
+
+private let inkImageLog = Logger(subsystem: "com.cadenwarren.etch", category: "ink-image")
 
 extension CGPoint {
     func distance(to other: CGPoint) -> CGFloat {
@@ -103,11 +106,24 @@ extension PKDrawing {
     // PencilKit adapts ink to dark mode when rendering; paper is always light, so ink renders with light traits.
     // Safe off the main thread (Apple's PencilKit sample draws thumbnails on a background queue the same way).
     nonisolated func lightImage(from rect: CGRect, scale: CGFloat) -> UIImage {
+        let scale = Self.safeImageScale(for: rect, wanted: scale)
         var image = UIImage()
         UITraitCollection(userInterfaceStyle: .light).performAsCurrent {
             image = self.image(from: rect, scale: scale)
         }
         return image
+    }
+
+    // PencilKit renders into one Metal texture and aborts the app past the GPU's limit (16384 px on the iPad Air): a
+    // 14,000-point stroke drawn at the canvas's furthest zoom crashed every delete of it. Larger areas render softer.
+    static let maximumImagePixels: CGFloat = 8192
+
+    nonisolated static func safeImageScale(for rect: CGRect, wanted: CGFloat) -> CGFloat {
+        let longest = max(rect.width, rect.height)
+        guard longest.isFinite, longest * wanted > maximumImagePixels else { return wanted }
+        let scale = maximumImagePixels / longest
+        inkImageLog.notice("Rendering \(rect.debugDescription, privacy: .public) at scale \(scale) instead of \(wanted) to stay inside the GPU's texture limit")
+        return scale
     }
 }
 

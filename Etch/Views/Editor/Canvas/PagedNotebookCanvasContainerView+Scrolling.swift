@@ -101,12 +101,12 @@ extension PagedNotebookCanvasContainerView {
         surface.setCanvasWindow(window, paperCovering: visible)
     }
 
-    // Fits the ink on screen, or the opening sheet when there's none.
+    // Fits the ink on screen (or where most of it is, when it can't all fit), or the opening sheet when there's none.
     func recenter() {
         guard let surface = canvasSurface, let pageSize = pageSizes.first, bounds.width > 0, bounds.height > 0 else { return }
-        let ink = surface.drawing.bounds
-        let target = NotebookCanvasLayout.recenterTarget(inkBounds: ink, pageSize: pageSize, viewportSize: bounds.size, homeZoom: canvasHomeZoom)
-        logger.info("Recentering on ink \(ink.debugDescription, privacy: .public): center \(target.center.debugDescription, privacy: .public) zoom \(target.zoom)")
+        let strokes = surface.drawing.strokes.map(\.renderBounds)
+        let target = NotebookCanvasLayout.recenterTarget(strokeBounds: strokes, pageSize: pageSize, viewportSize: bounds.size, homeZoom: canvasHomeZoom)
+        logger.info("Recentering on \(strokes.count) strokes within \(surface.drawing.bounds.debugDescription, privacy: .public): center \(target.center.debugDescription, privacy: .public) zoom \(target.zoom)")
         fly(to: target.center, zoom: target.zoom)
     }
 
