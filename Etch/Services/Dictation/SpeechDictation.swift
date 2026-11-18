@@ -49,10 +49,24 @@ final class SpeechDictation: DictationListening {
     // regular dictation service takes over for the rest of the session.
     private var onDevice = true
     static let failureLimit = 5
+    // A stop asked for while the permission prompt is up: the start finishes by stopping instead of opening the mic.
+    private var stopRequested = false
+    // Injectable so a test can hold the permission prompt open.
+    var authorize: @MainActor () async -> Bool = { await SpeechDictation.authorized() }
 
     func start(_ onEvent: @escaping @MainActor (DictationEvent) -> Void) async {
         self.onEvent = onEvent
-        guard await Self.authorized() else {
+        stopRequested = false
+        let allowed = await authorize()
+        guard !stopRequested else {
+            // Seen in review: without this the mic opened after the writer had already stopped, ducking other audio
+            // with no way to end it.
+            speechLog.info("Stopped before listening began")
+            self.onEvent = nil
+            onEvent(.stopped(reason: nil))
+            return
+        }
+        guard allowed else {
             onEvent(.stopped(reason: "Allow Microphone and Speech Recognition for Etch in Settings"))
             return
         }
@@ -85,7 +99,10 @@ final class SpeechDictation: DictationListening {
 
     // One `.stopped` event, carrying why when it wasn't asked for.
     private func stop(reason: String?) {
-        guard listening else { return }
+        guard listening else {
+            stopRequested = true
+            return
+        }
         listening = false
         finishPhrase()
         engine.stop()
@@ -152,7 +169,9 @@ final class SpeechDictation: DictationListening {
         } else if let failure, listening {
             // "No speech detected" ends a request after silence; listening goes on with a new one, unless requests
             // keep failing with nothing heard, which would only spin.
-            failures += 1
+            // A pause with nothing said ends a request but isn't a failure: counting it stopped dictation while the
+            // writer was thinking, as "Speech recognition stopped working".
+            if !Self.isSilence(failure) { failures += 1 }
             if onDevice, heard.isEmpty, failure.contains("Failed to initialize") {
                 speechLog.notice("On-device speech recognition won't start; using Apple's dictation service")
                 onDevice = false
@@ -184,7 +203,12 @@ final class SpeechDictation: DictationListening {
         }
     }
 
-    private static func authorized() async -> Bool {
+    // Apple's recognizer ends a request after silence with kAFAssistantErrorDomain 1110, "No speech detected".
+    nonisolated static func isSilence(_ failure: String) -> Bool {
+        failure.contains("Code=1110") || failure.localizedCaseInsensitiveContains("no speech detected")
+    }
+
+    static func authorized() async -> Bool {
         let speech = await speechAuthorization()
         guard speech == .authorized else {
             speechLog.notice("Speech recognition not authorized: \(speech.rawValue)")
