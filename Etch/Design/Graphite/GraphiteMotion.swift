@@ -94,11 +94,20 @@ struct GraphiteReveal: ViewModifier {
     var progress: Double
     var edge: Edge
     var seed: String
+    // Once drawn in, nothing is masked: the wipe is cut to the view's frame and clipped what reaches past it (the
+    // selection bar's duplicate fan, seen on the iPad).
+    var settled = false
 
     func body(content: Content) -> some View {
         let rest = CGFloat(1 - min(max(progress, 0), 1))
         content
-            .mask { DryBrushWipe(progress: progress, edge: edge, seed: seed) }
+            .mask {
+                if settled {
+                    Rectangle().padding(-4000)
+                } else {
+                    DryBrushWipe(progress: progress, edge: edge, seed: seed)
+                }
+            }
             .blur(radius: rest * 1.6)
             .rotationEffect(.degrees(Double(rest) * GraphiteMotion.tilt(seed: seed)))
             .offset(Self.drift(from: edge, by: rest * 6))
@@ -133,14 +142,17 @@ struct GraphiteSketchIn: ViewModifier {
     var delay: Double
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var drawn = false
+    @State private var settled = false
 
     func body(content: Content) -> some View {
         content
-            .modifier(GraphiteReveal(progress: drawn || reduceMotion ? 1 : 0, edge: edge, seed: seed))
+            .modifier(GraphiteReveal(progress: drawn || reduceMotion ? 1 : 0, edge: edge, seed: seed, settled: settled || reduceMotion))
             .onAppear {
                 guard !drawn else { return }
-                withAnimation(GraphiteMotion.motion(GraphiteMotion.sketch.delay(delay), reduceMotion: reduceMotion)) {
+                withAnimation(GraphiteMotion.motion(GraphiteMotion.sketch.delay(delay), reduceMotion: reduceMotion), completionCriteria: .logicallyComplete) {
                     drawn = true
+                } completion: {
+                    settled = true
                 }
             }
     }
