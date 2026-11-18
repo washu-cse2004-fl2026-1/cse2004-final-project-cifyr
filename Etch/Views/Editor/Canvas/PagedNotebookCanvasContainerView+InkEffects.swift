@@ -100,7 +100,7 @@ extension PagedNotebookCanvasContainerView {
         // Sampled as the session samples ink under a scratch at lift (scratchRecords), or zoomed in the preview would
         // fade fewer strokes than the lift erases.
         let spacing = InkGestureSession.scratchInkSpacing(scale: InkGestureSession.gestureScale(forZoom: scrollView.zoomScale))
-        let content = surface.drawing.strokes.filter { $0.renderBounds.intersects(area) }.map { InkGestureSession.record(for: $0, spacing: spacing) }
+        let content = scratchInkBounds.strokes(in: surface.drawing, intersecting: area).map { InkGestureSession.record(for: $0, spacing: spacing) }
         return InkShapeRecognizer.scratchOut(pagePoints, hand: hand, held: held, content: content)
     }
 

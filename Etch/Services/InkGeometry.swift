@@ -54,6 +54,30 @@ extension Sequence where Element == PKStroke {
     }
 }
 
+// PKStroke.renderBounds runs PencilKit's spline pass on every read, and each commit hands over a rebuilt PKDrawing, so
+// PencilKit keeps none of it. A stroke's ID and transform pin its bounds: moves and resizes make new strokes, while the
+// endless canvas's ink shift (NotebookCanvasLayout.shiftedInk) keeps the ID and changes only the transform.
+struct StrokeBoundsCache {
+    private var entries: [UUID: (transform: CGAffineTransform, bounds: CGRect)] = [:]
+
+    mutating func bounds(of stroke: PKStroke) -> CGRect {
+        let id = stroke.id, transform = stroke.transform
+        if let entry = entries[id], entry.transform == transform { return entry.bounds }
+        if entries.count > 20_000 { entries.removeAll(keepingCapacity: true) }
+        let bounds = stroke.renderBounds
+        entries[id] = (transform, bounds)
+        return bounds
+    }
+
+    mutating func strokes(in drawing: PKDrawing, intersecting area: CGRect) -> [PKStroke] {
+        drawing.strokes.filter { bounds(of: $0).intersects(area) }
+    }
+
+    mutating func containsStroke(in drawing: PKDrawing, intersecting area: CGRect) -> Bool {
+        drawing.strokes.contains { bounds(of: $0).intersects(area) }
+    }
+}
+
 extension PKDrawing {
     // The same strokes in the same order. PKDrawing `==` isn't content equality; comparing IDs pairwise allocates
     // nothing, unlike two ID arrays, and stops at the first difference.

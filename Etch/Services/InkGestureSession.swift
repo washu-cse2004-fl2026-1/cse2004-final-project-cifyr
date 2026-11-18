@@ -193,6 +193,9 @@ final class InkGestureSession: ObservableObject {
     // The page whose selected ink is off it for a drag; persistableDrawing puts that ink back for saves.
     var liftedPageID: UUID? { drag?.pageID }
     private var recordCache: [UUID: InkGestureStrokeRecord] = [:]
+    private var boundsCache = StrokeBoundsCache()
+    // Off only in tests, which run every cached path against the plain one it replaces.
+    var usesStrokeCaches = true
 
     // A move or resize in progress. The selected strokes leave the page while a picture of them follows the finger;
     // they come back once, transformed, against the page as it is then, so ink written mid-drag survives and a drag the
@@ -808,7 +811,12 @@ final class InkGestureSession: ObservableObject {
     private func checklistLine(beside box: InkGestureStrokeRecord, in drawing: PKDrawing) -> [PKStroke] {
         let band = box.bounds
         let height = max(band.height, 12)
-        let candidates = drawing.strokes.compactMap { stroke -> (stroke: PKStroke, bounds: CGRect)? in
+        // Records only for ink that can pass the test below: right of the box, its points no further above or below
+        // than a centered stroke 3.5 boxes tall reaches (render bounds hold the points, padded for safety).
+        let rows = band.midY - height * 2.65 - 8
+        let reachable = CGRect(x: band.maxX - 10, y: rows, width: .greatestFiniteMagnitude / 4, height: height * 5.3 + 16)
+        let nearby = usesStrokeCaches ? drawing.strokes.filter { renderBounds(of: $0).intersects(reachable) } : drawing.strokes
+        let candidates = nearby.compactMap { stroke -> (stroke: PKStroke, bounds: CGRect)? in
             guard stroke.id != box.id, !ShapeFill.isFill(stroke) else { return nil }
             let bounds = cachedRecord(stroke).bounds
             guard bounds.minX >= band.maxX - 2, abs(bounds.midY - band.midY) <= height * 0.9, bounds.height <= height * 3.5 else { return nil }
@@ -1863,7 +1871,7 @@ final class InkGestureSession: ObservableObject {
             let bounds = records.reduce(into: CGRect.null) { $0 = $0.union($1.bounds) }
             let loop = InkShapeRecognizer.isControlCircle(previousHand.points) ? previous.record : currentRecord
             let margin = (loop.bounds.width + loop.bounds.height) / 2 * 0.35
-            if previous.before.strokes.contains(where: { $0.renderBounds.intersects(bounds.insetBy(dx: -margin, dy: -margin)) }) {
+            if hasInk(in: previous.before, intersecting: bounds.insetBy(dx: -margin, dy: -margin)) {
                 logger.debug("Circle-and-line control rejected: other ink is close by, so it is probably a symbol")
             } else {
                 logger.debug("Circle-and-line control \(String(describing: control), privacy: .public); waiting for a pause")
@@ -1888,7 +1896,7 @@ final class InkGestureSession: ObservableObject {
                 // half its height on each side, as wide as a letter at that size.
                 let height = records.map(\.bounds.height).max() ?? 0
                 let markBounds = records.reduce(into: CGRect.null) { $0 = $0.union($1.bounds) }.insetBy(dx: -max(10, height * 0.5), dy: -6)
-                if previous.before.strokes.contains(where: { $0.renderBounds.intersects(markBounds) }) {
+                if hasInk(in: previous.before, intersecting: markBounds) {
                     logger.debug("Color-cycle bars rejected: they touch existing ink, so they are probably letter stems")
                     return false
                 }
@@ -2638,7 +2646,7 @@ final class InkGestureSession: ObservableObject {
     private func isMenuLine(_ record: InkGestureStrokeRecord, existing: PKDrawing) -> Bool {
         guard isMenuLength(record) else { return false }
         let clearance = record.bounds.insetBy(dx: -8, dy: -32)
-        return !existing.strokes.contains { $0.renderBounds.intersects(clearance) }
+        return !hasInk(in: existing, intersecting: clearance)
     }
 
     private func setRejection(_ rejection: String?) {
@@ -2707,7 +2715,7 @@ final class InkGestureSession: ObservableObject {
         guard !area.isNull else { return [] }
         let reach = area.insetBy(dx: -12, dy: -12)
         return drawing.strokes.compactMap { stroke in
-            stroke.renderBounds.intersects(reach) ? cachedRecord(stroke) : nil
+            renderBounds(of: stroke).intersects(reach) ? cachedRecord(stroke) : nil
         }
     }
 
@@ -2724,8 +2732,18 @@ final class InkGestureSession: ObservableObject {
         let reach = area.insetBy(dx: -12, dy: -12)
         let spacing = Self.scratchInkSpacing(scale: scale)
         return drawing.strokes.compactMap { stroke in
-            stroke.renderBounds.intersects(reach) ? Self.record(for: stroke, spacing: spacing) : nil
+            renderBounds(of: stroke).intersects(reach) ? Self.record(for: stroke, spacing: spacing) : nil
         }
+    }
+
+    private func renderBounds(of stroke: PKStroke) -> CGRect {
+        usesStrokeCaches ? boundsCache.bounds(of: stroke) : stroke.renderBounds
+    }
+
+    private func hasInk(in drawing: PKDrawing, intersecting area: CGRect) -> Bool {
+        usesStrokeCaches
+            ? boundsCache.containsStroke(in: drawing, intersecting: area)
+            : drawing.strokes.contains { $0.renderBounds.intersects(area) }
     }
 
     // A stroke never changes under its ID (moves and resizes make new strokes), so its record can be kept.
