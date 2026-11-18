@@ -87,6 +87,20 @@ struct MathAnswerWriterTests {
         #expect(right.minX > max(topSecond.maxX, bottomSecond.maxX))
     }
 
+    // The solver marks an unsure answer with " ?" on its last line, which for a matrix is a row: it was written as a
+    // one-row matrix with "[100 3] ?" below it as text.
+    @Test func anUnsureMatrixKeepsItsRowsTogether() {
+        let strokes = write(["[1 22]", "[100 3] ?"])
+        let mark = strokeCount("?")
+        #expect(strokes.count == 2 + strokeCount("1221003") + mark)
+        guard strokes.count == 2 + strokeCount("1221003") + mark else { return }
+        let left = bounds(strokes.prefix(1)), right = bounds(strokes.dropLast(mark).suffix(1))
+        let lastRow = bounds(strokes[4...7]), question = bounds(strokes.suffix(mark))
+        #expect(left.maxY > lastRow.maxY, "one bracket spans both rows")
+        #expect(question.minX > right.maxX, "the mark follows the closing bracket")
+        #expect(abs(question.maxY - lastRow.maxY) < xHeight * 0.5, "on the last row")
+    }
+
     @Test func linesStackDownward() {
         let one = write(["x = 2"]).count
         let strokes = write(["x = 2", "x = 3", "x = 4"])
