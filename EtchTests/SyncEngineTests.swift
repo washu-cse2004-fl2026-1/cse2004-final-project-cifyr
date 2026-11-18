@@ -371,6 +371,41 @@ struct SyncEngineTests {
         #expect(try await remote.document(notebook.id)?.deletedIDs[third] == nil)
     }
 
+    // Each iPad deletes the page the other kept. Both deletes applying would leave a notebook with no page to write on,
+    // which the app never allows; the pages come back instead, ink and all.
+    @Test func deletesFromBothIPadsNeverLeaveANotebookWithoutPages() async throws {
+        let remote = MemoryRemote()
+        let notebook = twoPageNotebook("Lab")
+        let (first, second) = (notebook.pages[0].id, notebook.pages[1].id)
+        let a = SyncDevice("A", remote, LibrarySnapshot(notebooks: [notebook]))
+        await a.local.draw(ink("first"), notebookID: notebook.id, pageID: first)
+        await a.local.draw(ink("second"), notebookID: notebook.id, pageID: second)
+        try await a.sync()
+        let b = SyncDevice("B", remote)
+        try await b.sync()
+
+        await a.local.edit { $0.notebooks[0].pages.removeAll { $0.id == first } }
+        await b.local.edit { $0.notebooks[0].pages.removeAll { $0.id == second } }
+        try await a.sync()
+        try await b.sync()
+        try await a.sync()
+        try await b.sync()
+
+        for device in [a, b] {
+            let pages = try #require(await device.notebook(notebook.id)?.pages)
+            #expect(!pages.isEmpty, "a notebook keeps at least one page")
+            #expect(pages.map(\.order) == Array(pages.indices))
+            for page in pages {
+                #expect(await device.local.drawing(notebook.id, page.id) != nil, "page \(page.title) has its ink")
+            }
+        }
+        let onA = try #require(await a.notebook(notebook.id)?.pages.map(\.id))
+        #expect(await b.notebook(notebook.id)?.pages.map(\.id) == onA, "both iPads settle on the same pages")
+        let document = try #require(try await remote.document(notebook.id))
+        #expect(!document.notebook.pages.isEmpty)
+        #expect(document.notebook.pages.allSatisfy { document.deletedIDs[$0.id] == nil })
+    }
+
     @Test func offlineRoundChangesNothingAndTheNextOneCatchesUp() async throws {
         let remote = MemoryRemote()
         let notebook = Notebook.make(name: "Offline", now: day)
