@@ -264,6 +264,10 @@ struct MathSessionTests {
         #expect(MathSolver.judgeDigits(page: "P°+23+3+4}", reading: reading("1^3+2^3+3^3+4^3"), linear: true) == .doubt("digits"))
         #expect(MathSolver.judgeDigits(page: "9_n=5⁹ n(n+2)", reading: reading("\\sum_{n=5}^{9} n(n+2)", kind: .evaluate), linear: false) == .doubt("digits missing"))
         #expect(MathSolver.judgeDigits(page: "23.3.5", reading: reading("2^3 \\cdot 3 \\cdot 5"), linear: true, raisedDots: true) == .doubt("decimal point lost"))
+        // Seen on the iPad: the plus read as a 4. The model must read it the same way twice; it isn't refused outright.
+        #expect(MathSolver.judgeDigits(page: "343", reading: reading("3+3"), linear: true) == .doubt("digits"))
+        #expect(MathSolver.judgeDigits(page: "3+43", reading: reading("3+3"), linear: true) == .veto("digits"), "a plus on the page leaves no 4 to excuse")
+        #expect(MathSolver.judgeDigits(page: "3443", reading: reading("3+3"), linear: true) == .veto("digits"), "one plus excuses one 4")
         #expect(MathSolver.judgeDigits(page: "23.3.5", reading: reading("2^3 \\cdot 3 \\cdot 5"), linear: true) == .veto("decimal point lost"), "a dot on the baseline is a decimal point")
         #expect(MathSolver.judgeDigits(page: "2^5", reading: reading("2^3"), linear: true) == .veto("digits"), "exponents excuse missing digits, not different ones")
         #expect(MathSolver.exponentDigits(in: "1^3+2^{10}") == ["3": 1, "1": 1, "0": 1])

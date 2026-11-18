@@ -135,10 +135,11 @@ enum MathSolver {
         }
         if issue.hasPrefix("decimal") { return .veto(issue) }
         let fractions = reading.latex.filter { $0 == "/" }.count + reading.latex.components(separatedBy: "\\frac").count - 1
-        // Signs the recognizer reads as a digit of their own, as seen on real pages: a sigma as a 9, a ∂ as a 2. Only
-        // when the page shows no other mark for that sign, or a 9 the reading dropped would hide behind it.
+        // Signs the recognizer reads as a digit of their own, as seen on real pages: a sigma as a 9, a ∂ as a 2, a plus
+        // as a 4 (the iPad read "3+3" as "343"). Only when the page shows no other mark for that sign, or a 9 the
+        // reading dropped would hide behind it.
         var signs: [Set<Character>] = []
-        for (sign, lookalikes, drawn) in [("\\sum", "9", "Σ∑E"), ("\\partial", "2", "∂")] where !page.contains(where: drawn.contains) {
+        for (sign, lookalikes, drawn) in [("\\sum", "9", "Σ∑E"), ("\\partial", "2", "∂"), ("+", "4", "+")] where !page.contains(where: drawn.contains) {
             signs += Array(repeating: Set(lookalikes), count: reading.latex.components(separatedBy: sign).count - 1)
         }
         return confusable(page: digits(page), reading: digits(reading.latex), slashes: fractions,
