@@ -6,6 +6,33 @@ import Testing
 struct HandwritingBlendTests {
     private func line(_ from: CGPoint, _ to: CGPoint) -> [CGPoint] { [from, to] }
 
+    // The writer's "N" samples from notes: three real N's among arches, V's and a λ that Vision filed under N.
+    @Test func threeAlikeSamplesShapedLikeTheLetterBeatMoreStrays() throws {
+        let stock = [[CGPoint(x: 0, y: 0), CGPoint(x: 0, y: 1.4), CGPoint(x: 0.9, y: 0), CGPoint(x: 0.9, y: 1.4)]]
+        let real = (0..<3).map { index in
+            [[CGPoint(x: 0, y: 0), CGPoint(x: 0.05, y: 1.4), CGPoint(x: 0.8 + CGFloat(index) * 0.02, y: 0.05), CGPoint(x: 0.85, y: 1.4)]]
+        }
+        let strays: [[[CGPoint]]] = [
+            [[CGPoint(x: 0, y: 0), CGPoint(x: 0, y: 1.2), CGPoint(x: 0.4, y: 1.4), CGPoint(x: 0.8, y: 1.2), CGPoint(x: 0.8, y: 0)]],
+            [[CGPoint(x: 0, y: 1.4), CGPoint(x: 0.4, y: 0), CGPoint(x: 0.8, y: 1.4)]],
+            [[CGPoint(x: 0, y: 1.4), CGPoint(x: 0.3, y: 1.3), CGPoint(x: 0.8, y: 0)], [CGPoint(x: 0.4, y: 0.7), CGPoint(x: 0, y: 0)]],
+            [[CGPoint(x: 0, y: 0), CGPoint(x: 0.5, y: 1.4), CGPoint(x: 1, y: 0)]],
+            [[CGPoint(x: 0.4, y: 0), CGPoint(x: 0.4, y: 1.4)]],
+        ]
+        #expect(HandwritingBlend.blended(samples: real + strays, stock: stock) != nil, "the three N's are the writer's")
+        let threeArches = [strays[0], strays[0], strays[0]]
+        let circle = (0...12).map { CGPoint(x: 0.4 + 0.4 * cos(CGFloat($0) * .pi / 6), y: 0.7 + 0.7 * sin(CGFloat($0) * .pi / 6)) }
+        let unlike: [[[CGPoint]]] = [
+            [[CGPoint(x: 0, y: 0.7), CGPoint(x: 1, y: 0.7)]],
+            [[CGPoint(x: 0.4, y: 0), CGPoint(x: 0.4, y: 1.4)]],
+            [circle],
+            [[CGPoint(x: 0, y: 0), CGPoint(x: 1, y: 1.4)]],
+            [[CGPoint(x: 0, y: 0.7), CGPoint(x: 1, y: 0.7)], [CGPoint(x: 0.5, y: 0), CGPoint(x: 0.5, y: 1.4)]],
+        ]
+        #expect(HandwritingBlend.blended(samples: threeArches + unlike, stock: stock) == nil,
+                "three alike that aren't built like an N don't count when strays outnumber them")
+    }
+
     @Test func theMeanIsBetweenTheSamples() throws {
         let low = [line(CGPoint(x: 0, y: 0), CGPoint(x: 1, y: 0))]
         let high = [line(CGPoint(x: 0, y: 0.2), CGPoint(x: 1, y: 0.2))]

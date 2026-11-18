@@ -130,7 +130,28 @@ struct HandwritingProfileTests {
         for character in "0123456789x+=" {
             #expect(!profile.samples(for: character).isEmpty, "learned \(character)")
         }
-        #expect(profile.samples(for: "2").count == HandwritingProfile.samplesPerCharacter, "capped at the newest samples")
+        #expect(profile.samples(for: "2").count <= HandwritingProfile.samplesPerCharacter)
+    }
+
+    // On the writer's pages, Vision filed m's and humps under "n", and dropping the oldest sample let each stray push
+    // out a real n. A full list now drops the sample least like the rest, and never a certain one while a read one is left.
+    @Test func aFullListDropsTheStrayNotTheOldest() {
+        func arch(_ lean: CGFloat) -> [[CGPoint]] {
+            [[CGPoint(x: 0, y: 0), CGPoint(x: 0, y: 0.9), CGPoint(x: 0.3 + lean, y: 1.05), CGPoint(x: 0.6, y: 0.9), CGPoint(x: 0.6, y: 0)]]
+        }
+        let humps: [[CGPoint]] = [[CGPoint(x: 0, y: 0), CGPoint(x: 0, y: 0.9), CGPoint(x: 0.3, y: 1), CGPoint(x: 0.5, y: 0.2),
+                                    CGPoint(x: 0.7, y: 1), CGPoint(x: 0.9, y: 0.9), CGPoint(x: 1.1, y: 0)]]
+        let date = Date(timeIntervalSinceReferenceDate: 0)
+        var list = [HandwritingProfile.GlyphSample(strokes: humps, advance: 1.2, learnedAt: date, source: .transcription)]
+        for index in 0..<HandwritingProfile.samplesPerCharacter {
+            list.append(.init(strokes: arch(CGFloat(index % 4) * 0.02), advance: 0.7, learnedAt: date, source: .transcription))
+        }
+        #expect(HandwritingProfile.leastTypical(in: list) == 0, "the m-like humps go, though they're the oldest only by chance")
+        list.swapAt(0, 9)
+        #expect(HandwritingProfile.leastTypical(in: list) == 9)
+        var certain = list.map { HandwritingProfile.GlyphSample(strokes: $0.strokes, advance: $0.advance, learnedAt: date, source: .lesson) }
+        certain[3] = .init(strokes: arch(0), advance: 0.7, learnedAt: date, source: .transcription)
+        #expect(HandwritingProfile.leastTypical(in: certain) == 3, "a read sample goes before any certain one")
     }
 
     @Test func learnedOutputIsMuchCloserToTheWritersHand() throws {

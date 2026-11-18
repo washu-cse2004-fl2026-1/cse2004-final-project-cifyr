@@ -15,6 +15,10 @@ enum HandwritingBlend {
     static let maximumMismatch: CGFloat = 0.22
     // Share of the samples the agreeing group must hold before the letter counts as known.
     static let minimumAgreement: CGFloat = 0.4
+    static let trustedGroup = 3
+    // How near the stock letter an outnumbered group must be: the writer's three N's were 0.12 from it; three arches
+    // filed as "N" pass the looser `maximumMismatch`.
+    static let outnumberedFit: CGFloat = 0.15
 
     static func stockWeight(samples: Int) -> CGFloat {
         guard samples > 1 else { return stockWithOneSample }
@@ -26,8 +30,14 @@ enum HandwritingBlend {
     static func blended(samples: [[[CGPoint]]], stock: [[CGPoint]]?) -> [[CGPoint]]? {
         guard let consensus = consensus(samples) else { return nil }
         // Samples that mostly disagree mean the letter isn't known yet (seen: three stray humps outvoting five varied
-        // real "n"s from notes); the stock letter reads better until more of the writer's own come in.
-        if samples.count >= 3, CGFloat(consensus.count) < CGFloat(samples.count) * minimumAgreement { return nil }
+        // real "n"s from notes); the stock letter reads better until more of the writer's own come in. Unless a group
+        // of `trustedGroup` agrees and is also built like the letter: on the writer's pages Vision filed arches, V's
+        // and a λ under "N", outnumbering their three real N's, and strays rarely match each other and the letter both.
+        if samples.count >= 3, CGFloat(consensus.count) < CGFloat(samples.count) * minimumAgreement {
+            guard consensus.count >= trustedGroup, let stock,
+                  let fit = mismatch(of: consensus.shape, toStock: stock), fit <= outnumberedFit else { return nil }
+            return blend(consensus.shape, toward: stock, weight: stockWeight(samples: consensus.count))
+        }
         if let stock, let pulled = blend(consensus.shape, toward: stock, weight: stockWeight(samples: consensus.count)) {
             return pulled
         }
@@ -79,14 +89,24 @@ enum HandwritingBlend {
     // `a` moved `weight` of the way toward `b`, after `b` is placed over `a` (same left edge, same baseline). Nil when
     // the two don't have the same number of strokes.
     static func blend(_ a: [[CGPoint]], toward b: [[CGPoint]], weight: CGFloat) -> [[CGPoint]]? {
-        let left = resampled(a)
-        guard left.count == b.count else { return nil }
-        let shift = (left.flatMap { $0 }.map(\.x).min() ?? 0) - (b.flatMap { $0 }.map(\.x).min() ?? 0)
-        let right = resampled(b.map { $0.map { CGPoint(x: $0.x + shift, y: $0.y) } })
-        guard let paired = matched(right, to: left), mismatch(paired, left) <= maximumMismatch else { return nil }
+        guard let (left, paired) = placed(b, over: a), mismatch(paired, left) <= maximumMismatch else { return nil }
         return zip(left, paired).map { mine, theirs in
             zip(mine, theirs).map { CGPoint(x: $0.x + ($1.x - $0.x) * weight, y: $0.y + ($1.y - $0.y) * weight) }
         }
+    }
+
+    // How far a letter is from the stock one placed over it; nil when their strokes don't pair up.
+    static func mismatch(of shape: [[CGPoint]], toStock stock: [[CGPoint]]) -> CGFloat? {
+        placed(stock, over: shape).map { mismatch($0.stock, $0.mine) }
+    }
+
+    // `stock` moved to `mine`'s left edge and paired stroke for stroke with it, both resampled.
+    private static func placed(_ stock: [[CGPoint]], over mine: [[CGPoint]]) -> (mine: [[CGPoint]], stock: [[CGPoint]])? {
+        let left = resampled(mine)
+        guard left.count == stock.count else { return nil }
+        let shift = (left.flatMap { $0 }.map(\.x).min() ?? 0) - (stock.flatMap { $0 }.map(\.x).min() ?? 0)
+        let right = resampled(stock.map { $0.map { CGPoint(x: $0.x + shift, y: $0.y) } })
+        return matched(right, to: left).map { (left, $0) }
     }
 
     // `strokes` reordered and turned so each lines up with the stroke of `reference` nearest it; nil on a mismatch.

@@ -88,7 +88,9 @@ struct HandwritingLearnReport: Sendable, Equatable {
 
 struct HandwritingProfile: Codable, Equatable, Sendable {
     static let currentVersion = 1
-    static let samplesPerCharacter = 8
+    // Room for the writer's real letters to outnumber Vision's strays (an m's hump filed as "n", a 3 as "z"), which
+    // the consensus then sets aside; at 8 the newest stray pushed out a good sample.
+    static let samplesPerCharacter = 16
     static let strokesPerSample = 6
     static let pointsPerStroke = 40
     // The stock hand's proportions, which hold until the writer's are measured.
@@ -171,6 +173,18 @@ struct HandwritingProfile: Codable, Equatable, Sendable {
 
     var isEmpty: Bool { glyphs.isEmpty && slant == nil && digitRatio == nil && letterSpacing == nil }
     var sampleCount: Int { glyphs.values.reduce(0) { $0 + $1.count } }
+
+    // Which sample a full list drops: one read by Vision before one whose label was certain, and among those the one
+    // least like the rest (its median distance to the others is largest), so strays leave before the writer's letters.
+    static func leastTypical(in list: [GlyphSample]) -> Int {
+        let candidates = list.indices.filter { list[$0].source == .transcription }
+        guard !candidates.isEmpty else { return 0 }
+        let shapes = list.map { HandwritingMath.shapePoints($0.strokes) }
+        func typicality(_ index: Int) -> CGFloat {
+            HandwritingMath.median(shapes.indices.filter { $0 != index }.map { HandwritingMath.sampleDistance(shapes[index], shapes[$0]) }) ?? 0
+        }
+        return candidates.max { typicality($0) < typicality($1) } ?? candidates[0]
+    }
     // Distinct characters with at least one learned sample.
     var glyphCount: Int { glyphs.values.filter { !$0.isEmpty }.count }
 
@@ -264,9 +278,8 @@ struct HandwritingProfile: Codable, Equatable, Sendable {
             let sample = GlyphSample(strokes: Array(strokes), advance: box.width + 2 * Self.sideBearing, learnedAt: now, source: line.source)
             var list = glyphs[String(letter.character)] ?? []
             list.append(sample)
-            // When full, a sample read by Vision makes room before one whose label was certain.
             while list.count > Self.samplesPerCharacter {
-                list.remove(at: list.firstIndex { $0.source == .transcription } ?? 0)
+                list.remove(at: Self.leastTypical(in: list))
             }
             glyphs[String(letter.character)] = list
             report.learned.append(letter.character)
