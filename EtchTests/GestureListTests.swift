@@ -468,6 +468,185 @@ struct HeldArchTests {
     }
 }
 
+// "I want to be able to draw smooth curves into shapes": held curves on the iPad, 2026-11-18, snapped to straight pieces
+// joined at points. Page points as the gesture trace recorded them (every 8 points along the stroke).
+@MainActor
+struct HeldCurveTests {
+    struct Traced: Sendable, CustomTestStringConvertible {
+        let name: String
+        let points: [CGPoint]
+        var testDescription: String { name }
+
+        init(_ name: String, _ raw: [(CGFloat, CGFloat)]) {
+            self.name = name
+            points = raw.map { CGPoint(x: $0.0, y: $0.1) }
+        }
+    }
+
+    // A dome leaning on its left leg, drawn in 0.18 s at 2x zoom; it became a five-point polyline.
+    nonisolated static let leaningDome = Traced("leaning dome", [
+        (619.2, 830.1), (620.3, 822.2), (621.4, 814.2), (622.6, 806.3), (624.0, 798.5), (629.7, 792.9), (635.3, 787.2),
+        (641.0, 781.6), (646.6, 775.9), (652.8, 774.4), (659.8, 778.9), (662.9, 785.8), (665.4, 793.4), (667.9, 801.0),
+        (670.4, 808.6), (672.9, 816.2), (675.2, 823.2)
+    ])
+    // A dome with a narrower top, at 4.9x zoom; also a five-point polyline.
+    nonisolated static let peakedDome = Traced("peaked dome", [
+        (703.4, 803.7), (705.1, 795.9), (706.8, 788.1), (708.6, 780.3), (710.3, 772.5), (712.0, 764.7), (714.7, 757.4),
+        (719.8, 751.2), (724.9, 745.0), (730.0, 738.8), (735.5, 739.1), (741.1, 744.8), (746.8, 750.5), (749.0, 758.0),
+        (751.0, 765.8), (752.9, 773.6), (754.9, 781.3), (756.8, 789.1), (758.5, 795.7)
+    ])
+    // A rounder "∩" drawn between them, which snapped to an arch as it should.
+    nonisolated static let roundArch = Traced("round arch", [
+        (683.5, 746.8), (683.7, 738.8), (684.4, 730.8), (685.4, 722.9), (687.0, 715.0), (689.0, 707.3), (691.6, 699.7),
+        (695.0, 692.5), (699.1, 685.6), (704.3, 679.6), (710.8, 675.0), (718.5, 673.1), (726.3, 674.8), (732.9, 679.2),
+        (738.2, 685.2), (742.4, 692.0), (745.7, 699.3), (748.4, 706.8), (750.5, 714.5), (752.0, 722.4), (753.1, 730.3),
+        (753.8, 738.3), (754.0, 746.3), (754.1, 746.8)
+    ])
+
+    // The same curve to PencilKit's float precision.
+    static func same(_ read: InkShape?, _ shape: InkShape) -> Bool {
+        guard case .curve(let a) = read, case .curve(let b) = shape, a.count == b.count else { return false }
+        return zip(a, b).allSatisfy { $0.distance(to: $1) < 0.01 }
+    }
+
+    // The largest turn between neighbouring pieces of a path, in degrees.
+    static func sharpestTurn(_ points: [CGPoint]) -> CGFloat {
+        zip(points, zip(points.dropFirst(), points.dropFirst(2))).map { a, next in
+            let (b, c) = next
+            let change = atan2(c.y - b.y, c.x - b.x) - atan2(b.y - a.y, b.x - a.x)
+            return abs(atan2(sin(change), cos(change))) * 180 / .pi
+        }.max() ?? 0
+    }
+
+    // The trace's samples as the recognizer reads them at lift: PencilKit's path through them, every 3 points.
+    static func atLift(_ points: [CGPoint]) -> [CGPoint] {
+        InkGestureSession.finePoints(of: InkGestureSynthesizer.polyline(points))
+    }
+
+    @Test(arguments: [leaningDome, peakedDome])
+    func aHeldCurveBecomesASmoothCurve(_ traced: Traced) throws {
+        for (reading, points) in [("as traced", traced.points), ("at lift", Self.atLift(traced.points))] {
+            let shape = try #require(InkShapeRecognizer.shape(for: points), "\(reading)")
+            guard case .curve(let knots) = shape else { Issue.record("\(reading): not a curve: \(shape)"); continue }
+            #expect(shape.name == "curve")
+            #expect(knots.first == points.first && knots.last == points.last, "\(reading): starts and ends where drawn")
+            let outline = shape.outline()
+            #expect(zip(outline, outline.dropFirst()).allSatisfy { $0.distance(to: $1) <= 4 }, "\(reading): dense, not a few corners")
+            // The polyline turned 30 to 60 degrees at each of its points.
+            #expect(Self.sharpestTurn(outline) < 12, "\(reading): smooth, turning \(Self.sharpestTurn(outline)) at most")
+            #expect(zip(outline, outline.dropFirst()).allSatisfy { $0.distance(to: $1) >= 0.01 }, "\(reading): no point repeats, so no corner")
+            let strays = traced.points.map { point in zip(outline, outline.dropFirst()).map { point.distance(toSegment: $0, $1) }.min() ?? 0 }
+            #expect(strays.max() ?? 0 < 3, "\(reading): follows the stroke as drawn, straying \(strays.max() ?? 0)")
+        }
+    }
+
+    @Test func theTracedArchStaysAnArch() throws {
+        for points in [Self.roundArch.points, Self.atLift(Self.roundArch.points)] {
+            let shape = try #require(InkShapeRecognizer.shape(for: points))
+            #expect(shape.name == "arch", "got \(shape)")
+        }
+    }
+
+    // Corners keep snapping to corners: a "Λ", a square corner, a zigzag, a square arch, a small "Λ", a shallow "V".
+    @Test func strokesWithCornersHaveCorners() {
+        let shapes: [[CGPoint]] = [
+            [CGPoint(x: 100, y: 300), CGPoint(x: 200, y: 120), CGPoint(x: 300, y: 300)],
+            [CGPoint(x: 100, y: 100), CGPoint(x: 300, y: 100), CGPoint(x: 300, y: 260)],
+            [CGPoint(x: 100, y: 100), CGPoint(x: 220, y: 250), CGPoint(x: 330, y: 110), CGPoint(x: 450, y: 260)],
+            [CGPoint(x: 300, y: 500), CGPoint(x: 302, y: 400), CGPoint(x: 458, y: 403), CGPoint(x: 460, y: 500)],
+            [CGPoint(x: 100, y: 160), CGPoint(x: 130, y: 100), CGPoint(x: 160, y: 160)],
+            [CGPoint(x: 100, y: 300), CGPoint(x: 250, y: 340), CGPoint(x: 400, y: 290)]
+        ]
+        for corners in shapes {
+            let points = InkGestureSession.finePoints(of: InkGestureSynthesizer.polyline(corners))
+            #expect(InkShapeRecognizer.hasCorner(points, size: max(points.bounds.width, points.bounds.height)), "\(corners)")
+            #expect(InkShapeRecognizer.shape(for: points)?.name != "curve", "\(corners)")
+        }
+    }
+
+    // An "S" and a hook bend without corners, as the domes do.
+    @Test func otherBendsAreCurvesToo() throws {
+        let s = (0...40).map { (index: Int) -> CGPoint in
+            let t = CGFloat(index) / 40
+            return CGPoint(x: 300 + t * 200, y: 500 - sin(t * 2 * .pi) * 50)
+        }
+        let stem = (0..<30).map { CGPoint(x: 300, y: 300 + CGFloat($0) * 3) }
+        let bend = (1...20).map { (index: Int) -> CGPoint in
+            let angle = CGFloat(index) / 20 * .pi
+            return CGPoint(x: 270 + cos(angle) * 30, y: 390 + sin(angle) * 30)
+        }
+        let hook = stem + bend
+        for points in [s, hook] {
+            let shape = try #require(InkShapeRecognizer.shape(for: InkGestureSession.finePoints(of: InkGestureSynthesizer.polyline(points))))
+            #expect(shape.name == "curve", "got \(shape)")
+        }
+    }
+
+    @Test func aHeldCurveLandsAsOneSmoothStrokeAndUndoes() async throws {
+        let harness = GestureHarness()
+        let rough = InkGestureSynthesizer.polyline(Self.leaningDome.points, hold: 0.4)
+        harness.pencil([rough])
+        harness.session.flushDeferred()
+        #expect(harness.drawing.strokes.count == 1)
+        let placed = try #require(harness.drawing.strokes.first)
+        guard case .curve(let knots) = try #require(InkGestureSession.cleanShape(of: placed)) else {
+            Issue.record("not a curve: \(String(describing: InkGestureSession.cleanShape(of: placed)))"); return
+        }
+        #expect(knots.count >= 3)
+        #expect(Self.sharpestTurn(placed.path.map(\.location)) < 12)
+        #expect(harness.session.proposal == nil, "a held curve is ink, not a command")
+        #expect(harness.session.editableShape?.shape.handles.count == 3, "its ends and middle take the Pencil")
+        harness.history.undo()
+        #expect(harness.drawing.strokes.isEmpty)
+    }
+
+    // The canvas snaps live and lands the shape's outline as the stroke; the live layer draws that same outline.
+    @Test func aCurveTheCanvasPlacedReadsBackWithItsHandles() throws {
+        let shape = try #require(InkShapeRecognizer.shape(for: Self.peakedDome.points))
+        let stroke = InkGestureSession.stroke(for: shape, ink: PKInk(.pen, color: .black), width: 3)
+        #expect(stroke.path.map(\.location).count == shape.outline().count)
+        #expect(Self.same(InkGestureSession.cleanShape(of: stroke), shape), "reads back as itself")
+        let moved = try #require(InkGestureSession.cleanShape(of: InkGestureSession.copy(stroke, translatedBy: CGPoint(x: 40, y: -25))))
+        #expect(zip(moved.handles, shape.handles).allSatisfy { abs($0.x - $1.x - 40) < 0.05 && abs($0.y - $1.y + 25) < 0.05 })
+        let pinched = InkGestureSession.reshaped(stroke, by: CGAffineTransform(scaleX: 1.6, y: 1.6).rotated(by: 0.3))
+        #expect(InkGestureSession.cleanShape(of: pinched)?.name == "curve", "a pinch keeps it a curve")
+
+        let harness = GestureHarness()
+        harness.pencil([stroke])
+        harness.session.shapePlaced("curve", pageID: harness.pageID)
+        harness.session.flushDeferred()
+        #expect(harness.session.proposal == nil)
+        #expect(harness.session.editableShape?.strokeID == stroke.id)
+        harness.history.undo()
+        #expect(harness.drawing.strokes.isEmpty, "its writing step was recorded")
+    }
+
+    @Test func aCurveBendsByItsHandles() throws {
+        let curve = InkShape.curve([CGPoint(x: 100, y: 300), CGPoint(x: 150, y: 220), CGPoint(x: 220, y: 200), CGPoint(x: 300, y: 300)])
+        let handles = curve.handles
+        #expect(handles == [CGPoint(x: 100, y: 300), CGPoint(x: 220, y: 200), CGPoint(x: 300, y: 300)])
+        // The middle goes where it's taken; the ends stay.
+        guard case .curve(let raised) = curve.movingHandle(1, to: CGPoint(x: 220, y: 150)).shape else { Issue.record("not a curve"); return }
+        #expect(raised[2] == CGPoint(x: 220, y: 150) && raised[0] == handles[0] && raised[3] == handles[2])
+        #expect(raised[1].y < 220 && raised[1].y > 170, "the knot between follows part way: \(raised[1])")
+        // An end goes where it's taken; the other end stays.
+        guard case .curve(let longer) = curve.movingHandle(2, to: CGPoint(x: 360, y: 300)).shape else { Issue.record("not a curve"); return }
+        #expect(longer[3] == CGPoint(x: 360, y: 300) && longer[0] == handles[0])
+        // Drawn as a stroke, each reads back as itself.
+        for shape in [curve, InkShape.curve(raised), InkShape.curve(longer)] {
+            #expect(Self.same(InkGestureSession.cleanShape(of: InkGestureSession.stroke(for: shape, ink: PKInk(.pen, color: .black), width: 3)), shape))
+        }
+    }
+
+    @Test func movingOnSwingsTheCurveAboutItsStart() {
+        let curve = InkShape.curve([CGPoint(x: 100, y: 300), CGPoint(x: 200, y: 200), CGPoint(x: 300, y: 300)])
+        let follow = InkShapeFollow(base: curve, anchor: CGPoint(x: 300, y: 300))
+        guard case .curve(let knots) = follow.shape(at: CGPoint(x: 400, y: 300)).shape else { Issue.record("not a curve"); return }
+        #expect(knots[0] == CGPoint(x: 100, y: 300))
+        #expect(knots[2].distance(to: CGPoint(x: 400, y: 300)) < 0.01 && knots[1].distance(to: CGPoint(x: 250, y: 150)) < 0.01, "\(knots)")
+    }
+}
+
 // "Make it so I can make checkboxes work: if I ✓ it, it'll cross out".
 @MainActor
 struct CheckboxTests {

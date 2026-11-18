@@ -11,6 +11,9 @@ enum InkShape: Equatable, Sendable {
     // A round arch: half an ellipse standing on the line from `start` to `end`, rising to `top` over that line's middle
     // ("∩", "∪", "(" at any size; a semicircle when it rises half as far as it spans). Made by InkShape.arch.
     case arc(start: CGPoint, top: CGPoint, end: CGPoint)
+    // A smooth open curve through its knots, from the first to the last: a centripetal Catmull-Rom spline, which never
+    // loops or cusps between knots. A held stroke that bends without corners becomes one (InkShapeRecognizer.smoothCurve).
+    case curve([CGPoint])
 
     var name: String {
         switch self {
@@ -20,20 +23,21 @@ enum InkShape: Equatable, Sendable {
         case .ellipse(_, let rx, let ry, _): abs(rx - ry) < 0.5 ? "circle" : "oval"
         case .arrow: "arrow"
         case .arc: "arch"
+        case .curve: "curve"
         }
     }
 
     var isClosed: Bool {
         switch self {
         case .polygon, .ellipse: true
-        case .line, .polyline, .arrow, .arc: false
+        case .line, .polyline, .arrow, .arc, .curve: false
         }
     }
 
     var center: CGPoint {
         switch self {
         case .line(let a, let b), .arrow(let a, let b, _): CGPoint(x: (a.x + b.x) / 2, y: (a.y + b.y) / 2)
-        case .polyline(let points), .polygon(let points): CGPoint(x: points.bounds.midX, y: points.bounds.midY)
+        case .polyline(let points), .polygon(let points), .curve(let points): CGPoint(x: points.bounds.midX, y: points.bounds.midY)
         case .ellipse(let center, _, _, _): center
         case .arc(let start, let top, let end): CGPoint(x: [start, top, end].bounds.midX, y: [start, top, end].bounds.midY)
         }
@@ -101,6 +105,7 @@ enum InkShape: Equatable, Sendable {
             return .ellipse(center: move(center), radiusX: rx * scale, radiusY: ry * scale, rotation: rotation + angle)
         case .arrow(let tail, let tip, let head): return .arrow(tail: move(tail), tip: move(tip), head: head * scale)
         case .arc(let start, let top, let end): return .arc(start: move(start), top: move(top), end: move(end))
+        case .curve(let knots): return .curve(knots.map(move))
         }
     }
 
@@ -130,6 +135,8 @@ enum InkShape: Equatable, Sendable {
                 let x = -cos(angle) * frame.half, y = sin(angle) * rise
                 return CGPoint(x: frame.middle.x + frame.along.x * x + frame.normal.x * y, y: frame.middle.y + frame.along.y * x + frame.normal.y * y)
             }
+        case .curve(let knots):
+            return Self.curvePoints(knots, perSpan: Self.curvePointsPerSpan(knots, spacing: spacing))
         case .ellipse(let center, let rx, let ry, let rotation):
             let count = max(36, Int(2 * .pi * max(rx, ry) / spacing))
             return (0...count).map { index in
@@ -138,6 +145,52 @@ enum InkShape: Equatable, Sendable {
                 return CGPoint(x: center.x + x * cos(rotation) - y * sin(rotation), y: center.y + x * sin(rotation) + y * cos(rotation))
             }
         }
+    }
+
+    // Every span of a curve's outline gets the same number of points, so InkShape.recovered finds its knots again at a
+    // fixed stride. Enough that the longest span's points are `spacing` apart; never so many that a short span's points
+    // come within the 0.01 that reads as a corner (knots are at least curveKnotGap apart).
+    static func curvePointsPerSpan(_ knots: [CGPoint], spacing: CGFloat) -> Int {
+        let longest = zip(knots, knots.dropFirst()).map { $0.distance(to: $1) }.max() ?? 0
+        return min(max(8, Int((longest * 1.25 / spacing).rounded(.up))), 200)
+    }
+
+    // The recognizer puts no two of a curve's knots closer than this.
+    static let curveKnotGap: CGFloat = 3
+
+    // `perSpan` points from each knot toward the next, then the last knot.
+    static func curvePoints(_ knots: [CGPoint], perSpan: Int) -> [CGPoint] {
+        guard knots.count >= 2, let first = knots.first, let last = knots.last, perSpan >= 1 else { return knots }
+        // Mirrored past each end, so the curve leaves its ends heading toward the next knot.
+        let before = CGPoint(x: 2 * first.x - knots[1].x, y: 2 * first.y - knots[1].y)
+        let after = CGPoint(x: 2 * last.x - knots[knots.count - 2].x, y: 2 * last.y - knots[knots.count - 2].y)
+        let padded = [before] + knots + [after]
+        var points: [CGPoint] = []
+        points.reserveCapacity((knots.count - 1) * perSpan + 1)
+        for span in 0..<(knots.count - 1) {
+            points.append(knots[span])
+            for step in 1..<perSpan {
+                points.append(catmullRom(padded[span], padded[span + 1], padded[span + 2], padded[span + 3], at: CGFloat(step) / CGFloat(perSpan)))
+            }
+        }
+        points.append(last)
+        return points
+    }
+
+    // The point `t` (0 to 1) of the way from `p1` to `p2` on a centripetal Catmull-Rom spline (Barry and Goldman's
+    // pyramid), which keeps to the knots without loops or overshoot however unevenly they are spaced.
+    static func catmullRom(_ p0: CGPoint, _ p1: CGPoint, _ p2: CGPoint, _ p3: CGPoint, at t: CGFloat) -> CGPoint {
+        let t0: CGFloat = 0
+        let t1 = t0 + max(p0.distance(to: p1), 1e-4).squareRoot()
+        let t2 = t1 + max(p1.distance(to: p2), 1e-4).squareRoot()
+        let t3 = t2 + max(p2.distance(to: p3), 1e-4).squareRoot()
+        let u = t1 + (t2 - t1) * t
+        func mix(_ a: CGPoint, _ b: CGPoint, _ ta: CGFloat, _ tb: CGFloat) -> CGPoint {
+            let w = (u - ta) / (tb - ta)
+            return CGPoint(x: a.x + (b.x - a.x) * w, y: a.y + (b.y - a.y) * w)
+        }
+        let a1 = mix(p0, p1, t0, t1), a2 = mix(p1, p2, t1, t2), a3 = mix(p2, p3, t2, t3)
+        return mix(mix(a1, a2, t0, t2), mix(a2, a3, t1, t3), t1, t2)
     }
 
     private static func densify(_ corners: [CGPoint], spacing: CGFloat) -> [CGPoint] {
@@ -211,15 +264,85 @@ enum InkShapeRecognizer {
     static let rightAngleTolerance: CGFloat = .pi / 22
     static let equalSideTolerance: CGFloat = 0.08
 
-    // An open stroke: a round arch (an arc), or with corners an arrow (a shaft with a head drawn on in the same stroke)
-    // or a polyline.
+    // An open stroke: a round arch (an arc); with corners an arrow (a shaft with a head drawn on in the same stroke) or a
+    // polyline; bending without corners, a smooth curve.
     private static func openShape(_ points: [CGPoint], size: CGFloat) -> InkShape? {
         if let arc = roundArc(points) { return arc }
         let corners = simplify(points, tolerance: size * 0.07)
         if let arrow = arrow(corners) { return arrow }
-        // More corners than this is writing or a scribble, not a figure.
+        // More bends than this is writing or a scribble, not a figure.
         guard corners.count >= 3, corners.count <= 5 else { return nil }
+        // Asked for on the iPad: held curves came out as straight pieces joined at points.
+        if !hasCorner(points, size: size), let curve = smoothCurve(points, size: size) { return curve }
         return .polyline(cleanPolyline(corners))
+    }
+
+    // Whether the stroke turns sharply anywhere: at least 25 degrees within 7% of its size either side of a point, and
+    // that at least three quarters of the turn within three times that reach. A curve keeps turning past the short reach;
+    // a corner's legs run on straight. In the iPad's gesture trace, the angles Etch placed scored 0.83 or more (or turned
+    // under 25 degrees: bowed lines) and the polylines it made of held curves 0.44 to 0.70.
+    static func hasCorner(_ points: [CGPoint], size: CGFloat) -> Bool {
+        let even = densified(points).resampled(count: 97)
+        let step = even.pathLength / CGFloat(even.count - 1)
+        guard step > 0 else { return false }
+        let near = max(1, Int((size * 0.07 / step).rounded()))
+        guard even.count > 2 * near else { return false }
+        func turn(_ a: Int, _ b: Int, _ c: Int) -> CGFloat {
+            let change = atan2(even[c].y - even[b].y, even[c].x - even[b].x) - atan2(even[b].y - even[a].y, even[b].x - even[a].x)
+            return abs(atan2(sin(change), cos(change))) * 180 / .pi
+        }
+        return (near..<(even.count - near)).contains { index in
+            let short = turn(index - near, index, index + near)
+            guard short >= 25 else { return false }
+            let far = min(3 * near, index, even.count - 1 - index)
+            return short >= turn(index - far, index, index + far) * 0.75
+        }
+    }
+
+    // The curve through as few of the stroke's points as keep it within 3% of the stroke's size (1.5 points at least) of
+    // every point: its ends and middle, then wherever the stroke strays farthest from the curve so far, up to seven.
+    static func smoothCurve(_ points: [CGPoint], size: CGFloat) -> InkShape? {
+        let joined = densified(points)
+        let path = joined.count > 160 ? joined.resampled(count: 160) : joined
+        guard path.count >= 3 else { return nil }
+        let tolerance = max(1.5, size * 0.03)
+        let total = path.pathLength
+        var travelled: CGFloat = 0
+        let middle = path.indices.dropFirst().first { index in
+            travelled += path[index - 1].distance(to: path[index])
+            return travelled >= total / 2
+        } ?? path.count / 2
+        var picked = [0, min(max(middle, 1), path.count - 2), path.count - 1]
+        while true {
+            let knots = picked.map { path[$0] }
+            let curve = InkShape.curvePoints(knots, perSpan: 16)
+            let strays = path.map { point in zip(curve, curve.dropFirst()).map { point.distance(toSegment: $0, $1) }.min() ?? 0 }
+            guard let worst = strays.indices.max(by: { strays[$0] < strays[$1] }), strays[worst] > tolerance, picked.count < 7,
+                  // A knot right beside another adds a wiggle, not a better fit.
+                  picked.allSatisfy({ path[$0].distance(to: path[worst]) >= InkShape.curveKnotGap }) else {
+                return .curve(knots)
+            }
+            picked = (picked + [worst]).sorted()
+        }
+    }
+
+    // The stroke with no two points more than `spacing` apart: sparse samples are joined by a smooth curve, as the Pencil
+    // drew between them, so the bend at a sample isn't read as a corner.
+    static func densified(_ points: [CGPoint], spacing: CGFloat = 3) -> [CGPoint] {
+        var distinct: [CGPoint] = []
+        for point in points where distinct.last.map({ $0.distance(to: point) >= 0.01 }) ?? true { distinct.append(point) }
+        guard distinct.count >= 3, let first = distinct.first, let last = distinct.last else { return distinct }
+        let padded = [CGPoint(x: 2 * first.x - distinct[1].x, y: 2 * first.y - distinct[1].y)] + distinct
+            + [CGPoint(x: 2 * last.x - distinct[distinct.count - 2].x, y: 2 * last.y - distinct[distinct.count - 2].y)]
+        var result = [first]
+        for span in 0..<(distinct.count - 1) {
+            let steps = max(1, Int((distinct[span].distance(to: distinct[span + 1]) / spacing).rounded(.up)))
+            for step in 1..<steps {
+                result.append(InkShape.catmullRom(padded[span], padded[span + 1], padded[span + 2], padded[span + 3], at: CGFloat(step) / CGFloat(steps)))
+            }
+            result.append(distinct[span + 1])
+        }
+        return result
     }
 
     // Asked for on the iPad: "∩" as well as "⊓". A stroke that stays close to half an ellipse standing on the line
@@ -238,6 +361,7 @@ enum InkShapeRecognizer {
               case .arc(let start, let top, let end) = shape else { return nil }
         var strays: [CGFloat] = []
         var reached: CGFloat = -1
+        var lean: CGFloat = 0, weight: CGFloat = 0
         for point in even {
             guard let local = InkShape.archCoordinates(of: point, start: start, top: top, end: end),
                   local.y >= -0.12, abs(local.x) <= 1.1,
@@ -245,8 +369,15 @@ enum InkShapeRecognizer {
                   local.x >= reached - 0.1 else { return nil }
             reached = max(reached, local.x)
             strays.append(abs((local.x * local.x + local.y * local.y).squareRoot() - 1))
+            let height = max(local.y, 0) * max(local.y, 0)
+            lean += local.x * height
+            weight += height
         }
         let rms = (strays.map { $0 * $0 }.reduce(0, +) / CGFloat(strays.count)).squareRoot()
+        // An arch's top is over its middle. A dome whose height leans well to one side would lose its lean as an arch, so
+        // it stays a curve: the dome held on the iPad on 2026-11-18 leaned 0.17 of its half span; level domes, tremor and
+        // all, lean under 0.05, and one peaking 40% of the way across leans 0.10.
+        guard weight > 0, abs(lean / weight) <= 0.12 else { return nil }
         // A hand's dome is often more a parabola or a sine than an ellipse (12% off it on average, 17% at most); a "Λ"
         // strays 19% on average and 29% at its legs' middles.
         return rms <= 0.13 && (strays.max() ?? 1) <= 0.22 ? shape : nil
@@ -924,12 +1055,10 @@ struct InkShapeFollow {
             let end = Self.magnetized(tip, from: points[points.count - 2])
             return (.polyline(Array(points.dropLast()) + [end.point]), end.magnetized)
         case .arc(let start, _, let end):
-            // The arch keeps its shape, swung and stretched about its start so its end stays under the tip.
-            let moved = Self.magnetized(tip, from: start)
-            let from = end.distance(to: start), to = moved.point.distance(to: start)
-            guard from >= 1, to >= 1 else { return (base, false) }
-            let turn = atan2(moved.point.y - start.y, moved.point.x - start.x) - atan2(end.y - start.y, end.x - start.x)
-            return (base.scaled(to / from, turnedBy: turn, about: start), moved.magnetized)
+            return swung(from: start, end: end, to: tip)
+        case .curve(let knots):
+            guard let start = knots.first, let end = knots.last else { return (base, false) }
+            return swung(from: start, end: end, to: tip)
         case .polygon, .ellipse:
             let pivot = base.center
             let from = anchor.distance(to: pivot), to = tip.distance(to: pivot)
@@ -941,6 +1070,15 @@ struct InkShapeFollow {
             if settled { turn = 0 }
             return (base.scaled(min(max(to / from, 0.05), 40), turnedBy: turn, about: pivot), settled)
         }
+    }
+
+    // An arch or curve keeps its shape, swung and stretched about its start so its end stays under the tip.
+    private func swung(from start: CGPoint, end: CGPoint, to tip: CGPoint) -> (shape: InkShape, magnetized: Bool) {
+        let moved = Self.magnetized(tip, from: start)
+        let from = end.distance(to: start), to = moved.point.distance(to: start)
+        guard from >= 1, to >= 1 else { return (base, false) }
+        let turn = atan2(moved.point.y - start.y, moved.point.x - start.x) - atan2(end.y - start.y, end.x - start.x)
+        return (base.scaled(to / from, turnedBy: turn, about: start), moved.magnetized)
     }
 
     // `end` swung onto the nearest multiple of 45 degrees around `start` when it's within the magnet.
@@ -955,7 +1093,7 @@ struct InkShapeFollow {
 }
 
 // A clean shape on the page reshapes by its handles: a line's or arrow's ends, an angle's or polygon's corners, an
-// ellipse's four axis ends.
+// ellipse's four axis ends, a curve's ends and middle.
 extension InkShape {
     var handles: [CGPoint] {
         switch self {
@@ -965,6 +1103,8 @@ extension InkShape {
             return points
         case .arc(let start, let top, let end):
             return [start, top, end]
+        case .curve(let knots):
+            return Self.curveHandleKnots(knots).map { knots[$0] }
         case .ellipse(let center, let rx, let ry, let rotation):
             let u = CGPoint(x: cos(rotation), y: sin(rotation)), v = CGPoint(x: -sin(rotation), y: cos(rotation))
             return [
@@ -972,6 +1112,22 @@ extension InkShape {
                 CGPoint(x: center.x - u.x * rx, y: center.y - u.y * rx), CGPoint(x: center.x - v.x * ry, y: center.y - v.y * ry)
             ]
         }
+    }
+
+    // The knots a curve shows as handles: its ends and the knot nearest its middle.
+    static func curveHandleKnots(_ knots: [CGPoint]) -> [Int] {
+        guard knots.count >= 3 else { return Array(knots.indices) }
+        let along = curveKnotPositions(knots)
+        let middle = (1..<(knots.count - 1)).min { abs(along[$0] - 0.5) < abs(along[$1] - 0.5) } ?? 1
+        return [0, middle, knots.count - 1]
+    }
+
+    // How far along the curve each knot sits, 0 at the start to 1 at the end, by the lengths between knots.
+    static func curveKnotPositions(_ knots: [CGPoint]) -> [CGFloat] {
+        var run: [CGFloat] = [0]
+        for (a, b) in zip(knots, knots.dropFirst()) { run.append(run[run.count - 1] + a.distance(to: b)) }
+        let total = run.last ?? 0
+        return total > 0 ? run.map { $0 / total } : run
     }
 
     // Sides within this share of each other settle equal while a handle is dragged: a square, a circle.
@@ -1010,6 +1166,21 @@ extension InkShape {
             if round { height = height < 0 ? -frame.half : frame.half }
             guard abs(height) >= 4 else { return (self, false) }
             return (.arc(start: start, top: CGPoint(x: frame.middle.x + frame.normal.x * height, y: frame.middle.y + frame.normal.y * height), end: end), round)
+        case .curve(let knots):
+            // The handle's knot goes where it's taken and the rest follow less the farther along they are, down to none
+            // at the far end (or both ends, for the middle), so the curve bends smoothly instead of kinking.
+            let grabbed = Self.curveHandleKnots(knots)
+            guard grabbed.indices.contains(index) else { return (self, false) }
+            let held = grabbed[index]
+            let along = Self.curveKnotPositions(knots), at = along[held]
+            let offset = CGPoint(x: point.x - knots[held].x, y: point.y - knots[held].y)
+            let moved = knots.indices.map { knot -> CGPoint in
+                let share: CGFloat = knot == held ? 1
+                    : along[knot] < at ? along[knot] / at
+                    : at < 1 ? (1 - along[knot]) / (1 - at) : 0
+                return CGPoint(x: knots[knot].x + offset.x * share, y: knots[knot].y + offset.y * share)
+            }
+            return (.curve(moved), false)
         case .polygon(var corners):
             guard corners.indices.contains(index) else { return (self, false) }
             guard Self.isRectangle(corners) else {
@@ -1092,18 +1263,7 @@ extension InkShape {
         }
         guard corners.isEmpty, let first = points.first, let last = points.last else { return nil }
         if first.distance(to: last) > tolerance {
-            // Open and round: an arch, if every point sits on the half ellipse through its ends and middle.
-            guard let line = archFrame(start: first, end: last),
-                  let highest = points.max(by: { abs(($0.x - line.middle.x) * line.normal.x + ($0.y - line.middle.y) * line.normal.y) <
-                                                 abs(($1.x - line.middle.x) * line.normal.x + ($1.y - line.middle.y) * line.normal.y) }),
-                  let arch = arch(from: first, toward: highest, to: last), case .arc(let start, let top, let end) = arch,
-                  let frame = archFrame(start: start, end: end) else { return nil }
-            let size = min(frame.half, top.distance(to: frame.middle))
-            let fits = points.allSatisfy { point in
-                guard let local = archCoordinates(of: point, start: start, top: top, end: end) else { return false }
-                return abs((local.x * local.x + local.y * local.y).squareRoot() - 1) * size <= tolerance
-            }
-            return fits ? arch : nil
+            return recoveredArch(from: points, tolerance: tolerance) ?? recoveredCurve(from: points)
         }
         let count = points.count - 1
         let ring = points.dropLast()
@@ -1126,5 +1286,37 @@ extension InkShape {
         let shape = InkShape.ellipse(center: center, radiusX: rx, radiusY: ry, rotation: rotation)
         // Drawn as a circle when its radii match, so it reads back unturned, as the recognizer makes it.
         return abs(rx - ry) < 0.5 ? .ellipse(center: center, radiusX: ry, radiusY: ry, rotation: 0) : shape
+    }
+
+    // Open and round: an arch, if every point sits on the half ellipse through its ends and middle.
+    private static func recoveredArch(from points: [CGPoint], tolerance: CGFloat) -> InkShape? {
+        guard let first = points.first, let last = points.last, let line = archFrame(start: first, end: last),
+              let highest = points.max(by: { abs(($0.x - line.middle.x) * line.normal.x + ($0.y - line.middle.y) * line.normal.y) <
+                                             abs(($1.x - line.middle.x) * line.normal.x + ($1.y - line.middle.y) * line.normal.y) }),
+              let arch = arch(from: first, toward: highest, to: last), case .arc(let start, let top, let end) = arch,
+              let frame = archFrame(start: start, end: end) else { return nil }
+        let size = min(frame.half, top.distance(to: frame.middle))
+        let fits = points.allSatisfy { point in
+            guard let local = archCoordinates(of: point, start: start, top: top, end: end) else { return false }
+            return abs((local.x * local.x + local.y * local.y).squareRoot() - 1) * size <= tolerance
+        }
+        return fits ? arch : nil
+    }
+
+    // A curve's outline has the same number of points in every span (curvePointsPerSpan), so its knots are every so
+    // many points: the stride at which rebuilding the curve from them lands on every point, to float precision. Its knots
+    // must bend away from the line between its ends, as every curve the recognizer makes does; evenly spaced points
+    // along a straight line fit any stride.
+    private static func recoveredCurve(from points: [CGPoint]) -> InkShape? {
+        let spans = points.count - 1
+        guard spans >= 16, let first = points.first, let last = points.last else { return nil }
+        for count in 2...6 where spans % count == 0 && spans / count >= 8 {
+            let stride = spans / count
+            let knots = Swift.stride(from: 0, through: spans, by: stride).map { points[$0] }
+            guard knots.contains(where: { $0.distance(toSegment: first, last) >= 1 }) else { continue }
+            let rebuilt = curvePoints(knots, perSpan: stride)
+            if rebuilt.count == points.count, zip(points, rebuilt).allSatisfy({ $0.distance(to: $1) <= 0.05 }) { return .curve(knots) }
+        }
+        return nil
     }
 }
