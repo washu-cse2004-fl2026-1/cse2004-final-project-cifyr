@@ -15,8 +15,6 @@ struct InkGestureOverlay: View {
     var activePageID: () -> UUID? = { nil }
     var paper: (UUID) -> PaperStyle? = { _ in nil }
     var showsNewPage = true
-    var onMore: () -> Void = {}
-    var onGuide: () -> Void = {}
     var onCapture: (InkGestureSelection) -> Void = { _ in }
     var onShare: (InkGestureSelection) -> Void = { _ in }
     // Copies a picture of a selection with no ink in it, which the session can't copy as ink.
@@ -174,15 +172,8 @@ struct InkGestureOverlay: View {
                     currentPaper: currentPaper,
                     showsNewPage: showsNewPage,
                     onAction: { session.performMenuAction($0, pageID: pageID) },
-                    onMore: {
-                        session.closeMenu()
-                        onMore()
-                    },
-                    onGuide: {
-                        session.closeMenu()
-                        onGuide()
-                    },
-                    vertical: upright
+                    vertical: upright,
+                    limit: menuLimit(anchor: anchor, beside: menu.beside)
                 )
                 .onGeometryChange(for: CGSize.self) { $0.size } action: { menuSize = $0 }
                 .environment(\.layoutDirection, mirrored ? .rightToLeft : .leftToRight)
@@ -267,6 +258,33 @@ struct InkGestureOverlay: View {
         let x = onLeft ? anchor.maxX + 17 + size.width / 2 : anchor.minX - 17 - size.width / 2
         let y = min(max(anchor.midY, 90 + size.height / 2), max(90 + size.height / 2, viewport.height - size.height / 2 - 24))
         return CGPoint(x: x, y: y)
+    }
+
+    // The room menuBeside and menuPosition can place the menu in without it leaving the screen or covering the rail.
+    private func menuLimit(anchor: CGRect, beside: Bool) -> CGSize {
+        var limit = Self.menuLimit(anchor: anchor, beside: beside, islandIsVertical: islandIsVertical,
+                                   viewport: canvasController.viewportSize)
+        #if DEBUG
+        // UI tests shrink the room to see the menu scroll on a screen where it would otherwise fit.
+        let testHeight = UserDefaults.standard.double(forKey: "EtchInkMenuMaxHeight")
+        if testHeight > 0 { limit.height = min(limit.height, testHeight) }
+        #endif
+        return limit
+    }
+
+    static func menuLimit(anchor: CGRect, beside: Bool, islandIsVertical: Bool, viewport: CGSize) -> CGSize {
+        // The same margins the placements keep: 90 pt under the title, 24 above the bottom, 16 from a side, 82 off the
+        // rail, and the 17 pt gap beside or above the island.
+        let fullHeight = viewport.height - 90 - 24
+        guard beside else { return CGSize(width: max(0, viewport.width - 16 - 82), height: max(0, fullHeight)) }
+        if islandIsVertical {
+            let onLeft = anchor.midX < viewport.width / 2
+            let width = onLeft ? viewport.width - anchor.maxX - 17 - 16 : anchor.minX - 17 - 16
+            return CGSize(width: max(0, width), height: max(0, fullHeight))
+        }
+        let nearTop = anchor.midY < viewport.height / 2
+        let height = nearTop ? viewport.height - anchor.maxY - 17 - 24 : anchor.minY - 17 - 24
+        return CGSize(width: max(0, viewport.width - 32), height: max(0, height))
     }
 
     private func menuPosition(anchor: CGRect) -> CGPoint {

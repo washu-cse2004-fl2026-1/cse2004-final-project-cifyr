@@ -25,7 +25,6 @@ struct NotebookEditorView: View {
     // A reference, so pages scrolling past don't re-render the editor; read through `activePageID`.
     @State private var activePage = ActivePageState()
     @State private var showingControls = false
-    @State private var showingGestureGuide = false
     @State private var importingImage = false
     @State private var shareURL: URL?
     @State private var isExporting = false
@@ -40,7 +39,6 @@ struct NotebookEditorView: View {
     @State private var inkFan: IslandInkFan?
     // The island's area in window points, to place the ink fan from where the finger is.
     @State private var chromeFrame: CGRect = .zero
-    @State private var writing = WritingActivity()
     @AppStorage(WritingHand.storageKey) private var writingHandRaw = ""
     // Empty until the island is thrown somewhere; then the edge it docked on and how far along it.
     @AppStorage("islandEdge") private var islandEdgeRaw = ""
@@ -113,7 +111,6 @@ struct NotebookEditorView: View {
             .accessibilityAction(named: "Open ink menu") { toggleToolMenu() }
             .accessibilityAction(named: "Undo") { session.undo() }
             .accessibilityAction(named: "Redo") { session.redo() }
-            .accessibilityAction(named: "Gesture guide") { showingGestureGuide = true }
 
             gestureOverlay
             .environment(\.colorScheme, .light)
@@ -151,7 +148,8 @@ struct NotebookEditorView: View {
                         prepareExport: flushAllDrawings,
                         // Room left for the search line, crumb and footer, with the page still showing below.
                         maxListHeight: max(200, proxy.size.height - 260),
-                        focusesSearch: switcherFromKeyboard
+                        focusesSearch: switcherFromKeyboard,
+                        onAddImagePage: addImagePageFromSettings
                     )
                     .environment(\.colorScheme, .light)
                     .padding(.top, 20)
@@ -224,24 +222,10 @@ struct NotebookEditorView: View {
                         exportingNotebook = true
                     }
                 },
-                onShowGuide: {
-                    showingControls = false
-                    Task { @MainActor in
-                        try? await Task.sleep(for: .milliseconds(220))
-                        showingGestureGuide = true
-                    }
-                },
                 onShareGestureTrace: {
                     showingControls = false
                     shareURL = session.trace.fileURL
                 }
-            )
-        }
-        .sheet(isPresented: $showingGestureGuide) {
-            GestureWalkthroughSheet(
-                onComplete: { hasCompletedInkGuide = true },
-                onStartTour: tourStarter,
-                onOpenPractice: openPractice
             )
         }
         .sheet(isPresented: shareSheetBinding) {
@@ -356,8 +340,7 @@ struct NotebookEditorView: View {
                 hint: tourHint,
                 onBack: { moveTour { $0.back() } },
                 onSkip: { moveTour { $0.advance() } },
-                onEnd: endTour,
-                onOpenGuide: { showingGestureGuide = true }
+                onEnd: endTour
             )
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: showingSwitcher ? .bottomTrailing : .bottom)
             .padding(.leading, showingSwitcher ? 344 : 0)
@@ -366,9 +349,6 @@ struct NotebookEditorView: View {
         } else if !hasCompletedInkGuide {
             InkGestureGuide(
                 onTour: startTour,
-                onOpen: {
-                    showingGestureGuide = true
-                },
                 onDismiss: {
                     withAnimation(GraphiteMotion.motion(GraphiteMotion.lift, reduceMotion: reduceMotion)) {
                         hasCompletedInkGuide = true
@@ -381,11 +361,6 @@ struct NotebookEditorView: View {
             .accessibilityElement(children: .contain)
             .accessibilityIdentifier("ink-gesture-guide")
         }
-    }
-
-    private var tourStarter: (() -> Void)? {
-        guard store.tour == nil else { return nil }
-        return { startTour() }
     }
 
     private var statusBottomPadding: CGFloat {
@@ -411,8 +386,6 @@ struct NotebookEditorView: View {
             activePageID: { activePage.id ?? pages.first?.id },
             paper: { pageID in pages.first { $0.id == pageID }?.paper },
             showsNewPage: canvasMode == .pages,
-            onMore: { showingControls = true },
-            onGuide: { showingGestureGuide = true },
             onCapture: captureSelection,
             onShare: shareSelection,
             onCopyPicture: copySelectionPicture,
@@ -426,7 +399,6 @@ struct NotebookEditorView: View {
             let center = islandCenter(in: area)
             island(throwingFrom: center, in: area)
                 .onGeometryChange(for: CGSize.self) { $0.size } action: { islandSize = $0 }
-                .modifier(IslandWritingFade(activity: writing, dragging: islandDrag != .zero, reduceMotion: reduceMotion))
                 .position(x: center.x + islandDrag.width, y: center.y + islandDrag.height)
             if let inkFan {
                 IslandInkFanView(fan: inkFan, current: tools.inkColor, reduceMotion: reduceMotion)
@@ -542,13 +514,13 @@ struct NotebookEditorView: View {
         }
         .animation(GraphiteMotion.motion(GraphiteMotion.sketch, reduceMotion: reduceMotion), value: history.canRedo)
         .padding(5)
-        .etchFloating(Capsule(), seed: "island")
+        // No weight line: under a capsule this narrow it read as a stray mark below the island.
+        .etchFloating(Capsule(), seed: "island", weightLine: false)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("tool-rail")
     }
 
     private func pencilActivity(_ down: Bool) {
-        writing.pencil(down: down)
         // Writing straight away after a switch shouldn't wait for the ink to finish crossing the page.
         if down, inkblot.isActive {
             logger.debug("Pencil down during the inkblot; finishing it now")
@@ -796,11 +768,6 @@ struct NotebookEditorView: View {
             onOpenIndex: { setSwitcher(visible: true) }
         )
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-        .overlay(alignment: .bottomTrailing) {
-            if canvasMode == .pages, orderedPages.count > 1 {
-                PagePositionMark(activePage: activePage, pageIDs: orderedPages.map(\.id))
-            }
-        }
         .background {
             // A keyboard's Cmd-K opens and closes the index from anywhere in the notebook; Cmd-0 goes home.
             Button("Notebooks") { setSwitcher(visible: !showingSwitcher, fromKeyboard: true) }
@@ -837,11 +804,14 @@ struct NotebookEditorView: View {
         }
     }
 
-    private func openPractice() {
-        settleGestures()
-        Task {
-            await flushAllDrawings()
-            await store.openPracticeNotebook()
+    // Settings, opened from the index over this notebook, asks for a picture; the index (and the settings page it
+    // holds) closes first, so the file picker isn't presented from a sheet that's going away.
+    private func addImagePageFromSettings() {
+        logger.info("Adding an image page to \(notebookID.uuidString, privacy: .public) from settings")
+        setSwitcher(visible: false)
+        Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(450))
+            importingImage = true
         }
     }
 

@@ -71,28 +71,6 @@ struct IslandUndoButton: View {
     }
 }
 
-// True while the Pencil writes and for a moment after, so the island steps back from the writing. Watched only by the
-// island: every pen-down and lift would otherwise re-render the whole editor under the next stroke.
-@MainActor
-final class WritingActivity: ObservableObject {
-    @Published private(set) var isWriting = false
-    private var settleTask: Task<Void, Never>?
-
-    func pencil(down: Bool, settle: Duration = .milliseconds(900)) {
-        settleTask?.cancel()
-        settleTask = nil
-        if down {
-            if !isWriting { isWriting = true }
-            return
-        }
-        settleTask = Task { [weak self] in
-            try? await Task.sleep(for: settle)
-            guard !Task.isCancelled, let self, self.isWriting else { return }
-            self.isWriting = false
-        }
-    }
-}
-
 // The page on screen. It changes as pages scroll past, so only what shows it (the workspace's accessibility value)
 // watches it; everything else reads it when it needs it.
 @MainActor
@@ -108,18 +86,6 @@ final class ActivePageState: ObservableObject {
             guard !Task.isCancelled else { return }
             write()
         }
-    }
-}
-
-struct IslandWritingFade: ViewModifier {
-    @ObservedObject var activity: WritingActivity
-    let dragging: Bool
-    let reduceMotion: Bool
-
-    func body(content: Content) -> some View {
-        content
-            .opacity(activity.isWriting && !dragging ? 0.35 : 1)
-            .animation(reduceMotion ? nil : .easeOut(duration: 0.2), value: activity.isWriting)
     }
 }
 

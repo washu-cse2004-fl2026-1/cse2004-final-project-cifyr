@@ -24,6 +24,10 @@ struct EtchApp: App {
             UserDefaults.standard.removeObject(forKey: "islandEdge")
             UserDefaults.standard.removeObject(forKey: "islandPosition")
         }
+        // And with no inks picked lately, so the menu's colors are the same in every test.
+        if UserDefaults.standard.bool(forKey: "EtchResetRecentInks") {
+            UserDefaults.standard.removeObject(forKey: InkToolState.recentColorsKey)
+        }
         #endif
     }
 

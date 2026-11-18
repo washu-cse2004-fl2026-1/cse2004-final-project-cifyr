@@ -2,12 +2,12 @@ import SwiftUI
 
 enum GraphiteIconName: String, CaseIterable, Sendable {
     case notebooks, pencil, eraser, highlighter, undo, redo, search, folder, page, pdf, canvas, plus, recenter
-    case dogEar, dial, share, trash, more, back, settings
+    case dogEar, dial, share, trash, more, back, settings, sync, picture, importPage, newFolder
 
     /// The prototype draws island icons in a 30-unit box and row icons in 26 (back in 22); new icons use 30.
     var viewBox: CGFloat {
         switch self {
-        case .search, .folder, .page, .pdf, .canvas, .plus, .dogEar, .dial, .settings: 26
+        case .search, .folder, .page, .pdf, .canvas, .plus, .dogEar, .dial, .settings, .sync, .picture, .importPage, .newFolder: 26
         case .back: 22
         default: 30
         }
@@ -126,6 +126,35 @@ enum GraphiteIcons {
             for (y, knob): (CGFloat, CGFloat) in [(7, 17), (13, 8), (19, 14)] {
                 pen.line(4, y, 22, y, width: 1.2, roughness: 0.4)
                 pen.loop(center: p(knob, y), rx: 2.4, ry: 2.4, turns: 1.6, width: 1.5)
+            }
+        case .importPage:
+            // A page with an arrow dropping into it: bringing a PDF in, not a PDF already here.
+            pen.poly([p(5, 9), p(5, 23), p(21, 23), p(21, 9)], closed: false, width: 1.3, roughness: 0.4)
+            pen.line(9, 9, 5, 9, width: 1.3, roughness: 0.3)
+            pen.line(17, 9, 21, 9, width: 1.3, roughness: 0.3)
+            pen.line(13, 3, 13, 17, width: 1.5, roughness: 0.3)
+            pen.arrowHead(at: p(13, 17), angle: .pi / 2, size: 4.6, width: 1.5)
+        case .newFolder:
+            // The section folder with a plus on it: making one, beside the folders that already exist.
+            pen.poly([p(3, 8), p(10, 8), p(12, 5), p(23, 5), p(23, 21), p(3, 21)], closed: true, width: 1.4, roughness: 0.4)
+            pen.line(13, 10.5, 13, 18.5, width: 1.4, roughness: 0.3)
+            pen.line(9, 14.5, 17, 14.5, width: 1.4, roughness: 0.3)
+        case .picture:
+            // A framed snapshot: hills and a sun, the way a photo is drawn in a margin.
+            pen.poly([p(3, 5), p(23, 5), p(23, 21), p(3, 21)], closed: true, width: 1.4, roughness: 0.4)
+            pen.poly([p(5, 19), p(10, 12), p(13.5, 15.5), p(16.5, 12.5), p(21, 19)], closed: false, width: 1.1, roughness: 0.3)
+            pen.loop(center: p(17.5, 9), rx: 1.7, ry: 1.7, turns: 1.6, width: 1.1)
+        case .sync:
+            // Two arrows chasing each other round a circle: one over the top, one back underneath.
+            for (from, to) in [(CGFloat(198), CGFloat(332)), (CGFloat(18), CGFloat(152))] {
+                let arc = (0...8).map { k -> CGPoint in
+                    let a = (from + (to - from) * CGFloat(k) / 8) * .pi / 180
+                    return p(13 + 8 * cos(a), 13 + 8 * sin(a))
+                }
+                pen.curve(arc, jitter: 0.4, width: 1.5)
+                // Pointing along the circle where the arc ends, clockwise.
+                let end = to * .pi / 180
+                pen.arrowHead(at: arc[arc.count - 1], angle: end + .pi / 2, size: 4.6, width: 1.5)
             }
         }
     }

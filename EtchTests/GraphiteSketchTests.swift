@@ -159,6 +159,17 @@ struct GraphiteSketchTests {
         }
     }
 
+    @Test func syncIconIsTwoArrowsRoundACircle() {
+        let passes = GraphiteIcons.passes(for: .sync)
+        let points = passes.flatMap(\.points)
+        let center = CGPoint(x: 13, y: 13)
+        #expect(points.contains { $0.y < center.y - 6 }, "one arrow runs over the top")
+        #expect(points.contains { $0.y > center.y + 6 }, "and one back underneath")
+        #expect(points.contains { $0.x < center.x - 6 } && points.contains { $0.x > center.x + 6 })
+        #expect(!points.contains { hypot($0.x - center.x, $0.y - center.y) < 4 }, "nothing in the middle, unlike recenter's dot")
+        #expect(passes != GraphiteIcons.passes(for: .recenter))
+    }
+
     @Test func texturesBuild() throws {
         let grain = try #require(GraphitePaper.grainTile)
         #expect(grain.width == GraphitePaper.tileSize)

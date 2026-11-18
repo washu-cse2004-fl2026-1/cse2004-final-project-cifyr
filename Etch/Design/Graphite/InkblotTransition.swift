@@ -16,9 +16,10 @@ enum InkblotRegion: Equatable {
 
 /// The pure timing and threshold maths behind the shader; the shader receives these values as uniforms.
 enum InkblotMath {
-    // Short: it plays on every switch, and anything near half a second starts to feel like waiting.
-    static let defaultDuration: TimeInterval = 0.42
-    static let reducedMotionDuration: TimeInterval = 0.15
+    // Quick: it plays on every switch, and at 0.42 s the sweep itself still read as waiting to get to the page.
+    static let defaultDuration: TimeInterval = 0.21
+    // Reduce Motion gets a plain fade instead of the sweep, a little shorter still.
+    static let reducedMotionDuration: TimeInterval = 0.12
     /// Largest displacement of the field by noise, in diagonal units. The shader tapers it to zero at both corners,
     /// so the warped field stays within 0...1.
     static let warp: Double = 0.09
@@ -74,8 +75,9 @@ enum InkblotMath {
     /// revealed yet (with the blot held solid, the shader draws ink from the corner to the leading edge).
     static let holdFront: Double = 0.02
 
-    /// Seconds over which a held, solid blot opens from the corner outward once the swap is done.
-    static let solidRelease: TimeInterval = 0.08
+    /// Seconds over which a held, solid blot opens from the corner outward once the swap is done; about a fifth of the
+    /// sweep, as it was at the slower duration.
+    static let solidRelease: TimeInterval = 0.04
 
     /// Field value up to which the held blot is solid: the whole band as it sits at the hold.
     static var solidReach: Double { holdFront + band(at: holdProgress) * maxBandFactor }
