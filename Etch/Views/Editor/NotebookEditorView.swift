@@ -711,6 +711,21 @@ struct NotebookEditorView: View {
     }
 
     private func warmMath() {
+        if MathEngine.current() == .gemini {
+            MathWarmup.gemini.warmIfIdle {
+                let key: String?
+                do {
+                    key = try GeminiMathReader.keyStore.load()
+                } catch {
+                    logger.error("Couldn't read the Gemini key from the Keychain to warm the connection: \(error.localizedDescription, privacy: .public)")
+                    return nil
+                }
+                guard let key, !key.isEmpty else { return nil }
+                let reader = GeminiMathReader(model: MathEngine.geminiModel(), key: key)
+                return { try await reader.warm() }
+            }
+            return
+        }
         MathWarmup.shared.warmIfIdle {
             guard MathEngine.current() == .ollama else { return nil }
             let token: String?

@@ -122,3 +122,51 @@ struct GeminiMathReaderTests {
 }
 
 private final class GeminiFixtureMarker {}
+
+// A key copied into the container from the Mac becomes the Gemini key, and the file doesn't linger.
+struct DroppedGeminiKeyTests {
+    @Test func aDroppedKeyMovesIntoTheKeychainAndSwitchesMathToGemini() throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("etch-key-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let file = folder.appendingPathComponent("gemini-key")
+        try "  test-gemini-key\n".write(to: file, atomically: true, encoding: .utf8)
+        let store = MathKeyStore(service: "com.cadenwarren.etch.dropped-key-tests.\(UUID().uuidString)")
+        defer { try? store.delete() }
+        let defaults = try #require(UserDefaults(suiteName: "DroppedGeminiKeyTests-\(UUID().uuidString)"))
+
+        #expect(MathEngine.adoptDroppedGeminiKey(at: file, store: store, defaults: defaults))
+        #expect(try store.load() == "test-gemini-key")
+        #expect(!FileManager.default.fileExists(atPath: file.path), "the plain-text copy is removed")
+        #expect(MathEngine.current(defaults) == .gemini)
+        #expect(!MathEngine.adoptDroppedGeminiKey(at: file, store: store, defaults: defaults), "nothing to take the second time")
+    }
+}
+
+// Warming asks for the model's details over the same host the reads use, with the key in the header.
+final class GeminiWarmProtocol: URLProtocol {
+    nonisolated(unsafe) static var seen: [URLRequest] = []
+    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+    override func startLoading() {
+        Self.seen.append(request)
+        let response = HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!
+        client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+        client?.urlProtocol(self, didLoad: Data(#"{"name":"models/gemini-3.5-flash-lite"}"#.utf8))
+        client?.urlProtocolDidFinishLoading(self)
+    }
+    override func stopLoading() {}
+}
+
+@Suite(.serialized) struct GeminiWarmTests {
+    @Test func warmingFetchesTheModelNotAGeneration() async throws {
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [GeminiWarmProtocol.self]
+        GeminiWarmProtocol.seen = []
+        try await GeminiMathReader(model: "gemini-3.5-flash-lite", key: "warm-key", session: URLSession(configuration: configuration)).warm()
+        let request = try #require(GeminiWarmProtocol.seen.first)
+        #expect(request.url?.absoluteString == "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite")
+        #expect(request.httpMethod == "GET")
+        #expect(request.value(forHTTPHeaderField: GeminiMathReader.keyHeader) == "warm-key")
+        #expect(await MathWarmup.gemini.interval < MathWarmup.interval, "Gemini's connection is kept warm more often than Ollama's model")
+    }
+}

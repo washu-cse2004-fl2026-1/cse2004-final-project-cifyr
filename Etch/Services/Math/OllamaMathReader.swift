@@ -518,6 +518,15 @@ struct OllamaMathReader: Sendable {
 final class MathWarmup {
     static let shared = MathWarmup()
     static let interval: TimeInterval = 20 * 60
+    // Gemini has no model to load, only a connection to keep open: Google closes an idle one within minutes, and a
+    // fresh one costs the first read its DNS and TLS setup.
+    static let gemini = MathWarmup(interval: 45)
+
+    let interval: TimeInterval
+
+    init(interval: TimeInterval = MathWarmup.interval) {
+        self.interval = interval
+    }
     private static let logger = Logger(subsystem: "com.cadenwarren.etch", category: "math-warmup")
 
     private var lastStarted: TimeInterval?
@@ -529,7 +538,7 @@ final class MathWarmup {
     @discardableResult
     func warmIfIdle(now: TimeInterval = ProcessInfo.processInfo.systemUptime,
                     _ makeWarm: () -> (@Sendable () async throws -> Void)?) -> Bool {
-        if let lastStarted, now - lastStarted < Self.interval { return false }
+        if let lastStarted, now - lastStarted < interval { return false }
         guard task == nil else { return false }
         lastStarted = now
         guard let warm = makeWarm() else { return false }
@@ -662,6 +671,28 @@ enum MathEngine: String, CaseIterable, Identifiable, Sendable {
         guard let text = defaults.string(forKey: ollamaURLKey), let url = normalizedURL(text) else { return nil }
         let model = defaults.string(forKey: ollamaModelKey)?.trimmingCharacters(in: .whitespaces)
         return OllamaMathReader.Server(baseURL: url, model: model?.isEmpty == false ? model! : OllamaMathReader.defaultModel, token: token)
+    }
+
+    // A Gemini key copied into the app's container from the writer's Mac (xcrun devicectl) is moved into the Keychain,
+    // the file is removed, and math switches to Gemini; nothing to type on the iPad. Returns whether a key was taken.
+    static let droppedGeminiKeyURL: URL? = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first?
+        .appendingPathComponent("Etch/gemini-key")
+
+    @discardableResult
+    static func adoptDroppedGeminiKey(at url: URL? = droppedGeminiKeyURL, store: MathKeyStore = GeminiMathReader.keyStore,
+                                      defaults: UserDefaults = .standard) -> Bool {
+        guard let url, FileManager.default.fileExists(atPath: url.path) else { return false }
+        do {
+            let key = try String(contentsOf: url, encoding: .utf8).trimmingCharacters(in: .whitespacesAndNewlines)
+            try store.save(key)
+            try FileManager.default.removeItem(at: url)
+            defaults.set(MathEngine.gemini.rawValue, forKey: storageKey)
+            logger.info("Took the Gemini key dropped at \(url.lastPathComponent, privacy: .public) (\(key.count) characters) into the Keychain; math now uses Gemini")
+            return true
+        } catch {
+            logger.error("Couldn't take the dropped Gemini key at \(url.path, privacy: .public): \(String(reflecting: error), privacy: .public)")
+            return false
+        }
     }
 
     static func geminiModel(_ defaults: UserDefaults = .standard) -> String {

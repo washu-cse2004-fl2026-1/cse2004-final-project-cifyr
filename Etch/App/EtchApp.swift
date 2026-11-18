@@ -12,7 +12,10 @@ struct EtchApp: App {
         }
         let repository = NoteRepository(rootURL: rootURL)
         // UI tests keep the engine they set; the default would send their math to the writer's Mac.
-        if rootURL == nil { MathEngine.adoptDefaults() }
+        if rootURL == nil {
+            MathEngine.adoptDefaults()
+            MathEngine.adoptDroppedGeminiKey()
+        }
         #if DEBUG
         // UI tests start from an empty binder unless they're testing the first launch's guide.
         let makesStartHere = rootURL == nil || UserDefaults.standard.bool(forKey: "EtchStartHere")

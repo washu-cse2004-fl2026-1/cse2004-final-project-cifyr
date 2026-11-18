@@ -96,6 +96,18 @@ struct GeminiMathReader: Sendable {
         return reading
     }
 
+    // Opens (or keeps open) the HTTPS connection reads go over, with a request for the model's details: no picture and
+    // no quota for generating.
+    func warm() async throws {
+        let started = ContinuousClock.now
+        var request = URLRequest(url: endpoint.appending(path: model), timeoutInterval: 10)
+        request.setValue(key, forHTTPHeaderField: Self.keyHeader)
+        let (data, response) = try await session.data(for: request)
+        let status = (response as? HTTPURLResponse)?.statusCode ?? -1
+        guard status == 200 else { throw Self.httpError(status: status, body: data) }
+        Self.logger.info("Warmed the connection to Gemini for \(model, privacy: .public) in \(String(describing: ContinuousClock.now - started), privacy: .public)")
+    }
+
     func makeRequest(image: Data, hint: MathHint) -> URLRequest {
         let body = Self.requestBody(image: image, hint: hint, model: model).serialized()
         var request = URLRequest(url: endpoint.appending(path: "\(model):generateContent"), timeoutInterval: timeout)
