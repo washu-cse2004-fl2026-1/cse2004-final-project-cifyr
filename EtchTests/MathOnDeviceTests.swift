@@ -173,6 +173,23 @@ struct MathOnDeviceTests {
         #expect(MathVerifier.verify(none.recomputingOnDevice()) == .verified(display: ["no real solution"]))
     }
 
+    // Trimmed against the largest coefficient, x^2 = 1e40 lost its x^2 and "no real solution" was verified, and
+    // (x + 1e8)^2 = 1e16 lost its root at -2e8.
+    @Test func coefficientsOfVeryDifferentSizesKeepTheirRoots() {
+        let shifted = reading(.solve, equation: ("(x + 1e8)^2", "1e16"), display: ["x = 0"], values: ["0"])
+        #expect(MathVerifier.verify(shifted.recomputingOnDevice()) == .verified(display: ["x = -200000000", "x = 0"]))
+        let charge = reading(.solve, equation: ("1.6e-19 x", "3.2e-7"), display: ["no real solution"], values: [])
+        #expect(MathVerifier.verify(charge.recomputingOnDevice()) == .verified(display: ["x = 2000000000000"]))
+        let huge = reading(.solve, equation: ("x^2", "1e40"), display: ["x = -1e20", "x = 1e20"], values: ["-1e20", "1e20"])
+        #expect(MathVerifier.verify(huge) == .verified(display: ["x = -1e20", "x = 1e20"]))
+        let none = reading(.solve, equation: ("x^2", "1e40"), display: ["no real solution"], values: [])
+        #expect(isRejected(MathVerifier.verify(none)))
+        let cubic = reading(.solve, equation: ("x^3 - 1e13 x", "0"), display: ["x = 0"], values: ["0"])
+        #expect(isRejected(MathVerifier.verify(cubic)), "two roots at about ±3162278 are missing")
+        let dust = reading(.solve, equation: ("(x+0.1)^2 - (x^2 + 0.2x)", "0.01"), display: ["x = 0"], values: ["0"])
+        #expect(isUnverifiable(MathVerifier.verify(dust)), "rounding dust is still not a coefficient")
+    }
+
     @Test func nonPolynomialAndParametricSolvesStayWithTheReader() {
         let exponential = reading(.solve, equation: ("e^x", "2"), display: ["x = 1"], values: ["1"])
         #expect(exponential.recomputingOnDevice() == exponential)

@@ -182,13 +182,16 @@ extension MathReading {
         let name = Self.variableName(variable, among: left.variables.union(right.variables))
         guard left.variables.union(right.variables).isSubset(of: [name]),
               let leftCoefficients = left.polynomialCoefficients(in: name),
-              let rightCoefficients = right.polynomialCoefficients(in: name) else { return nil }
-        let polynomial = Polynomial(subtracting: rightCoefficients, from: leftCoefficients)
+              let rightCoefficients = right.polynomialCoefficients(in: name),
+              let leftScales = left.polynomialScales(in: name), let rightScales = right.polynomialScales(in: name)
+        else { return nil }
+        let polynomial = Polynomial(subtracting: rightCoefficients, from: leftCoefficients,
+                                    scales: Polynomial.scales(leftScales, rightScales))
         guard !polynomial.isZero else { return nil }
         let roots = polynomial.realRoots().map(\.value).sorted()
         guard roots.isEmpty || roots.allSatisfy(\.isFinite) else { return nil }
         if roots.isEmpty { return Answer(displayLines: ["no real solution"], values: [], expression: nil, matrix: nil) }
-        let values = roots.compactMap(MathFormat.number)
+        let values = roots.compactMap { MathFormat.number($0) }
         guard values.count == roots.count else { return nil }
         return Answer(displayLines: values.map { "\(name) = \($0)" }, values: values, expression: nil, matrix: nil)
     }
