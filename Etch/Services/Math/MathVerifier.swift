@@ -46,7 +46,7 @@ enum MathVerifier {
     }
 
     private static func check(_ reading: MathReading) throws -> [String] {
-        guard reading.readable else { throw Stop.rejected("Claude couldn't read the problem") }
+        guard reading.readable else { throw Stop.rejected("The reader couldn't read the problem") }
         guard let answer = reading.answer else { throw Stop.rejected("the reading has no answer") }
         let display = answer.displayLines
             .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
