@@ -27,6 +27,11 @@ final class LibraryLayoutUITests: XCTestCase {
         keep(app, "Etch Index Long Search")
         assertInside(heading, index, "the heading")
         assertInside(offer, index, "the new-notebook row")
+
+        let clear = app.buttons["switcher-clear-search"]
+        XCTAssertTrue(clear.exists, "the clear button has an identifier")
+        clear.tap()
+        XCTAssertTrue(heading.waitForNonExistence(timeout: 3), "clearing goes back to the front of the index")
     }
 
     @MainActor
