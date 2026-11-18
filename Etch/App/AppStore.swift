@@ -1190,9 +1190,14 @@ final class AppStore: ObservableObject {
     }
 
     func importImage(from url: URL, into notebookID: UUID) async -> UUID? {
-        guard let notebookIndex = library.notebooks.firstIndex(where: { $0.id == notebookID }) else { return nil }
+        guard library.notebooks.contains(where: { $0.id == notebookID }) else { return nil }
         do {
             let filename = try await repository.importAsset(from: url, notebookID: notebookID)
+            // Looked up after the copy: notebooks before this one can be deleted meanwhile.
+            guard let notebookIndex = library.notebooks.firstIndex(where: { $0.id == notebookID }) else {
+                logger.error("Notebook \(notebookID.uuidString, privacy: .public) went away while \(url.lastPathComponent, privacy: .public) was copied")
+                return nil
+            }
             let page = NotePage.make(
                 order: library.notebooks[notebookIndex].pages.count,
                 backgroundAsset: PageBackgroundAsset(kind: .image, filename: filename, pageIndex: nil)

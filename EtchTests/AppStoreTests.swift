@@ -484,6 +484,33 @@ struct AppStoreTests {
         #expect(!store.library.notebooks.contains { $0.id == doomed })
     }
 
+    // Found in a hunt: importImage held the notebook's index across copying the picture, so a notebook before it
+    // deleted meanwhile put the picture page in the next notebook (or indexed past the end and crashed).
+    @Test func anImagePageLandsInItsNotebookWhenAnotherIsDeletedMeanwhile() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        let store = AppStore(repository: NoteRepository(rootURL: root))
+        await store.load()
+        let doomed = try #require(await store.createNotebook(name: "Doomed", paper: .ruled))
+        let target = try #require(await store.createNotebook(name: "Target", paper: .ruled))
+        let bystander = try #require(await store.createNotebook(name: "Bystander", paper: .ruled))
+        let picture = root.appendingPathComponent("picture.png")
+        try #require(UIGraphicsImageRenderer(size: CGSize(width: 40, height: 30)).pngData { context in
+            UIColor.red.setFill()
+            context.fill(CGRect(x: 0, y: 0, width: 40, height: 30))
+        }).write(to: picture)
+
+        let importing = Task { await store.importImage(from: picture, into: target) }
+        // The import runs to its copy of the file; the delete gets in while the copy is under way.
+        await Task.yield()
+        await store.deleteNotebook(id: doomed)
+        let pageID = try #require(await importing.value)
+
+        let targetPages = try #require(store.library.notebooks.first { $0.id == target }?.pages)
+        #expect(targetPages.map(\.id).contains(pageID), "the picture page is in the notebook it was imported into")
+        #expect(targetPages.last?.order == targetPages.count - 1)
+        #expect(store.library.notebooks.first { $0.id == bystander }?.pages.count == 1, "no other notebook gains it")
+    }
+
     @Test func importsMultipagePDFAndExportsEveryPage() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
         let repository = NoteRepository(rootURL: root)
