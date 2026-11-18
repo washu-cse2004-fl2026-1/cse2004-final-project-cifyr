@@ -193,6 +193,32 @@ struct LiveShapeTests {
         #expect(placed == ["line"])
     }
 
+    // The editor holds each page's ink as the canvas reports it, saves that, and hands it back on every update. A
+    // placed shape left out of the report was never saved and the next update took it off the page (iPad, 2026-11-18).
+    @Test func aPlacedLineReachesTheEditorAndSurvivesItsNextUpdate() throws {
+        let fixture = CanvasFixture()
+        var editorDrawing = PKDrawing()
+        var editorAtCommit: [UUID] = []
+        var editorAtPlaced: [UUID] = []
+        fixture.container.onDrawingChanged = { _, drawing in editorDrawing = drawing }
+        fixture.container.onStrokeCommitted = { _, _, _, _ in editorAtCommit = editorDrawing.strokes.map(\.id) }
+        fixture.container.onShapePlaced = { _, _ in editorAtPlaced = editorDrawing.strokes.map(\.id) }
+        let surface = try #require(fixture.canvas.superview)
+        let rough = (0...50).map { surface.convert(CGPoint(x: 390 + CGFloat($0) * 4, y: 860 - CGFloat($0) * 2.8), to: fixture.container) }
+        fixture.container.canvasViewDidBeginUsingTool(fixture.canvas)
+        fixture.container.pencilHeld(rough)
+        #expect(fixture.container.liveShape?.shape.name == "line")
+        lift(fixture, at: .zero)
+
+        let placed = try #require(fixture.canvas.drawing.strokes.last)
+        #expect(editorDrawing.strokes.map(\.id) == [placed.id], "the editor saves the line")
+        #expect(editorAtCommit == [placed.id], "the gesture session reads the page with the line in it")
+        #expect(editorAtPlaced == [placed.id], "so it finds the line to offer its handles")
+
+        fixture.show(editorDrawing)
+        #expect(fixture.canvas.drawing.strokes.map(\.id) == [placed.id], "the editor's next update keeps the line on the page")
+    }
+
     @Test func writingAfterAShapeCommitsOnItsOwn() throws {
         let fixture = CanvasFixture()
         let surface = try #require(fixture.canvas.superview)
@@ -252,6 +278,15 @@ private final class CanvasFixture {
     func show(isLoaded: Bool) {
         container.update(
             pages: [NotebookCanvasPage(page: page, drawing: PageDrawingLoad.empty, assetURL: nil, isLoaded: isLoaded)],
+            mode: .pages,
+            configuration: DrawingToolConfiguration(kind: .pen, color: .black, width: 4, fingerDrawing: false)
+        )
+    }
+
+    // What SwiftUI does on every editor update: the editor's copy of the page goes back to the canvas.
+    func show(_ drawing: PKDrawing) {
+        container.update(
+            pages: [NotebookCanvasPage(page: page, drawing: drawing, assetURL: nil)],
             mode: .pages,
             configuration: DrawingToolConfiguration(kind: .pen, color: .black, width: 4, fingerDrawing: false)
         )
