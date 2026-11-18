@@ -30,7 +30,8 @@ struct InkMenuTests {
         #expect(InkNamedColor(custom: UIColor(red: 0, green: 0, blue: 0.5, alpha: 1)).name == "navy")
     }
 
-    @Test func inksOutsideTheFixedFewJoinRecentColorsNewestFirst() throws {
+    // Asked for on the iPad: one extra ink beside the fixed few, replaced by whichever is picked next.
+    @Test func oneExtraInkSlotTakesTheLatestPick() throws {
         let defaults = freshDefaults()
         let tools = InkToolState(defaults: defaults)
         #expect(tools.recentColors.isEmpty)
@@ -38,22 +39,26 @@ struct InkMenuTests {
         let picked = InkNamedColor(custom: UIColor(red: 0.6, green: 0.3, blue: 0.1, alpha: 1))
         let teal = try #require(InkColorCatalog.color(named: "teal"))
         let plum = try #require(InkColorCatalog.color(named: "plum"))
-        let gold = try #require(InkColorCatalog.color(named: "gold"))
         tools.inkColor = picked
         tools.inkColor = .red
-        #expect(tools.recentColors == [picked], "a fixed ink is already in the menu")
+        #expect(tools.recentColors == [picked], "a fixed ink is already in the menu and leaves the slot alone")
         tools.inkColor = teal
-        tools.inkColor = picked
-        #expect(tools.recentColors == [picked, teal], "used again, it moves to the front instead of repeating")
+        #expect(tools.recentColors == [teal], "the next pick replaces the last")
         tools.inkColor = plum
-        tools.inkColor = gold
-        #expect(tools.recentColors == [gold, plum, picked], "at most \(InkToolState.recentLimit), the oldest dropped")
+        #expect(tools.recentColors == [plum])
 
         let relaunched = InkToolState(defaults: defaults)
-        #expect(relaunched.recentColors == [gold, plum, picked], "kept between launches")
-        #expect(relaunched.inkColor == gold)
+        #expect(relaunched.recentColors == [plum], "kept between launches")
+        #expect(relaunched.inkColor == plum)
         tools.inkColor = picked
         #expect(InkToolState(defaults: defaults).inkColor == picked, "a picked ink is the pen's ink after a relaunch too")
+    }
+
+    @Test func extraInksSavedByAnOlderBuildShowOnlyTheNewest() throws {
+        let defaults = freshDefaults()
+        defaults.set(["teal", "plum", "gold"], forKey: InkToolState.recentColorsKey)
+        let teal = try #require(InkColorCatalog.color(named: "teal"))
+        #expect(InkToolState(defaults: defaults).recentColors == [teal])
     }
 
     @Test func menuScrollsOnlyWhenItsItemsOverflow() {

@@ -61,8 +61,8 @@ final class InkToolState: ObservableObject {
             rememberRecent(inkColor)
         }
     }
-    // Inks used lately that aren't among the fixed few, newest first: picked colors and written color names. The menu
-    // shows them after the fixed inks.
+    // The one extra ink beside the fixed few: the last picked color or written color name. The menu shows it after
+    // the fixed inks, and the next pick replaces it.
     @Published private(set) var recentColors: [InkNamedColor]
     @Published var penWidth: Double {
         didSet { defaults.set(penWidth, forKey: "penWidth") }
@@ -90,8 +90,8 @@ final class InkToolState: ObservableObject {
 
     static let finePenMigrationKey = "penWidthFinePenMigrated"
     static let recentColorsKey = "recentInkColors"
-    // Enough to come back to a few picked inks without the menu growing wider than its fixed rows.
-    static let recentLimit = 3
+    // One slot, asked for on the iPad: picks replace it instead of piling up in the menu.
+    static let recentLimit = 1
 
     private func rememberRecent(_ color: InkNamedColor) {
         guard !InkNamedColor.palette.contains(color), recentColors.first != color else { return }
