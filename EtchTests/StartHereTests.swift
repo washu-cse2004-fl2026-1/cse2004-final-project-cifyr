@@ -74,6 +74,30 @@ struct StartHereTests {
         #expect(again.selectedNotebook?.isQuickNote == true)
     }
 
+    // The guide's later pages are drawn after the first opens; quitting before they're done leaves them for the next
+    // launch rather than missing for good. Pages the writer deleted stay deleted.
+    @Test func aGuideCutShortByQuittingIsFinishedNextLaunch() async throws {
+        let root = newRoot()
+        let store = await launch(root: root)
+        let id = try #require(store.selectedNotebookID)
+        let pages = try #require(store.selectedNotebook).pages
+        try #require(pages.count == StartHereGuide.pages.count && pages.count >= 3)
+        // As a launch that quit after drawing two pages leaves it: two pages, and only those recorded.
+        for page in pages.dropFirst(2) { _ = await store.deletePage(notebookID: id, pageID: page.id) }
+        UserDefaults.standard.set([pages[0].id.uuidString: 0, pages[1].id.uuidString: 1], forKey: AppStore.startHerePagesKey)
+
+        let again = await launch(root: root)
+        let finished = try #require(again.library.notebooks.first { $0.id == id })
+        #expect(finished.pages.count == StartHereGuide.pages.count)
+        #expect(Array(finished.pages.prefix(2).map(\.id)) == Array(pages.prefix(2).map(\.id)), "the drawn pages stay first")
+        #expect(finished.pages.allSatisfy { $0.backgroundAsset?.kind == .image })
+
+        // A finished guide with a page deleted by the writer gets nothing back.
+        _ = await again.deletePage(notebookID: id, pageID: finished.pages[1].id)
+        let third = await launch(root: root)
+        #expect(third.library.notebooks.first { $0.id == id }?.pages.count == StartHereGuide.pages.count - 1)
+    }
+
     @Test func aLibraryWithNotebooksGetsNoStartHere() async throws {
         let root = newRoot()
         let plain = AppStore(repository: NoteRepository(rootURL: root))

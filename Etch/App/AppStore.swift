@@ -588,10 +588,21 @@ final class AppStore: ObservableObject {
     func refreshStartHereIfOutdated() async {
         let defaults = UserDefaults.standard
         guard let id = defaults.string(forKey: Self.startHereNotebookKey).flatMap(UUID.init(uuidString:)),
-              library.notebooks.contains(where: { $0.id == id }),
-              defaults.integer(forKey: Self.startHereVersionKey) < StartHereGuide.version else { return }
-        logger.info("Redrawing Start here \(id.uuidString, privacy: .public) from version \(defaults.integer(forKey: Self.startHereVersionKey)) to \(StartHereGuide.version)")
+              library.notebooks.contains(where: { $0.id == id }) else { return }
         let map = defaults.dictionary(forKey: Self.startHerePagesKey) as? [String: Int] ?? [:]
+        // Pages the guide gained since this notebook was made, or that a first launch quit before drawing, go at its
+        // end. The map keeps pages the writer deleted, so those aren't made again.
+        let newest = map.values.max() ?? -1
+        guard defaults.integer(forKey: Self.startHereVersionKey) < StartHereGuide.version else {
+            if newest + 1 < StartHereGuide.pages.count {
+                logger.info("Start here \(id.uuidString, privacy: .public) stopped at page \(newest + 1) of \(StartHereGuide.pages.count); drawing the rest")
+                startHereTask = Task { [weak self] in
+                    await self?.addStartHerePages(from: newest + 1, notebookID: id)
+                }
+            }
+            return
+        }
+        logger.info("Redrawing Start here \(id.uuidString, privacy: .public) from version \(defaults.integer(forKey: Self.startHereVersionKey)) to \(StartHereGuide.version)")
         for (rawID, guideIndex) in map.sorted(by: { $0.value < $1.value }) {
             guard let pageID = UUID(uuidString: rawID), guideIndex < StartHereGuide.pages.count,
                   library.notebooks.first(where: { $0.id == id })?.pages.contains(where: { $0.id == pageID }) == true,
@@ -603,8 +614,6 @@ final class AppStore: ObservableObject {
         }
         defaults.set(StartHereGuide.version, forKey: Self.startHereVersionKey)
         await persistLibrary(operation: "redraw Start here")
-        // Pages the guide gained since this notebook was made go at its end.
-        let newest = map.values.max() ?? -1
         if newest + 1 < StartHereGuide.pages.count {
             await addStartHerePages(from: newest + 1, notebookID: id)
         }
