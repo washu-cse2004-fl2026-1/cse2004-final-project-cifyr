@@ -110,7 +110,7 @@ struct MathVerifierArithmeticTests {
     @Test(arguments: [
         ("12*(3+4)", "84"), ("2^10", "1024"), ("1/3", "1/3"), ("1/3", "0.3333"), ("1/3", "0.333"),
         ("sqrt(2)", "1.41421356"), ("0.1+0.2-0.3", "0"), ("10/3*3", "10"), ("123456*654321", "80779853376"),
-        ("-2^2", "-4"), ("5!", "120"), ("1e-20 * 3", "3e-20"),
+        ("-2^2", "-4"), ("5!", "120"), ("1e-20 * 3", "3e-20"), ("6.63e-34 * 3e8 / 5e-7", "3.978e-19"), ("sin(pi)", "0"),
     ])
     func correctValuesVerify(expression: String, value: String) {
         let verdict = MathVerifier.verify(reading(.arithmetic, expression: expression, values: [value]))
@@ -120,6 +120,8 @@ struct MathVerifierArithmeticTests {
     @Test(arguments: [
         ("12*(3+4)", "83"), ("1/3", "0.3334"), ("1/3", "0.33"), ("2^10", "1023.9"),
         ("123456*654321", "80779853377"), ("(-2)^2", "-4"), ("sqrt(2)", "1.4142135"),
+        // Values under 1e-12 all used to agree with each other and with 0.
+        ("6.63e-34 * 3e8 / 5e-7", "4.2e-19"), ("6.63e-34 * 3e8 / 5e-7", "0"), ("1e-13", "0"),
     ])
     func subtlyWrongValuesAreRejected(expression: String, value: String) {
         let verdict = MathVerifier.verify(reading(.arithmetic, expression: expression, values: [value]))

@@ -60,7 +60,7 @@ extension MathReading {
             guard !evaluation.overflowed, !evaluation.inconclusive else { return nil }
             return Answer(displayLines: ["undefined"], values: [], expression: nil, matrix: nil)
         }
-        guard let shown = MathFormat.number(evaluation.value) else { return nil }
+        guard let shown = MathFormat.number(evaluation.value, noise: 4 * evaluation.roundingError) else { return nil }
         return Answer(displayLines: [shown], values: [shown], expression: nil, matrix: nil)
     }
 
@@ -135,7 +135,7 @@ extension MathReading {
         var terms: [String] = []
         for power in stride(from: coefficients.count - 1, through: 0, by: -1) {
             let c = coefficients[power]
-            guard let exact = Rational.approximating(c, maximumDenominator: 1000, tolerance: 1e-12 * max(1, abs(c))) else { return nil }
+            guard let exact = MathFormat.fraction(c, tolerance: 1e-12 * max(1, abs(c))) else { return nil }
             if exact.isZero { continue }
             let magnitude = Rational(abs(exact.numerator), exact.denominator)!
             let variable = power == 0 ? "" : power == 1 ? name : "\(name)^\(power)"
@@ -182,13 +182,16 @@ extension MathReading {
         let name = Self.variableName(variable, among: left.variables.union(right.variables))
         guard left.variables.union(right.variables).isSubset(of: [name]),
               let leftCoefficients = left.polynomialCoefficients(in: name),
-              let rightCoefficients = right.polynomialCoefficients(in: name) else { return nil }
-        let polynomial = Polynomial(subtracting: rightCoefficients, from: leftCoefficients)
+              let rightCoefficients = right.polynomialCoefficients(in: name),
+              let leftScales = left.polynomialScales(in: name), let rightScales = right.polynomialScales(in: name)
+        else { return nil }
+        let polynomial = Polynomial(subtracting: rightCoefficients, from: leftCoefficients,
+                                    scales: Polynomial.scales(leftScales, rightScales))
         guard !polynomial.isZero else { return nil }
         let roots = polynomial.realRoots().map(\.value).sorted()
         guard roots.isEmpty || roots.allSatisfy(\.isFinite) else { return nil }
         if roots.isEmpty { return Answer(displayLines: ["no real solution"], values: [], expression: nil, matrix: nil) }
-        let values = roots.compactMap(MathFormat.number)
+        let values = roots.compactMap { MathFormat.number($0) }
         guard values.count == roots.count else { return nil }
         return Answer(displayLines: values.map { "\(name) = \($0)" }, values: values, expression: nil, matrix: nil)
     }
@@ -199,7 +202,7 @@ extension MathReading {
         }
         if operation == .eigenvalues {
             guard operands.count == 1, let eigenvalues = ExactMatrix.realEigenvalues(operands[0]) else { return nil }
-            let values = eigenvalues.compactMap(MathFormat.number)
+            let values = eigenvalues.compactMap { MathFormat.number($0) }
             guard values.count == eigenvalues.count else { return nil }
             return Answer(displayLines: [values.joined(separator: ", ")], values: values, expression: nil, matrix: nil)
         }
@@ -351,7 +354,8 @@ struct Rational: Hashable, Sendable, CustomStringConvertible {
     }
 
     func power(_ exponent: Int) -> Rational? {
-        guard abs(exponent) <= 64 else { return nil }
+        // magnitude, not abs: abs(Int.min) traps.
+        guard exponent.magnitude <= 64 else { return nil }
         var result = Rational.one
         for _ in 0..<abs(exponent) {
             guard let next = result.multiplying(self) else { return nil }
@@ -376,13 +380,29 @@ enum MathFormat {
         value.denominator <= largestDenominator ? value.description : decimal(value.double)
     }
 
-    static func number(_ x: Double) -> String? {
-        guard x.isFinite else { return nil }
+    // `noise` bounds how far rounding may have moved x (an Evaluation's roundingError): within it of zero is zero, and
+    // past it nothing is. Without one, anything within 1e-12 of zero is zero, so 3.98e-19 was written "0".
+    static func number(_ x: Double, noise: Double? = nil) -> String? {
+        guard x.isFinite, noise?.isFinite ?? true else { return nil }
+        if let noise, abs(x) <= noise { return "0" }
         if x == x.rounded(), abs(x) < 0x1p53 { return String(Int64(x)) }
-        if let fraction = Rational.approximating(x, maximumDenominator: largestDenominator, tolerance: 1e-12 * max(1, abs(x))) {
-            return fraction.description
-        }
+        let tolerance = noise.map { max($0, 1e-12 * abs(x)) } ?? 1e-12 * max(1, abs(x))
+        if let fraction = fraction(x, tolerance: tolerance) { return fraction.description }
+        // Past 2^53 a Double no longer holds every digit, and below 1e-24 six figures need more than decimal's 30
+        // places: either way the digits written would be invented.
+        guard abs(x) < 0x1p53, abs(x) >= 1e-24 else { return nil }
         return decimal(x)
+    }
+
+    // A fraction with a denominator up to 1000 within `tolerance` of x, and closer than chance would put one: every x
+    // lies within about 1/q^2 of some p/q, so for a large x the tolerance alone took sqrt(1e13) for 1135257680/359.
+    static func fraction(_ x: Double, tolerance: Double) -> Rational? {
+        guard let fraction = Rational.approximating(x, maximumDenominator: largestDenominator, tolerance: tolerance) else {
+            return nil
+        }
+        // A whole number may also be a few roundings off: the root of 1.6e-19 x = 3.2e-7 comes out 2e12 + 2.4e-4.
+        let q = Double(fraction.denominator), miss = abs(fraction.double - x)
+        return fraction.isZero || miss * q * q <= 1e-6 || (q == 1 && miss <= 1e-15 * abs(x)) ? fraction : nil
     }
 
     static func decimal(_ x: Double) -> String {
@@ -436,7 +456,8 @@ extension MathExpression {
     // aren't whole, functions of non-whole values, variables, division by zero or overflow.
     func exactValue() -> Rational? {
         // A whole number written out ("121932631112635269") is exact even past Double's 2^53.
-        if let whole = Int(source.trimmingCharacters(in: .whitespaces)) { return Rational(whole) }
+        // Int.min is refused like any overflow: no Rational can be negated or divided from it.
+        if let whole = Int(source.trimmingCharacters(in: .whitespaces)), whole != .min { return Rational(whole) }
         guard let form = Self.linearForm(root, variables: []), form.isConstant else { return nil }
         return form.constant
     }
@@ -706,7 +727,7 @@ enum ExactMatrix {
             return out
         case .power:
             guard operands.count == 2, operands[1].count == 1, operands[1][0].count == 1,
-                  operands[1][0][0].denominator == 1, abs(operands[1][0][0].numerator) <= 64 else { return nil }
+                  operands[1][0][0].denominator == 1, operands[1][0][0].numerator.magnitude <= 64 else { return nil }
             let exponent = operands[1][0][0].numerator
             var base = operands[0]
             guard base.count == base[0].count else { return nil }

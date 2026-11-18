@@ -54,6 +54,16 @@ struct MathFormatTests {
         #expect(MathFormat.number(.infinity) == nil)
     }
 
+    // Within 1e-12 relative of a large value there is nearly always some p/q with q up to 1000: sqrt(1e13) was
+    // written 1135257680/359 and 1e7 sqrt(2) 4171930009/295, both verified as exact.
+    @Test func largeIrrationalValuesAreNotFractions() throws {
+        #expect(MathFormat.number(1e13.squareRoot()) == "3162277.7")
+        #expect(MathFormat.number(1e7 * 2.0.squareRoot()) == "14142135.6")
+        #expect(MathFormat.number(1_000_000.5) == "2000001/2")
+        #expect(MathReading.simplifiedPolynomial(try MathExpression("sqrt(1e13)x + 1")) == nil)
+        #expect(MathReading.simplifiedPolynomial(try MathExpression("(x + 1/3)^2")) == "x^2 + (2/3)x + 1/9")
+    }
+
     @Test func formattedDecimalsReadAsApproximations() {
         #expect(DecimalLiteral(MathFormat.decimal(4.925940001))?.isApproximation == true)
         #expect(DecimalLiteral(MathFormat.decimal(1234567.89123))?.isApproximation == true)
@@ -70,6 +80,16 @@ struct RationalTests {
         #expect(Rational(2).power(-3) == Rational(1, 8))
         #expect(Rational(Int.max).adding(.one) == nil)
         #expect(Rational(Int.max / 2).multiplying(Rational(3)) == nil)
+    }
+
+    // A matrix power read with the exponent -9223372036854775808 reached abs(Int.min), which traps: the app crashed.
+    @Test func theSmallestIntIsRefusedNotTrapped() throws {
+        #expect(try MathExpression("-9223372036854775808").exactValue() == nil)
+        #expect(Rational(2).power(.min) == nil)
+        #expect(ExactMatrix.result(.power, [[[.one]], [[Rational(.min)]]]) == nil)
+        let read = reading(.matrix, variable: nil, operation: .power, matrices: [[["1"]], [["-9223372036854775808"]]],
+                           display: ["[1]"], matrix: [["1"]])
+        #expect(read.deviceAnswer() == nil)
     }
 
     @Test func literalsBecomeTheFractionsTheyWereWrittenAs() throws {
@@ -154,6 +174,22 @@ struct MathOnDeviceTests {
         #expect(MathVerifier.verify(undefined.recomputingOnDevice()) == .verified(display: ["undefined"]))
     }
 
+    // 6.63e-34 * 3e8 / 5e-7 is 3.978e-19, which sat within 1e-12 of 0 and was written "0", verified. 3^50 was written
+    // "717897987691852578422784.0", its last eight digits invented, and as that couldn't be checked the reader's
+    // wrong 123 was written in its place.
+    @Test func valuesPastDoublesDigitsAreNeitherZeroNorInvented() {
+        let photon = reading(.arithmetic, expression: "6.63e-34 * 3e8 / 5e-7", display: ["5"], values: ["5"])
+        #expect(photon.recomputingOnDevice().answer?.values == ["0.000000000000000000397800"])
+        let sine = reading(.evaluate, expression: "sin(pi)", display: ["1"], values: ["1"])
+        #expect(MathVerifier.verify(sine.recomputingOnDevice()) == .verified(display: ["0"]), "rounding noise is still zero")
+        let tiny = reading(.arithmetic, expression: "2^-100", display: ["1"], values: ["1"])
+        #expect(tiny.deviceAnswer() == nil, "six figures of 7.9e-31 don't fit in 30 places")
+        let power = reading(.arithmetic, expression: "3^50", display: ["123"], values: ["123"])
+        #expect(power.deviceAnswer() == nil)
+        #expect(isRejected(MathVerifier.verify(power.recomputingOnDevice())))
+        #expect(MathFormat.number(1e300) == nil)
+    }
+
     @Test func aQuadraticWithAWrongRootIsFixed() {
         let read = reading(.solve, equation: ("x^2-5x+6", "0"), display: ["x = 2", "x = 4"], values: ["2", "4"])
         let fixed = read.recomputingOnDevice()
@@ -171,6 +207,23 @@ struct MathOnDeviceTests {
         #expect(MathVerifier.verify(fractions.recomputingOnDevice()) == .verified(display: ["t = -1/2", "t = 1/3"]))
         let none = reading(.solve, equation: ("x^2 + 1", "0"), display: ["x = 1"], values: ["1"])
         #expect(MathVerifier.verify(none.recomputingOnDevice()) == .verified(display: ["no real solution"]))
+    }
+
+    // Trimmed against the largest coefficient, x^2 = 1e40 lost its x^2 and "no real solution" was verified, and
+    // (x + 1e8)^2 = 1e16 lost its root at -2e8.
+    @Test func coefficientsOfVeryDifferentSizesKeepTheirRoots() {
+        let shifted = reading(.solve, equation: ("(x + 1e8)^2", "1e16"), display: ["x = 0"], values: ["0"])
+        #expect(MathVerifier.verify(shifted.recomputingOnDevice()) == .verified(display: ["x = -200000000", "x = 0"]))
+        let charge = reading(.solve, equation: ("1.6e-19 x", "3.2e-7"), display: ["no real solution"], values: [])
+        #expect(MathVerifier.verify(charge.recomputingOnDevice()) == .verified(display: ["x = 2000000000000"]))
+        let huge = reading(.solve, equation: ("x^2", "1e40"), display: ["x = -1e20", "x = 1e20"], values: ["-1e20", "1e20"])
+        #expect(MathVerifier.verify(huge) == .verified(display: ["x = -1e20", "x = 1e20"]))
+        let none = reading(.solve, equation: ("x^2", "1e40"), display: ["no real solution"], values: [])
+        #expect(isRejected(MathVerifier.verify(none)))
+        let cubic = reading(.solve, equation: ("x^3 - 1e13 x", "0"), display: ["x = 0"], values: ["0"])
+        #expect(isRejected(MathVerifier.verify(cubic)), "two roots at about ±3162278 are missing")
+        let dust = reading(.solve, equation: ("(x+0.1)^2 - (x^2 + 0.2x)", "0.01"), display: ["x = 0"], values: ["0"])
+        #expect(isUnverifiable(MathVerifier.verify(dust)), "rounding dust is still not a coefficient")
     }
 
     @Test func nonPolynomialAndParametricSolvesStayWithTheReader() {

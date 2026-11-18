@@ -125,6 +125,14 @@ struct MathExpression: Equatable, Sendable, CustomStringConvertible {
         guard let coefficients = Self.coefficients(root, variable, bindings, maximumDegree) else { return nil }
         return coefficients.allSatisfy(\.isFinite) ? coefficients : nil
     }
+
+    // How large each coefficient's terms were before they cancelled: the coefficients with every sign made positive.
+    // Rounding dust is tiny against this, while a coefficient small in its own right ("1e-20x = 1") is not.
+    func polynomialScales(in variable: String, bindings: [String: Double] = [:], maximumDegree: Int = 64) -> [Double]? {
+        guard let absolute = Self.absolute(root, variable, bindings),
+              let scales = Self.coefficients(absolute, variable, bindings, maximumDegree) else { return nil }
+        return scales.allSatisfy(\.isFinite) ? scales : nil
+    }
 }
 
 enum MathExpressionError: Error, Equatable, Sendable, CustomStringConvertible {
@@ -769,6 +777,40 @@ extension MathExpression {
                     result = next
                 }
                 return result
+            }
+        }
+    }
+
+    // The tree with every sum's terms added as magnitudes; a constant part becomes the largest value met computing it,
+    // so "x*(0.1 + 0.2 - 0.3)" keeps the scale of the 0.3 its dust came from.
+    private static func absolute(_ node: Node, _ variable: String, _ bindings: [String: Double]) -> Node? {
+        func constant(_ node: Node) -> (value: Double, magnitude: Double)? {
+            var state = EvaluationState()
+            guard let value = try? evaluate(node, bindings, &state).value, value.isFinite else { return nil }
+            return (value, max(abs(value), state.magnitude))
+        }
+        guard mentions(node, variable) else { return constant(node).map { .number($0.magnitude) } }
+        switch node {
+        case .number, .constant, .factorial, .function, .calculus:
+            return nil
+        case .variable:
+            return node
+        case .negate(let operand):
+            return absolute(operand, variable, bindings)
+        case .binary(let op, let lhs, let rhs):
+            switch op {
+            case .add, .subtract, .multiply:
+                guard let l = absolute(lhs, variable, bindings), let r = absolute(rhs, variable, bindings) else { return nil }
+                return .binary(op == .multiply ? .multiply : .add, l, r)
+            case .divide:
+                // Dividing by the divisor's own value: its inflated magnitude would shrink the scale instead.
+                guard !mentions(rhs, variable), let l = absolute(lhs, variable, bindings), let r = constant(rhs) else {
+                    return nil
+                }
+                return .binary(.divide, l, .number(abs(r.value)))
+            case .power:
+                guard let l = absolute(lhs, variable, bindings) else { return nil }
+                return .binary(.power, l, rhs)
             }
         }
     }

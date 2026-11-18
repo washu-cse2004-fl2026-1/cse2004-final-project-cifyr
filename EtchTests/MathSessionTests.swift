@@ -214,6 +214,20 @@ struct MathSessionTests {
         }
     }
 
+    // The device works 3^50 out to Double's 16 digits, enough to show 123 is wrong: it isn't written. It was, once the
+    // device's own 24-digit answer turned out to be uncheckable.
+    @Test func anAnswerTheDevicesMathContradictsIsNotWritten() async throws {
+        let strokes = InkGestureSynthesizer.handwriting("3^50=", origin: CGPoint(x: 100, y: 300), style: .init(xHeight: 20))
+        let records = strokes.map(InkGestureSession.record(for:))
+        let equals = Array(records.suffix(2))
+        let region = try #require(MathRegion.region(leftOf: equals.reduce(CGRect.null) { $0.union($1.bounds) }, equalsStrokes: equals, in: Array(records.dropLast(2))))
+        let wrong = Self.reading(kind: .arithmetic, display: ["123"], values: ["123"])
+        let reading = MathReading(readable: true, kind: .arithmetic, latex: "3^{50}", variable: nil, expression: "3^50",
+                                  equation: nil, lower: nil, upper: nil, matrixOperation: nil, matrices: nil, answer: wrong.answer)
+        let result = await MathSolver.solve(strokes: strokes, region: region, reader: { _, _ in reading }, secondLook: false)
+        if case .answer(let lines, _) = result { Issue.record("wrote \(lines)") }
+    }
+
     // Asked for on the iPad: math the device can't check (here a proof-style "other" reading) is still answered.
     @Test func anAnswerTheDeviceCantCheckIsWritten() async throws {
         let strokes = InkGestureSynthesizer.handwriting("2+2=", origin: CGPoint(x: 100, y: 300), style: .init(xHeight: 20))
@@ -305,6 +319,23 @@ struct MathSessionTests {
         #expect(!MathEquivalence.same(["ln(3)/2 ≈ 0.5"], ["ln(3)/2 ≈ 0.9"]), "the decimal has to agree too")
         #expect(MathEquivalence.same(["2, y = (1, 3)"], ["2, y = (1, 3)"]))
         #expect(!MathEquivalence.same(["2, y = (1, 3)"], ["2, y = (1, 4)"]))
+    }
+
+    // A solution with both an exact form and a decimal compared its "x = ..." as one expression, which never parses,
+    // so two looks that agreed were marked unsure.
+    @Test func solutionsWithExactAndDecimalFormsCompareBoth() {
+        #expect(MathEquivalence.same(["x = ln(3)/2 ≈ 0.5493"], ["x = 0.5ln(3) ≈ 0.5493"]))
+        #expect(MathEquivalence.same(["x = -sqrt(2) ≈ -1.414", "x = sqrt(2) ≈ 1.414"], ["x = sqrt(2) ≈ 1.414", "x = -sqrt(2) ≈ -1.414"]))
+        #expect(!MathEquivalence.same(["x = ln(3)/2 ≈ 0.5493"], ["x = ln(4)/2 ≈ 0.5493"]))
+        #expect(!MathEquivalence.same(["x = ln(3)/2 ≈ 0.5493"], ["y = ln(3)/2 ≈ 0.5493"]))
+    }
+
+    // Small answers were compared to within 1e-6 of each other, so a look that misread an exponent agreed.
+    @Test func smallAnswersAgreeOnlyToTheirOwnSize() {
+        #expect(!MathEquivalence.same(["3.978e-19"], ["3.978e-20"]))
+        #expect(!MathEquivalence.same(["0"], ["0.0000001"]))
+        #expect(MathEquivalence.same(["0.000000300000"], ["3e-7"]))
+        #expect(MathEquivalence.same(["0"], ["0"]))
     }
 
     @Test func theAnswerAfterXEqualsIsForTheLetterWritten() {

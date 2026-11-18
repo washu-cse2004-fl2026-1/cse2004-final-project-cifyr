@@ -48,6 +48,15 @@ struct HandwrittenTextTests {
         #expect(HandwrittenText.paths(laid).flatMap { $0 }.allSatisfy { $0.x <= 300 + 14 })
     }
 
+    // The front of a long word used to be written at the foot of the page while leftOver still held all of it.
+    @Test func aLongWordThatRunsOutOfPageIsLeftOverWhole() {
+        let long = String(repeating: "m", count: 60)
+        let laid = HandwrittenText.lay("hi " + long, from: cursor(right: 300, bottom: 300 + 14 * HandwrittenText.linePitch), hand: nil)
+        #expect(laid.leftOver == long)
+        #expect(laid.marks.count == 2, "only h and i are written")
+        #expect(laid.cursor.baseline == 300, "the cursor stays after hi")
+    }
+
     @Test func slashesAreWrittenNotReadAsFractions() {
         let laid = HandwrittenText.lay("1/2 cup", from: cursor(), hand: nil)
         #expect(laid.cursor.baseline == 300)

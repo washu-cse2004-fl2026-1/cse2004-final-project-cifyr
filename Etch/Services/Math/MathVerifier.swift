@@ -191,8 +191,11 @@ enum MathVerifier {
         }
 
         if let leftCoefficients = left.polynomialCoefficients(in: variable, bindings: binding),
-           let rightCoefficients = right.polynomialCoefficients(in: variable, bindings: binding) {
-            let polynomial = Polynomial(subtracting: rightCoefficients, from: leftCoefficients)
+           let rightCoefficients = right.polynomialCoefficients(in: variable, bindings: binding),
+           let leftScales = left.polynomialScales(in: variable, bindings: binding),
+           let rightScales = right.polynomialScales(in: variable, bindings: binding) {
+            let polynomial = Polynomial(subtracting: rightCoefficients, from: leftCoefficients,
+                                        scales: Polynomial.scales(leftScales, rightScales))
             guard !polynomial.isZero else { throw Stop.unverifiable("the equation holds for every \(variable)") }
             let roots = polynomial.realRoots()
             logger.debug("Polynomial of degree \(polynomial.degree) has real roots \(roots.map(\.value)) (touching: \(roots.map(\.touching)))")
@@ -1489,7 +1492,9 @@ enum MathVerifier {
             if difference - uncertainty > tolerance { return .disagrees }
             return .undecidable
         }
-        let relative = max(1e-12, 1e-9 * max(abs(claimed), abs(computed)))
+        // No absolute floor: one of 1e-12 let "0" and "4.2e-19" both pass for 3.978e-19. Rounding near zero (sin(pi)) is
+        // what `uncertainty` covers.
+        let relative = 1e-9 * max(abs(claimed), abs(computed))
         let window = min(relative, literal?.halfUnit ?? relative)
         if difference > window + uncertainty { return .disagrees }
         let resolution = literal?.halfUnit ?? 1e-6 * max(1, abs(claimed), abs(computed))
@@ -1602,12 +1607,19 @@ struct Polynomial: Equatable, Sendable {
         self.init(trimming: coefficients, scale: scale)
     }
 
-    init(subtracting right: [Double], from left: [Double]) {
-        let scale = (left + right).map(abs).max() ?? 0
+    // Each coefficient trimmed against its own scale (MathExpression.polynomialScales of each side, added), so one
+    // large coefficient can't erase a small real one: against the largest, "x^2 = 1e40" lost its x^2 and had no
+    // solution.
+    init(subtracting right: [Double], from left: [Double], scales: [Double]) {
         var difference = Array(repeating: 0.0, count: max(left.count, right.count))
         for (i, c) in left.enumerated() { difference[i] += c }
         for (i, c) in right.enumerated() { difference[i] -= c }
-        self.init(trimming: difference, scale: scale)
+        let trimmed = difference.enumerated().map { i, c in abs(c) <= 1e-12 * (i < scales.count ? scales[i] : 0) ? 0 : c }
+        self.init(trimming: trimmed, scale: 0)
+    }
+
+    static func scales(_ left: [Double], _ right: [Double]) -> [Double] {
+        (0..<max(left.count, right.count)).map { (($0 < left.count) ? left[$0] : 0) + (($0 < right.count) ? right[$0] : 0) }
     }
 
     private init(trimming raw: [Double], scale: Double) {
@@ -1633,7 +1645,8 @@ struct Polynomial: Equatable, Sendable {
     func realRoots() -> [Root] {
         guard degree >= 1 else { return [] }
         if degree == 1 { return [Root(value: -coefficients[0] / coefficients[1], touching: false)] }
-        let derivative = Polynomial(coefficients: (1...degree).map { Double($0) * coefficients[$0] })
+        // Already trimmed: trimming again against the largest term would drop a small real slope and lose roots.
+        let derivative = Polynomial(trimming: (1...degree).map { Double($0) * coefficients[$0] }, scale: 0)
         let critical = derivative.realRoots().map(\.value).sorted()
         let leading = coefficients[degree]
         let bound = 1 + (coefficients.dropLast().map { abs($0 / leading) }.max() ?? 0)
