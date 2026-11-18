@@ -74,7 +74,8 @@ extension PagedNotebookCanvasContainerView {
         }
         let stroke = InkGestureSession.stroke(for: live.shape, ink: live.ink, width: live.width)
         let start = surface.drawingAtInteractionStart ?? surface.drawing
-        let after = PKDrawing(strokes: surface.drawing.strokes + [stroke])
+        // An append, not a rebuild of the page; setDrawing hands PencilKit a fresh drawing of it either way.
+        let after = surface.drawing.appending(PKDrawing(strokes: [stroke]))
         surface.isUsingTool = false
         surface.setDrawing(after)
         // setDrawing treats the change as the app's and moves the touch's start along with it; this one is the writer's.
