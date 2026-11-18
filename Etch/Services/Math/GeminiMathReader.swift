@@ -32,7 +32,9 @@ enum GeminiMathError: Error, Equatable, LocalizedError {
 // Google may use the pictures to improve its products. Same prompt and schema as ClaudeMathReader, so MathVerifier
 // treats every reader the same.
 struct GeminiMathReader: Sendable {
-    static let defaultModel = "gemini-3.6-flash"
+    // On the writer's free key (2026-11-18), 3.6 and 3.8 Flash turned requests away for "high demand" while Flash-Lite
+    // read 20 of their 22 real problems right, none wrong, in about 2.3 s each.
+    static let defaultModel = "gemini-3.5-flash-lite"
     static let keyStore = MathKeyStore(service: "com.cadenwarren.etch.gemini", account: "api-key")
     static let keyHeader = "x-goog-api-key"
     static let baseURL = URL(string: "https://generativelanguage.googleapis.com/v1beta/models")!
