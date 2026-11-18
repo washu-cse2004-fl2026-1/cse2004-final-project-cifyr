@@ -17,6 +17,80 @@ extension InkGestureSession {
             logger.debug("Two bars at \(Self.describe(previous.bounds), privacy: .public) and \(Self.describe(record.bounds), privacy: .public) aren't an = at zoom \(zoom)")
             return
         }
+        guard let job = mathJob(equalsBars: previous, record, pageID: pageID) else { return }
+        flushDeferred()
+        let serial = strokeSerial
+        mathOfferTask?.cancel()
+        mathJob?.task?.cancel()
+        mathJob = nil
+        // A reader that reads ahead starts now, during the pause, rather than after it: the pause is most of a second
+        // of the writer's wait. Writing on cancels it.
+        if environment.prefetchesMath(), job.region != nil {
+            mathJob = job
+            logger.info("Reading the = at \(Self.describe(job.equals), privacy: .public) while waiting to offer it")
+            startMath(allowRemote: true)
+        }
+        mathOfferTask = Task { [weak self] in
+            // "2x+3=" is often the start of "2x+3=7": the offer waits for a pause, so a writer still going sees nothing.
+            try? await Task.sleep(for: self?.remoteMathPause ?? .zero)
+            guard let self else { return }
+            guard !Task.isCancelled, self.strokeSerial == serial, self.proposal == nil, self.selection == nil else {
+                self.logger.debug("Writing went on after the =; not offering to solve it")
+                if let early = self.mathJob, early.id == job.id, early.proposalID == nil {
+                    early.task?.cancel()
+                    self.mathJob = nil
+                }
+                return
+            }
+            self.offerMath(job)
+        }
+    }
+
+    // Circling a problem with an "=" in it asks for its answer, even when the "=" wasn't caught as it was written. The
+    // rightmost "=" inside the loop is the one asked about; the loop itself leaves the page. False when there's none.
+    func solveCircled(_ selectedIDs: Set<UUID>, loop loopIDs: Set<UUID>, pageID: UUID, after: PKDrawing) -> Bool {
+        let zoom = environment.zoomScale()
+        let bars = after.strokes.filter { selectedIDs.contains($0.id) }.map(cachedRecord).filter { InkMath.isEqualsBar($0, zoom: zoom) }
+        var equals: (first: InkGestureStrokeRecord, second: InkGestureStrokeRecord)?
+        for first in bars {
+            for second in bars where second.id != first.id && second.beganAt >= first.beganAt
+                && InkMath.isEqualsSign(first, second, zoom: zoom, justWritten: false) {
+                let right = max(first.bounds.maxX, second.bounds.maxX)
+                if equals.map({ right > max($0.first.bounds.maxX, $0.second.bounds.maxX) }) ?? true { equals = (first, second) }
+            }
+        }
+        guard let equals else { return false }
+        // "7+2=9" circled already has its answer: that circle is a selection, to move or restyle it.
+        let sign = equals.first.bounds.union(equals.second.bounds)
+        let answered = after.strokes.contains { stroke in
+            selectedIDs.contains(stroke.id) && stroke.id != equals.first.id && stroke.id != equals.second.id
+                && stroke.renderBounds.midX > sign.maxX
+        }
+        guard !answered else {
+            logger.debug("Circled an = at \(Self.describe(sign), privacy: .public) that already has writing after it; selecting instead")
+            return false
+        }
+        environment.applyDrawing(removing(loopIDs, from: after), pageID)
+        guard let job = mathJob(equalsBars: equals.first, equals.second, pageID: pageID) else {
+            logger.info("Circled an = at \(Self.describe(equals.first.bounds.union(equals.second.bounds)), privacy: .public) with nothing before it to read")
+            return false
+        }
+        logger.info("Circled the = at \(Self.describe(job.equals), privacy: .public); working it out")
+        trace.log("math-circled", pageID: pageID, fields: ["equals": Self.describe(job.equals), "selected": "\(selectedIDs.count)"])
+        flushDeferred()
+        mathOfferTask?.cancel()
+        mathOfferTask = nil
+        mathJob?.task?.cancel()
+        mathJob = nil
+        offerMath(job)
+        // The circle was the ask: the answer shows as soon as it's back, and a tap writes it.
+        if let offered = proposal, offered.mathStage == .offered { requestMath(offered) }
+        return true
+    }
+
+    // What the "=" made of these two bars asks: the writing before it, read on the iPad when it's a plain sum and by
+    // the reader otherwise. nil when there's nothing before it either could read.
+    func mathJob(equalsBars previous: InkGestureStrokeRecord, _ record: InkGestureStrokeRecord, pageID: UUID) -> MathJob? {
         let equals = previous.bounds.union(record.bounds)
         let line = MathRegion.lineHeight(for: equals)
         // Wide enough for a solve request's equation, which can stand several lines up and run right of the "x =".
@@ -44,10 +118,9 @@ extension InkGestureSession {
         } ?? false
         guard localCoversProblem || region != nil else {
             logger.debug("An = was drawn with nothing written before it\(reader == nil ? " the device can read" : "")")
-            return
+            return nil
         }
-        flushDeferred()
-        let job = MathJob(
+        return MathJob(
             pageID: pageID,
             equals: equals,
             triggers: [previous.id, record.id],
@@ -58,31 +131,6 @@ extension InkGestureSession {
                 ?? region.map { MathRegion.answerXHeight(problem: $0.problem, equals: equals) } ?? 12,
             bounds: equals.union(region?.bounds ?? local?.bounds ?? equals)
         )
-        let serial = strokeSerial
-        mathOfferTask?.cancel()
-        mathJob?.task?.cancel()
-        mathJob = nil
-        // A reader that reads ahead starts now, during the pause, rather than after it: the pause is most of a second
-        // of the writer's wait. Writing on cancels it.
-        if environment.prefetchesMath(), job.region != nil {
-            mathJob = job
-            logger.info("Reading the = at \(Self.describe(equals), privacy: .public) while waiting to offer it")
-            startMath(allowRemote: true)
-        }
-        mathOfferTask = Task { [weak self] in
-            // "2x+3=" is often the start of "2x+3=7": the offer waits for a pause, so a writer still going sees nothing.
-            try? await Task.sleep(for: self?.remoteMathPause ?? .zero)
-            guard let self else { return }
-            guard !Task.isCancelled, self.strokeSerial == serial, self.proposal == nil, self.selection == nil else {
-                self.logger.debug("Writing went on after the =; not offering to solve it")
-                if let early = self.mathJob, early.id == job.id, early.proposalID == nil {
-                    early.task?.cancel()
-                    self.mathJob = nil
-                }
-                return
-            }
-            self.offerMath(job)
-        }
     }
 
     // The offered "=" has its answer (or its failure) back, whether or not anyone has asked yet.

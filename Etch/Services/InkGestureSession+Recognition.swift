@@ -195,6 +195,7 @@ extension InkGestureSession {
         before: PKDrawing,
         after: PKDrawing
     ) {
+        if solveCircled(match.selectedStrokeIDs, loop: triggerIDs, pageID: pageID, after: after) { return }
         setProposal(
             kind: .selection(match.selectedStrokeIDs),
             label: "Reading…",

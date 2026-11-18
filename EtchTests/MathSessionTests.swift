@@ -160,6 +160,47 @@ struct MathSessionTests {
         #expect(harness.session.mathJob == nil, "and its read is dropped")
     }
 
+    // An "=" whose offer went away (or was never caught) is asked about by circling the problem: the loop leaves, the
+    // answer is worked out at once, and a tap writes it.
+    @Test func circlingAProblemWithAnEqualsWorksItOut() async throws {
+        let calls = Calls()
+        let harness = harness(recognized: "ab", calls: calls) { _ in
+            Self.reading(kind: .derivative, expression: "x^2", display: ["2x"], answerExpression: "2*x")
+        }
+        let written = InkGestureSynthesizer.handwriting("x2=", origin: CGPoint(x: 100, y: 300))
+        harness.pencil(written)
+        await waitUntil { stage(harness) == .offered }
+        harness.session.dismissProposal(reason: "the writer tapped away")
+        #expect(harness.session.proposal == nil)
+
+        harness.pencil([InkGestureSynthesizer.loop(around: InkGestureSynthesizer.bounds(of: written))])
+        await waitUntil { readyLines(harness) != nil }
+        #expect(readyLines(harness) == ["2x"], "no tap needed to start it")
+        #expect(harness.drawing.strokes.count == written.count, "the loop leaves the page")
+        await harness.tapProposal()
+        #expect(harness.drawing.strokes.count > written.count, "a tap writes the answer")
+    }
+
+    @Test func circlingAnAnsweredProblemSelectsIt() async throws {
+        let calls = Calls()
+        let harness = harness(recognized: "ab", calls: calls) { _ in
+            Self.reading(kind: .derivative, expression: "x^2", display: ["2x"], answerExpression: "2*x")
+        }
+        let written = InkGestureSynthesizer.handwriting("x2=", origin: CGPoint(x: 100, y: 300))
+        harness.pencil(written)
+        await waitUntil { stage(harness) == .offered }
+        harness.session.dismissProposal(reason: "the writer tapped away")
+        let answer = InkGestureSynthesizer.handwriting("2x", origin: CGPoint(x: InkGestureSynthesizer.bounds(of: written).maxX + 12, y: 300))
+        harness.pencil(answer)
+        harness.session.flushDeferred()
+        harness.pencil([InkGestureSynthesizer.loop(around: InkGestureSynthesizer.bounds(of: written + answer))])
+        await harness.waitForRecognition()
+        guard case .selection = harness.session.proposal?.proposal.kind else {
+            Issue.record("expected a selection, got \(String(describing: harness.session.proposal?.proposal.kind))")
+            return
+        }
+    }
+
     private actor Queue {
         var readings: [MathReading]
         init(_ readings: [MathReading]) { self.readings = readings }

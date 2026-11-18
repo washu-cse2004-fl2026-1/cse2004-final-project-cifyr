@@ -158,9 +158,13 @@ enum InkMath {
             record.pathLength <= bounds.width * 1.35
     }
 
-    static func isEqualsSign(_ first: InkGestureStrokeRecord, _ second: InkGestureStrokeRecord, zoom: CGFloat = 1) -> Bool {
+    // `justWritten`: the second bar must follow the first within a moment, as it does when an "=" is being written;
+    // one circled later may have been written slowly.
+    static func isEqualsSign(_ first: InkGestureStrokeRecord, _ second: InkGestureStrokeRecord, zoom: CGFloat = 1,
+                             justWritten: Bool = true) -> Bool {
         let a = first.bounds, b = second.bounds, scale = max(zoom, 1)
-        guard isEqualsBar(first, zoom: zoom), isEqualsBar(second, zoom: zoom), second.beganAt - first.endedAt <= 1.5 else { return false }
+        guard isEqualsBar(first, zoom: zoom), isEqualsBar(second, zoom: zoom),
+              !justWritten || second.beganAt - first.endedAt <= 1.5 else { return false }
         let overlap = min(a.maxX, b.maxX) - max(a.minX, b.minX)
         let gap = abs(a.midY - b.midY)
         return overlap >= min(a.width, b.width) * 0.6 && gap >= 3 / scale && gap <= max(24 / scale, max(a.width, b.width) * 0.9)
