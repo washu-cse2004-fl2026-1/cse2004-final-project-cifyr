@@ -97,7 +97,7 @@ struct UnitConversion: Equatable, Sendable {
               let fromRange = Range(match.range(at: 2), in: written),
               let toRange = Range(match.range(at: 3), in: written) else { return nil }
         let amount = String(written[amountRange])
-        guard let value = Double(amount.replacingOccurrences(of: ",", with: "")),
+        guard let value = number(amount),
               let pair = resolve(String(written[fromRange]), String(written[toRange])) else { return nil }
         guard let converted = convert(value, from: pair.from, to: pair.to), converted.isFinite else {
             conversionLog.info("\(written, privacy: .public): the units don't convert into each other")
@@ -106,6 +106,20 @@ struct UnitConversion: Equatable, Sendable {
         let result = format(converted)
         conversionLog.info("\(written, privacy: .public) -> \(result, privacy: .public) \(pair.to.symbol, privacy: .public)")
         return UnitConversion(amount: amount, from: pair.from.symbol, to: pair.to.symbol, result: result)
+    }
+
+    // "1,000" and "12,500,000" group thousands; "1,5" and "2,25" are decimal commas, as most of Europe writes them.
+    // Anything else with a comma ("1,500,5", "1,5.5") could be either, so it isn't read.
+    static func number(_ written: String) -> Double? {
+        guard written.contains(",") else { return Double(written) }
+        if written.range(of: #"^-?\d{1,3}(,\d{3})+(\.\d+)?$"#, options: .regularExpression) != nil {
+            return Double(written.replacingOccurrences(of: ",", with: ""))
+        }
+        if written.range(of: #"^-?\d+,\d+$"#, options: .regularExpression) != nil {
+            return Double(written.replacingOccurrences(of: ",", with: "."))
+        }
+        conversionLog.info("\(written, privacy: .public): a comma that is neither a thousands separator nor a decimal comma")
+        return nil
     }
 
     // A temperature letter (C, F, K) is a temperature when the other side is one too; otherwise C is a coulomb, F a

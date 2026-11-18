@@ -27,6 +27,26 @@ struct UnitConversionTests {
         #expect(conversion.answer == "= \(result) \(unit)")
     }
 
+    // A comma before exactly three digits groups thousands; any other comma between digits is a decimal comma.
+    @Test(arguments: [
+        ("1,5 km to m", "1500", "1,5"),
+        ("2,25 kg to g", "2250", "2,25"),
+        ("1,000 m to km", "1", "1,000"),
+        ("12,500,000 mm to km", "12.5", "12,500,000"),
+        ("0,5 L to mL", "500", "0,5"),
+        ("1,5000 m to mm", "1500", "1,5000"),
+    ])
+    func commasGroupThousandsOrMarkDecimals(text: String, result: String, amount: String) throws {
+        let conversion = try #require(UnitConversion.parse(text), "\(text) didn't read as a conversion")
+        #expect(conversion.result == result)
+        #expect(conversion.amount == amount, "the amount is shown as written")
+    }
+
+    @Test(arguments: ["1,5,0 km to m", "1,500,5 m to km", "1,5.5 km to m"])
+    func numbersWithMixedSeparatorsAreNotConversions(text: String) {
+        #expect(UnitConversion.parse(text) == nil)
+    }
+
     @Test(arguments: ["5 kg to m", "red", "12 + 7", "12 pt", "to km", "5 C to mC", "30 mph to", "3 apples to oranges"])
     func notConversions(text: String) {
         #expect(UnitConversion.parse(text) == nil)
