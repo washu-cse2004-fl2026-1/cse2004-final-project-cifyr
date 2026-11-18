@@ -145,8 +145,11 @@ actor HandwritingObserver {
     init(idle: Duration) { self.idle = idle }
 
     func add(_ inks: [HandwritingInk], pageID: UUID, store: HandwritingStore) {
-        pending[pageID, default: []] += inks
-        if pending[pageID, default: []].count > Self.batchLimit { pending[pageID]?.removeFirst(pending[pageID, default: []].count - Self.batchLimit) }
+        // Built apart and stored once: trimming `pending[pageID]` with an argument that read `pending` again was an
+        // overlapping access, and the iPad aborted on it once a page held more than batchLimit strokes.
+        var batch = pending[pageID, default: []] + inks
+        if batch.count > Self.batchLimit { batch.removeFirst(batch.count - Self.batchLimit) }
+        pending[pageID] = batch
         generation += 1
         let mine = generation
         Task {
@@ -154,6 +157,8 @@ actor HandwritingObserver {
             await flush(pageID: pageID, generation: mine, store: store)
         }
     }
+
+    func pendingCount(_ pageID: UUID) -> Int { pending[pageID]?.count ?? 0 }
 
     private func flush(pageID: UUID, generation mine: Int, store: HandwritingStore) async {
         guard mine == generation, let inks = pending.removeValue(forKey: pageID) else { return }

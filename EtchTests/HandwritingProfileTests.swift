@@ -511,3 +511,18 @@ struct HandwritingLessonTests {
         #expect(store.profile.glyphCount >= 50, "knows \(store.profile.glyphCount) characters after the lesson")
     }
 }
+
+// The iPad crashed three times on 2026-11-17 in HandwritingObserver.add: an overlapping access to its pending
+// batches once a page held more than batchLimit strokes. Debug builds trap on it too.
+struct HandwritingObserverCapTests {
+    @Test func aLongStretchOfWritingOnOnePageIsCappedNotFatal() async {
+        let observer = HandwritingObserver(idle: .seconds(60))
+        let store = HandwritingStore(url: nil, observeIdle: .seconds(60))
+        let page = UUID()
+        let stroke = HandwritingInk(points: [CGPoint(x: 0, y: 0), CGPoint(x: 4, y: 10)], times: [0, 0.1], start: Date())
+        for _ in 0..<3 {
+            await observer.add(Array(repeating: stroke, count: HandwritingObserver.batchLimit - 10), pageID: page, store: store)
+        }
+        #expect(await observer.pendingCount(page) == HandwritingObserver.batchLimit)
+    }
+}
