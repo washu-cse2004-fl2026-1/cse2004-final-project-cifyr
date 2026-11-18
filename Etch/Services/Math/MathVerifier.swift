@@ -1492,7 +1492,9 @@ enum MathVerifier {
             if difference - uncertainty > tolerance { return .disagrees }
             return .undecidable
         }
-        let relative = max(1e-12, 1e-9 * max(abs(claimed), abs(computed)))
+        // No absolute floor: one of 1e-12 let "0" and "4.2e-19" both pass for 3.978e-19. Rounding near zero (sin(pi)) is
+        // what `uncertainty` covers.
+        let relative = 1e-9 * max(abs(claimed), abs(computed))
         let window = min(relative, literal?.halfUnit ?? relative)
         if difference > window + uncertainty { return .disagrees }
         let resolution = literal?.halfUnit ?? 1e-6 * max(1, abs(claimed), abs(computed))
