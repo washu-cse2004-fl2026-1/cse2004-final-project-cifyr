@@ -23,35 +23,58 @@ final class EtchSettings: ObservableObject {
     @Published var ollamaModel: String {
         didSet { write(ollamaModel, MathEngine.ollamaModelKey) }
     }
+    @Published var geminiModel: String {
+        didSet { write(geminiModel, MathEngine.geminiModelKey) }
+    }
     @Published var gestureDiagnostics: Bool {
         didSet { write(gestureDiagnostics, InkGestureTrace.enabledKey) }
     }
     @Published var secretDraft = ""
     @Published private(set) var hasKey = false
     @Published private(set) var hasToken = false
+    @Published private(set) var hasGeminiKey = false
     @Published private(set) var problem: String?
 
     private let defaults: UserDefaults
     private let keyStore: MathKeyStore
     private let tokenStore: MathKeyStore
+    private let geminiKeyStore: MathKeyStore
     private let logger = Logger(subsystem: "com.cadenwarren.etch", category: "settings")
 
-    init(defaults: UserDefaults = .standard, keyStore: MathKeyStore = MathKeyStore(), tokenStore: MathKeyStore = MathEngine.tokenStore) {
+    init(defaults: UserDefaults = .standard, keyStore: MathKeyStore = MathKeyStore(), tokenStore: MathKeyStore = MathEngine.tokenStore,
+         geminiKeyStore: MathKeyStore = GeminiMathReader.keyStore) {
         self.defaults = defaults
         self.keyStore = keyStore
         self.tokenStore = tokenStore
+        self.geminiKeyStore = geminiKeyStore
         // An unchosen hand reads as right, as the old sheet showed it; it's only written once the writer picks one,
         // so first launch still asks.
         writingHand = defaults.string(forKey: WritingHand.storageKey).flatMap(WritingHand.init(rawValue:)) ?? .right
         mathEngine = MathEngine.current(defaults)
         ollamaURL = defaults.string(forKey: MathEngine.ollamaURLKey) ?? ""
         ollamaModel = defaults.string(forKey: MathEngine.ollamaModelKey) ?? OllamaMathReader.defaultModel
+        geminiModel = MathEngine.geminiModel(defaults)
         gestureDiagnostics = defaults.bool(forKey: InkGestureTrace.enabledKey)
         refreshSecrets()
     }
 
     var isOllama: Bool { mathEngine == .ollama }
-    var hasSecret: Bool { isOllama ? hasToken : hasKey }
+    var isGemini: Bool { mathEngine == .gemini }
+    var hasSecret: Bool {
+        switch mathEngine {
+        case .claude: hasKey
+        case .ollama: hasToken
+        case .gemini: hasGeminiKey
+        }
+    }
+
+    private var secretStore: MathKeyStore {
+        switch mathEngine {
+        case .claude: keyStore
+        case .ollama: tokenStore
+        case .gemini: geminiKeyStore
+        }
+    }
     var canSaveSecret: Bool { !secretDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
 
     // Shown under the address while it can't be used; nil for an empty or usable one.
@@ -64,6 +87,7 @@ final class EtchSettings: ObservableObject {
         do {
             hasKey = try keyStore.hasKey()
             hasToken = try tokenStore.hasKey()
+            hasGeminiKey = try geminiKeyStore.hasKey()
         } catch {
             logger.error("Reading saved math secrets failed: \(String(reflecting: error), privacy: .public)")
             problem = "Couldn't read the Keychain: \(error.localizedDescription)"
@@ -75,7 +99,7 @@ final class EtchSettings: ObservableObject {
         guard !secret.isEmpty else { return }
         logger.info("Saving the \(self.mathEngine.rawValue, privacy: .public) secret from settings")
         do {
-            try (isOllama ? tokenStore : keyStore).save(secret)
+            try secretStore.save(secret)
             secretDraft = ""
             problem = nil
             refreshSecrets()
@@ -88,7 +112,7 @@ final class EtchSettings: ObservableObject {
     func removeSecret() {
         logger.info("Removing the \(self.mathEngine.rawValue, privacy: .public) secret from settings")
         do {
-            try (isOllama ? tokenStore : keyStore).delete()
+            try secretStore.delete()
             problem = nil
             refreshSecrets()
         } catch {

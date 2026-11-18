@@ -611,14 +611,24 @@ enum OllamaMathPrompt {
 // Which reader the "=" uses for math the device can't do, and where the writer's Ollama is. The tunnel token is a
 // secret and lives in the Keychain; the address and model are plain settings.
 enum MathEngine: String, CaseIterable, Identifiable, Sendable {
-    case claude, ollama
+    case claude, ollama, gemini
 
     var id: String { rawValue }
-    var title: String { self == .claude ? "Claude" : "Ollama" }
+    var title: String {
+        switch self {
+        case .claude: "Claude"
+        case .ollama: "Ollama"
+        case .gemini: "Gemini"
+        }
+    }
+
+    // Read ahead of the tap: the writer's own Mac, and Gemini on a free key, cost nothing per read; Claude does.
+    var readsAhead: Bool { self != .claude }
 
     static let storageKey = "mathEngine"
     static let ollamaURLKey = "mathOllamaURL"
     static let ollamaModelKey = "mathOllamaModel"
+    static let geminiModelKey = "mathGeminiModel"
     static let tokenStore = MathKeyStore(service: "com.cadenwarren.etch.ollama", account: "tunnel-token")
     // The writer's Mac through Tailscale Funnel: public https, so it answers on any network without Tailscale on the
     // iPad. The proxy behind it turns away any request without the tunnel token.
@@ -652,6 +662,11 @@ enum MathEngine: String, CaseIterable, Identifiable, Sendable {
         guard let text = defaults.string(forKey: ollamaURLKey), let url = normalizedURL(text) else { return nil }
         let model = defaults.string(forKey: ollamaModelKey)?.trimmingCharacters(in: .whitespaces)
         return OllamaMathReader.Server(baseURL: url, model: model?.isEmpty == false ? model! : OllamaMathReader.defaultModel, token: token)
+    }
+
+    static func geminiModel(_ defaults: UserDefaults = .standard) -> String {
+        let model = defaults.string(forKey: geminiModelKey)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        return model.isEmpty ? GeminiMathReader.defaultModel : model
     }
 
     // What to do when the Mac can't be reached, for the address in settings: the route decides the likely cause.

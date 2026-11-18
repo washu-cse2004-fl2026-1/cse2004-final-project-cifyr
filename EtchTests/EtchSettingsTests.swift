@@ -13,10 +13,11 @@ struct EtchSettingsTests {
         return defaults
     }
 
-    private func makeStores() -> (key: MathKeyStore, token: MathKeyStore) {
+    private func makeStores() -> (key: MathKeyStore, token: MathKeyStore, gemini: MathKeyStore) {
         let suffix = UUID().uuidString
         return (MathKeyStore(service: "com.cadenwarren.etch.settings-tests.key.\(suffix)"),
-                MathKeyStore(service: "com.cadenwarren.etch.settings-tests.token.\(suffix)", account: "tunnel-token"))
+                MathKeyStore(service: "com.cadenwarren.etch.settings-tests.token.\(suffix)", account: "tunnel-token"),
+                MathKeyStore(service: "com.cadenwarren.etch.settings-tests.gemini.\(suffix)"))
     }
 
     @Test func readsWhatWasSavedBeforeThePageExisted() {
@@ -28,7 +29,7 @@ struct EtchSettingsTests {
         defaults.set(true, forKey: InkGestureTrace.enabledKey)
         let stores = makeStores()
 
-        let settings = EtchSettings(defaults: defaults, keyStore: stores.key, tokenStore: stores.token)
+        let settings = EtchSettings(defaults: defaults, keyStore: stores.key, tokenStore: stores.token, geminiKeyStore: stores.gemini)
 
         #expect(settings.writingHand == .left)
         #expect(settings.mathEngine == .ollama)
@@ -41,7 +42,7 @@ struct EtchSettingsTests {
         let defaults = makeDefaults()
         let stores = makeStores()
 
-        let settings = EtchSettings(defaults: defaults, keyStore: stores.key, tokenStore: stores.token)
+        let settings = EtchSettings(defaults: defaults, keyStore: stores.key, tokenStore: stores.token, geminiKeyStore: stores.gemini)
 
         #expect(settings.writingHand == .right)
         #expect(settings.mathEngine == .claude)
@@ -53,7 +54,7 @@ struct EtchSettingsTests {
     @Test func changesLandOnTheKeysTheAppReads() throws {
         let defaults = makeDefaults()
         let stores = makeStores()
-        let settings = EtchSettings(defaults: defaults, keyStore: stores.key, tokenStore: stores.token)
+        let settings = EtchSettings(defaults: defaults, keyStore: stores.key, tokenStore: stores.token, geminiKeyStore: stores.gemini)
 
         settings.writingHand = .left
         settings.mathEngine = .ollama
@@ -75,8 +76,9 @@ struct EtchSettingsTests {
         defer {
             try? stores.key.delete()
             try? stores.token.delete()
+            try? stores.gemini.delete()
         }
-        let settings = EtchSettings(defaults: defaults, keyStore: stores.key, tokenStore: stores.token)
+        let settings = EtchSettings(defaults: defaults, keyStore: stores.key, tokenStore: stores.token, geminiKeyStore: stores.gemini)
         #expect(!settings.hasSecret)
 
         settings.secretDraft = "  sk-ant-test  "
@@ -97,11 +99,30 @@ struct EtchSettingsTests {
         #expect(!settings.hasSecret)
         #expect(try stores.token.load() == nil)
         #expect(try stores.key.load() == "sk-ant-test", "removing the token leaves the key")
+
+        settings.mathEngine = .gemini
+        #expect(!settings.hasSecret, "Gemini has its own key")
+        settings.secretDraft = "gemini-secret"
+        settings.saveSecret()
+        #expect(settings.hasSecret)
+        #expect(try stores.gemini.load() == "gemini-secret")
+        #expect(try stores.key.load() == "sk-ant-test", "the Gemini key isn't the Anthropic key")
+    }
+
+    @Test func theGeminiModelIsSavedWhereTheReaderLooks() {
+        let defaults = makeDefaults()
+        let stores = makeStores()
+        let settings = EtchSettings(defaults: defaults, keyStore: stores.key, tokenStore: stores.token, geminiKeyStore: stores.gemini)
+        #expect(settings.geminiModel == GeminiMathReader.defaultModel)
+        settings.geminiModel = "gemini-3.5-flash-lite"
+        #expect(MathEngine.geminiModel(defaults) == "gemini-3.5-flash-lite")
+        settings.geminiModel = "  "
+        #expect(MathEngine.geminiModel(defaults) == GeminiMathReader.defaultModel, "a blank model falls back")
     }
 
     @Test func switchingEnginesDropsAHalfTypedSecret() {
         let stores = makeStores()
-        let settings = EtchSettings(defaults: makeDefaults(), keyStore: stores.key, tokenStore: stores.token)
+        let settings = EtchSettings(defaults: makeDefaults(), keyStore: stores.key, tokenStore: stores.token, geminiKeyStore: stores.gemini)
         settings.secretDraft = "half typed"
 
         settings.mathEngine = .ollama
@@ -112,7 +133,7 @@ struct EtchSettingsTests {
 
     @Test func flagsAnAddressThatCantBeUsed() {
         let stores = makeStores()
-        let settings = EtchSettings(defaults: makeDefaults(), keyStore: stores.key, tokenStore: stores.token)
+        let settings = EtchSettings(defaults: makeDefaults(), keyStore: stores.key, tokenStore: stores.token, geminiKeyStore: stores.gemini)
 
         #expect(settings.ollamaURLProblem == nil, "empty isn't a problem yet")
         settings.ollamaURL = "http://192.168.1.4:11434"

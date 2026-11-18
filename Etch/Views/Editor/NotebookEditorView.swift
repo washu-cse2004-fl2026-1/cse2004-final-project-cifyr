@@ -670,7 +670,7 @@ struct NotebookEditorView: View {
             isLoaded: { [drawings] pageID in drawings.isLoaded(pageID) },
             hasBackground: { pageID in orderedPages.first(where: { $0.id == pageID })?.backgroundAsset != nil },
             mathReader: { mathReader() },
-            prefetchesMath: { MathEngine.current() == .ollama },
+            prefetchesMath: { MathEngine.current().readsAhead },
             mathSecondLook: { MathEngine.current() == .ollama },
             warmMath: { warmMath() },
             handwriting: .shared,
@@ -732,6 +732,20 @@ struct NotebookEditorView: View {
                 return nil
             }
             let reader = OllamaMathReader(server: server)
+            return { image, hint in try await reader.read(image: image, hint: hint) }
+        case .gemini:
+            let key: String?
+            do {
+                key = try GeminiMathReader.keyStore.load()
+            } catch {
+                logger.error("Couldn't read the Gemini key from the Keychain: \(error.localizedDescription, privacy: .public)")
+                return nil
+            }
+            guard let key, !key.isEmpty else {
+                logger.info("Math engine is Gemini but no key is saved")
+                return nil
+            }
+            let reader = GeminiMathReader(model: MathEngine.geminiModel(), key: key)
             return { image, hint in try await reader.read(image: image, hint: hint) }
         }
     }

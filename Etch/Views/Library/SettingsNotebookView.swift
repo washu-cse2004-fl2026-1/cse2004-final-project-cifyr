@@ -111,10 +111,7 @@ struct SettingsNotebookView: View {
     }
 
     private var mathSection: some View {
-        GraphiteFormSection(title: "Math", note: settings.isOllama
-            ? "Sums are worked out on this iPad. Integrals, derivatives, equations and matrices are sent as a picture of just that handwriting to the Ollama on your Mac, and an answer is offered only after the iPad checks it."
-            : "Sums are worked out on this iPad. With a key, integrals, derivatives, equations and matrices are sent to Anthropic as a picture of just that handwriting, and an answer is offered only after the iPad checks it."
-        ) {
+        GraphiteFormSection(title: "Math", note: mathNote) {
             GraphiteMenuPicker(title: "Worked out by", selection: $settings.mathEngine,
                                options: MathEngine.allCases.map { ($0, $0.title) }, identifier: "math-engine-picker")
 
@@ -127,6 +124,10 @@ struct SettingsNotebookView: View {
                 GraphiteTextField(title: "Model", text: $settings.ollamaModel, prompt: OllamaMathReader.defaultModel,
                                   identifier: "math-ollama-model")
             }
+            if settings.isGemini {
+                GraphiteTextField(title: "Model", text: $settings.geminiModel, prompt: GeminiMathReader.defaultModel,
+                                  identifier: "math-gemini-model")
+            }
 
             if settings.hasSecret {
                 GraphiteFormNote(text: settings.isOllama ? "Token saved on this iPad." : "Key saved on this iPad.")
@@ -135,8 +136,7 @@ struct SettingsNotebookView: View {
                                    action: settings.removeSecret)
                     .accessibilityIdentifier("math-key-remove")
             } else {
-                GraphiteTextField(title: settings.isOllama ? "Tunnel token" : "Anthropic API key", text: $settings.secretDraft,
-                                  prompt: settings.isOllama ? "paste the token" : "sk-ant-…", isSecure: true,
+                GraphiteTextField(title: secretTitle, text: $settings.secretDraft, prompt: secretPrompt, isSecure: true,
                                   identifier: "math-key-field", onSubmit: settings.saveSecret)
                 GraphiteFormButton(title: settings.isOllama ? "Save Token" : "Save Key", isEnabled: settings.canSaveSecret,
                                    action: settings.saveSecret)
@@ -145,6 +145,33 @@ struct SettingsNotebookView: View {
             if let problem = settings.problem {
                 GraphiteFormNote(text: problem, isProblem: true)
             }
+        }
+    }
+
+    private var mathNote: String {
+        switch settings.mathEngine {
+        case .ollama:
+            "Sums are worked out on this iPad. Integrals, derivatives, equations and matrices are sent as a picture of just that handwriting to the Ollama on your Mac, and an answer is offered only after the iPad checks it."
+        case .gemini:
+            "Sums are worked out on this iPad. With a key from aistudio.google.com, integrals, derivatives, equations and matrices are sent to Google as a picture of just that handwriting, and an answer is offered only after the iPad checks it. On Google's free tier, Google may use those pictures to improve its products."
+        case .claude:
+            "Sums are worked out on this iPad. With a key, integrals, derivatives, equations and matrices are sent to Anthropic as a picture of just that handwriting, and an answer is offered only after the iPad checks it."
+        }
+    }
+
+    private var secretTitle: String {
+        switch settings.mathEngine {
+        case .ollama: "Tunnel token"
+        case .gemini: "Gemini API key"
+        case .claude: "Anthropic API key"
+        }
+    }
+
+    private var secretPrompt: String {
+        switch settings.mathEngine {
+        case .ollama: "paste the token"
+        case .gemini: "paste the key"
+        case .claude: "sk-ant-…"
         }
     }
 

@@ -390,6 +390,10 @@ enum MathSolver {
             solverLog.error("Claude couldn't read the math: \(error.localizedDescription, privacy: .public)")
             note("math-remote", ["error": String(describing: error)])
             return .noAnswer(status: status(for: error), reading: nil)
+        } catch let error as GeminiMathError {
+            solverLog.error("Gemini couldn't read the math: \(error.localizedDescription, privacy: .public)")
+            note("math-remote", ["error": String(describing: error)])
+            return .noAnswer(status: status(for: error), reading: nil)
         } catch let error as OllamaMathError {
             solverLog.error("Ollama couldn't read the math: \(error.localizedDescription, privacy: .public)")
             note("math-remote", ["error": String(describing: error)])
@@ -426,6 +430,15 @@ enum MathSolver {
         case .billing: "Math: check Anthropic billing"
         case .network: "Math needs a connection"
         case .rateLimited, .overloaded, .server: "Claude is busy; try again"
+        default: "Couldn't read that math"
+        }
+    }
+
+    static func status(for error: GeminiMathError) -> String {
+        switch error {
+        case .missingKey, .badKey: "Math: Gemini key rejected"
+        case .rateLimited: "Gemini's free limit is used up; try later"
+        case .network: "Math needs a connection"
         default: "Couldn't read that math"
         }
     }

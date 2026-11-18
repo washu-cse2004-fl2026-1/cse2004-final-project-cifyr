@@ -1655,6 +1655,13 @@ final class EtchUITests: XCTestCase {
         // Back to how the other tests expect the simulator.
         app.textFields["math-ollama-url"].clearAndType("")
         engine.tap()
+        app.buttons["Gemini"].firstMatch.tap()
+        XCTAssertTrue(waitForValue("Gemini", of: engine, timeout: 3))
+        XCTAssertTrue(app.textFields["math-gemini-model"].waitForExistence(timeout: 3), "Gemini's model can be changed")
+        XCTAssertTrue(app.secureTextFields["math-key-field"].exists, "the Gemini key is a secure field")
+        XCTAssertFalse(app.textFields["math-ollama-url"].exists)
+        keepScreenshot(of: app, named: "Etch Settings Gemini")
+        engine.tap()
         app.buttons["Claude"].firstMatch.tap()
         XCTAssertTrue(waitForValue("Claude", of: engine, timeout: 3))
         app.buttons["settings-done"].tap()
