@@ -49,6 +49,9 @@ struct HandwrittenText {
         let words = text.split(whereSeparator: \.isWhitespace).map(String.init)
         var placed = 0
         wordLoop: for word in words {
+            // A long word that runs out of page partway is taken back, so leftOver holds it whole and no half of it
+            // is written.
+            let before = (marks: marks.count, x: x, baseline: baseline, lines: lines)
             let glyphs = word.map { character in (character, picker.next(character)) }
             let space = x > 0 ? picker.wordSpace : 0
             let width = glyphs.reduce(CGFloat(0)) { $0 + ($1.1?.advance ?? 0.7) + style.letterSpacing }
@@ -63,7 +66,11 @@ struct HandwrittenText {
             for (character, glyph) in glyphs {
                 let advance = (glyph?.advance ?? 0.7) + style.letterSpacing
                 if x > 0, x + advance > limit, width > limit {
-                    guard canAddLine(lines: lines + 1, cursor: cursor) else { break wordLoop }
+                    guard canAddLine(lines: lines + 1, cursor: cursor) else {
+                        marks.removeSubrange(before.marks...)
+                        (x, baseline, lines) = (before.x, before.baseline, before.lines)
+                        break wordLoop
+                    }
                     lines += 1
                     baseline -= linePitch
                     x = 0
