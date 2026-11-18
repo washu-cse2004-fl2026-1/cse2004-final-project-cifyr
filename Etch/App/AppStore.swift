@@ -675,10 +675,12 @@ final class AppStore: ObservableObject {
         await persistLibrary(operation: "restore page \(page.id.uuidString) at \(position) in \(notebookID.uuidString)")
     }
 
+    // Numbered the way sync numbers them, so a conflicted copy keeps its mark through a move, insert or delete.
     private func renumberPages(in notebookIndex: Int) {
         for pageIndex in library.notebooks[notebookIndex].pages.indices {
             library.notebooks[notebookIndex].pages[pageIndex].order = pageIndex
-            library.notebooks[notebookIndex].pages[pageIndex].title = "Page \(pageIndex + 1)"
+            let title = library.notebooks[notebookIndex].pages[pageIndex].title
+            library.notebooks[notebookIndex].pages[pageIndex].title = SyncMerge.numberedTitle(title, index: pageIndex)
         }
         library.notebooks[notebookIndex].updatedAt = .now
     }

@@ -49,6 +49,25 @@ struct PageEditorTests {
         #expect(pages(store, id).last?.id == second, "a move past the end goes to the end")
     }
 
+    // A page iCloud sync made for the other side of a conflict keeps saying so when pages around it are added, moved
+    // or deleted, as sync's own renumbering keeps it.
+    @Test func renumberingKeepsAConflictedCopysMark() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        var notebook = Notebook.make(name: "Synced")
+        notebook.pages.append(.make(order: 1))
+        notebook.pages[1].title = "Page 2" + SyncMerge.conflictSuffix
+        try await NoteRepository(rootURL: root).saveLibrary(LibrarySnapshot(notebooks: [notebook]))
+        let (store, _) = await makeStore(root: root)
+        let copy = notebook.pages[1].id
+
+        await store.insertPage(into: notebook.id, at: 0)
+        #expect(pages(store, notebook.id).map(\.title) == ["Page 1", "Page 2", "Page 3 (conflicted copy)"])
+        await store.movePage(notebookID: notebook.id, pageID: copy, to: 0)
+        #expect(pages(store, notebook.id).map(\.title) == ["Page 1 (conflicted copy)", "Page 2", "Page 3"])
+        _ = await store.deletePage(notebookID: notebook.id, pageID: pages(store, notebook.id)[1].id)
+        #expect(pages(store, notebook.id).map(\.title) == ["Page 1 (conflicted copy)", "Page 2"])
+    }
+
     @Test func aBackgroundPictureGivesThePageItsShapeAndCanBeTakenOff() async throws {
         let (store, root) = await makeStore()
         let id = try #require(await store.createNotebook(name: "Photos"))
