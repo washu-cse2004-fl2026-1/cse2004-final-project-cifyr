@@ -308,6 +308,18 @@ struct HotPathBenchmarks {
         #expect(result.median < 200)
     }
 
+    // What one re-render of a view full of hand-drawn icons (the island, the ink menu, switcher rows) spends making
+    // their strokes: drawn afresh, as every Canvas did, and from the cache.
+    @Test func iconRedraws() {
+        let icons = GraphiteIconName.allCases
+        Bench.run("icons.drawn/\(icons.count)", iterations: 30) {
+            for name in icons { blackhole(GraphiteIcons.drawnPasses(for: name, seed: "bench").count) }
+        }
+        Bench.run("icons.cached/\(icons.count)", iterations: 30) {
+            for name in icons { blackhole(GraphiteIcons.passes(for: name, seed: "bench").count) }
+        }
+    }
+
     // MARK: Library
 
     // The switcher's index and the editor's page lookup (run on every editor body) for a library of `count`
