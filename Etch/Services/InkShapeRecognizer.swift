@@ -719,7 +719,8 @@ enum InkShapeRecognizer {
     static func isCheckMark(_ points: [CGPoint]) -> Bool {
         guard points.count >= 3, let first = points.first, let last = points.last else { return false }
         let size = max(points.bounds.width, points.bounds.height)
-        guard size >= 10, size <= 90, let lowest = points.indices.max(by: { points[$0].y < points[$1].y }) else { return false }
+        // Screen points: a tick written zoomed in on the iPad measured 215 (2.6 box-heights of upstroke).
+        guard size >= 10, size <= 280, let lowest = points.indices.max(by: { points[$0].y < points[$1].y }) else { return false }
         let vertex = points[lowest]
         let down = Array(points[...lowest]), up = Array(points[lowest...])
         let shortLeg = first.distance(to: vertex), longLeg = vertex.distance(to: last)
@@ -729,17 +730,18 @@ enum InkShapeRecognizer {
         return down.pathLength <= shortLeg * 1.35 + 4 && up.pathLength <= longLeg * 1.25 + 4
     }
 
-    // A small box (or ring) drawn in one stroke with the tick's lowest point inside it. Ticks often overshoot the top
-    // of the box, so most of the tick need only be in it or just above it.
+    // A small box (or ring) drawn in one stroke, with the tick begun in or just above it and bottoming out inside it.
+    // The upstroke goes wherever the hand flicks it: on the iPad it swung 2.6 box-heights up and past the right side.
     static func isCheckBox(_ box: InkGestureStrokeRecord, holding tick: [CGPoint]) -> Bool {
         let bounds = box.bounds
         let small = min(bounds.width, bounds.height), large = max(bounds.width, bounds.height)
-        guard small >= 10, large <= 90, large / small <= 1.8,
+        guard small >= 10, large <= 180, large / small <= 1.8,
               let first = box.points.first, let last = box.points.last, first.distance(to: last) <= max(8, small * 0.35),
               box.pathLength >= (bounds.width + bounds.height) * 1.6,
-              let vertex = tick.max(by: { $0.y < $1.y }), bounds.insetBy(dx: -4, dy: -6).contains(vertex) else { return false }
-        let reach = bounds.insetBy(dx: -6, dy: 0).union(bounds.offsetBy(dx: 0, dy: -max(bounds.height * 0.8, 10)))
-        return CGFloat(tick.filter { reach.contains($0) }.count) >= CGFloat(tick.count) * 0.7
+              let vertex = tick.max(by: { $0.y < $1.y }), bounds.insetBy(dx: -4, dy: -6).contains(vertex),
+              let start = tick.first, tick.bounds.height <= bounds.height * 4 else { return false }
+        let entry = bounds.insetBy(dx: -small * 0.3, dy: 0).union(bounds.offsetBy(dx: 0, dy: -small * 0.5))
+        return entry.contains(start)
     }
 
     enum CircleControl: Equatable, Sendable {

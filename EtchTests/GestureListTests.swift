@@ -604,6 +604,48 @@ struct CheckboxTests {
         #expect(harness.drawing.strokes.count == words.count)
     }
 
+    // The box and tick as the iPad's gesture trace recorded them (page points, zoomed to 2.48x): a 43x33 box and a tick
+    // whose upstroke swings 2.6 box-heights up and past the box's right side. Neither struck anything on the iPad.
+    static let tracedBox: [CGPoint] = [
+        (566.2, 530.6), (563.4, 534.6), (563.4, 542.6), (563.5, 550.7), (564.2, 558.7), (568.1, 561.8), (575.7, 559.5),
+        (583.6, 558.8), (591.6, 558.8), (598.3, 555.7), (598.9, 547.7), (597.8, 539.8), (596.8, 531.9), (591.9, 528.4),
+        (583.9, 528.5), (576.0, 528.9), (568.0, 529.8), (560.2, 531.4), (555.8, 533.0),
+    ].map { CGPoint(x: $0.0, y: $0.1) }
+    static let tracedTick: [CGPoint] = [
+        (566.2, 520.9), (567.2, 528.7), (569.3, 536.5), (571.3, 544.2), (574.0, 551.7), (579.0, 549.5), (581.3, 541.8),
+        (583.6, 534.2), (585.4, 526.4), (587.7, 518.7), (590.4, 511.1), (593.3, 503.7), (596.1, 496.3), (599.2, 488.8),
+        (602.9, 481.8), (607.5, 475.1), (612.8, 469.1), (616.6, 465.3),
+    ].map { CGPoint(x: $0.0, y: $0.1) }
+
+    @Test func theWritersOwnTickZoomedInStrikesTheLine() async throws {
+        let harness = GestureHarness()
+        harness.session.environment.gestureScale = { 2.48 }
+        let box = InkGestureSynthesizer.polyline(Self.tracedBox, pointsPerSecond: 140)
+        let words = InkGestureSynthesizer.handwriting("buy milk", origin: CGPoint(x: 612, y: 556))
+        harness.pencil([box] + words)
+        harness.session.flushDeferred()
+        let before = harness.drawing.strokes.count
+        harness.pencil([InkGestureSynthesizer.polyline(Self.tracedTick, start: Date().addingTimeInterval(2), pointsPerSecond: 400)])
+        #expect(harness.drawing.strokes.count == before + 2, "the tick and a strike")
+        let strike = try #require(harness.drawing.strokes.last)
+        #expect(strike.renderBounds.intersects(InkGestureSynthesizer.bounds(of: words)))
+    }
+
+    @Test func aTickBesideTheBoxIsWriting() async throws {
+        let harness = GestureHarness()
+        harness.session.environment.gestureScale = { 2.48 }
+        let box = InkGestureSynthesizer.polyline(Self.tracedBox, pointsPerSecond: 140)
+        let words = InkGestureSynthesizer.handwriting("buy milk", origin: CGPoint(x: 612, y: 556))
+        harness.pencil([box] + words)
+        harness.session.flushDeferred()
+        let before = harness.drawing.strokes.count
+        // The same tick begun 60 points left of the box: it bottoms out outside it.
+        harness.pencil([InkGestureSynthesizer.polyline(Self.tracedTick.map { CGPoint(x: $0.x - 60, y: $0.y) },
+                                                       start: Date().addingTimeInterval(2), pointsPerSecond: 400)])
+        harness.session.flushDeferred()
+        #expect(harness.drawing.strokes.count == before + 1)
+    }
+
     @Test func checkMarkShape() {
         #expect(InkShapeRecognizer.isCheckMark([CGPoint(x: 0, y: 10), CGPoint(x: 6, y: 20), CGPoint(x: 24, y: -6)]))
         #expect(!InkShapeRecognizer.isCheckMark([CGPoint(x: 0, y: 0), CGPoint(x: 10, y: 20), CGPoint(x: 20, y: 0)]), "a v's legs are alike")
