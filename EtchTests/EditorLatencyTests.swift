@@ -121,4 +121,34 @@ struct EditorLatencyTests {
         #expect(surface.canvasView.contentOffset == offset)
         #expect(surface.paperView.frame.contains(CGRect(x: 150, y: 120, width: 800, height: 600)), "the paper still covers the screen")
     }
+
+    // The editor's cached notebook and page order must match a fresh search and sort after any library change.
+    @Test func cachedPageOrderFollowsEveryLibraryChange() {
+        var library = LibrarySnapshot()
+        var open = Notebook.make(name: "Open")
+        open.pages = [NotePage.make(order: 2), .make(order: 0), .make(order: 1)]
+        library.notebooks = [.make(name: "Other"), open]
+        let cache = OrderedPagesCache()
+        func expectFresh(_ id: UUID, _ comment: Comment) {
+            let fresh = library.notebooks.first { $0.id == id }
+            let cached = cache.lookup(id, in: library)
+            #expect(cached.notebook == fresh, comment)
+            #expect(cached.pages.map(\.id) == (fresh?.pages.sorted { $0.order < $1.order } ?? []).map(\.id), comment)
+        }
+
+        expectFresh(open.id, "first read")
+        #expect(cache.lookup(open.id, in: library).pages.map(\.order) == [0, 1, 2])
+        library.notebooks[0].name = "Renamed"
+        expectFresh(open.id, "another notebook changed")
+        library.notebooks[1].pages[0].order = -1
+        expectFresh(open.id, "a page moved to the front")
+        library.notebooks[1].pages.append(.make(order: 3))
+        expectFresh(open.id, "a page added")
+        library.notebooks[1].name = "Open, renamed"
+        expectFresh(open.id, "the notebook itself renamed")
+        expectFresh(library.notebooks[0].id, "a different notebook asked for")
+        library.notebooks.remove(at: 1)
+        expectFresh(open.id, "the open notebook deleted")
+        expectFresh(UUID(), "a notebook that never existed")
+    }
 }
