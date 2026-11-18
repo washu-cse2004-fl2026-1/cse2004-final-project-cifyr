@@ -14,6 +14,8 @@ enum MathRegion {
             case equals
             // A lone variable before the "=" ("x ="): solve the equation written above for it.
             case solveFor
+            // Circled and asked for from the selection: whatever it is, with no "=" after it.
+            case circled
         }
 
         let request: Request

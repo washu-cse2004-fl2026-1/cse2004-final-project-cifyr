@@ -8,6 +8,8 @@ enum MathHint: Equatable, Sendable {
     // The writer wrote "x =" under an equation that's above it in the picture. The letter is nil when the device
     // couldn't tell which one it is (MathRegion only knows it's a lone letter); Claude then reads it.
     case solveFor(variable: String?)
+    // The writer circled the math and asked for it worked out: there's no "=" written for the answer.
+    case circled
     // A second read after the device's own recognizer saw digits the first reading lacked: its text goes with the
     // request so the model looks for what it missed (a "/2" under a fraction bar it read as plain division).
     indirect case recheck(MathHint, recognized: String)

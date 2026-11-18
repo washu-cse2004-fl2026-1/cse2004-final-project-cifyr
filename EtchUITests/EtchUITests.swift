@@ -670,6 +670,9 @@ final class EtchUITests: XCTestCase {
         XCTAssertTrue(app.buttons["weight-thicker"].exists && app.buttons["weight-thinner"].exists)
         XCTAssertTrue(app.buttons["selection-fan-button"].exists)
         XCTAssertFalse(app.buttons["Capture"].exists, "picture and share sit under the one fan button")
+        let solve = app.buttons["selection-solve"]
+        XCTAssertTrue(solve.exists, "selected ink can be solved as math")
+        XCTAssertTrue(app.windows.firstMatch.frame.contains(solve.frame) && solve.isHittable, "and the bar keeps it on screen")
         keepScreenshot(of: app, named: "Etch Selection Bar")
 
         red.tap()

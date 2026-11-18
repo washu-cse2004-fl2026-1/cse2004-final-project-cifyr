@@ -88,6 +88,39 @@ extension InkGestureSession {
         return true
     }
 
+    // The selection bar's Solve: the selected ink is the problem, whatever it is ("3x^2 = x + 3", "∫x dx", "12 x 7"),
+    // with no "=" written after it. The answer is worked out at once and shows faintly right of the selection; a tap
+    // writes it there.
+    func solveSelection() {
+        guard let selection, !selection.strokeIDs.isEmpty else { return }
+        let drawing = environment.drawing(selection.pageID)
+        let records = drawing.strokes.filter { selection.strokeIDs.contains($0.id) }.map(cachedRecord)
+        guard !records.isEmpty else { return }
+        guard let reader = environment.mathReader() else {
+            logger.notice("Solve asked for, but no math reader is set up")
+            environment.showStatus("Set up math in Settings to solve this")
+            return
+        }
+        let bounds = records.reduce(CGRect.null) { $0.union($1.bounds) }
+        let heights = records.map(\.bounds.height).filter { $0 >= 4 }.sorted()
+        let xHeight = min(40, max(8, (heights.isEmpty ? 24 : heights[heights.count / 2]) / 1.2))
+        // Where an "=" would have ended: the answer starts a little right of the ink, level with its middle.
+        let anchor = CGRect(x: bounds.maxX + xHeight * 0.6, y: bounds.midY, width: 0, height: 0)
+        let region = MathRegion.Region(request: .circled, strokes: records, problem: records)
+        let job = MathJob(pageID: selection.pageID, equals: anchor, triggers: [], local: nil, region: region, reader: reader,
+                          xHeight: xHeight, bounds: bounds.union(anchor))
+        logger.info("Solving \(records.count) selected strokes at \(Self.describe(bounds), privacy: .public)")
+        trace.log("math-solve-selection", pageID: selection.pageID, fields: ["strokes": "\(records.count)", "bounds": Self.describe(bounds)])
+        endSelection()
+        flushDeferred()
+        mathOfferTask?.cancel()
+        mathOfferTask = nil
+        mathJob?.task?.cancel()
+        mathJob = nil
+        offerMath(job)
+        if let offered = proposal, offered.mathStage == .offered { requestMath(offered) }
+    }
+
     // What the "=" made of these two bars asks: the writing before it, read on the iPad when it's a plain sum and by
     // the reader otherwise. nil when there's nothing before it either could read.
     func mathJob(equalsBars previous: InkGestureStrokeRecord, _ record: InkGestureStrokeRecord, pageID: UUID) -> MathJob? {

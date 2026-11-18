@@ -143,6 +143,14 @@ enum ClaudeMathPrompt {
             return """
             The writer wrote "=" after a problem. Read the problem to the left of that "=" and answer it.
             """
+        case .circled:
+            return """
+            The writer circled this math and asked for it to be worked out; nothing was written for the answer. If it \
+            is an equation (an "=" with an unknown on either side, such as 3x^2 = x + 3), solve it for its unknown and \
+            list every real solution as "x = ..." lines; two or more equations are one system. If it is an expression, \
+            an integral, a derivative, a limit or a sum, answer it as if an "=" followed it. If it has y', y'' or \
+            dy/dx, it is a differential_equation.
+            """
         case .solveFor(let variable?):
             return """
             The writer wrote "\(variable) =" below an equation. Solve the equation written above it for \(variable), \

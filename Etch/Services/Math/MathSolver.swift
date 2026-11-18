@@ -350,7 +350,7 @@ enum MathSolver {
             solverLog.error("Couldn't draw \(strokes.count) strokes of math as a PNG")
             return .noAnswer(status: "Couldn't read that", reading: nil)
         }
-        let request: MathHint = region.request == .solveFor ? .solveFor(variable: nil) : .equals
+        let request = hint(for: region.request)
         let hint = recognized.map { MathHint.recheck(request, recognized: $0) } ?? request
         return await readAndCheck(picture, hint: hint, region: region, reader: reader, note: note)
     }
@@ -358,7 +358,7 @@ enum MathSolver {
     // A small model can misread a symbol and the device then answers that other problem faithfully. A second look at a
     // slightly different rendering has to reach the same answer; a third, at another, settles a second look that failed.
     private static func confirmed(_ lines: [String], strokes: [PKStroke], region: MathRegion.Region, reader: Reader, note: Note) async -> Bool {
-        let hint: MathHint = region.request == .solveFor ? .solveFor(variable: nil) : .equals
+        let hint = hint(for: region.request)
         for (attempt, margin, side) in [(2, CGFloat(44), CGFloat(1000)), (3, CGFloat(64), CGFloat(1300))] {
             guard let other = await MathRegion.picture(of: strokes, margin: margin, longestSide: side) else { continue }
             switch await readAndCheck(other, hint: hint, region: region, reader: reader, note: note) {
@@ -375,6 +375,14 @@ enum MathSolver {
             }
         }
         return false
+    }
+
+    static func hint(for request: MathRegion.Region.Request) -> MathHint {
+        switch request {
+        case .equals: .equals
+        case .solveFor: .solveFor(variable: nil)
+        case .circled: .circled
+        }
     }
 
     static func readAndCheck(_ picture: Data, hint: MathHint, region: MathRegion.Region, reader: Reader, note: Note) async -> Result {

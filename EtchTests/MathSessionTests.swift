@@ -181,6 +181,56 @@ struct MathSessionTests {
         #expect(harness.drawing.strokes.count > written.count, "a tap writes the answer")
     }
 
+    // Asked for on the iPad: circle any math, "3x^2 = x + 3" too, and Solve from the selection's bar. No "=" after it.
+    @Test func solvingASelectedEquationWritesTheAnswerBesideIt() async throws {
+        let calls = Calls()
+        let harness = harness(recognized: "2x+1=7", calls: calls) { _ in
+            MathReading(readable: true, kind: .solve, latex: "2x + 1 = 7", variable: "x", expression: nil,
+                        equation: MathReading.Equation(left: "2x + 1", right: "7"), lower: nil, upper: nil, matrixOperation: nil, matrices: nil,
+                        answer: MathReading.Answer(displayLines: ["x = 3"], values: ["3"], expression: nil, matrix: nil))
+        }
+        let written = InkGestureSynthesizer.handwriting("2x+1", origin: CGPoint(x: 100, y: 300))
+        harness.pencil(written)
+        harness.session.flushDeferred()
+        harness.pencil([InkGestureSynthesizer.loop(around: InkGestureSynthesizer.bounds(of: written))])
+        await harness.waitForRecognition()
+        #expect(harness.session.adoptPendingSelection())
+        let selected = try #require(harness.session.selection)
+
+        harness.session.solveSelection()
+        #expect(harness.session.selection == nil, "the selection gives way to the answer")
+        #expect(stage(harness) == .working, "worked out at once, no second tap to ask")
+        await waitUntil { readyLines(harness) != nil }
+        #expect(readyLines(harness) == ["x = 3"])
+        #expect(await calls.hints == [.circled])
+
+        await harness.tapProposal()
+        let answer = Array(harness.drawing.strokes.dropFirst(written.count))
+        #expect(!answer.isEmpty, "a tap writes it")
+        #expect(PKDrawing(strokes: answer).bounds.minX > selected.bounds.maxX, "right of what was circled")
+    }
+
+    @Test func solveWithNoReaderSaysHowToSetOneUp() async throws {
+        let harness = GestureHarness(recognizer: DelayedRecognizer(text: "ab", delay: .milliseconds(5)))
+        var status: [String] = []
+        harness.session.environment.showStatus = { status.append($0) }
+        let written = InkGestureSynthesizer.handwriting("x2", origin: CGPoint(x: 100, y: 300))
+        harness.pencil(written)
+        harness.session.flushDeferred()
+        harness.pencil([InkGestureSynthesizer.loop(around: InkGestureSynthesizer.bounds(of: written))])
+        await harness.waitForRecognition()
+        harness.session.adoptPendingSelection()
+        harness.session.solveSelection()
+        #expect(status == ["Set up math in Settings to solve this"])
+        #expect(harness.session.selection != nil, "the selection stays")
+    }
+
+    @Test func aCircledRequestAsksToSolveOrEvaluate() {
+        let text = ClaudeMathPrompt.request(for: .circled)
+        #expect(text.contains("solve it for its unknown") && text.contains("as if an \"=\" followed it"))
+        #expect(MathRegion.answerLines(["x = 1", "x = -2/3"], request: .circled) == ["x = 1", "x = -2/3"], "named as the reader wrote them")
+    }
+
     @Test func circlingAnAnsweredProblemSelectsIt() async throws {
         let calls = Calls()
         let harness = harness(recognized: "ab", calls: calls) { _ in

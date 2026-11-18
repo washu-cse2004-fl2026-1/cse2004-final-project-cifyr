@@ -30,14 +30,16 @@ struct SelectionActionBar: View {
     var fill: (current: InkNamedColor?, pick: (InkNamedColor) -> Void)?
     // The bar sits near the top of the screen, so the fan opens below it.
     var fansDown = false
+    // Set when the selection holds ink: works the circled math out.
+    var onSolve: (() -> Void)?
 
     static let inks = IslandInkFan.inks
     static let height: CGFloat = 64
 
     // Captioned 60 pt buttons, the dot and weight groups after their dividers, and the padding: the overlay keeps the
     // whole bar on screen and off the island.
-    static func width(isArea: Bool, restyles: Bool, fillable: Bool) -> CGFloat {
-        let buttons: CGFloat = isArea ? 2 : 3
+    static func width(isArea: Bool, restyles: Bool, fillable: Bool, solves: Bool = false) -> CGFloat {
+        let buttons: CGFloat = (isArea ? 2 : 3) + (solves ? 1 : 0)
         let restyle: CGFloat = restyles ? 13 + CGFloat(inks.count) * 34 + 2 * 36 : 0
         let fills: CGFloat = fillable ? 13 + CGFloat(ShapeFill.inks.count) * 34 : 0
         return 16 + buttons * 60 + 4 + restyle + fills
@@ -52,6 +54,13 @@ struct SelectionActionBar: View {
             if !isArea {
                 paletteButton("Delete", caption: "delete", identifier: "selection-delete", role: .destructive, action: onDelete) {
                     GraphiteIcon(.trash, size: 24, ink: .pencilRed, seed: "selection-delete")
+                }
+            }
+            if let onSolve {
+                paletteButton("Solve", caption: "solve", identifier: "selection-solve", action: onSolve) {
+                    Text("x=")
+                        .font(.system(size: 19, weight: .medium, design: .serif).italic())
+                        .foregroundStyle(GraphitePalette.graphite)
                 }
             }
             if let ink {
