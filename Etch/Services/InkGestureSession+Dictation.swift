@@ -11,12 +11,7 @@ extension InkGestureSession {
             environment.showStatus("Dictation isn't available here")
             return
         }
-        let page = environment.pageBounds(pageID) ?? environment.visibleRect(pageID)
-        let margin = max(24, xHeight * 2)
-        let right = page.map { $0.maxX - margin } ?? area.minX + 640
-        let bottom = page.map { $0.maxY - margin } ?? area.maxY + 2000
-        let cursor = HandwrittenText.Cursor(left: area.minX, x: area.minX, baseline: area.maxY, right: max(right, area.minX + xHeight * 8),
-                                            bottom: bottom, xHeight: xHeight)
+        let cursor = writingCursor(pageID: pageID, at: area, xHeight: xHeight)
         logger.info("Dictation starts at \(Self.describe(area), privacy: .public), x-height \(xHeight), wrapping at \(cursor.right)")
         trace.log("dictate-start", pageID: pageID, fields: ["at": Self.describe(area)])
         dictation = DictationState(pageID: pageID, cursor: cursor)
@@ -40,6 +35,50 @@ extension InkGestureSession {
     }
 
     var isDictating: Bool { dictation != nil }
+
+    // Starts where the word was and wraps at the page's edge, like dictation.
+    func writingCursor(pageID: UUID, at area: CGRect, xHeight: CGFloat) -> HandwrittenText.Cursor {
+        let page = environment.pageBounds(pageID) ?? environment.visibleRect(pageID)
+        let margin = max(24, xHeight * 2)
+        let right = page.map { $0.maxX - margin } ?? area.minX + 640
+        let bottom = page.map { $0.maxY - margin } ?? area.maxY + 2000
+        return HandwrittenText.Cursor(left: area.minX, x: area.minX, baseline: area.maxY, right: max(right, area.minX + xHeight * 8),
+                                      bottom: bottom, xHeight: xHeight)
+    }
+
+    // The editor shows a text field while `typing` is set and answers with finishTyping.
+    func askForTyping(pageID: UUID, at area: CGRect, xHeight: CGFloat, ink: PKInk, width: CGFloat) {
+        stopDictation(reason: nil)
+        logger.info("Asking for typed text to write at \(Self.describe(area), privacy: .public), x-height \(xHeight)")
+        trace.log("type-start", pageID: pageID, fields: ["at": Self.describe(area)])
+        typing = TypingRequest(pageID: pageID, area: area, xHeight: xHeight, ink: ink, width: width)
+    }
+
+    // nil or blank: the writer closed the field, and nothing is written.
+    func finishTyping(_ text: String?) {
+        guard let request = typing else { return }
+        typing = nil
+        let words = text?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        guard !words.isEmpty else {
+            logger.info("Typing closed with nothing to write")
+            return
+        }
+        guard environment.isLoaded(request.pageID) else {
+            logger.notice("The page for typed text isn't open any more; not writing it")
+            environment.showStatus("The page changed")
+            return
+        }
+        let hand = environment.handwriting?.hand
+        let laid = HandwrittenText.lay(words, from: writingCursor(pageID: request.pageID, at: request.area, xHeight: request.xHeight), hand: hand)
+        let strokes = HandwrittenText.strokes(laid, ink: request.ink, width: request.width, hand: hand)
+        let drawing = environment.drawing(request.pageID)
+        let updated = PKDrawing(strokes: drawing.strokes + strokes)
+        environment.applyDrawing(updated, request.pageID)
+        recordDrawingChange(pageID: request.pageID, before: drawing, after: updated, name: "Type")
+        logger.info("Wrote \(words.count) typed characters as \(strokes.count) strokes in \(hand == nil ? "Etch's hand" : "the writer's hand", privacy: .public)")
+        trace.log("type-write", pageID: request.pageID, fields: ["characters": "\(words.count)", "strokes": "\(strokes.count)"])
+        if !laid.leftOver.isEmpty { environment.showStatus("Reached the bottom of the page") }
+    }
 
     private func heard(_ event: DictationEvent, from listener: DictationListening) {
         guard listener === dictationListener, var state = dictation else { return }

@@ -9,7 +9,7 @@ extension InkGestureSession {
             confirmConversion(conversion, proposal: proposal)
             return
         }
-        if case .dictate = action {
+        if action == .dictate || action == .typeText {
             // Measured before the word leaves: dictation starts where it was written, at its size and in its ink.
             let words = proposal.drawingWithGesture.strokes.filter { proposal.selectedStrokeIDs.contains($0.id) }
             let placement = ConversionPlacement(words: words.map { (bounds: $0.renderBounds, widths: Array($0.path).map(\.size.width)) })
@@ -22,9 +22,13 @@ extension InkGestureSession {
             dissolve(removedIDs, of: proposal)
             environment.applyDrawing(cleaned, proposal.pageID)
             recordDrawingChange(pageID: proposal.pageID, before: proposal.beforeGesture, after: cleaned, name: "Write")
-            reach(.command(.dictate))
-            startDictation(pageID: proposal.pageID, at: area.isNull ? proposal.proposal.bounds : area,
-                           xHeight: placement.xHeight, ink: ink, width: width)
+            reach(.command(action))
+            let at = area.isNull ? proposal.proposal.bounds : area
+            if action == .typeText {
+                askForTyping(pageID: proposal.pageID, at: at, xHeight: placement.xHeight, ink: ink, width: width)
+            } else {
+                startDictation(pageID: proposal.pageID, at: at, xHeight: placement.xHeight, ink: ink, width: width)
+            }
             return
         }
         clearProposal()
@@ -195,6 +199,9 @@ extension InkGestureSession {
         case .dictate:
             startDictation(pageID: pageID, at: anchor, xHeight: 14, ink: PKInk(DrawingToolConfiguration.penInk, color: tools.color),
                            width: CGFloat(tools.penWidth))
+        case .typeText:
+            askForTyping(pageID: pageID, at: anchor, xHeight: 14, ink: PKInk(DrawingToolConfiguration.penInk, color: tools.color),
+                         width: CGFloat(tools.penWidth))
         case .image:
             // Recorded once the photo is placed or the picker is closed, so the word and the photo are one undo step.
             pendingImagePick = ImagePick(pageID: pageID, area: anchor, before: before, after: cleaned)

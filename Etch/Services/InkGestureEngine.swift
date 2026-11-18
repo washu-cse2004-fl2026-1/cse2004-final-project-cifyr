@@ -58,6 +58,8 @@ enum InkGestureSemanticAction: Equatable, Sendable {
     case convert(UnitConversion)
     // Listens, and writes what's said in the writer's hand where the word was.
     case dictate
+    // Asks for typed text and writes it in the writer's hand where the word was: a quick way to see the learned hand.
+    case typeText
     // Asks for a photo and places it where the word was.
     case image
     // Opens the page editor for the notebook.
@@ -110,6 +112,7 @@ enum InkGestureSemanticParser {
         "delete": .deletePage, "delete page": .deletePage, "remove page": .deletePage, "delete this page": .deletePage,
         "menu": .menu, "tools": .menu,
         "dictate": .dictate, "dictation": .dictate, "listen": .dictate,
+        "text": .typeText, "type": .typeText, "type text": .typeText,
         "image": .image, "images": .image, "photo": .image, "picture": .image,
         "pages": .pages, "page editor": .pages, "edit pages": .pages
     ]

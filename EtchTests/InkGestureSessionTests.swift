@@ -860,6 +860,39 @@ struct InkMenuGestureTests {
         #expect(listener.stopped)
     }
 
+    @Test func circledTextAsksForTypingAndWritesItInTheHand() async throws {
+        let harness = GestureHarness(recognizer: DelayedRecognizer(text: "text", delay: .milliseconds(10)))
+        harness.session.environment.pageBounds = { _ in CGRect(x: 0, y: 0, width: 1536, height: 2048) }
+        let proposal = await harness.writeAndCircle("text")
+        #expect(proposal?.proposal.kind == .semantic(.typeText))
+        #expect(proposal?.label == "Tap to type")
+        await harness.tapProposal()
+        let request = try #require(harness.session.typing, "the keyboard is asked for")
+        #expect(harness.drawing.strokes.isEmpty, "the word and its circle leave")
+        #expect(request.xHeight > 4, "at the word's size")
+
+        harness.session.finishTyping("  Hello there  ")
+        #expect(harness.session.typing == nil)
+        let written = harness.drawing.strokes
+        #expect(!written.isEmpty)
+        let bounds = written.reduce(CGRect.null) { $0.union($1.renderBounds) }
+        #expect(abs(bounds.minX - request.area.minX) < request.xHeight * 2, "starting where the word was: \(bounds) vs \(request.area)")
+        harness.session.undo()
+        #expect(harness.drawing.strokes.isEmpty, "the typed words are one undo")
+    }
+
+    @Test func closingTheTypingFieldWritesNothing() async throws {
+        let harness = GestureHarness()
+        harness.session.askForTyping(pageID: harness.pageID, at: CGRect(x: 100, y: 100, width: 60, height: 20), xHeight: 14,
+                                     ink: PKInk(.pen, color: .black), width: 3)
+        #expect(harness.session.typing != nil)
+        harness.session.finishTyping("   ")
+        #expect(harness.session.typing == nil)
+        #expect(harness.drawing.strokes.isEmpty)
+        harness.session.finishTyping("late")
+        #expect(harness.drawing.strokes.isEmpty, "with no field open, nothing is written")
+    }
+
     @Test func writingWithThePencilStopsDictation() async throws {
         let harness = GestureHarness()
         let listener = FakeDictation()

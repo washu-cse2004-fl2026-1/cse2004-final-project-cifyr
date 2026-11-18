@@ -66,6 +66,15 @@ final class InkGestureSession: ObservableObject {
         let after: PKDrawing
     }
 
+    // A circled "text" waiting on the keyboard: where the typed words go, at the word's size and in its ink.
+    struct TypingRequest {
+        let pageID: UUID
+        let area: CGRect
+        let xHeight: CGFloat
+        let ink: PKInk
+        let width: CGFloat
+    }
+
     // Dictation in progress: where the next word goes, and what's being heard but not yet written.
     struct DictationState: Equatable {
         let pageID: UUID
@@ -115,6 +124,7 @@ final class InkGestureSession: ObservableObject {
     static let inkPasteboardType = "com.cadenwarren.etch.ink"
 
     @Published var dictation: DictationState?
+    @Published var typing: TypingRequest?
     var dictationListener: DictationListening?
     var dictationInk: (ink: PKInk, width: CGFloat)?
 

@@ -32,6 +32,7 @@ struct NotebookEditorView: View {
     @State private var isExporting = false
     @State private var exportingNotebook = false
     @State private var exportError: AppError?
+    @State private var typedText = ""
     @State private var isAddingPage = false
     @State private var statusMessage: String?
     @State private var showingSwitcher = false
@@ -302,6 +303,23 @@ struct NotebookEditorView: View {
         }
         .alert(item: $exportError) { error in
             Alert(title: Text(error.title), message: Text(error.message), dismissButton: .default(Text("OK")))
+        }
+        // A circled "text": what's typed here is written on the page in the writer's hand.
+        .alert("Write in your hand", isPresented: Binding(
+            get: { session.typing != nil },
+            set: { shown in if !shown, session.typing != nil { session.finishTyping(nil) } }
+        )) {
+            TextField("Type what to write", text: $typedText)
+                .accessibilityIdentifier("type-text-field")
+            Button("Write") {
+                session.finishTyping(typedText)
+                typedText = ""
+            }
+            .accessibilityIdentifier("type-text-write")
+            Button("Cancel", role: .cancel) {
+                session.finishTyping(nil)
+                typedText = ""
+            }
         }
         // Leaving the foreground is handled by the store's suspend save, which runs this editor's settle and flush
         // inside its background time (configureSession).
