@@ -370,7 +370,9 @@ extension PagedNotebookCanvasContainerView {
             activePageID = nil
             return
         }
-        let visibleCenterY = (scrollView.contentOffset.y + scrollView.bounds.midY) / scrollView.zoomScale
+        // bounds.midY already includes the offset; adding contentOffset again picked a page below the middle, which
+        // shorter (landscape PDF) pages made the wrong page.
+        let visibleCenterY = scrollView.bounds.midY / scrollView.zoomScale
         let nearestID = orderedPageIDs.min { leftID, rightID in
             guard let left = pageViews[leftID], let right = pageViews[rightID] else { return false }
             return abs(left.frame.midY - visibleCenterY) < abs(right.frame.midY - visibleCenterY)
