@@ -573,6 +573,12 @@ actor SyncEngine {
                 logger.info("Uploaded page \(page.id.uuidString, privacy: .public) of notebook \(id.uuidString, privacy: .public) (\(data.count) bytes)")
             case .pull:
                 let data = try await remote.read(SyncPaths.drawing(id, page.id))
+                // Saved here since the plan read it (a save landing, or an editor flushing as it closes): the pull
+                // would write over that ink. Left for the next round, which sees both sides changed and keeps both.
+                guard await local.drawingStamp(notebookID: id, pageID: page.id) == plan.localStamps[page.id] else {
+                    logger.notice("Page \(page.id.uuidString, privacy: .public) of notebook \(id.uuidString, privacy: .public) was saved here while its cloud ink downloaded; not pulling over it")
+                    continue
+                }
                 guard let stamp = try await local.writeDrawing(data, notebookID: id, pageID: page.id) else { continue }
                 let hash = SyncHash.of(data)
                 bases[key] = SyncState.Drawing(hash: hash, local: stamp, remote: plan.remoteStamps[page.id])

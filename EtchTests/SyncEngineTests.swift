@@ -99,6 +99,8 @@ actor MemoryRemote: SyncRemote {
     var account: SyncAccountStatus = .available
     var offline = false
     var conflictVersionsByPath: [String: [Data]] = [:]
+    // Runs once as a file is read, before its data comes back: the writer saving a page while its cloud ink downloads.
+    var beforeRead: [String: @Sendable () async -> Void] = [:]
     private(set) var downloadRequests: [String] = []
     private(set) var writes: [String] = []
     private var tick = 0
@@ -108,6 +110,7 @@ actor MemoryRemote: SyncRemote {
     func setNotDownloaded(_ paths: Set<String>) { notDownloaded = paths }
     func setHidden(_ paths: Set<String>) { hiddenFromListing = paths }
     func setConflictVersions(_ versions: [Data], for path: String) { conflictVersionsByPath[path] = versions }
+    func setBeforeRead(_ path: String, _ hook: @escaping @Sendable () async -> Void) { beforeRead[path] = hook }
     func data(_ path: String) -> Data? { files[path]?.data }
     func put(_ data: Data, at path: String) {
         tick += 1
@@ -140,6 +143,7 @@ actor MemoryRemote: SyncRemote {
     func read(_ path: String) async throws -> Data {
         if offline { throw URLError(.notConnectedToInternet) }
         guard !notDownloaded.contains(path) else { throw SyncError.notDownloaded(path: path) }
+        if let hook = beforeRead.removeValue(forKey: path) { await hook() }
         guard let file = files[path] else { throw CocoaError(.fileNoSuchFile) }
         return file.data
     }
@@ -529,6 +533,37 @@ struct SyncEngineTests {
         let pages = try #require(await b.notebook(notebook.id)?.pages)
         let inks = await Set(pages.asyncMap { await b.local.drawing(notebook.id, $0.id) })
         #expect(inks == [ink("A v2"), ink("v1 + B stroke")])
+    }
+
+    // The writer saves a page (a save landing, or an editor's flush) after the round read its ink but before the
+    // cloud's newer ink is pulled onto it. The pull would replace the writer's ink; it waits, and the next round keeps
+    // both sides.
+    @Test func inkSavedJustBeforeAPullIsNeverWrittenOver() async throws {
+        let remote = MemoryRemote()
+        let notebook = Notebook.make(name: "Race", now: day)
+        let page = notebook.pages[0].id
+        let a = SyncDevice("A", remote, LibrarySnapshot(notebooks: [notebook]))
+        await a.local.draw(ink("v1"), notebookID: notebook.id, pageID: page)
+        try await a.sync()
+        let b = SyncDevice("B", remote)
+        try await b.sync()
+
+        await a.local.draw(ink("A v2"), notebookID: notebook.id, pageID: page)
+        try await a.sync()
+        let local = b.local
+        await remote.setBeforeRead(SyncPaths.drawing(notebook.id, page)) {
+            await local.draw(ink("v1 + B stroke"), notebookID: notebook.id, pageID: page)
+        }
+        try await b.sync()
+        #expect(await b.local.drawing(notebook.id, page) == ink("v1 + B stroke"), "the writer's save isn't replaced")
+        try await b.sync()
+        try await a.sync()
+
+        for device in [a, b] {
+            let pages = try #require(await device.notebook(notebook.id)?.pages)
+            let inks = await Set(pages.asyncMap { await device.local.drawing(notebook.id, $0.id) })
+            #expect(inks == [ink("A v2"), ink("v1 + B stroke")], "both sides' ink on \(pages.count) pages")
+        }
     }
 
     @Test func editMadeWhileARoundRunsIsKeptAndMergedNextRound() async throws {
