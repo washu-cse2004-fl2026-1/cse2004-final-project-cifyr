@@ -457,8 +457,9 @@ enum InkGestureClassifier {
             taps[0].location.distance(to: taps[1].location) <= maximumDistance
     }
 
-    // `maximumGap` is the longest pause allowed between the bars.
-    static func isColorCycleMark(_ strokes: [InkGestureStrokeRecord], maximumGap: TimeInterval = 0.65) -> Bool {
+    // `maximumGap` is the longest pause allowed between the bars. Strokes are in screen points; `scale` is the zoom
+    // (screen points per page point at the page fit).
+    static func isColorCycleMark(_ strokes: [InkGestureStrokeRecord], maximumGap: TimeInterval = 0.65, scale: CGFloat = 1) -> Bool {
         guard strokes.count == 2 else { return false }
         let spatial = strokes.sorted { $0.bounds.midX < $1.bounds.midX }
         let first = spatial[0]
@@ -474,8 +475,9 @@ enum InkGestureClassifier {
         let separation = second.bounds.midX - first.bounds.midX
         let averageHeight = (first.bounds.height + second.bounds.height) / 2
         let overlap = max(0, min(first.bounds.maxY, second.bounds.maxY) - max(first.bounds.minY, second.bounds.minY))
-        // Short bars are often drawn as far apart as they are tall (measured: 40 pt bars 40 pt apart).
-        return separation >= 7 && separation <= min(58, averageHeight * 1.1) &&
+        // Short bars are often drawn as far apart as they are tall (measured: 40 pt bars 40 pt apart). The 58 is on the
+        // page: at 6x on the iPad, bars 13 page points apart measured 78 on screen and were turned away.
+        return separation >= 7 && separation <= min(58 * max(scale, 1), averageHeight * 1.1) &&
             overlap / max(first.bounds.height, second.bounds.height) >= 0.58
     }
 

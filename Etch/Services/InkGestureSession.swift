@@ -623,7 +623,7 @@ final class InkGestureSession: ObservableObject {
         if current.proposal.kind == .cycleColor,
            let lastBar = triggers.map(Self.record(for:)).max(by: { $0.bounds.midX < $1.bounds.midX }),
            // The proposal shows only after a pause, so the third bar is judged by its shape alone.
-           InkGestureClassifier.isColorCycleMark([handScaled(lastBar), handScaled(record)], maximumGap: .infinity),
+           InkGestureClassifier.isColorCycleMark([handScaled(lastBar), handScaled(record)], maximumGap: .infinity, scale: gestureScale),
            record.bounds.midX > lastBar.bounds.midX {
             logger.info("Third bar drawn after the color bars; offering the previous color in the cycle")
             setProposal(
@@ -1841,7 +1841,7 @@ final class InkGestureSession: ObservableObject {
         switch previous.kind {
         case .colorBars:
             let bars = previous.earlier + [previous.record]
-            if bars.count == 2, InkGestureClassifier.isColorCycleMark([handScaled(previous.record), handScaled(currentRecord)]),
+            if bars.count == 2, InkGestureClassifier.isColorCycleMark([handScaled(previous.record), handScaled(currentRecord)], scale: gestureScale),
                currentRecord.bounds.midX > previous.record.bounds.midX {
                 logger.debug("Third color bar; waiting for a pause to offer the previous color")
                 deferInteraction(current, record: currentRecord, kind: .colorBars, before: previous.before, earlier: bars)
@@ -1883,7 +1883,7 @@ final class InkGestureSession: ObservableObject {
                 deferInteraction(current, record: currentRecord, kind: .tapPair, before: previous.before, earlier: [previous.record])
                 return true
             }
-            if InkGestureClassifier.isColorCycleMark([previousHand, currentHand]) {
+            if InkGestureClassifier.isColorCycleMark([previousHand, currentHand], scale: gestureScale) {
                 // Adjacent ascenders ("ld", "ll", "d b") look like || too; a deliberate mark is drawn in clear space, by
                 // half its height on each side, as wide as a letter at that size.
                 let height = records.map(\.bounds.height).max() ?? 0

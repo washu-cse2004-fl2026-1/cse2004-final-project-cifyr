@@ -946,6 +946,20 @@ struct GestureFalseStartTests {
         withExtendedLifetime(watch) {}
     }
 
+    // The bars as the iPad's trace recorded them at 6x zoom (page points), 13 apart: turned away before, as 78 screen points.
+    @Test func barsWrittenZoomedFarInStillSwitchTheColor() async throws {
+        let harness = GestureHarness()
+        harness.session.environment.gestureScale = { 6 }
+        let start = Date()
+        let left = InkGestureSynthesizer.polyline([(633.8, 164.3), (634.8, 178.6), (635.6, 194.6), (638.6, 208.4)].map { CGPoint(x: $0.0, y: $0.1) },
+                                                  start: start, pointsPerSecond: 240)
+        let right = InkGestureSynthesizer.polyline([(648.2, 160.8), (650.2, 172.2), (650.3, 188.3), (651.5, 210.5)].map { CGPoint(x: $0.0, y: $0.1) },
+                                                   start: start.addingTimeInterval(0.35), pointsPerSecond: 330)
+        harness.pencil([left, right])
+        harness.session.flushDeferred()
+        #expect(harness.session.proposal?.proposal.kind == .cycleColor)
+    }
+
     // "|| pause |": the proposal shows only after the pause, so the third bar still steps back.
     @Test func thirdBarWhileTheColorWaitsStepsBack() async throws {
         let harness = GestureHarness()
