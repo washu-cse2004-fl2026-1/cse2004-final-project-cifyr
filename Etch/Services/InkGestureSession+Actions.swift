@@ -271,6 +271,7 @@ extension InkGestureSession {
         selection = Self.selection(of: ids, images: enclosedImages, in: cleaned, placed: images, pageID: proposal.pageID)
             ?? Self.areaSelection(outline: loop, pageID: proposal.pageID)
         selection?.outline = loop.count >= 3 ? loop : nil
+        selection?.recognizedText = proposal.recognizedText
         logger.info("Selection started with \(ids.count) strokes and \(enclosedImages.count) images")
         reach(.selected)
     }

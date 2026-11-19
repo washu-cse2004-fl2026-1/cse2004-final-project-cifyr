@@ -170,3 +170,122 @@ final class GeminiWarmProtocol: URLProtocol {
         #expect(await MathWarmup.gemini.interval < MathWarmup.interval, "Gemini's connection is kept warm more often than Ollama's model")
     }
 }
+
+// Two free models race and the first good answer wins; busy ones hand over to the next. Google stand-in per model.
+final class FakeGeminiModels: URLProtocol {
+    nonisolated(unsafe) static var replies: [String: (Int, String)] = [:]
+    nonisolated(unsafe) static var asked: [String] = []
+    nonisolated(unsafe) static var delays: [String: Double] = [:]
+    private static let lock = NSLock()
+
+    override class func canInit(with request: URLRequest) -> Bool { request.url?.host == "generativelanguage.googleapis.com" }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+    override func stopLoading() {}
+    override func startLoading() {
+        let model = request.url!.lastPathComponent.replacingOccurrences(of: ":generateContent", with: "")
+        let (reply, delay): ((Int, String), Double) = Self.lock.withLock {
+            Self.asked.append(model)
+            return (Self.replies[model] ?? (503, #"{"error":{"code":503,"message":"high demand","status":"UNAVAILABLE"}}"#), Self.delays[model] ?? 0)
+        }
+        if delay > 0 {
+            DispatchQueue.global().asyncAfter(deadline: .now() + delay) { [weak self] in self?.finish(reply) }
+            return
+        }
+        finish(reply)
+    }
+
+    private func finish(_ reply: (Int, String)) {
+        client?.urlProtocol(self, didReceive: HTTPURLResponse(url: request.url!, statusCode: reply.0, httpVersion: nil, headerFields: nil)!,
+                            cacheStoragePolicy: .notAllowed)
+        client?.urlProtocol(self, didLoad: Data(reply.1.utf8))
+        client?.urlProtocolDidFinishLoading(self)
+    }
+}
+
+@Suite(.serialized)
+struct GeminiRaceTests {
+    private static let good: (Int, String) = (200, #"{"candidates":[{"content":{"parts":[{"text":"{\"readable\":true,\"kind\":\"arithmetic\",\"latex\":\"3+4\",\"expression\":\"3+4\",\"answer\":{\"display_lines\":[\"7\"],\"values\":[\"7\"]}}"}]},"finishReason":"STOP"}]}"#)
+
+    private func reader() -> GeminiMathReader {
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [FakeGeminiModels.self]
+        return GeminiMathReader(model: "gemini-3.5-flash-lite", key: "k", session: URLSession(configuration: configuration))
+    }
+
+    @Test func whenTheChosenModelIsBusyTheOtherAnswers() async throws {
+        FakeGeminiModels.asked = []
+        FakeGeminiModels.replies = ["gemini-flash-lite-latest": Self.good]
+        let reading = try await reader().read(image: OllamaMathReader.blankPicture, hint: .circled)
+        #expect(reading.answer?.displayLines == ["7"])
+        #expect(Set(FakeGeminiModels.asked.prefix(2)) == ["gemini-3.5-flash-lite", "gemini-flash-lite-latest"], "both asked at once")
+    }
+
+    @Test func whenBothRacersAreBusyTheRestAreTried() async throws {
+        FakeGeminiModels.asked = []
+        FakeGeminiModels.replies = ["gemini-3-flash-preview": Self.good]
+        let reading = try await reader().read(image: OllamaMathReader.blankPicture, hint: .equals)
+        #expect(reading.answer?.displayLines == ["7"])
+        #expect(FakeGeminiModels.asked.count == 4)
+    }
+
+    @Test func aRejectedKeyStopsAtOnce() async throws {
+        FakeGeminiModels.asked = []
+        let badKey: (Int, String) = (400, #"{"error":{"code":400,"message":"API key not valid","status":"INVALID_ARGUMENT","details":[{"reason":"API_KEY_INVALID"}]}}"#)
+        FakeGeminiModels.replies = ["gemini-3.5-flash-lite": badKey, "gemini-flash-lite-latest": badKey]
+        await #expect(throws: GeminiMathError.badKey(status: 400, message: "API key not valid")) {
+            try await reader().read(image: OllamaMathReader.blankPicture, hint: .equals)
+        }
+        #expect(FakeGeminiModels.asked.count <= 2, "no other model is tried with a bad key")
+    }
+
+    @Test func aSlowAnswerBringsInTheNextModel() async throws {
+        FakeGeminiModels.asked = []
+        FakeGeminiModels.delays = ["gemini-3.5-flash-lite": 20, "gemini-flash-lite-latest": 20]
+        defer { FakeGeminiModels.delays = [:] }
+        FakeGeminiModels.replies = ["gemini-3.5-flash-lite": Self.good, "gemini-flash-lite-latest": Self.good, "gemini-3.1-flash-lite": Self.good]
+        let started = ContinuousClock.now
+        let reading = try await reader().read(image: OllamaMathReader.blankPicture, hint: .equals)
+        #expect(reading.answer?.displayLines == ["7"])
+        #expect(ContinuousClock.now - started < .seconds(6), "answered by the hedge, not after the slow pair")
+        #expect(FakeGeminiModels.asked.contains("gemini-3.1-flash-lite"))
+    }
+
+    @Test func whenEveryModelIsBusyItSaysSo() async {
+        FakeGeminiModels.asked = []
+        FakeGeminiModels.replies = [:]
+        await #expect(throws: GeminiMathError.self) { try await reader().read(image: OllamaMathReader.blankPicture, hint: .equals) }
+        #expect(FakeGeminiModels.asked.count == 4)
+    }
+}
+
+// Circled math through the whole path with the real Gemini (the race included): handwriting synthesized on the page,
+// circled, solved. TEST_RUNNER_ETCH_GEMINI_KEY as for the writer's attempts.
+@MainActor
+@Suite(.serialized, .enabled(if: ProcessInfo.processInfo.environment["ETCH_GEMINI_KEY"] != nil))
+struct GeminiCircledLiveTests {
+    @Test(arguments: [
+        ("3x+2=8", ["x = 2"]),
+        ("2x=10", ["x = 5"]),
+        ("x+7=12", ["x = 5"]),
+        ("5x-3=12", ["x = 3"]),
+        ("3+4", ["7"]),
+        ("12x7", ["84"]),
+    ])
+    func circledMath(text: String, expected: [String]) async throws {
+        let key = try #require(ProcessInfo.processInfo.environment["ETCH_GEMINI_KEY"])
+        let reader = GeminiMathReader(key: key)
+        let strokes = InkGestureSynthesizer.handwriting(text, origin: CGPoint(x: 100, y: 300), style: .init(xHeight: 24))
+        let records = strokes.map(InkGestureSession.record(for:))
+        let region = MathRegion.Region(request: .circled, strokes: records, problem: records)
+        let started = ContinuousClock.now
+        let result = await MathSolver.solve(strokes: strokes, region: region, reader: { try await reader.read(image: $0, hint: $1) },
+                                            secondLook: false, transcribe: nil)
+        let took = ContinuousClock.now - started
+        guard case .answer(let lines, let reading) = result else {
+            Issue.record("\(text): no answer (\(result)) in \(took)")
+            return
+        }
+        print("ETCH-CIRCLED \(text) read \(reading.plainProblem ?? reading.latex) -> \(lines.joined(separator: "; ")) in \(took)")
+        #expect(MathLiveSuiteTests.grade(lines, against: expected), "\(text): \(lines)")
+    }
+}

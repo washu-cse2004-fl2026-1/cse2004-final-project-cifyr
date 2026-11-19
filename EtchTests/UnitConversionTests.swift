@@ -42,6 +42,19 @@ struct UnitConversionTests {
         #expect(conversion.amount == amount, "the amount is shown as written")
     }
 
+    // As the iPad's recognizer reads them (2026-11-19: "3 mph tokph").
+    @Test(arguments: [
+        ("3 mph tokph", "4.828", "km/h"),
+        ("3 mphto kph", "4.828", "km/h"),
+        ("3 mph to kph", "4.828", "km/h"),
+        ("5 kgtolb", "11.02", "lb"),
+    ])
+    func conversionsWithTheWordsRunTogether(text: String, result: String, unit: String) throws {
+        let conversion = try #require(UnitConversion.parse(text), "\(text) didn't read as a conversion")
+        #expect(conversion.result == result)
+        #expect(conversion.to == unit)
+    }
+
     @Test(arguments: ["1,5,0 km to m", "1,500,5 m to km", "1,5.5 km to m"])
     func numbersWithMixedSeparatorsAreNotConversions(text: String) {
         #expect(UnitConversion.parse(text) == nil)

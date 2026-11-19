@@ -122,7 +122,7 @@ struct InkGestureOverlay: View {
                     let fillable = session.fillableSelection
                     let style = session.selectionStyle
                     let isArea = session.selection?.isArea == true
-                    let width = SelectionActionBar.width(isArea: isArea, restyles: style != nil, fillable: fillable != nil, solves: !isArea)
+                    let width = SelectionActionBar.width(isArea: isArea, restyles: style != nil, fillable: fillable != nil, solves: !isArea && session.selectionLooksLikeMath)
                     let position = palettePosition(for: frame, width: width)
                     SelectionActionBar(
                         isArea: isArea,
@@ -150,7 +150,7 @@ struct InkGestureOverlay: View {
                         fill: fillable.map { target in (target.ink, { ink in act { session.fillSelection(with: ink) } }) },
                         // Room above for the fan's captions, or it opens below.
                         fansDown: position.y - SelectionActionBar.height / 2 < 150,
-                        onSolve: isArea ? nil : { act(session.solveSelection) }
+                        onSolve: isArea || !session.selectionLooksLikeMath ? nil : { act(session.solveSelection) }
                     )
                     .graphiteSketchIn(from: .top, seed: "selection-palette")
                     .position(position)

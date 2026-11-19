@@ -225,6 +225,47 @@ struct MathSessionTests {
         #expect(harness.session.selection != nil, "the selection stays")
     }
 
+    // On the iPad, Solve sent a circled "3+2" to Gemini, which was down; the iPad adds it itself now, at once.
+    @Test func aCircledSumIsSolvedOnTheIPad() async throws {
+        let calls = Calls()
+        let harness = harness(recognized: "3+2", calls: calls) { _ in throw GeminiMathError.http(status: 503, code: "UNAVAILABLE", message: "busy") }
+        let written = InkGestureSynthesizer.handwriting("3+2", origin: CGPoint(x: 100, y: 300))
+        harness.pencil(written)
+        harness.session.flushDeferred()
+        harness.pencil([InkGestureSynthesizer.loop(around: InkGestureSynthesizer.bounds(of: written))])
+        await harness.waitForRecognition()
+        #expect(harness.session.selectionLooksLikeMath)
+        #expect(harness.session.adoptPendingSelection())
+        harness.session.solveSelection()
+        #expect(readyLines(harness) == ["5"], "ready with no wait")
+        #expect(await calls.hints.isEmpty, "nothing sent to the reader")
+    }
+
+    @Test func wordsDontOfferSolve() async throws {
+        let harness = GestureHarness(recognizer: DelayedRecognizer(text: "ni", delay: .milliseconds(5)))
+        let written = InkGestureSynthesizer.handwriting("hi", origin: CGPoint(x: 100, y: 300))
+        harness.pencil(written)
+        harness.session.flushDeferred()
+        harness.pencil([InkGestureSynthesizer.loop(around: InkGestureSynthesizer.bounds(of: written))])
+        await harness.waitForRecognition()
+        #expect(!harness.session.selectionLooksLikeMath, "the iPad read \"hi\" as \"ni\"")
+    }
+
+    @Test(arguments: [("3+2", "5"), ("12 x 7 =", "84"), ("10 ÷ 4", "2.5"), ("(2+3)*4", "20")])
+    func sumsTheIPadDoesItself(text: String, answer: String) {
+        #expect(InkGestureSession.deviceArithmetic(text)?.answer == answer)
+    }
+
+    @Test(arguments: ["3x+2=4", "2x", "3+", "x+1", "3 mph tokph", "hi", "∫x dx"])
+    func notSumsForTheIPad(text: String) {
+        #expect(InkGestureSession.deviceArithmetic(text) == nil, "\(text)")
+    }
+
+    @Test(arguments: [("hi", false), ("ni", false), ("3+4", true), ("x²", true), ("3x+2=4", true), ("∫x dx", true), ("notes", false)])
+    func whatLooksLikeMath(text: String, math: Bool) {
+        #expect(InkGestureSession.looksLikeMath(text) == math)
+    }
+
     @Test func aCircledRequestAsksToSolveOrEvaluate() {
         let text = ClaudeMathPrompt.request(for: .circled)
         #expect(text.contains("solve it for its unknown") && text.contains("as if an \"=\" followed it"))

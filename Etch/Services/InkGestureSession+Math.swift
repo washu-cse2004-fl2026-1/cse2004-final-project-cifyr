@@ -91,12 +91,37 @@ extension InkGestureSession {
     // The selection bar's Solve: the selected ink is the problem, whatever it is ("3x^2 = x + 3", "∫x dx", "12 x 7"),
     // with no "=" written after it. The answer is worked out at once and shows faintly right of the selection; a tap
     // writes it there.
+    // What the selected (or still waiting) loop read as, when the recognizer read it.
+    var selectionText: String? {
+        selection?.recognizedText ?? (pendingSelection != nil ? proposal?.recognizedText : nil)
+    }
+
+    // The selection bar offers Solve only for what reads as math: a digit, or a sign words don't have. "hi" doesn't.
+    var selectionLooksLikeMath: Bool { selectionText.map(Self.looksLikeMath) ?? false }
+
+    static func looksLikeMath(_ text: String) -> Bool {
+        text.contains { $0.isNumber || "=+×÷^√∫∑Σπ≤≥<>²³⁴".contains($0) }
+    }
+
+    // Plain arithmetic the device can do itself ("3+2", "12 x 7 ="), from the recognizer's reading: digits, the four
+    // operations, decimal points, brackets and a trailing "=", with x only between digits as a times sign.
+    static func deviceArithmetic(_ text: String) -> InkMath.Solution? {
+        var plain = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        while plain.hasSuffix("=") { plain = String(plain.dropLast()).trimmingCharacters(in: .whitespaces) }
+        guard plain.contains(where: \.isNumber), plain.contains(where: { "+-−×÷*/x".contains($0) }),
+              plain.allSatisfy({ $0.isNumber || " +-−×÷*/().x".contains($0) }),
+              plain.range(of: #"(^|[^0-9 ])\s*x|x\s*($|[^0-9 ])"#, options: .regularExpression) == nil else { return nil }
+        return InkMath.solve(plain)
+    }
+
     func solveSelection() {
         guard let selection, !selection.strokeIDs.isEmpty else { return }
         let drawing = environment.drawing(selection.pageID)
         let records = drawing.strokes.filter { selection.strokeIDs.contains($0.id) }.map(cachedRecord)
         guard !records.isEmpty else { return }
-        guard let reader = environment.mathReader() else {
+        let reader = environment.mathReader()
+        let local = selection.recognizedText.flatMap(Self.deviceArithmetic)
+        guard reader != nil || local != nil else {
             logger.notice("Solve asked for, but no math reader is set up")
             environment.showStatus("Set up math in Settings to solve this")
             return
@@ -107,8 +132,15 @@ extension InkGestureSession {
         // Where an "=" would have ended: the answer starts a little right of the ink, level with its middle.
         let anchor = CGRect(x: bounds.maxX + xHeight * 0.6, y: bounds.midY, width: 0, height: 0)
         let region = MathRegion.Region(request: .circled, strokes: records, problem: records)
-        let job = MathJob(pageID: selection.pageID, equals: anchor, triggers: [], local: nil, region: region, reader: reader,
+        var job = MathJob(pageID: selection.pageID, equals: anchor, triggers: [], local: nil, region: region, reader: reader,
                           xHeight: xHeight, bounds: bounds.union(anchor))
+        // A sum is answered here at once, like "3+2=" is; nothing goes to the reader.
+        if let local {
+            logger.info("Solved the selected \(selection.recognizedText ?? "", privacy: .public) on the iPad: \(local.answer, privacy: .public)")
+            trace.log("math", pageID: selection.pageID, fields: ["raw": selection.recognizedText ?? "", "answer": local.answer, "via": "selection"])
+            job.outcome = .answer(lines: [local.answer], origin: CGPoint(x: anchor.minX, y: bounds.maxY), xHeight: xHeight, problem: nil,
+                                  hand: environment.handwriting?.hand, problemIDs: Set(records.map(\.id)))
+        }
         logger.info("Solving \(records.count) selected strokes at \(Self.describe(bounds), privacy: .public)")
         trace.log("math-solve-selection", pageID: selection.pageID, fields: ["strokes": "\(records.count)", "bounds": Self.describe(bounds)])
         endSelection()
@@ -194,8 +226,8 @@ extension InkGestureSession {
         var job = early ?? job
         job.proposalID = proposalID
         mathJob = job
-        if early?.outcome != nil {
-            logger.info("Offering to solve the = at \(Self.describe(job.equals), privacy: .public); read before it was offered")
+        if job.outcome != nil {
+            logger.info("Offering to solve the = at \(Self.describe(job.equals), privacy: .public); worked out before it was offered")
             return
         }
         let remoteAhead = environment.prefetchesMath()

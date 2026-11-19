@@ -446,6 +446,7 @@ enum MathSolver {
         switch error {
         case .missingKey, .badKey: "Math: Gemini key rejected"
         case .rateLimited: "Gemini's free limit is used up; try later"
+        case .http(let status, _, _) where status >= 500: "Gemini is busy; try again in a moment"
         case .network: "Math needs a connection"
         default: "Couldn't read that math"
         }

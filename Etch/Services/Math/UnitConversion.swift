@@ -91,14 +91,35 @@ struct UnitConversion: Equatable, Sendable {
         written = written.replacingOccurrences(of: "→", with: " to ").replacingOccurrences(of: "->", with: " to ")
             .replacingOccurrences(of: "º", with: "°").replacingOccurrences(of: "−", with: "-")
         let pattern = #"^(-?\d[\d,]*(?:\.\d+)?|-?\.\d+)\s*(.+?)\s+(?:to|in|into|as)\s+(.+)$"#
+        let amountPattern = #"^(-?\d[\d,]*(?:\.\d+)?|-?\.\d+)\s*(.+)$"#
         guard let regex = try? NSRegularExpression(pattern: pattern, options: .caseInsensitive),
-              let match = regex.firstMatch(in: written, range: NSRange(written.startIndex..., in: written)),
-              let amountRange = Range(match.range(at: 1), in: written),
-              let fromRange = Range(match.range(at: 2), in: written),
-              let toRange = Range(match.range(at: 3), in: written) else { return nil }
+              let amountRegex = try? NSRegularExpression(pattern: amountPattern),
+              let amountMatch = amountRegex.firstMatch(in: written, range: NSRange(written.startIndex..., in: written)),
+              let amountRange = Range(amountMatch.range(at: 1), in: written),
+              let restRange = Range(amountMatch.range(at: 2), in: written) else { return nil }
         let amount = String(written[amountRange])
-        guard let value = number(amount),
-              let pair = resolve(String(written[fromRange]), String(written[toRange])) else { return nil }
+        guard let value = number(amount) else { return nil }
+        var pair: (from: Unit, to: Unit)?
+        if let match = regex.firstMatch(in: written, range: NSRange(written.startIndex..., in: written)),
+           let fromRange = Range(match.range(at: 2), in: written), let toRange = Range(match.range(at: 3), in: written) {
+            pair = resolve(String(written[fromRange]), String(written[toRange]))
+        }
+        // The recognizer often runs "to" into the next unit ("3 mph tokph") or the last ("3 mphto kph"): any place
+        // the words split into two known units is the conversion.
+        if pair == nil {
+            let rest = String(written[restRange])
+            for joiner in [" to ", "to", " in ", " into ", "into"] {
+                var search = rest.startIndex..<rest.endIndex
+                while pair == nil, let found = rest.range(of: joiner, options: .caseInsensitive, range: search) {
+                    let from = rest[..<found.lowerBound].trimmingCharacters(in: .whitespaces)
+                    let to = rest[found.upperBound...].trimmingCharacters(in: .whitespaces)
+                    if !from.isEmpty, !to.isEmpty { pair = resolve(from, to) }
+                    search = found.upperBound..<rest.endIndex
+                }
+                if pair != nil { break }
+            }
+        }
+        guard let pair else { return nil }
         guard let converted = convert(value, from: pair.from, to: pair.to), converted.isFinite else {
             conversionLog.info("\(written, privacy: .public): the units don't convert into each other")
             return nil

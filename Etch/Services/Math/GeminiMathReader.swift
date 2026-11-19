@@ -56,43 +56,109 @@ struct GeminiMathReader: Sendable {
         self.timeout = timeout
     }
 
+    // Free models it may also ask, in order. On 2026-11-19 each of these, the chosen one included, turned requests away
+    // for "high demand" for minutes at a time while another answered in under 2 s; each has its own free quota.
+    static let fallbackModels = ["gemini-3.5-flash-lite", "gemini-flash-lite-latest", "gemini-3.1-flash-lite", "gemini-3-flash-preview"]
+
+    var models: [String] { [model] + Self.fallbackModels.filter { $0 != model } }
+
+    // The chosen model and the next race; the first good reading wins and the other is cancelled. When both are busy
+    // or fail, the rest are tried one at a time. A rejected key or picture stops at once: no model would take it.
     func read(image: Data, hint: MathHint) async throws -> MathReading {
         let started = ContinuousClock.now
-        Self.logger.info("Gemini math read starting: \(model, privacy: .public), hint \(String(describing: hint), privacy: .public), \(image.count) PNG bytes")
         do {
             try ClaudeMathReader.validatePNG(image)
         } catch let ClaudeMathError.invalidImage(reason) {
             throw GeminiMathError.invalidImage(reason)
         }
-        let request = makeRequest(image: image, hint: hint)
-        var data = Data()
-        var response = URLResponse()
+        let models = self.models
+        Self.logger.info("Gemini math read starting: racing \(models.prefix(2).joined(separator: " and "), privacy: .public), hint \(String(describing: hint), privacy: .public), \(image.count) PNG bytes")
+        var lastError: Error = GeminiMathError.decoding(reason: "no model was asked", raw: "")
         do {
-            // One retry for a dropped connection or Google's brief 503s.
-            for attempt in 1...2 {
-                do {
-                    (data, response) = try await session.data(for: request)
-                    if attempt == 1, let http = response as? HTTPURLResponse, [500, 503].contains(http.statusCode) {
-                        Self.logger.notice("Gemini answered HTTP \(http.statusCode); trying once more")
-                        try await Task.sleep(for: .milliseconds(500))
-                        continue
-                    }
-                    break
-                } catch let error as URLError where attempt == 1 && OllamaMathReader.transient.contains(error.code) {
-                    Self.logger.notice("Connection to Gemini dropped (URLError \(error.code.rawValue)); trying once more")
+            let launch = Launch()
+            return try await withThrowingTaskGroup(of: MathReading.self) { group in
+                for model in models.prefix(2) {
+                    await launch.claim(model)
+                    group.addTask { try await self.readOnce(image: image, hint: hint, model: model) }
                 }
+                // A slow answer is the free tier's queue, not the picture: the next model joins after `hedge`, the one
+                // after that a `hedge` later, unless a failure already brought it in.
+                for (index, model) in models.dropFirst(2).enumerated() {
+                    group.addTask {
+                        try await Task.sleep(for: Self.hedge * (index + 1))
+                        guard await launch.claim(model) else { throw Launch.AlreadyAsked() }
+                        Self.logger.notice("No answer in \(String(describing: Self.hedge * (index + 1)), privacy: .public); asking \(model, privacy: .public) too")
+                        return try await self.readOnce(image: image, hint: hint, model: model)
+                    }
+                }
+                var waiting = models.dropFirst(2)
+                while true {
+                    do {
+                        guard let reading = try await group.next() else { break }
+                        group.cancelAll()
+                        Self.logger.info("Gemini math read finished in \(String(describing: ContinuousClock.now - started), privacy: .public)")
+                        return reading
+                    } catch let error as GeminiMathError where !Self.isWorthAnotherModel(error) {
+                        group.cancelAll()
+                        throw error
+                    } catch is CancellationError {
+                        throw CancellationError()
+                    } catch is Launch.AlreadyAsked {
+                        continue
+                    } catch {
+                        lastError = error
+                        while let next = waiting.popFirst() {
+                            guard await launch.claim(next) else { continue }
+                            Self.logger.notice("A Gemini model failed (\(error.localizedDescription, privacy: .public)); asking \(next, privacy: .public)")
+                            group.addTask { try await self.readOnce(image: image, hint: hint, model: next) }
+                            break
+                        }
+                    }
+                }
+                throw lastError
             }
+        } catch let error as GeminiMathError {
+            Self.logger.error("Every Gemini model failed after \(String(describing: ContinuousClock.now - started), privacy: .public): \(error.localizedDescription, privacy: .public)")
+            throw error
+        }
+    }
+
+    static let hedge: Duration = .seconds(3)
+
+    // Which models a read has asked, so a hedge and a fallback never ask the same one twice.
+    private actor Launch {
+        struct AlreadyAsked: Error {}
+        private var asked: Set<String> = []
+
+        @discardableResult
+        func claim(_ model: String) -> Bool { asked.insert(model).inserted }
+    }
+
+    static func isWorthAnotherModel(_ error: GeminiMathError) -> Bool {
+        switch error {
+        case .badKey, .invalidImage, .missingKey: false
+        default: true
+        }
+    }
+
+    private func readOnce(image: Data, hint: MathHint, model: String) async throws -> MathReading {
+        let started = ContinuousClock.now
+        let request = makeRequest(image: image, hint: hint, model: model)
+        let data: Data, response: URLResponse
+        do {
+            (data, response) = try await session.data(for: request)
         } catch let error as URLError {
-            Self.logger.error("Network failure talking to Gemini: URLError \(error.code.rawValue) \(error.localizedDescription, privacy: .public)")
+            if error.code == .cancelled { throw CancellationError() }
+            Self.logger.error("Network failure asking \(model, privacy: .public): URLError \(error.code.rawValue) \(error.localizedDescription, privacy: .public)")
             throw GeminiMathError.network(code: error.code.rawValue, message: error.localizedDescription)
         }
         guard let http = response as? HTTPURLResponse else {
             throw GeminiMathError.decoding(reason: "the response wasn't HTTP", raw: String(decoding: data, as: UTF8.self))
         }
-        Self.logger.info("Gemini answered HTTP \(http.statusCode) in \(String(describing: ContinuousClock.now - started), privacy: .public), \(data.count) bytes")
+        Self.logger.info("\(model, privacy: .public) answered HTTP \(http.statusCode) in \(String(describing: ContinuousClock.now - started), privacy: .public), \(data.count) bytes")
         guard http.statusCode == 200 else { throw Self.httpError(status: http.statusCode, body: data) }
         let reading = OllamaMathReader.filledIn(OllamaMathReader.reclassified(try Self.decodeReading(from: data), hint: hint))
-        Self.logger.info("Gemini math read finished in \(String(describing: ContinuousClock.now - started), privacy: .public): readable \(reading.readable), kind \(reading.kind.rawValue, privacy: .public)")
+        Self.logger.info("\(model, privacy: .public) read it: readable \(reading.readable), kind \(reading.kind.rawValue, privacy: .public)")
         return reading
     }
 
@@ -108,7 +174,8 @@ struct GeminiMathReader: Sendable {
         Self.logger.info("Warmed the connection to Gemini for \(model, privacy: .public) in \(String(describing: ContinuousClock.now - started), privacy: .public)")
     }
 
-    func makeRequest(image: Data, hint: MathHint) -> URLRequest {
+    func makeRequest(image: Data, hint: MathHint, model: String? = nil) -> URLRequest {
+        let model = model ?? self.model
         let body = Self.requestBody(image: image, hint: hint, model: model).serialized()
         var request = URLRequest(url: endpoint.appending(path: "\(model):generateContent"), timeoutInterval: timeout)
         request.httpMethod = "POST"

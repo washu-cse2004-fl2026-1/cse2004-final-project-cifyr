@@ -45,6 +45,8 @@ struct InkGestureSelection: Equatable {
     var bounds: CGRect
     // The loop that made the selection, in page points, so a capture keeps exactly that shape.
     var outline: [CGPoint]?
+    // What the device's recognizer read the looped ink as; nil when it was picked another way.
+    var recognizedText: String?
 
     // Part of the page selected for its background alone.
     var isArea: Bool { strokeIDs.isEmpty && imageIDs.isEmpty }
