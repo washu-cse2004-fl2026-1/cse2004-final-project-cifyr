@@ -99,6 +99,8 @@ enum ClaudeMathPrompt {
     asked for in degrees is (asin(1/2))*180/pi.
     - percent: 15% is 0.15 and "15% of 80" is 0.15*80; percent change from a to b is (b - a)/a*100.
     - a mixed number 2 1/2 is (2 + 1/2).
+    - a root covers everything under its bar: √ with its bar over x + 3 is sqrt(x + 3); only when the bar stops \
+    after the x is it sqrt(x) + 3. When you can't tell where the bar ends, set readable to false.
     - kind other for what this syntax can't say: mod, gcd, lcm, floor, rounding, statistics of a list (mean, median, \
     standard deviation), complex numbers, base conversions. Still answer it in display_lines.
 

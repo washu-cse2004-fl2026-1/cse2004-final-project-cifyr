@@ -19,8 +19,11 @@ extension MathReading {
         return replacingAnswer(device)
     }
 
-    // A unit the arithmetic left behind ("m*Hz" for a wave's speed): the named unit (m/s) is written instead.
-    static func isLeftover(_ unit: String) -> Bool { unit.contains("Hz") && unit.count > 3 }
+    // A unit the arithmetic left behind ("m*Hz" for a wave's speed, "N*m/C" for a potential): the named unit (m/s, V)
+    // is written instead. A plain product ("N*m" of torque) or quotient ("km/h") stays as written.
+    static func isLeftover(_ unit: String) -> Bool {
+        (unit.contains("Hz") && unit.count > 3) || (unit.contains("*") && unit.contains("/"))
+    }
 
     static func leftoverUnit(in answer: Answer) -> Bool {
         (answer.displayLines + answer.values).contains { MathQuantity.unit(of: $0).map(isLeftover) ?? false }

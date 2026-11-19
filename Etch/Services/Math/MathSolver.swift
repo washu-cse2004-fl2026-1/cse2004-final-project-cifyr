@@ -142,6 +142,21 @@ enum MathSolver {
                 vouched = (linear || readAgain) && !digits(page).isEmpty
             }
         }
+        // The whole crop: after "x =" the problem is that line, and the equation with its root stands above it.
+        if let veto = rootVeto(problem: region.strokes, reading: reading) {
+            // Read once more, told where the bar ends; kept only if the new reading's root covers what the bar does.
+            let told = (recognized.map { $0 + ". " } ?? "") + "The square root's bar is drawn over several symbols: everything under the bar is inside the root."
+            let again = await read(strokes: strokes, region: region, reader: reader, note: note, recognized: told)
+            if case .answer(let lines, let reread) = again.result, again.checked, rootVeto(problem: region.strokes, reading: reread) == nil {
+                solverLog.info("Read again with the root's bar pointed out: \(reading.latex, privacy: .public) became \(reread.latex, privacy: .public)")
+                note("math-root", ["first": reading.latex, "latex": reread.latex, "settled by": "reading again"])
+                display = lines
+                reading = reread
+            } else {
+                note("math-root", ["latex": reading.latex, "issue": veto, "written": "unsure"])
+                unsure = true
+            }
+        }
         if let veto = dotVeto(problem: region.problem, reading: reading) {
             note("math-digits", ["latex": reading.latex, "issue": veto, "written": "unsure"])
             unsure = true
@@ -392,6 +407,57 @@ enum MathSolver {
         guard reading.latex.range(of: #"\d\.\d"#, options: .regularExpression) != nil, dotsRaised(problem) == true else { return nil }
         solverLog.notice("The reading has a decimal point but every dot on the page stands halfway up: \(reading.latex, privacy: .public)")
         return "times dot read as a decimal point"
+    }
+
+    // A root sign drawn with its bar over "x + 3" read as sqrt(x) + 3 (Gemini, 2026-11-19): every digit matched, so
+    // only the bar's reach shows it. The marks under each bar must all be inside the reading's roots.
+    static func rootVeto(problem: [InkGestureStrokeRecord], reading: MathReading) -> String? {
+        let bars = problem.compactMap { stroke in rootBar(stroke).map { (stroke.id, $0) } }
+        guard !bars.isEmpty else { return nil }
+        let fields = [reading.expression, reading.equation.map { "\($0.left)=\($0.right)" }].compactMap { $0 }
+        let widest = fields.flatMap(rootArguments).map { $0.filter { !$0.isWhitespace && $0 != "*" }.count }.max() ?? 0
+        for (id, bar) in bars {
+            // Within the sign's own height: a line written below it ("x =") isn't under the bar.
+            let under = problem.filter { $0.id != id && $0.bounds.midX > bar.minX && $0.bounds.midX < bar.maxX
+                && $0.bounds.minY >= bar.minY - 2 && $0.bounds.midY <= bar.maxY }
+            let marks = InkMath.markCount(of: under)
+            if marks > widest {
+                solverLog.notice("A root's bar covers \(marks) marks, but the reading's widest root holds \(widest) characters: \(reading.latex, privacy: .public)")
+                return "root bar covers more than the reading's root"
+            }
+        }
+        return nil
+    }
+
+    // The bar of a root sign drawn in one stroke: its last stretch runs level along the stroke's top for at least half
+    // its width, after the tick has come up from below. Nil for any other stroke.
+    static func rootBar(_ stroke: InkGestureStrokeRecord) -> CGRect? {
+        let bounds = stroke.bounds
+        guard stroke.points.count >= 4, bounds.width > bounds.height * 1.2, bounds.height > 8 else { return nil }
+        let top = bounds.minY + bounds.height * 0.18
+        var start = stroke.points.count
+        while start > 0, stroke.points[start - 1].y <= top { start -= 1 }
+        guard start < stroke.points.count - 1, start > 0 else { return nil }
+        let level = stroke.points[start...]
+        guard let left = level.map(\.x).min(), let right = level.map(\.x).max(), right - left >= bounds.width * 0.5,
+              right >= bounds.maxX - 2, stroke.points[..<start].contains(where: { $0.y >= bounds.minY + bounds.height * 0.7 }) else { return nil }
+        return CGRect(x: left, y: bounds.minY, width: right - left, height: bounds.height)
+    }
+
+    // What's inside each sqrt( ... ) or cbrt( ... ).
+    static func rootArguments(_ text: String) -> [String] {
+        var found: [String] = []
+        var search = text.startIndex
+        while let open = text.range(of: #"(?:sqrt|cbrt)\("#, options: .regularExpression, range: search..<text.endIndex) {
+            var depth = 1, index = open.upperBound
+            while index < text.endIndex, depth > 0 {
+                if text[index] == "(" { depth += 1 } else if text[index] == ")" { depth -= 1 }
+                if depth > 0 { index = text.index(after: index) }
+            }
+            found.append(String(text[open.upperBound..<index]))
+            search = index < text.endIndex ? text.index(after: index) : text.endIndex
+        }
+        return found
     }
 
     // Whether every dot on the page stands halfway up the digits; nil when there are no dots to judge.

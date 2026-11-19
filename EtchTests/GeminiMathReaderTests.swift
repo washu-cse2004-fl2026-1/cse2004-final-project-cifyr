@@ -218,10 +218,10 @@ struct GeminiRaceTests {
 
     @Test func whenTheChosenModelIsBusyTheOtherAnswers() async throws {
         FakeGeminiModels.asked = []
-        FakeGeminiModels.replies = ["gemini-flash-lite-latest": Self.good]
+        FakeGeminiModels.replies = ["gemini-3.1-flash-lite": Self.good]
         let reading = try await reader().read(image: OllamaMathReader.blankPicture, hint: .circled)
         #expect(reading.answer?.displayLines == ["7"])
-        #expect(Set(FakeGeminiModels.asked.prefix(2)) == ["gemini-3.5-flash-lite", "gemini-flash-lite-latest"], "both asked at once")
+        #expect(Set(FakeGeminiModels.asked.prefix(2)) == ["gemini-3.5-flash-lite", "gemini-3.1-flash-lite"], "both asked at once")
     }
 
     @Test func whenBothRacersAreBusyTheRestAreTried() async throws {
@@ -229,13 +229,13 @@ struct GeminiRaceTests {
         FakeGeminiModels.replies = ["gemini-3-flash-preview": Self.good]
         let reading = try await reader().read(image: OllamaMathReader.blankPicture, hint: .equals)
         #expect(reading.answer?.displayLines == ["7"])
-        #expect(FakeGeminiModels.asked.count == 4)
+        #expect(FakeGeminiModels.asked.count == 3)
     }
 
     @Test func aRejectedKeyStopsAtOnce() async throws {
         FakeGeminiModels.asked = []
         let badKey: (Int, String) = (400, #"{"error":{"code":400,"message":"API key not valid","status":"INVALID_ARGUMENT","details":[{"reason":"API_KEY_INVALID"}]}}"#)
-        FakeGeminiModels.replies = ["gemini-3.5-flash-lite": badKey, "gemini-flash-lite-latest": badKey]
+        FakeGeminiModels.replies = ["gemini-3.5-flash-lite": badKey, "gemini-3.1-flash-lite": badKey]
         await #expect(throws: GeminiMathError.badKey(status: 400, message: "API key not valid")) {
             try await reader().read(image: OllamaMathReader.blankPicture, hint: .equals)
         }
@@ -244,30 +244,30 @@ struct GeminiRaceTests {
 
     @Test func aSlowAnswerBringsInTheNextModel() async throws {
         FakeGeminiModels.asked = []
-        FakeGeminiModels.delays = ["gemini-3.5-flash-lite": 20, "gemini-flash-lite-latest": 20]
+        FakeGeminiModels.delays = ["gemini-3.5-flash-lite": 20, "gemini-3.1-flash-lite": 20]
         defer { FakeGeminiModels.delays = [:] }
-        FakeGeminiModels.replies = ["gemini-3.5-flash-lite": Self.good, "gemini-flash-lite-latest": Self.good, "gemini-3.1-flash-lite": Self.good]
+        FakeGeminiModels.replies = ["gemini-3.5-flash-lite": Self.good, "gemini-3.1-flash-lite": Self.good, "gemini-3-flash-preview": Self.good]
         let started = ContinuousClock.now
         let reading = try await reader().read(image: OllamaMathReader.blankPicture, hint: .equals)
         #expect(reading.answer?.displayLines == ["7"])
         #expect(ContinuousClock.now - started < .seconds(6), "answered by the hedge, not after the slow pair")
-        #expect(FakeGeminiModels.asked.contains("gemini-3.1-flash-lite"))
+        #expect(FakeGeminiModels.asked.contains("gemini-3-flash-preview"))
     }
 
     private static let unreadable: (Int, String) = (200, #"{"candidates":[{"content":{"parts":[{"text":"{\"readable\":false,\"kind\":\"arithmetic\",\"latex\":\"(3+2\"}"}]},"finishReason":"STOP"}]}"#)
 
     @Test func aModelThatCantReadItLosesToOneThatCan() async throws {
         FakeGeminiModels.asked = []
-        FakeGeminiModels.delays = ["gemini-flash-lite-latest": 0.3]
+        FakeGeminiModels.delays = ["gemini-3.1-flash-lite": 0.3]
         defer { FakeGeminiModels.delays = [:] }
-        FakeGeminiModels.replies = ["gemini-3.5-flash-lite": Self.unreadable, "gemini-flash-lite-latest": Self.good]
+        FakeGeminiModels.replies = ["gemini-3.5-flash-lite": Self.unreadable, "gemini-3.1-flash-lite": Self.good]
         let reading = try await reader().read(image: OllamaMathReader.blankPicture, hint: .equals)
         #expect(reading.readable && reading.answer?.displayLines == ["7"], "the quick \"(3+2\" didn't win")
     }
 
     @Test func twoThatCantReadItSettleItAtOnce() async throws {
         FakeGeminiModels.asked = []
-        FakeGeminiModels.replies = ["gemini-3.5-flash-lite": Self.unreadable, "gemini-flash-lite-latest": Self.unreadable]
+        FakeGeminiModels.replies = ["gemini-3.5-flash-lite": Self.unreadable, "gemini-3.1-flash-lite": Self.unreadable]
         let started = ContinuousClock.now
         let reading = try await reader().read(image: OllamaMathReader.blankPicture, hint: .equals)
         #expect(!reading.readable)
@@ -279,7 +279,7 @@ struct GeminiRaceTests {
         FakeGeminiModels.replies = [:]
         let started = ContinuousClock.now
         await #expect(throws: GeminiMathError.self) { try await reader().read(image: OllamaMathReader.blankPicture, hint: .equals) }
-        #expect(FakeGeminiModels.asked.count == 4)
+        #expect(FakeGeminiModels.asked.count == 3)
         #expect(ContinuousClock.now - started < .seconds(2), "four quick refusals end the read at once, not at the 6 s hedge")
     }
 

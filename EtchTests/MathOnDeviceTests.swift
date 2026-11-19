@@ -192,6 +192,16 @@ struct MathOnDeviceTests {
         #expect(NumberForm.handwritten(["1.204e24", "x = 3.2E-19", "2e+5", "e^2"]) == ["1.204×10^24", "x = 3.2×10^-19", "2×10^5", "e^2"])
     }
 
+    // From the live run: a potential written "359.6 N*m/C" and a wave's speed "340 m*Hz" are written in volts and m/s.
+    @Test func unitsTheArithmeticLeftBehindAreNamed() {
+        let potential = reading(.quantity, expression: "(8.99e9 N*m^2/C^2)*(4e-9 C)/(0.1 m)", display: ["359.6 N*m/C"], values: ["359.6 N*m/C"])
+        #expect(potential.recomputingOnDevice().answer?.displayLines == ["360 V"], "volts, to the figures the data has")
+        let wave = reading(.quantity, expression: "(500 Hz)*(0.68 m)", display: ["340 m*Hz"], values: ["340 m*Hz"])
+        #expect(wave.recomputingOnDevice().answer?.displayLines == ["340 m/s"])
+        let torque = reading(.quantity, expression: "(5 N)*(2 m)", display: ["10 N*m"], values: ["10 N*m"])
+        #expect(torque.recomputingOnDevice().answer?.displayLines == ["10 N*m"], "a plain product stays")
+    }
+
     // The reader's own rounding in scientific notation is checked to its figures, either way it's written.
     @Test func scientificNotationAnswersAreCheckedToTheirFigures() {
         for shown in ["1.204e24", "1.204×10^24", "1.204*10^24", "1.204 × 10^(24)"] {

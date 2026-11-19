@@ -185,7 +185,7 @@ struct MathLiveSuiteTests {
             p("chemistry", "ideal gas moles", text(["(1 atm)(22.4 L) / ((0.0821 L atm/(mol K))(273 K)) ="], xHeight: 11), ["1.00 mol"]),
             p("chemistry", "pH", text(["pH of 0.001 M HCl ="], xHeight: 16), ["3"]),
             p("chemistry", "moles from mass", text(["36 g of H2O in mol ="], xHeight: 16), ["2.00 mol"]),
-            p("chemistry", "pH from scientific notation", text(["pH of 2.5e-3 M HCl ="], xHeight: 16), ["2.60"]),
+            p("chemistry", "pH from scientific notation", text(["pH of 2.5e-3 M HCl ="], xHeight: 16), ["2.602"]),
             // Physics 2: electricity and magnetism
             p("physics", "field of a point charge", text(["(8.99e9 N m^2/C^2)(5e-6 C)/(0.2 m)^2 ="], xHeight: 12), ["1.12e6 N/C"]),
             p("physics", "potential of a point charge", text(["(8.99e9 N m^2/C^2)(4e-9 C)/(0.1 m) ="], xHeight: 12), ["359.6 V"]),

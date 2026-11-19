@@ -58,7 +58,9 @@ struct GeminiMathReader: Sendable {
 
     // Free models it may also ask, in order. On 2026-11-19 each of these, the chosen one included, turned requests away
     // for "high demand" for minutes at a time while another answered in under 2 s; each has its own free quota.
-    static let fallbackModels = ["gemini-3.5-flash-lite", "gemini-flash-lite-latest", "gemini-3.1-flash-lite", "gemini-3-flash-preview"]
+    // gemini-flash-lite-latest isn't here: it's another name for 3.5 Flash-Lite and its 429s named that model's daily
+    // quota, so racing it against the default asked the same model twice.
+    static let fallbackModels = ["gemini-3.5-flash-lite", "gemini-3.1-flash-lite", "gemini-3-flash-preview"]
 
     var models: [String] { [model] + Self.fallbackModels.filter { $0 != model } }
 

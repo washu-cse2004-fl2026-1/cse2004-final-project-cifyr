@@ -540,6 +540,47 @@ struct MathSessionTests {
         #expect(!MathSolver.onlyDropped(page: "3+3", reading: "3+3"))
     }
 
+    // From the live run: Gemini read "√(x + 3) = 5" with the bar over x + 3 as sqrt(x) + 3 = 5 and offered 4.
+    @Test func aRootReadNarrowerThanItsBarIsMarked() async throws {
+        let strokes = MathAnswerWriter.strokes(lines: ["√(x + 3) = 5"], origin: CGPoint(x: 100, y: 300), xHeight: 20,
+                                               ink: PKInk(.pen, color: .black), width: 3)
+        let records = strokes.map(InkGestureSession.record(for:))
+        #expect(records.contains { MathSolver.rootBar($0) != nil }, "the root sign's bar is found")
+        let problem = Array(records.dropLast(3))
+        let misread = MathReading(readable: true, kind: .solve, latex: "\\sqrt{x} + 3 = 5", variable: "x", expression: nil,
+                                  equation: MathReading.Equation(left: "sqrt(x) + 3", right: "5"), lower: nil, upper: nil,
+                                  matrixOperation: nil, matrices: nil, answer: nil)
+        #expect(MathSolver.rootVeto(problem: problem, reading: misread) != nil)
+        let right = MathReading(readable: true, kind: .solve, latex: "\\sqrt{x + 3} = 5", variable: "x", expression: nil,
+                                equation: MathReading.Equation(left: "sqrt(x + 3)", right: "5"), lower: nil, upper: nil,
+                                matrixOperation: nil, matrices: nil, answer: nil)
+        #expect(MathSolver.rootVeto(problem: problem, reading: right) == nil)
+        #expect(MathSolver.rootArguments("2*sqrt(x+(1))+cbrt(8)") == ["x+(1)", "8"])
+    }
+
+    @Test func aRootMisreadIsReadAgainWithItsBarPointedOut() async throws {
+        let strokes = MathAnswerWriter.strokes(lines: ["√(9 + 7) ="], origin: CGPoint(x: 100, y: 300), xHeight: 20,
+                                               ink: PKInk(.pen, color: .black), width: 3)
+        let records = strokes.map(InkGestureSession.record(for:))
+        let equals = Array(records.suffix(2))
+        let region = try #require(MathRegion.region(leftOf: equals.reduce(CGRect.null) { $0.union($1.bounds) }, equalsStrokes: equals, in: Array(records.dropLast(2))))
+        let misread = MathReading(readable: true, kind: .evaluate, latex: "sqrt(9) + 7", variable: nil, expression: "sqrt(9) + 7", equation: nil,
+                                  lower: nil, upper: nil, matrixOperation: nil, matrices: nil,
+                                  answer: MathReading.Answer(displayLines: ["10"], values: ["10"], expression: nil, matrix: nil))
+        let right = MathReading(readable: true, kind: .evaluate, latex: "sqrt(9 + 7)", variable: nil, expression: "sqrt(9 + 7)", equation: nil,
+                                lower: nil, upper: nil, matrixOperation: nil, matrices: nil,
+                                answer: MathReading.Answer(displayLines: ["4"], values: ["4"], expression: nil, matrix: nil))
+        let calls = Calls()
+        let result = await MathSolver.solve(strokes: strokes, region: region, reader: { picture, hint in
+            await calls.record(picture, hint)
+            if case .recheck(_, let told) = hint, told.contains("bar") { return right }
+            return misread
+        }, secondLook: false)
+        guard case .answer(let lines, _) = result else { Issue.record("no answer"); return }
+        #expect(lines == ["4"], "the second reading, whose root covers the bar")
+        #expect(await calls.hints.count == 2)
+    }
+
     @Test func aRecheckAsksWithTheRecognizersText() {
         let request = ClaudeMathPrompt.request(for: .recheck(.equals, recognized: "3x4:1 / 2"))
         #expect(request.hasPrefix(ClaudeMathPrompt.request(for: .equals)))
