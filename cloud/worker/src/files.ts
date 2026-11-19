@@ -5,9 +5,10 @@
 // file, and the copy it replaced is kept as a conflict version for the sync engine to merge. Nothing but a tombstone
 // is ever deleted.
 
+import { clock, type ClockEnv } from "./clock";
 import { meter, type MeterEnv } from "./meter";
 
-export interface FilesEnv extends MeterEnv {
+export interface FilesEnv extends MeterEnv, ClockEnv {
   FILES: R2Bucket;
 }
 
@@ -107,6 +108,7 @@ export async function writeFile(env: FilesEnv, user: string, path: string, body:
       : await env.FILES.put(key, body);
     if (written) {
       await meter(env).record({ bytes: written.size - (current?.size ?? 0) + keptBytes, classA: extraA, classB: extraB });
+      await clock(env, user).bump();
       console.log("Wrote file", { user, path, size: written.size, conflicted, attempt });
       return { etag: written.httpEtag, size: written.size, modified: written.uploaded.toISOString(), conflicted };
     }
@@ -129,6 +131,7 @@ export async function deleteTombstone(env: FilesEnv, user: string, path: string)
   if (!path.startsWith("tombstones/")) throw new FilesError(`Only tombstones are ever deleted, not ${path}`, 403);
   // Deletes are free; the few bytes a tombstone held come off the total at the hourly recount.
   await env.FILES.delete(filesKey(user, path));
+  await clock(env, user).bump();
   console.log("Removed a tombstone", { user, path });
 }
 
@@ -152,6 +155,7 @@ export async function resolveConflicts(env: FilesEnv, user: string, path: string
   const keys = objects.map((object) => object.key);
   if (keys.length) await env.FILES.delete(keys);
   await meter(env).record({ bytes: -objects.reduce((sum, object) => sum + object.size, 0) });
+  if (keys.length) await clock(env, user).bump();
   console.log("Resolved conflict versions", { user, path, count: keys.length });
   return keys.length;
 }

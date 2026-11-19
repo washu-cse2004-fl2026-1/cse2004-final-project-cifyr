@@ -14,10 +14,13 @@ import {
 import { budgets, meter } from "./meter";
 
 export { UsageMeter } from "./meter";
+export { LibraryClock } from "./clock";
+import { clock } from "./clock";
 
 // Routes, all JSON except file bodies:
 //   POST   /v1/auth/google|apple    {identityToken} -> {token, userID}
 //   GET    /v1/account              -> {userID}
+//   GET    /v1/version              -> {version}: goes up with every change to the library
 //   GET    /v1/files                -> {files: [{path, size, modified, etag, conflicts}]}
 //   GET    /v1/files/<path>         -> the file, with its ETag
 //   PUT    /v1/files/<path>         body, optional If-Match -> {etag, size, modified, conflicted}
@@ -60,6 +63,8 @@ async function route(request: Request, env: Env): Promise<Response> {
 
   const user = await sessionUser(request, env);
   if (path === "/v1/account" && request.method === "GET") return json({ userID: user });
+  // Polled every few seconds by open devices; costs no R2 operations.
+  if (path === "/v1/version" && request.method === "GET") return json({ version: await clock(env, user).current() });
   if (path === "/v1/usage" && request.method === "GET") return json({ usage: await meter(env).current(), budgets });
 
   if (path === "/v1/files" && request.method === "GET") return json({ files: await listFiles(env, user) });

@@ -2,7 +2,8 @@ import SwiftUI
 
 // Sync with Etch's own server (cloud/worker), on while the writer is signed in to their Etch account, for a settings
 // page to bind to: Text(sync.statusText); Button("Sync now") { sync.syncNow() }; sync.account for signing in and out.
-// Rounds run at launch, on leaving and returning to the app, and every couple of minutes while open. It replaced
+// Rounds run at launch, on leaving and returning to the app, a few seconds after an edit, and while open whenever the
+// server's library version (polled every 20 s, free) moves, with a full round every 10 minutes regardless. It replaced
 // iCloud, which never synced on a device: the app is signed by a free team, which can't use iCloud.
 @MainActor
 final class SyncController: ObservableObject {
@@ -59,6 +60,12 @@ final class SyncController: ObservableObject {
     private let engine: SyncEngine?
     private let defaults: UserDefaults
     private let periodicInterval: Duration
+    private let fullRoundInterval: TimeInterval
+    private let editDelay: Duration
+    private let libraryVersion: (@Sendable () async throws -> Int)?
+    // The server's version when the last good round began; a poll that finds another one means another device wrote.
+    private var syncedVersion: Int?
+    private var editSync: Task<Void, Never>?
     private let watchesICloud: Bool
     private let logger = SyncLog.logger
     private var libraryLoaded = false
@@ -74,10 +81,16 @@ final class SyncController: ObservableObject {
     let account: EtchAccount?
 
     // `engine` nil: test runs, where syncing a throwaway library into the writer's iCloud must never happen.
-    init(engine: SyncEngine?, defaults: UserDefaults = .standard, periodicInterval: Duration = .seconds(120), watchesICloud: Bool = false,
-         account: EtchAccount? = nil) {
+    // `periodicInterval`: how often an open iPad asks whether the library moved. Each answer is a Worker request and
+    // no R2 operation; a round (two list calls, plus the files that changed) runs only when it moved.
+    init(engine: SyncEngine?, defaults: UserDefaults = .standard, periodicInterval: Duration = .seconds(20), watchesICloud: Bool = false,
+         account: EtchAccount? = nil, libraryVersion: (@Sendable () async throws -> Int)? = nil,
+         fullRoundInterval: TimeInterval = 10 * 60, editDelay: Duration = .seconds(8)) {
         self.engine = engine
         self.account = account
+        self.libraryVersion = libraryVersion
+        self.fullRoundInterval = fullRoundInterval
+        self.editDelay = editDelay
         self.defaults = defaults
         self.periodicInterval = periodicInterval
         self.watchesICloud = watchesICloud
@@ -116,13 +129,27 @@ final class SyncController: ObservableObject {
         }
         let stateURL = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
             .appendingPathComponent("EtchSync/state.json")
+        let remote = WorkerSyncRemote(baseURL: url) { EtchAccount.currentToken() }
         let engine = SyncEngine(
             local: AppStoreSyncLocal(store: store, repository: repository),
-            remote: WorkerSyncRemote(baseURL: url) { EtchAccount.currentToken() },
+            remote: remote,
             stateStore: SyncStateStore(url: stateURL),
             deviceName: UIDevice.current.name
         )
-        return SyncController(engine: engine, account: EtchAccount())
+        let controller = SyncController(engine: engine, account: EtchAccount(), libraryVersion: { try await remote.libraryVersion() })
+        store.onLocalChange = { [weak controller] in controller?.localChanged() }
+        return controller
+    }
+
+    // An edit was saved: it goes up once the writer pauses, so a burst of strokes is one round, not one each.
+    func localChanged() {
+        guard isEnabled, engine != nil, libraryLoaded else { return }
+        editSync?.cancel()
+        editSync = Task { [weak self, editDelay] in
+            try? await Task.sleep(for: editDelay)
+            guard !Task.isCancelled else { return }
+            self?.requestSync("edited", safePoint: false)
+        }
     }
 
     func syncNow() {
@@ -218,10 +245,13 @@ final class SyncController: ObservableObject {
 
     private func runRound(engine: SyncEngine, safePoint: Bool, reason: String) async {
         lastRoundStarted = .now
+        // Read before the round, so a write another device makes during it still shows as a change afterwards.
+        let startVersion = try? await libraryVersion?()
         status = .syncing
         logger.info("Sync round for \(reason, privacy: .public), safe point \(safePoint)")
         do {
             let report = try await engine.run(safePoint: safePoint)
+            if report.failures.isEmpty { syncedVersion = startVersion }
             lastSyncedAt = report.finishedAt
             defaults.set(report.finishedAt, forKey: Self.lastSyncedKey)
             if !report.conflicts.isEmpty { lastConflicts = report.conflicts }
@@ -264,13 +294,31 @@ final class SyncController: ObservableObject {
         }
     }
 
+    // Asks the server whether the library moved since the last good round; a full round runs every so often anyway.
+    private func pollForChanges() async {
+        guard isEnabled, running == nil else { return }
+        if lastRoundStarted.map({ Date.now.timeIntervalSince($0) >= fullRoundInterval }) ?? true {
+            requestSync("full round due", safePoint: false)
+            return
+        }
+        guard let libraryVersion else { return }
+        do {
+            let version = try await libraryVersion()
+            guard version != syncedVersion else { return }
+            logger.info("The server's library moved (\(self.syncedVersion.map(String.init) ?? "unknown", privacy: .public) to \(version)); syncing")
+            requestSync("library changed elsewhere", safePoint: false)
+        } catch {
+            logger.notice("Couldn't ask the server whether the library changed: \(error.localizedDescription, privacy: .public)")
+        }
+    }
+
     private func startPeriodic() {
         guard periodic == nil, engine != nil, isEnabled else { return }
         periodic = Task { [weak self, periodicInterval] in
             while !Task.isCancelled {
                 try? await Task.sleep(for: periodicInterval)
                 guard !Task.isCancelled, let self else { return }
-                self.requestSync("periodic", safePoint: false)
+                await self.pollForChanges()
             }
         }
     }

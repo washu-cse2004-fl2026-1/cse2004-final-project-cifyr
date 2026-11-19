@@ -65,6 +65,15 @@ actor WorkerSyncRemote: SyncRemote {
         let files: [Entry]
     }
 
+    // The library's version on the server: it goes up with every change from any device, and asking costs no storage
+    // operations, so an open iPad can ask often and sync only when it moved.
+    func libraryVersion() async throws -> Int {
+        struct Version: Decodable { let version: Int }
+        let data = try await send("GET", "v1/version", path: "the library version").data
+        guard let reply = try? JSONDecoder().decode(Version.self, from: data) else { throw Failure.unreadable(path: "the library version", reason: "not a number") }
+        return reply.version
+    }
+
     func listFiles() async throws -> [String: RemoteFile] {
         let data = try await send("GET", "v1/files", path: "the file list").data
         let listing: Listing

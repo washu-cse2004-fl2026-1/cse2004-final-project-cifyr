@@ -201,3 +201,19 @@ describe("signing in with Google", () => {
     expect(google.userID).not.toBe(apple.userID);
   });
 });
+
+describe("the library version devices poll", () => {
+  it("goes up with each change to a writer's library and only theirs", async () => {
+    const mine = await signIn(), theirs = await signIn();
+    const version = async (token: string) => ((await (await call("/v1/version", { token })).json()) as { version: number }).version;
+    expect(await version(mine)).toBe(0);
+    await call("/v1/files/folders/A.json", { method: "PUT", token: mine, body: "{}" });
+    expect(await version(mine)).toBe(1);
+    await call("/v1/files/tombstones/folder-A.json", { method: "PUT", token: mine, body: "{}" });
+    await call("/v1/files/tombstones/folder-A.json", { method: "DELETE", token: mine });
+    expect(await version(mine)).toBe(3);
+    expect(await version(theirs), "another writer's library didn't change").toBe(0);
+    await call("/v1/files", { token: mine });
+    expect(await version(mine), "reading changes nothing").toBe(3);
+  });
+});

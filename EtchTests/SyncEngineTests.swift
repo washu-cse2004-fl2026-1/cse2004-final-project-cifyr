@@ -129,8 +129,11 @@ actor MemoryRemote: SyncRemote {
 
     func accountStatus() async -> SyncAccountStatus { account }
 
+    private(set) var listings = 0
+
     func listFiles() async throws -> [String: RemoteFile] {
         if offline { throw URLError(.notConnectedToInternet) }
+        listings += 1
         var listing: [String: RemoteFile] = [:]
         for (path, file) in files where !hiddenFromListing.contains(path) {
             let downloaded = !notDownloaded.contains(path)

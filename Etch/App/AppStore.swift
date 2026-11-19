@@ -1292,6 +1292,7 @@ final class AppStore: ObservableObject {
             return false
         }
         unrecordedSaves[notebookID, default: []].insert(pageID)
+        onLocalChange()
         guard !whileWriting, recordingDeferrals == 0 else {
             logger.debug("Saved page \(pageID.uuidString, privacy: .public); the library records it later")
             return true
@@ -1305,7 +1306,11 @@ final class AppStore: ObservableObject {
     private func writeLibrary() async throws {
         librarySequence += 1
         try await repository.saveLibrary(library, sequence: librarySequence)
+        onLocalChange()
     }
+
+    // Called after every saved change to the library or a page; sync uses it to send edits soon after they're made.
+    var onLocalChange: () -> Void = {}
 
     private func persistLibrary(operation: String) async {
         guard !libraryLoadFailed else {
