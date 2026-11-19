@@ -1,0 +1,231 @@
+import Foundation
+import PencilKit
+import Testing
+@testable import Etch
+
+// The iPad's side of Etch's own sync server. A stand-in server in memory answers like cloud/worker does (its own tests
+// cover the real one), so these check what the iPad sends and how it reads the replies. Set ETCH_SYNC_URL and
+// ETCH_SYNC_TOKEN to run the live check against `wrangler dev`.
+final class FakeEtchServer: URLProtocol {
+    struct Stored { var data: Data; var etag: String; var modified: Date }
+    nonisolated(unsafe) static var files: [String: Stored] = [:]
+    nonisolated(unsafe) static var conflicts: [String: [Data]] = [:]
+    nonisolated(unsafe) static var requests: [URLRequest] = []
+    nonisolated(unsafe) static var token = "session-token"
+    private static let lock = NSLock()
+
+    static func reset() {
+        lock.withLock { files = [:]; conflicts = [:]; requests = [] }
+    }
+
+    override class func canInit(with request: URLRequest) -> Bool { request.url?.host == "sync.etch.test" }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+    override func stopLoading() {}
+
+    private func reply(_ status: Int, _ body: Data = Data(), headers: [String: String] = [:]) {
+        let response = HTTPURLResponse(url: request.url!, statusCode: status, httpVersion: nil, headerFields: headers)!
+        client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+        client?.urlProtocol(self, didLoad: body)
+        client?.urlProtocolDidFinishLoading(self)
+    }
+
+    private func json(_ object: Any, _ status: Int = 200) {
+        reply(status, try! JSONSerialization.data(withJSONObject: object))
+    }
+
+    override func startLoading() {
+        var request = request
+        if request.httpBody == nil, let stream = request.httpBodyStream {
+            stream.open()
+            var body = Data()
+            let buffer = UnsafeMutablePointer<UInt8>.allocate(capacity: 65_536)
+            while stream.hasBytesAvailable { let n = stream.read(buffer, maxLength: 65_536); if n <= 0 { break }; body.append(buffer, count: n) }
+            buffer.deallocate()
+            stream.close()
+            request.httpBody = body
+        }
+        Self.lock.lock()
+        defer { Self.lock.unlock() }
+        Self.requests.append(request)
+        guard request.value(forHTTPHeaderField: "authorization") == "Bearer \(Self.token)" else { return json(["error": "Sign in first"], 401) }
+        let route = request.url!.path, method = request.httpMethod ?? "GET"
+        let stamp = ISO8601DateFormatter()
+        stamp.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        if route == "/v1/account" { return json(["userID": "apple.test"]) }
+        if route == "/v1/files" {
+            return json(["files": Self.files.sorted { $0.key < $1.key }.map { path, file in
+                ["path": path, "size": file.data.count, "modified": stamp.string(from: file.modified), "etag": file.etag,
+                 "conflicts": !(Self.conflicts[path] ?? []).isEmpty] as [String: Any]
+            }])
+        }
+        if route.hasPrefix("/v1/files/") {
+            let path = String(route.dropFirst("/v1/files/".count))
+            switch method {
+            case "GET":
+                guard let file = Self.files[path] else { return json(["error": "No file"], 404) }
+                return reply(200, file.data, headers: ["etag": file.etag])
+            case "PUT":
+                var conflicted = false
+                if let current = Self.files[path], let base = request.value(forHTTPHeaderField: "if-match"), base != current.etag {
+                    Self.conflicts[path, default: []].append(current.data)
+                    conflicted = true
+                }
+                let file = Stored(data: request.httpBody ?? Data(), etag: "\"\(UUID().uuidString)\"", modified: Date())
+                Self.files[path] = file
+                return json(["etag": file.etag, "size": file.data.count, "modified": stamp.string(from: file.modified), "conflicted": conflicted])
+            case "DELETE":
+                guard path.hasPrefix("tombstones/") else { return json(["error": "Only tombstones are ever deleted"], 403) }
+                Self.files[path] = nil
+                return reply(204)
+            default: break
+            }
+        }
+        if route.hasPrefix("/v1/conflicts/") {
+            let path = String(route.dropFirst("/v1/conflicts/".count))
+            let versions = Self.conflicts[path] ?? []
+            if method == "DELETE" { Self.conflicts[path] = nil; return json(["resolved": versions.count]) }
+            if let version = URLComponents(url: request.url!, resolvingAgainstBaseURL: false)?.queryItems?.first(where: { $0.name == "version" })?.value,
+               let index = Int(version), versions.indices.contains(index) {
+                return reply(200, versions[index])
+            }
+            return json(["versions": versions.indices.map(String.init)])
+        }
+        json(["error": "No route"], 404)
+    }
+}
+
+@Suite(.serialized)
+struct WorkerSyncRemoteTests {
+    private func remote(token: String? = FakeEtchServer.token) -> WorkerSyncRemote {
+        FakeEtchServer.reset()
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [FakeEtchServer.self]
+        return WorkerSyncRemote(baseURL: URL(string: "https://sync.etch.test")!, session: URLSession(configuration: configuration)) { token }
+    }
+
+    private static let page: Data = {
+        let points = (0..<8).map { PKStrokePoint(location: CGPoint(x: 10 + Double($0) * 5, y: 20), timeOffset: Double($0) * 0.01,
+                                                  size: CGSize(width: 3, height: 3), opacity: 1, force: 0.5, azimuth: 0, altitude: .pi / 2) }
+        return PKDrawing(strokes: [PKStroke(ink: PKInk(.pen, color: .black), path: PKStrokePath(controlPoints: points, creationDate: Date(timeIntervalSince1970: 1_790_000_000)))])
+            .dataRepresentation()
+    }()
+
+    @Test func aSignedOutIPadHasNoAccountAndSendsNothing() async {
+        let remote = remote(token: nil)
+        #expect(await remote.accountStatus() == .noAccount)
+        await #expect(throws: WorkerSyncRemote.Failure.signedOut) { try await remote.listFiles() }
+        #expect(FakeEtchServer.requests.isEmpty)
+    }
+
+    @Test func aRejectedSessionReadsAsSignedOut() async {
+        let remote = remote(token: "stale")
+        #expect(await remote.accountStatus() == .noAccount)
+    }
+
+    @Test func filesGoUpAndComeBackWithTheirStamps() async throws {
+        let remote = remote()
+        #expect(await remote.accountStatus() == .available)
+        let stamp = try await remote.write(Data("{\"name\":\"Math\"}".utf8), to: "folders/F1.json")
+        #expect(stamp?.size == 15)
+        let listed = try await remote.listFiles()
+        #expect(listed["folders/F1.json"]?.stamp?.size == 15)
+        #expect(listed["folders/F1.json"]?.isDownloaded == true && listed["folders/F1.json"]?.hasConflictVersions == false)
+        #expect(try await remote.read("folders/F1.json") == Data("{\"name\":\"Math\"}".utf8))
+        #expect(FakeEtchServer.requests.allSatisfy { $0.value(forHTTPHeaderField: "authorization") == "Bearer session-token" })
+    }
+
+    @Test func eachPageIsMirroredAsPortableInkForTheWeb() async throws {
+        let remote = remote()
+        _ = try await remote.write(Self.page, to: "notebooks/N1/drawings/P1.drawing")
+        let ink = try #require(FakeEtchServer.files["notebooks/N1/drawings/P1.ink.json"])
+        let back = try PortableInk.drawing(from: ink.data)
+        #expect(back.strokes.count == 1)
+        #expect(FakeEtchServer.files["notebooks/N1/drawings/P1.drawing"]?.data == Self.page)
+    }
+
+    @Test func aWriteNamesTheVersionItReplaces() async throws {
+        let remote = remote()
+        _ = try await remote.write(Data("one".utf8), to: "notebooks/N1/notebook.json")
+        let first = FakeEtchServer.files["notebooks/N1/notebook.json"]!.etag
+        // Another device (the web) writes meanwhile.
+        FakeEtchServer.files["notebooks/N1/notebook.json"] = .init(data: Data("web".utf8), etag: "\"web\"", modified: Date())
+        _ = try await remote.write(Data("two".utf8), to: "notebooks/N1/notebook.json")
+        let put = try #require(FakeEtchServer.requests.last { $0.httpMethod == "PUT" })
+        #expect(put.value(forHTTPHeaderField: "if-match") == first, "sent as a write over what this iPad last saw")
+
+        let listed = try await remote.listFiles()
+        #expect(listed["notebooks/N1/notebook.json"]?.hasConflictVersions == true)
+        #expect(try await remote.conflictVersions(of: "notebooks/N1/notebook.json") == [Data("web".utf8)], "the web's edit is kept")
+        try await remote.markConflictVersionsResolved(of: "notebooks/N1/notebook.json")
+        #expect(try await remote.listFiles()["notebooks/N1/notebook.json"]?.hasConflictVersions == false)
+    }
+
+    @Test func onlyTombstonesAreRemovedAndARefusalSaysWhy() async throws {
+        let remote = remote()
+        _ = try await remote.write(Data("{}".utf8), to: "tombstones/notebook-N1.json")
+        try await remote.removeTombstone("tombstones/notebook-N1.json")
+        #expect(FakeEtchServer.files["tombstones/notebook-N1.json"] == nil)
+        await #expect(throws: WorkerSyncRemote.Failure.refused(path: "notebooks/N1/notebook.json", status: 403, message: "Only tombstones are ever deleted")) {
+            try await remote.removeTombstone("notebooks/N1/notebook.json")
+        }
+    }
+
+    @Test func theDrawingsInkPathSitsBesideIt() {
+        #expect(WorkerSyncRemote.inkPath(forDrawing: "notebooks/A/drawings/B.drawing") == "notebooks/A/drawings/B.ink.json")
+        #expect(WorkerSyncRemote.inkPath(forDrawing: "notebooks/A/notebook.json") == nil)
+    }
+}
+
+// Two iPads syncing through the real Worker (`wrangler dev` in cloud/worker): the whole engine, not a stand-in.
+// TEST_RUNNER_ETCH_SYNC_URL is the dev server, TEST_RUNNER_ETCH_SYNC_TOKEN a session token it accepts.
+@Suite(.serialized, .enabled(if: ProcessInfo.processInfo.environment["ETCH_SYNC_URL"] != nil))
+struct WorkerSyncLiveTests {
+    private func device(_ name: String, _ library: LibrarySnapshot = LibrarySnapshot()) throws -> SyncDevice {
+        let environment = ProcessInfo.processInfo.environment
+        let url = try #require(environment["ETCH_SYNC_URL"].flatMap(URL.init(string:)))
+        let token = environment["ETCH_SYNC_TOKEN"]
+        return SyncDevice(name, WorkerSyncRemote(baseURL: url) { token }, library)
+    }
+
+    private static let day = Date(timeIntervalSince1970: 1_790_000_000)
+
+    @Test func aNotebookGoesUpAndASecondIPadPullsIt() async throws {
+        let notebook = Notebook.make(name: "Live \(UUID().uuidString.prefix(6))", now: Self.day)
+        let page = notebook.pages[0].id
+        let a = try device("A", LibrarySnapshot(notebooks: [notebook]))
+        let ink = PKDrawing(strokes: [PKStroke(ink: PKInk(.pen, color: .black), path: PKStrokePath(controlPoints: (0..<6).map {
+            PKStrokePoint(location: CGPoint(x: 10 + Double($0) * 8, y: 30), timeOffset: Double($0) * 0.01, size: CGSize(width: 3, height: 3),
+                          opacity: 1, force: 0.5, azimuth: 0, altitude: .pi / 2)
+        }, creationDate: Self.day))]).dataRepresentation()
+        await a.local.draw(ink, notebookID: notebook.id, pageID: page)
+        let first = try await a.sync()
+        #expect(first.isComplete, "\(first)")
+
+        let b = try device("B")
+        try await b.sync()
+        #expect(await b.notebook(notebook.id)?.name == notebook.name)
+        #expect(await b.local.drawing(notebook.id, page) == ink)
+    }
+
+    @Test func thePageBothIPadsEditedKeepsBothInks() async throws {
+        let notebook = Notebook.make(name: "Live conflict \(UUID().uuidString.prefix(6))", now: Self.day)
+        let page = notebook.pages[0].id
+        let a = try device("A", LibrarySnapshot(notebooks: [notebook]))
+        await a.local.draw(Data("ink:v1".utf8), notebookID: notebook.id, pageID: page)
+        try await a.sync()
+        let b = try device("B")
+        try await b.sync()
+
+        await a.local.draw(Data("ink:A".utf8), notebookID: notebook.id, pageID: page)
+        await b.local.draw(Data("ink:B".utf8), notebookID: notebook.id, pageID: page)
+        try await a.sync()
+        try await b.sync()
+        try await a.sync()
+        for device in [a, b] {
+            let pages = try #require(await device.notebook(notebook.id)?.pages)
+            var inks = Set<Data?>()
+            for page in pages { inks.insert(await device.local.drawing(notebook.id, page.id)) }
+            #expect(inks == [Data("ink:A".utf8), Data("ink:B".utf8)], "both edits kept on \(device.local)")
+        }
+    }
+}
