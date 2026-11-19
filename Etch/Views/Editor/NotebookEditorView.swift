@@ -232,7 +232,10 @@ struct NotebookEditorView: View {
                 onPaper: applyPaper,
                 onUndo: { session.undo() },
                 onRedo: { session.redo() },
-                onImportImage: { importingImage = true },
+                onImportImage: {
+                    guard canvasMode != .canvas else { return showStatus("A canvas can't hold image pages") }
+                    importingImage = true
+                },
                 onExportPNG: { Task { await exportPagePNG() } },
                 onExportPDF: {
                     showingControls = false
@@ -931,6 +934,10 @@ struct NotebookEditorView: View {
     // Settings, opened from the index over this notebook, asks for a picture; the index (and the settings page it
     // holds) closes first, so the file picker isn't presented from a sheet that's going away.
     private func addImagePageFromSettings() {
+        guard canvasMode != .canvas else {
+            showStatus("A canvas can't hold image pages")
+            return
+        }
         logger.info("Adding an image page to \(notebookID.uuidString, privacy: .public) from settings")
         setSwitcher(visible: false)
         Task { @MainActor in
@@ -1138,6 +1145,13 @@ struct NotebookEditorView: View {
 
     private func addPage(scrollToNewPage: Bool) async {
         guard !isAddingPage else { return }
+        // A canvas shows only its first page: a page added there would be invisible, and a later "delete" could then
+        // remove the canvas itself.
+        guard canvasMode != .canvas else {
+            logger.notice("Not adding a page to canvas \(notebookID.uuidString, privacy: .public)")
+            showStatus("A canvas has no pages to add")
+            return
+        }
         isAddingPage = true
         defer { isAddingPage = false }
         session.flushDeferred()
@@ -1161,6 +1175,11 @@ struct NotebookEditorView: View {
 
     @discardableResult
     private func deletePage(_ pageID: UUID) async -> Bool {
+        guard canvasMode != .canvas else {
+            logger.notice("Not deleting page \(pageID.uuidString, privacy: .public): it is canvas \(notebookID.uuidString, privacy: .public)")
+            showStatus("A canvas can't be deleted from here")
+            return false
+        }
         guard orderedPages.count > 1 else {
             showStatus("A notebook keeps at least one page")
             return false

@@ -192,6 +192,8 @@ struct NotebookCanvasLayout: Equatable {
     // When the ink can't all fit at the furthest zoom, the screenful with the most strokes: on the iPad a jump left a
     // few strokes 61,000 points from the rest, and fitting both showed only the empty canvas between them.
     static func recenterTarget(strokeBounds: [CGRect], pageSize: CGSize, viewportSize: CGSize, homeZoom: CGFloat) -> (center: CGPoint, zoom: CGFloat) {
+        // An empty stroke's bounds are null (an infinite middle), and Int() traps on that when counting cells below.
+        let strokeBounds = strokeBounds.filter { !$0.isNull && abs($0.midX) < 1e9 && abs($0.midY) < 1e9 }
         let all = strokeBounds.reduce(CGRect.null) { $0.union($1) }
         let whole = recenterTarget(inkBounds: all, pageSize: pageSize, viewportSize: viewportSize, homeZoom: homeZoom)
         guard !all.isNull, viewportSize.width > 0, viewportSize.height > 0 else { return whole }

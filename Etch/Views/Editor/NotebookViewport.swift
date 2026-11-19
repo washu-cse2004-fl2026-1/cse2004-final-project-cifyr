@@ -52,6 +52,10 @@ extension PagedNotebookCanvasContainerView {
         guard viewport.isCanvas == (mode == .canvas), let surface = pageViews[viewport.pageID] else { return false }
         cancelCanvasFlight()
         if mode == .canvas {
+            guard viewport.center.x.isFinite, viewport.center.y.isFinite, viewport.zoom.isFinite, viewport.zoom > 0 else {
+                logger.error("Not restoring an unusable canvas viewport: center \(viewport.center.debugDescription, privacy: .public), zoom \(viewport.zoom)")
+                return false
+            }
             let zoom = min(max(canvasHomeZoom * viewport.zoom, scrollView.minimumZoomScale), scrollView.maximumZoomScale)
             if scrollView.zoomScale != zoom { scrollView.setZoomScale(zoom, animated: false) }
             scrollView.contentOffset = CGPoint(x: viewport.center.x * zoom - bounds.width / 2, y: viewport.center.y * zoom - bounds.height / 2)

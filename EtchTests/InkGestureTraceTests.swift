@@ -23,6 +23,22 @@ struct InkGestureTraceTests {
         }
     }
 
+    @Test func aFullTraceIsKeptAsTheOlderFileAndANewOneStarts() throws {
+        let (trace, url) = makeTrace()
+        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data(repeating: 0x0A, count: Int(InkGestureTrace.maxBytes)).write(to: url)
+        try Data("older".utf8).write(to: trace.previousFileURL)
+        trace.log("double-tap", fields: ["from": "pen"])
+        let logged = try lines(url)
+        #expect(logged.count == 1 && logged[0]["event"] as? String == "double-tap", "the new file holds only what came after")
+        let older = try FileManager.default.attributesOfItem(atPath: trace.previousFileURL.path)[.size] as? UInt64
+        #expect(older == InkGestureTrace.maxBytes, "the full file replaced the one before it")
+        // A second trace on the same file writes to the new one, not the rotated one.
+        let (other, _) = makeTrace(file: url)
+        other.log("menu-open")
+        #expect(try lines(url).count == 2)
+    }
+
     @Test func aLineHoldsTheEventItsFieldsAndItsStrokes() throws {
         let (trace, url) = makeTrace()
         let page = UUID()

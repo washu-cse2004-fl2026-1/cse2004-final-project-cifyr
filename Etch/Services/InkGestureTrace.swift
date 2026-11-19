@@ -12,20 +12,18 @@ final class InkGestureTrace: @unchecked Sendable {
     private let logger = Logger(subsystem: "com.cadenwarren.etch", category: "gesture-trace")
     private let defaults: UserDefaults
     let fileURL: URL
-    // Opened once and kept; touched only on `queue`. Each editor's session has its own trace on the same file, so
-    // every write seeks to the end first (safe because all writes share the one serial queue).
-    private var handle: FileHandle?
+    // One handle per file, shared by every trace on it and touched only on `queue`, so a rotation by one is seen by
+    // all; every write seeks to the end first.
+    nonisolated(unsafe) private static var handles: [URL: FileHandle] = [:]
+    // Past this the file becomes gesture-trace.1.jsonl (replacing the one before) and a new one starts: the trace
+    // reached 37 MB on the writer's iPad, all of it in device backups.
+    static let maxBytes: UInt64 = 8 * 1024 * 1024
 
     init(defaults: UserDefaults = .standard, fileURL: URL? = nil) {
         self.defaults = defaults
         self.fileURL = fileURL ?? FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
             .appendingPathComponent("Diagnostics", isDirectory: true)
             .appendingPathComponent("gesture-trace.jsonl")
-    }
-
-    deinit {
-        // Writes still queued hold self, so by now nothing else uses the handle.
-        try? handle?.close()
     }
 
     var isEnabled: Bool { defaults.bool(forKey: Self.enabledKey) }
@@ -74,27 +72,34 @@ final class InkGestureTrace: @unchecked Sendable {
             try writeHandle().write(contentsOf: line)
         } catch {
             // A failed write may leave the handle unusable; the next event opens a fresh one.
-            try? handle?.close()
-            handle = nil
+            try? Self.handles.removeValue(forKey: fileURL)?.close()
             logger.error("Could not append \(event, privacy: .public) to gesture trace at \(self.fileURL.path, privacy: .public): \(String(reflecting: error), privacy: .public)")
         }
     }
 
-    // The kept handle, positioned at the end; reopened if the file was removed since it was opened.
+    var previousFileURL: URL { fileURL.deletingPathExtension().appendingPathExtension("1.jsonl") }
+
+    // The kept handle, positioned at the end; reopened if the file was removed since it was opened, and rotated when
+    // it has grown past `maxBytes`.
     private func writeHandle() throws -> FileHandle {
-        if let handle, FileManager.default.fileExists(atPath: fileURL.path) {
-            try handle.seekToEnd()
-            return handle
+        if let handle = Self.handles[fileURL], FileManager.default.fileExists(atPath: fileURL.path) {
+            let size = try handle.seekToEnd()
+            guard size >= Self.maxBytes else { return handle }
+            try? handle.close()
+            Self.handles[fileURL] = nil
+            try? FileManager.default.removeItem(at: previousFileURL)
+            try FileManager.default.moveItem(at: fileURL, to: previousFileURL)
+            logger.notice("Gesture trace reached \(size) bytes; kept it as \(self.previousFileURL.lastPathComponent, privacy: .public) and started a new one")
         }
-        try? handle?.close()
-        handle = nil
+        try? Self.handles.removeValue(forKey: fileURL)?.close()
         try FileManager.default.createDirectory(at: fileURL.deletingLastPathComponent(), withIntermediateDirectories: true)
         if !FileManager.default.fileExists(atPath: fileURL.path) {
             try Data().write(to: fileURL, options: .atomic)
         }
         let opened = try FileHandle(forWritingTo: fileURL)
-        try opened.seekToEnd()
-        handle = opened
-        return opened
+        let size = try opened.seekToEnd()
+        Self.handles[fileURL] = opened
+        // A file that grew past the limit before rotation existed is rotated on its next write.
+        return size >= Self.maxBytes ? try writeHandle() : opened
     }
 }
