@@ -33,24 +33,38 @@ enum MathSolver {
         // The recognizer runs on its own actor while the model reads, rather than after it.
         let recognizing = transcribe.map { transcribe in Task { await transcribe(problemStrokes) } }
         let asking = Task { await read(strokes: strokes, region: region, reader: reader, note: note) }
-        // "1053/140 to decimal", or an answer asked for again ("... = 1053/140 ="): the same number in another form,
-        // worked out here from what's written. The reader would only read the problem again.
-        if let page = await recognizing?.value, let asked = NumberForm.requested(in: page),
-           let shown = NumberForm.write(asked.value, as: asked.form), InkMath.accountsForMarks(page, strokes: region.problem) {
+        // "1053/140 to decimal", "60 mph to m/s", or an answer asked for again ("... = 1053/140 ="): worked out here
+        // from what's written. With a character for every mark it's answered at once; words often draw more marks than
+        // letters ("fraction" did), so otherwise the reader's reading of the same digits has to agree.
+        let page = await recognizing?.value.map(Self.decimalCommas)
+        let local = page.flatMap { Self.localAnswer(for: $0, request: region.request) }
+        if let page, let local, InkMath.accountsForMarks(page, strokes: region.problem) {
             asking.cancel()
-            solverLog.info("The page's \(page, privacy: .public) asks for a \(asked.form.rawValue, privacy: .public): \(shown, privacy: .public)")
-            note("math-number-form", ["recognized": page, "answer": shown])
-            let answer = MathReading.Answer(displayLines: [shown], values: [asked.value.description], expression: nil, matrix: nil)
-            return .answer(lines: [shown], reading: MathReading(readable: true, kind: .arithmetic, latex: page, variable: nil,
-                                                                 expression: asked.value.description, equation: nil, lower: nil, upper: nil,
-                                                                 matrixOperation: nil, matrices: nil, answer: answer))
+            solverLog.info("The page's \(page, privacy: .public) is worked out on the iPad: \(local.lines.joined(separator: " | "), privacy: .public)")
+            note("math-local", ["recognized": page, "answer": local.lines.joined(separator: " | ")])
+            return .answer(lines: local.lines, reading: local.reading)
         }
         let (result, checked) = await asking.value
+        if let local, let page {
+            let latex = Self.reading(of: result)?.latex ?? ""
+            if !digits(page).isEmpty, digits(page) == digits(Self.plain(latex)) {
+                solverLog.info("The reader's \(latex, privacy: .public) has the page's digits; working \(page, privacy: .public) out on the iPad")
+                note("math-local", ["recognized": page, "latex": latex, "answer": local.lines.joined(separator: " | "), "via": "digits agree"])
+                return .answer(lines: local.lines, reading: local.reading)
+            }
+        }
+        // The reader saw a conversion or a request for another form that the page's recognizer misread: worked out
+        // from the reader's reading, marked, as only it read it this way.
+        if let latex = Self.reading(of: result)?.latex, let other = Self.localAnswer(for: Self.plain(latex), request: region.request) {
+            solverLog.notice("The reader's \(latex, privacy: .public) is worked out on the iPad, unsure: only the reader read it so")
+            note("math-local", ["latex": latex, "answer": other.lines.joined(separator: " | "), "written": "unsure"])
+            return .answer(lines: marked(other.lines), reading: other.reading)
+        }
         guard case .answer(var display, var reading) = result else {
             // The reader couldn't read it, but the device's own recognizer sees a plain sum: worked out here, marked,
             // since only one reader saw it (Gemini read the writer's "13+2" as "(3+2" and gave up).
             if case .noAnswer(_, let unread) = result, unread?.readable == false || unread == nil,
-               let page = await recognizing?.value, let sum = InkGestureSession.deviceArithmetic(page) {
+               let page, let sum = InkGestureSession.deviceArithmetic(page) {
                 solverLog.notice("The reader couldn't read it; the page's \(page, privacy: .public) is \(sum.answer, privacy: .public), written unsure")
                 note("math-local-fallback", ["recognized": page, "answer": sum.answer])
                 let reading = MathReading(readable: true, kind: .arithmetic, latex: page, variable: nil, expression: sum.expression,
@@ -61,7 +75,7 @@ enum MathSolver {
             recognizing?.cancel()
             return result
         }
-        let recognized = await recognizing?.value
+        let recognized = page
         solverLog.debug("The page's own recognizer read \(recognized ?? "nothing", privacy: .public)")
         // Asked for on the iPad: the AI's answer is written even when the page's digits or a second look disagree, with
         // a "?" after it, rather than nothing. Answers the device's own math contradicts are still never written.
@@ -137,7 +151,7 @@ enum MathSolver {
            !(await confirmed(display, strokes: strokes, region: region, reader: reader, note: note)) {
             unsure = true
         }
-        display = NumberForm.preferringDecimal(display, problem: reading.latex)
+        display = NumberForm.handwritten(NumberForm.preferringDecimal(display, problem: reading.latex))
         // After "x =" the answer continues the writer's line, so it must be the letter they wrote. The device's
         // recognizer reads that letter itself; a digit there ("4 =" under an equation) asks for nothing.
         var written = reading.variable
@@ -185,6 +199,62 @@ enum MathSolver {
     }
 
     static let unsureMark = "?"
+
+    // Conversions the iPad does exactly: units ("60 mph to m/s") and number forms ("1053/140 to decimal"). After a
+    // circle there's no "=" written, so the answer brings its own.
+    static func localAnswer(for text: String, request: MathRegion.Region.Request) -> (lines: [String], reading: MathReading)? {
+        guard request != .solveFor else { return nil }
+        let shown: String, expression: String
+        if let asked = NumberForm.requested(in: text), let written = NumberForm.write(asked.value, as: asked.form) {
+            (shown, expression) = (written, asked.value.text)
+        } else if let conversion = UnitConversion.parse(text) {
+            (shown, expression) = ("\(conversion.result) \(conversion.to)", conversion.result)
+        } else {
+            return nil
+        }
+        let line = request == .circled ? "= " + shown : shown
+        let answer = MathReading.Answer(displayLines: [line], values: [expression], expression: nil, matrix: nil)
+        return ([line], MathReading(readable: true, kind: .arithmetic, latex: text, variable: nil, expression: expression, equation: nil,
+                                    lower: nil, upper: nil, matrixOperation: nil, matrices: nil, answer: answer))
+    }
+
+    static func reading(of result: Result) -> MathReading? {
+        switch result {
+        case .answer(_, let reading): reading
+        case .noAnswer(_, let reading): reading
+        }
+    }
+
+    // The reader's LaTeX as the words and numbers written: "1053/140 \\text{ to decimal}" is "1053/140 to decimal".
+    static func plain(_ latex: String) -> String {
+        var text = latex.replacingOccurrences(of: #"\\text\{([^}]*)\}"#, with: " $1 ", options: .regularExpression)
+            .replacingOccurrences(of: #"\\frac\{([^{}]*)\}\{([^{}]*)\}"#, with: "($1)/($2)", options: .regularExpression)
+            .replacingOccurrences(of: #"\\(?:times|cdot)"#, with: "×", options: .regularExpression)
+            .replacingOccurrences(of: #"\^\{?\\circ\}?"#, with: "°", options: .regularExpression)
+            .replacingOccurrences(of: "\\%", with: "%")
+            .replacingOccurrences(of: #"\\operatorname\{([a-zA-Z]+)\}"#, with: "$1", options: .regularExpression)
+            .replacingOccurrences(of: #"\\binom\{([^{}]*)\}\{([^{}]*)\}"#, with: "C($1, $2)", options: .regularExpression)
+            .replacingOccurrences(of: #"\\lfloor\s*(.*?)\s*\\rfloor"#, with: "floor($1)", options: .regularExpression)
+            .replacingOccurrences(of: #"\\lceil\s*(.*?)\s*\\rceil"#, with: "ceil($1)", options: .regularExpression)
+            .replacingOccurrences(of: #"\\[bp]?mod\b"#, with: " mod ", options: .regularExpression)
+            .replacingOccurrences(of: #"\\(gcd|lcm|min|max|sin|cos|tan|ln|log|exp)\b"#, with: "$1", options: .regularExpression)
+            .replacingOccurrences(of: #"\\[a-zA-Z]+"#, with: " ", options: .regularExpression)
+            .replacingOccurrences(of: "{", with: "").replacingOccurrences(of: "}", with: "")
+        text = text.replacingOccurrences(of: #"\s+"#, with: " ", options: .regularExpression).trimmingCharacters(in: .whitespaces)
+        while text.hasSuffix("=") { text = String(text.dropLast()).trimmingCharacters(in: .whitespaces) }
+        return text
+    }
+
+    // The recognizer writes a decimal point as a comma at times ("2,5E-3"); one that doesn't group thousands is a point.
+    static func decimalCommas(_ text: String) -> String {
+        text.replacingOccurrences(of: #"(\d),(?!\d{3}(?!\d))(?=\d)"#, with: "$1.", options: .regularExpression)
+    }
+
+    // The lines without the "?" that `marked` added.
+    static func unmarked(_ lines: [String]) -> [String] {
+        guard let last = lines.last, last.hasSuffix(" " + unsureMark) else { return lines }
+        return lines.dropLast() + [String(last.dropLast(unsureMark.count + 1))]
+    }
 
     // The "?" goes after the last line, where the answer ends.
     static func marked(_ lines: [String]) -> [String] {
@@ -479,6 +549,15 @@ enum MathSolver {
         case .unverifiable(let reason) where reading.readable && !(reading.answer?.displayLines.isEmpty ?? true):
             // Asked for on the iPad: any math the AI can answer, not only the kinds the device can check.
             let display = reading.answer?.displayLines ?? []
+            // mod, gcd, a list's mean and the like: worked out here from the reading, and that answer is written.
+            if reading.kind == .other, let device = MathListFunctions.value(of: plain(reading.latex)),
+               let shown = MathFormat.number(device) {
+                let agrees = display.count == 1 && (try? MathExpression(display[0]).evaluate()).map { abs($0 - device) <= 1e-9 * max(1, abs(device)) } == true
+                solverLog.info("Worked \(reading.latex, privacy: .public) out on the iPad: \(shown, privacy: .public) (the reader said \(display.joined(separator: " | "), privacy: .public))")
+                note("math-remote", ["latex": reading.latex, "answer": shown, "reader": display.joined(separator: " | "), "agrees": agrees ? "yes" : "no"])
+                let answer = MathReading.Answer(displayLines: [shown], values: [shown], expression: nil, matrix: nil)
+                return (.answer(lines: [shown], reading: reading.replacingAnswer(answer)), true)
+            }
             solverLog.info("Writing the reader's unchecked answer to \(reading.latex, privacy: .public) (\(reason, privacy: .public)): \(display.joined(separator: " | "), privacy: .public)")
             note("math-remote", ["latex": reading.latex, "answer": display.joined(separator: " | "), "unchecked": reason])
             return (.answer(lines: display, reading: reading), false)

@@ -22,6 +22,8 @@ struct UnitConversion: Equatable, Sendable {
         // MathQuantity text for one of this unit in SI, or nil for a temperature scale.
         let si: String?
         let temperature: Temperature?
+        // Angles and data sizes are plain numbers to MathQuantity: only units of the same family convert.
+        var family: String? = nil
     }
 
     private enum Temperature { case celsius, fahrenheit, kelvin }
@@ -72,6 +74,27 @@ struct UnitConversion: Equatable, Sendable {
         (["psi"], Unit(symbol: "psi", si: "(6894.757293168 Pa)", temperature: nil)),
         (["mmhg"], Unit(symbol: "mmHg", si: "(1 mmHg)", temperature: nil)),
         (["n", "newton", "newtons"], Unit(symbol: "N", si: "(1 N)", temperature: nil)),
+        (["nm", "nanometer", "nanometers", "nanometre", "nanometres"], Unit(symbol: "nm", si: "(1 nm)", temperature: nil)),
+        (["um", "µm", "μm", "micron", "microns", "micrometer", "micrometers"], Unit(symbol: "µm", si: "(1 um)", temperature: nil)),
+        (["ms", "millisecond", "milliseconds"], Unit(symbol: "ms", si: "(1 ms)", temperature: nil)),
+        (["us", "µs", "μs", "microsecond", "microseconds"], Unit(symbol: "µs", si: "(1 us)", temperature: nil)),
+        (["ns", "nanosecond", "nanoseconds"], Unit(symbol: "ns", si: "(1 ns)", temperature: nil)),
+        (["year", "years", "yr", "yrs"], Unit(symbol: "years", si: "(31557600 s)", temperature: nil)),
+        (["ha", "hectare", "hectares"], Unit(symbol: "ha", si: "(10000 m^2)", temperature: nil)),
+        (["acre", "acres"], Unit(symbol: "acres", si: "(4046.8564224 m^2)", temperature: nil)),
+        (["cc"], Unit(symbol: "cm^3", si: "(1 cm)^3", temperature: nil)),
+        (["mg/dl"], Unit(symbol: "mg/dL", si: "(1 mg)/(0.1 L)", temperature: nil)),
+        (["deg", "degree", "degrees", "°"], Unit(symbol: "°", si: "(0.017453292519943295)", temperature: nil, family: "angle")),
+        (["rad", "radian", "radians"], Unit(symbol: "rad", si: "(1)", temperature: nil, family: "angle")),
+        (["rev", "revs", "revolution", "revolutions", "turn", "turns"], Unit(symbol: "rev", si: "(6.283185307179586)", temperature: nil, family: "angle")),
+        (["byte", "bytes"], Unit(symbol: "B", si: "(1)", temperature: nil, family: "data")),
+        (["kb", "kilobyte", "kilobytes"], Unit(symbol: "KB", si: "(1000)", temperature: nil, family: "data")),
+        (["mb", "megabyte", "megabytes"], Unit(symbol: "MB", si: "(1000000)", temperature: nil, family: "data")),
+        (["gb", "gigabyte", "gigabytes"], Unit(symbol: "GB", si: "(1000000000)", temperature: nil, family: "data")),
+        (["tb", "terabyte", "terabytes"], Unit(symbol: "TB", si: "(1000000000000)", temperature: nil, family: "data")),
+        (["kib"], Unit(symbol: "KiB", si: "(1024)", temperature: nil, family: "data")),
+        (["mib"], Unit(symbol: "MiB", si: "(1048576)", temperature: nil, family: "data")),
+        (["gib"], Unit(symbol: "GiB", si: "(1073741824)", temperature: nil, family: "data")),
         (["°c", "c", "celsius", "degrees c", "degrees celsius", "deg c"], Unit(symbol: "°C", si: nil, temperature: .celsius)),
         (["°f", "f", "fahrenheit", "degrees f", "degrees fahrenheit", "deg f"], Unit(symbol: "°F", si: nil, temperature: .fahrenheit)),
         (["k", "kelvin", "kelvins"], Unit(symbol: "K", si: nil, temperature: .kelvin)),
@@ -97,6 +120,7 @@ struct UnitConversion: Equatable, Sendable {
               let amountMatch = amountRegex.firstMatch(in: written, range: NSRange(written.startIndex..., in: written)),
               let amountRange = Range(amountMatch.range(at: 1), in: written),
               let restRange = Range(amountMatch.range(at: 2), in: written) else { return nil }
+        if let both = compound(written) { return both }
         let amount = String(written[amountRange])
         guard let value = number(amount) else { return nil }
         var pair: (from: Unit, to: Unit)?
@@ -147,24 +171,64 @@ struct UnitConversion: Equatable, Sendable {
     // farad and K a kelvin, which only convert to themselves.
     private static func resolve(_ fromText: String, _ toText: String) -> (from: Unit, to: Unit)? {
         guard let from = unit(fromText), let to = unit(toText) else { return nil }
-        if (from.temperature == nil) != (to.temperature == nil) { return nil }
+        if (from.temperature == nil) != (to.temperature == nil) || from.family != to.family { return nil }
         return (from, to)
     }
 
-    // A single name, or a compound written with "/" or "per" ("miles per hour", "m/s", "ft/s").
+    // A single name, a square or cube ("m^2", "ft²", "sq ft", "cubic inches"), or a compound written with "/" or
+    // "per" ("miles per hour", "m/s", "m/s^2").
     private static func unit(_ text: String) -> Unit? {
         let name = text.lowercased().replacingOccurrences(of: #"\s+"#, with: " ", options: .regularExpression)
             .trimmingCharacters(in: .whitespaces)
         if let known = lookup[name] { return known }
+        if let powered = power(name) { return powered }
         let parts = name.components(separatedBy: " per ").count == 2 ? name.components(separatedBy: " per ")
             : name.replacingOccurrences(of: " ", with: "").components(separatedBy: "/")
         guard parts.count == 2,
-              let top = lookup[parts[0].trimmingCharacters(in: .whitespaces)],
-              let bottom = lookup[parts[1].trimmingCharacters(in: .whitespaces)],
-              let topSI = top.si, let bottomSI = bottom.si else { return nil }
+              let top = lookup[parts[0].trimmingCharacters(in: .whitespaces)] ?? power(parts[0].trimmingCharacters(in: .whitespaces)),
+              let bottom = lookup[parts[1].trimmingCharacters(in: .whitespaces)] ?? power(parts[1].trimmingCharacters(in: .whitespaces)),
+              top.family == nil, bottom.family == nil, let topSI = top.si, let bottomSI = bottom.si else { return nil }
         let symbol = top.symbol == "km" && bottom.symbol == "h" ? "km/h"
             : top.symbol == "mi" && bottom.symbol == "h" ? "mph" : "\(top.symbol)/\(bottom.symbol)"
         return Unit(symbol: symbol, si: "\(topSI)/(\(bottomSI))", temperature: nil)
+    }
+
+    private static func power(_ name: String) -> Unit? {
+        var base = name, exponent = 0
+        for (marks, power) in [(["^2", "²"], 2), (["^3", "³"], 3)] {
+            for mark in marks where base.hasSuffix(mark) {
+                base = String(base.dropLast(mark.count))
+                exponent = power
+            }
+        }
+        for (words, power) in [(["sq ", "square "], 2), (["cu ", "cubic "], 3)] {
+            for word in words where base.hasPrefix(word) {
+                base = String(base.dropFirst(word.count))
+                exponent = power
+            }
+        }
+        if exponent == 0, base.hasSuffix("s"), let plain = power(String(base.dropLast())) { return plain }
+        guard exponent > 0, let unit = lookup[base.trimmingCharacters(in: .whitespaces)], let si = unit.si, unit.family == nil,
+              unit.temperature == nil else { return nil }
+        return Unit(symbol: "\(unit.symbol)^\(exponent)", si: "(\(si))^\(exponent)", temperature: nil)
+    }
+
+    // "6 ft 2 in to cm", "5 lb 3 oz in kg", "1 h 30 min to s": two amounts of one kind, added in the second's unit.
+    private static func compound(_ written: String) -> UnitConversion? {
+        let number = #"(\d+(?:\.\d+)?)"#
+        let pattern = "^\(number)\\s*([a-z'’]+)\\s*\(number)\\s*([a-z\"”]+)\\s+(?:to|into|as|in)\\s+(.+)$"
+        guard let regex = try? NSRegularExpression(pattern: pattern, options: .caseInsensitive),
+              let match = regex.firstMatch(in: written, range: NSRange(written.startIndex..., in: written)) else { return nil }
+        func group(_ index: Int) -> String { Range(match.range(at: index), in: written).map { String(written[$0]) } ?? "" }
+        func named(_ text: String) -> String { ["'": "ft", "’": "ft", "\"": "in", "”": "in"][text] ?? text }
+        guard let big = Double(group(1)), let small = Double(group(3)),
+              let first = unit(named(group(2))), let second = unit(named(group(4))), let target = unit(group(5)),
+              first.temperature == nil, second.temperature == nil, first.family == second.family, second.family == target.family,
+              let ratio = convert(1, from: first, to: second), let total = Optional(big * ratio + small),
+              let converted = convert(total, from: second, to: target), converted.isFinite else { return nil }
+        let result = format(converted)
+        conversionLog.info("\(written, privacy: .public) is \(total) \(second.symbol, privacy: .public) -> \(result, privacy: .public) \(target.symbol, privacy: .public)")
+        return UnitConversion(amount: "\(group(1)) \(first.symbol) \(group(3))", from: second.symbol, to: target.symbol, result: result)
     }
 
     private static func convert(_ value: Double, from: Unit, to: Unit) -> Double? {
@@ -190,6 +254,8 @@ struct UnitConversion: Equatable, Sendable {
     static func format(_ value: Double) -> String {
         guard value != 0 else { return "0" }
         let text = MathQuantity.format(value, figures: 4)
+        // 1 nm is 1×10^-9 m on paper, not 1.000e-9.
+        if text.contains("e"), let scientific = MathFormat.scientific(value, figures: 4) { return scientific }
         guard text.contains("."), !text.contains("e") else { return text }
         var trimmed = text
         while trimmed.hasSuffix("0") { trimmed.removeLast() }

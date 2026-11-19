@@ -9,7 +9,7 @@ extension MathReading {
         guard readable, let device = deviceAnswer() else { return self }
         if let answer {
             if answer == device { return self }
-            if case .verified = MathVerifier.verify(self) {
+            if case .verified = MathVerifier.verify(self), !(kind == .quantity && Self.leftoverUnit(in: answer)) {
                 MathReadingLog.logger.debug("Kept the reader's verified \(kind.rawValue, privacy: .public) answer over the device's \(device.displayLines.joined(separator: " | "))")
                 return self
             }
@@ -17,6 +17,13 @@ extension MathReading {
         let had = answer.map { $0.displayLines.isEmpty ? $0.values.joined(separator: ", ") : $0.displayLines.joined(separator: " | ") }
         MathReadingLog.logger.info("Recomputed \(kind.rawValue, privacy: .public) on the device: \(device.displayLines.joined(separator: " | ")) (reader had \(had ?? "no answer"))")
         return replacingAnswer(device)
+    }
+
+    // A unit the arithmetic left behind ("m*Hz" for a wave's speed): the named unit (m/s) is written instead.
+    static func isLeftover(_ unit: String) -> Bool { unit.contains("Hz") && unit.count > 3 }
+
+    static func leftoverUnit(in answer: Answer) -> Bool {
+        (answer.displayLines + answer.values).contains { MathQuantity.unit(of: $0).map(isLeftover) ?? false }
     }
 
     func replacingAnswer(_ answer: Answer?) -> MathReading {
@@ -71,8 +78,9 @@ extension MathReading {
         let figures = max(3, MathQuantity.significantFigures(of: text))
         var chosen: (unit: String, factor: Double)?
         for candidate in [answer?.values.first, answer?.displayLines.first].compactMap({ $0 }) {
-            if let unit = MathQuantity.unit(of: candidate), let one = try? MathQuantity.evaluate("1 " + unit),
-               one.dimension.matches(truth.dimension), one.value > 0 {
+            // A unit the arithmetic left behind ("m*Hz" for a wave's speed) gives way to the named one (m/s).
+            if let unit = MathQuantity.unit(of: candidate), !Self.isLeftover(unit),
+               let one = try? MathQuantity.evaluate("1 " + unit), one.dimension.matches(truth.dimension), one.value > 0 {
                 chosen = (unit, one.value)
                 break
             }
@@ -387,11 +395,29 @@ enum MathFormat {
         if let noise, abs(x) <= noise { return "0" }
         if x == x.rounded(), abs(x) < 0x1p53 { return String(Int64(x)) }
         let tolerance = noise.map { max($0, 1e-12 * abs(x)) } ?? 1e-12 * max(1, abs(x))
+        // Past 2^53 a Double no longer holds every digit: six figures in scientific notation claim only what it holds
+        // (3^50 is 7.17898×10^23, not 717897987691852578422784).
+        guard abs(x) < 0x1p53 else { return scientific(x) }
         if let fraction = fraction(x, tolerance: tolerance) { return fraction.description }
-        // Past 2^53 a Double no longer holds every digit, and below 1e-24 six figures need more than decimal's 30
-        // places: either way the digits written would be invented.
-        guard abs(x) < 0x1p53, abs(x) >= 1e-24 else { return nil }
         return decimal(x)
+    }
+
+    // Six significant figures as "m×10^n", trailing zeros dropped: 1.204×10^24, 3.978×10^-19. MathVerifier reads the
+    // mantissa's figures as the rounding.
+    static func scientific(_ x: Double, figures: Int = 6) -> String? {
+        guard x.isFinite, x != 0 else { return x == 0 ? "0" : nil }
+        var exponent = Int(Foundation.log10(abs(x)).rounded(.down))
+        var mantissa = x / Foundation.pow(10, Double(exponent))
+        let scale = Foundation.pow(10, Double(figures - 1))
+        mantissa = (mantissa * scale).rounded() / scale
+        if abs(mantissa) >= 10 {
+            mantissa /= 10
+            exponent += 1
+        }
+        var text = String(format: "%.\(figures - 1)f", mantissa)
+        while text.hasSuffix("0") { text.removeLast() }
+        if text.hasSuffix(".") { text.removeLast() }
+        return "\(text)×10^\(exponent)"
     }
 
     // A fraction with a denominator up to 1000 within `tolerance` of x, and closer than chance would put one: every x
@@ -406,6 +432,8 @@ enum MathFormat {
     }
 
     static func decimal(_ x: Double) -> String {
+        // Under 0.0001 the zeros before the digits are what a reader miscounts: 6.674×10^-11, not 0.0000000000667400.
+        if x != 0, abs(x) < 1e-4 || abs(x) >= 1e15, let scientific = scientific(x) { return scientific }
         let exponent = Int((abs(x)).log10Floor)
         let places = min(30, max(1, 5 - exponent))
         return String(format: "%.\(places)f", x)

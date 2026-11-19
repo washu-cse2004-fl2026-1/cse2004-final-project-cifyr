@@ -16,8 +16,8 @@ struct InkMathParserTests {
         #expect(InkMath.solve(text) == nil, "\(text)")
     }
 
-    // "1,000 + 1" was read as 1.000 + 1 and offered as 2.
-    @Test(arguments: [("1,000+1", "1001"), ("12,345 x 2", "24690"), ("2,5+1", "3.5")])
+    // "1,000 + 1" was read as 1.000 + 1 and offered as 2; "2 1/2 + 1 3/4" as 21/2 + 13/4, 13.75.
+    @Test(arguments: [("1,000+1", "1001"), ("12,345 x 2", "24690"), ("2,5+1", "3.5"), ("2 1/2+1 3/4", "4.25"), ("3 1/2 x 2", "7")])
     func aCommaGroupsThousandsOrMarksDecimals(text: String, answer: String) {
         #expect(InkMath.solve(text)?.answer == answer, "\(text)")
     }

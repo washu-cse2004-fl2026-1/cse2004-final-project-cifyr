@@ -548,7 +548,7 @@ struct MathSessionTests {
     }
 
     // The device works 3^50 out to Double's 16 digits, enough to show 123 is wrong: it isn't written. It was, once the
-    // device's own 24-digit answer turned out to be uncheckable.
+    // device's own 24-digit answer turned out to be uncheckable; now the device's six figures are written instead.
     @Test func anAnswerTheDevicesMathContradictsIsNotWritten() async throws {
         let strokes = InkGestureSynthesizer.handwriting("3^50=", origin: CGPoint(x: 100, y: 300), style: .init(xHeight: 20))
         let records = strokes.map(InkGestureSession.record(for:))
@@ -558,7 +558,8 @@ struct MathSessionTests {
         let reading = MathReading(readable: true, kind: .arithmetic, latex: "3^{50}", variable: nil, expression: "3^50",
                                   equation: nil, lower: nil, upper: nil, matrixOperation: nil, matrices: nil, answer: wrong.answer)
         let result = await MathSolver.solve(strokes: strokes, region: region, reader: { _, _ in reading }, secondLook: false)
-        if case .answer(let lines, _) = result { Issue.record("wrote \(lines)") }
+        guard case .answer(let lines, _) = result else { Issue.record("no answer"); return }
+        #expect(lines == ["7.17898×10^23"], "the device's value, not the reader's 123")
     }
 
     // Asked for on the iPad: math the device can't check (here a proof-style "other" reading) is still answered, with

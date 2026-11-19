@@ -68,6 +68,7 @@ enum InkMath {
         while let last = trimmed.last, last == "=" || last == " " || last == "?" { trimmed.removeLast() }
         // "1,000" groups thousands; any other comma between digits is a decimal comma ("2,5").
         trimmed = trimmed.replacingOccurrences(of: #"(\d),(?=\d{3}(?!\d))"#, with: "$1", options: .regularExpression)
+        trimmed = groupingMixedNumbers(trimmed)
         let mapped = trimmed.map { character -> String in
             switch character {
             case "×", "x", "X", "·", "•": "*"
@@ -85,6 +86,11 @@ enum InkMath {
             }
         }.joined()
         return mapped.allSatisfy({ "0123456789.+-*/^()".contains($0) }) ? mapped : ""
+    }
+
+    // A mixed number: "2 1/2" is 2½. With the space dropped it read 21/2, so "2 1/2 + 1 3/4" was offered as 13.75.
+    static func groupingMixedNumbers(_ text: String) -> String {
+        text.replacingOccurrences(of: #"(?<![\d.])(\d+)\s+(\d+)\s*/\s*(\d+)(?![\d.])"#, with: "($1+$2/$3)", options: .regularExpression)
     }
 
     static func format(_ value: Double) -> String {

@@ -230,18 +230,33 @@ struct MathLiveSuiteTests {
         ]
     }
 
-    @Test(.enabled(if: ProcessInfo.processInfo.environment["ETCH_OLLAMA_URL"] != nil), .timeLimit(.minutes(120)))
+    // Through Ollama (ETCH_OLLAMA_URL), or Gemini as the iPad reads it (ETCH_LIVE_READER=gemini with ETCH_GEMINI_KEY,
+    // paced by ETCH_LIVE_PACE seconds for the free tier).
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["ETCH_OLLAMA_URL"] != nil || ProcessInfo.processInfo.environment["ETCH_LIVE_READER"] == "gemini"),
+          .timeLimit(.minutes(120)))
     func everyKindThroughTheTunnel() async throws {
         let environment = ProcessInfo.processInfo.environment
-        let url = try #require(MathEngine.normalizedURL(environment["ETCH_OLLAMA_URL"] ?? "") ?? URL(string: environment["ETCH_OLLAMA_URL"] ?? ""))
-        let model = environment["ETCH_OLLAMA_MODEL"].flatMap { $0.isEmpty ? nil : $0 } ?? OllamaMathReader.defaultModel
-        let reader = OllamaMathReader(server: .init(baseURL: url, model: model, token: environment["ETCH_OLLAMA_TOKEN"]))
+        let gemini = environment["ETCH_LIVE_READER"] == "gemini"
+        let model: String
+        let read: MathSolver.Reader
+        if gemini {
+            let reader = GeminiMathReader(key: try #require(environment["ETCH_GEMINI_KEY"]))
+            model = reader.model
+            read = { try await reader.read(image: $0, hint: $1) }
+        } else {
+            let url = try #require(MathEngine.normalizedURL(environment["ETCH_OLLAMA_URL"] ?? "") ?? URL(string: environment["ETCH_OLLAMA_URL"] ?? ""))
+            model = environment["ETCH_OLLAMA_MODEL"].flatMap { $0.isEmpty ? nil : $0 } ?? OllamaMathReader.defaultModel
+            let reader = OllamaMathReader(server: .init(baseURL: url, model: model, token: environment["ETCH_OLLAMA_TOKEN"]))
+            read = { try await reader.read(image: $0, hint: $1) }
+        }
+        let pace = Double(environment["ETCH_LIVE_PACE"] ?? "") ?? (gemini ? 9 : 0)
         let folder = FileManager.default.temporaryDirectory.appending(path: "etch-live")
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         let only = environment["ETCH_LIVE_ONLY"]
-        var right = 0, wrong: [String] = [], refused = 0, tried = 0, unitless: [String] = []
+        var right = 0, wrong: [String] = [], refused = 0, tried = 0, unitless: [String] = [], unsureCount = 0
         for (index, problem) in Self.problems.enumerated()
         where only.map({ $0.split(separator: "|").contains { problem.name.contains($0) || problem.level.contains($0) } }) ?? true {
+            if tried > 0, pace > 0 { try await Task.sleep(for: .seconds(pace)) }
             tried += 1
             let records = problem.strokes.map(InkGestureSession.record(for:))
             let equals = Array(records.suffix(2))
@@ -265,13 +280,17 @@ struct MathLiveSuiteTests {
                 let result = await MathSolver.solve(
                     strokes: problem.strokes.filter { ids.contains(InkGestureSession.record(for: $0).id) },
                     region: region,
-                    reader: { try await reader.read(image: $0, hint: $1) },
-                    secondLook: environment["ETCH_SECOND_LOOK"] != "0",
+                    reader: read,
+                    secondLook: !gemini && environment["ETCH_SECOND_LOOK"] != "0",
                     transcribe: Self.transcriber(environment)
                 )
                 context = "[\(problem.level)] \(problem.name) (\(missed) strokes outside the crop, \(ContinuousClock.now - started))"
-                if case .answer(let offered, let reading) = result {
-                    let read = reading.plainProblem ?? reading.latex
+                if case .answer(let marked, let reading) = result {
+                    // A "?" warns the writer; it's graded on the answer under it and counted apart.
+                    let unsure = marked.last?.hasSuffix(" " + MathSolver.unsureMark) == true
+                    let offered = MathSolver.unmarked(marked)
+                    if unsure { unsureCount += 1 }
+                    let read = (reading.plainProblem ?? reading.latex) + (unsure ? " [?]" : "")
                     if Self.grade(offered, against: problem.expected) {
                         right += 1
                         print("ETCH-SUITE RIGHT \(context) read \(read) -> \(offered.joined(separator: "; "))")
@@ -289,8 +308,114 @@ struct MathLiveSuiteTests {
                 }
             }
         }
-        print("ETCH-SUITE \(model): \(right) right, \(unitless.count) right without units \(unitless), \(wrong.count) WRONG \(wrong), \(refused) refused, of \(tried)")
+        print("ETCH-SUITE \(model): \(unsureCount) answers marked ?; \(right) right, \(unitless.count) right without units \(unitless), \(wrong.count) WRONG \(wrong), \(refused) refused, of \(tried)")
         #expect(wrong.isEmpty, "answers offered that don't match the known answer: \(wrong)")
+    }
+
+    // What college students write beyond the core catalog (2026-11-19, from TI-36X Pro features and intro physics
+    // and chemistry course materials): scientific notation, degrees, counting, percents, log bases, mixed numbers,
+    // number forms, unit conversions and lab arithmetic. Answers the device can't check come back with "?".
+    static var collegeProblems: [Problem] {
+        [
+            p("sci notation", "avogadro times two", text(["6.02×10^23 × 2 ="], xHeight: 18), ["1.204×10^24"]),
+            p("sci notation", "stacked division", row([.fraction("3×10^8", "1.5×10^-3"), .text("=")], xHeight: 16), ["2×10^11"]),
+            p("sci notation", "two electron charges", text(["2 × 1.6×10^-19 ="], xHeight: 18), ["3.2×10^-19"]),
+            p("sci notation", "E notation", text(["2.5E-3 × 4E2 ="], xHeight: 18), ["1"]),
+            p("sci notation", "rest energy", text(["9.11×10^-31 × (3×10^8)^2 ="], xHeight: 16), ["8.199×10^-14"]),
+            p("degrees", "sine of 30 degrees", text(["sin(30°) ="], xHeight: 18), ["1/2"]),
+            p("degrees", "cosine of 60 degrees", text(["cos(60°) ="], xHeight: 18), ["1/2"]),
+            p("degrees", "tangent of 45 degrees", text(["tan(45°) ="], xHeight: 18), ["1"]),
+            p("degrees", "cosine of 180 degrees", text(["cos(180°) ="], xHeight: 18), ["-1"]),
+            p("counting", "10 choose 3", text(["10C3 ="], xHeight: 18), ["120"]),
+            p("counting", "5 permute 2", text(["5P2 ="], xHeight: 18), ["20"]),
+            p("counting", "C of 8 and 2", text(["C(8, 2) ="], xHeight: 18), ["28"]),
+            p("counting", "factorial quotient", row([.fraction("6!", "2! 4!"), .text("=")], xHeight: 18), ["15"]),
+            p("counting", "zero factorial", text(["0! ="], xHeight: 18), ["1"]),
+            p("percent", "percent of", text(["15% of 80 ="], xHeight: 18), ["12"]),
+            p("percent", "percent of a decimal", text(["8.5% of 240 ="], xHeight: 18), ["20.4"]),
+            p("percent", "percent yield", text(["8.5/10.2 × 100 ="], xHeight: 18), ["83.3333"]),
+            p("logs", "log base 2", text(["log2(32) ="], xHeight: 18), ["5"]),
+            p("logs", "ln of e cubed", text(["ln(e^3) ="], xHeight: 18), ["3"]),
+            p("logs", "log of a thousandth", text(["log(0.001) ="], xHeight: 18), ["-3"]),
+            p("logs", "change of base", row([.fraction("ln(81)", "ln(3)"), .text("=")], xHeight: 18), ["4"]),
+            p("mixed numbers", "mixed sum", text(["2 1/2 + 1 3/4 ="], xHeight: 18), ["17/4"]),
+            p("mixed numbers", "mixed product", text(["3 1/3 × 3 ="], xHeight: 18), ["10"]),
+            p("forms", "decimals stay decimal", text(["3.9 × 2.7 / 1.4 ="], xHeight: 18), ["7.52143"]),
+            p("forms", "fraction to decimal", text(["1053/140 to decimal ="], xHeight: 16), ["7.52143"]),
+            p("forms", "decimal to fraction", text(["0.375 to fraction ="], xHeight: 16), ["3/8"]),
+            p("forms", "to scientific", text(["1200000 in scientific ="], xHeight: 16), ["1.2×10^6"]),
+            p("forms", "answer asked again", text(["3/8 = 0.375 ="], xHeight: 18), ["3/8"]),
+            p("units", "mph to meters per second", text(["60 mph to m/s ="], xHeight: 16), ["26.82 m/s"]),
+            p("units", "fahrenheit to celsius", text(["72°F to °C ="], xHeight: 16), ["22.22 °C"]),
+            p("units", "feet to centimeters", text(["5 ft to cm ="], xHeight: 16), ["152.4 cm"]),
+            p("physics", "kinetic energy", text(["1/2 (2 kg)(3 m/s)^2 ="], xHeight: 16), ["9 J"]),
+            p("physics", "weight", text(["(5 kg)(9.8 m/s^2) ="], xHeight: 16), ["49 N"]),
+            p("physics", "speed of a wave", text(["(500 Hz)(0.68 m) ="], xHeight: 16), ["340 m/s"]),
+            p("other", "mean of a list", text(["mean(2, 4, 9) ="], xHeight: 18), ["5"]),
+            p("other", "mod", text(["17 mod 5 ="], xHeight: 18), ["2"]),
+            p("other", "gcd", text(["gcd(12, 18) ="], xHeight: 18), ["6"]),
+            p("other", "complex product", text(["(2 + 3i)(1 - i) ="], xHeight: 18), ["5 + i"]),
+            p("algebra", "absolute value equation", text(["|2x - 3| = 5", "x ="], xHeight: 16), ["-1", "4"]),
+            p("algebra", "power of two", text(["2^x = 32", "x ="], xHeight: 16), ["5"]),
+            p("algebra", "no real roots", text(["x^2 + 4 = 0", "x ="], xHeight: 16), ["no real solution"]),
+            p("calc 2", "sum to ten", row([.big("Σ", lower: "n=1", upper: "10"), .text("n =")], xHeight: 16), ["55"]),
+            p("sig figs", "product of measurements", text(["4.56 × 1.4 ="], xHeight: 18), ["6.384"]),
+        ]
+    }
+
+    // The college set through Gemini, as the iPad reads it: TEST_RUNNER_ETCH_GEMINI_KEY, paced under the free tier's
+    // 15 requests a minute. A wrong answer without "?" fails; one with "?" is counted, since the writer was warned.
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["ETCH_GEMINI_KEY"] != nil), .timeLimit(.minutes(60)))
+    func collegeToolsThroughGemini() async throws {
+        let environment = ProcessInfo.processInfo.environment
+        let reader = GeminiMathReader(key: try #require(environment["ETCH_GEMINI_KEY"]))
+        let only = environment["ETCH_LIVE_ONLY"]
+        let pace = Double(environment["ETCH_LIVE_PACE"] ?? "") ?? 9
+        var right = 0, unsureRight = 0, unsureWrong: [String] = [], wrong: [String] = [], refused: [String] = [], tried = 0
+        for problem in Self.collegeProblems
+        where only.map({ $0.split(separator: "|").contains { problem.name.contains($0) || problem.level.contains($0) } }) ?? true {
+            if tried > 0 { try await Task.sleep(for: .seconds(pace)) }
+            tried += 1
+            let records = problem.strokes.map(InkGestureSession.record(for:))
+            let equals = Array(records.suffix(2))
+            guard let region = MathRegion.region(leftOf: equals.reduce(CGRect.null) { $0.union($1.bounds) }, equalsStrokes: equals,
+                                                 in: Array(records.dropLast(2))) else {
+                refused.append(problem.name)
+                print("ETCH-COLLEGE MISS  [\(problem.level)] \(problem.name): no region before the =")
+                continue
+            }
+            let ids = Set(region.strokes.map(\.id))
+            let started = ContinuousClock.now
+            let result = await MathSolver.solve(
+                strokes: problem.strokes.filter { ids.contains(InkGestureSession.record(for: $0).id) },
+                region: region,
+                reader: { try await reader.read(image: $0, hint: $1) },
+                secondLook: false,
+                transcribe: Self.transcriber(environment)
+            )
+            let context = "[\(problem.level)] \(problem.name) (\(ContinuousClock.now - started))"
+            switch result {
+            case .answer(let offered, let reading):
+                let unsure = offered.last?.hasSuffix(" " + MathSolver.unsureMark) == true
+                let lines = unsure ? MathSolver.unmarked(offered) : offered
+                let read = reading.plainProblem ?? reading.latex
+                switch (Self.grade(lines, against: problem.expected), unsure) {
+                case (true, false): right += 1; print("ETCH-COLLEGE RIGHT \(context) read \(read) -> \(offered.joined(separator: "; "))")
+                case (true, true): unsureRight += 1; print("ETCH-COLLEGE RIGHT? \(context) read \(read) -> \(offered.joined(separator: "; "))")
+                case (false, true):
+                    unsureWrong.append(problem.name)
+                    print("ETCH-COLLEGE WRONG? \(context) read \(read) [\(reading.kind.rawValue)] -> \(offered.joined(separator: "; ")) for \(problem.expected.joined(separator: "; "))")
+                case (false, false):
+                    wrong.append(problem.name)
+                    print("ETCH-COLLEGE WRONG \(context) read \(read) [\(reading.kind.rawValue)] -> \(offered.joined(separator: "; ")) for \(problem.expected.joined(separator: "; "))")
+                }
+            case .noAnswer(let status, let reading):
+                refused.append(problem.name)
+                print("ETCH-COLLEGE MISS  \(context) read \(reading.map { $0.plainProblem ?? $0.latex } ?? "-") [\(reading?.kind.rawValue ?? "-")] -> \(status ?? "quiet")")
+            }
+        }
+        print("ETCH-COLLEGE \(right) right, \(unsureRight) right with ?, \(unsureWrong.count) wrong with ? \(unsureWrong), \(wrong.count) WRONG \(wrong), \(refused.count) no answer \(refused), of \(tried)")
+        #expect(wrong.isEmpty, "wrong answers offered as certain: \(wrong)")
     }
 
     // Whatever the device does to a reading before checking it, as the session does.

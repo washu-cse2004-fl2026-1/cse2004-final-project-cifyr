@@ -27,6 +27,36 @@ struct UnitConversionTests {
         #expect(conversion.answer == "= \(result) \(unit)")
     }
 
+    // What college classes convert (2026-11-19 probe): prefixes, squares and cubes, acceleration, angles, data sizes,
+    // and feet-and-inches. None of these read before.
+    @Test(arguments: [
+        ("6 ft 2 in to cm", "188", "cm"),
+        ("5'10\" to cm", "177.8", "cm"),
+        ("1 h 30 min to min", "90", "min"),
+        ("9.8 m/s^2 to ft/s^2", "32.15", "ft/s^2"),
+        ("1 GB to MB", "1000", "MB"),
+        ("90 deg to rad", "1.571", "rad"),
+        ("1 rev to degrees", "360", "°"),
+        ("1 nm to m", "1×10^-9", "m"),
+        ("500 nm to um", "0.5", "µm"),
+        ("250 ms to s", "0.25", "s"),
+        ("1 acre to m^2", "4047", "m^2"),
+        ("1 ft^2 to m^2", "0.0929", "m^2"),
+        ("2 square meters to sq ft", "21.53", "ft^2"),
+        ("1 mL to cm^3", "1", "cm^3"),
+        ("1 cubic inch to mL", "16.39", "mL"),
+    ])
+    func collegeConversions(text: String, result: String, unit: String) throws {
+        let conversion = try #require(UnitConversion.parse(text), "\(text) didn't read as a conversion")
+        #expect(conversion.result == result, "\(text)")
+        #expect(conversion.to == unit, "\(text)")
+    }
+
+    @Test(arguments: ["1 GB to rad", "90 deg to m", "1 m^2 to m", "5 kg to GB"])
+    func unitsOfDifferentKindsDontConvert(text: String) {
+        #expect(UnitConversion.parse(text) == nil, "\(text)")
+    }
+
     // A comma before exactly three digits groups thousands; any other comma between digits is a decimal comma.
     @Test(arguments: [
         ("1,5 km to m", "1500", "1,5"),

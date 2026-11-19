@@ -19,7 +19,13 @@ extension MathVerifier {
     // "exact", "exact ≈ decimal" or, after a relation, "≈ decimal": every part after the first "≈" is approximate.
     static func valueParts(_ text: String, firstIsApproximate: Bool = false) throws
         -> [(text: String, approximate: Bool)] {
-        let parts = text.components(separatedBy: "≈").map { $0.trimmingCharacters(in: .whitespaces) }
+        // A trailing ° or % names what the value counts ("30°" for an angle asked for in degrees, "25%" for a percent
+        // change worked out as (b - a)/a*100): the number itself is what's checked.
+        let parts = text.components(separatedBy: "≈").map { part in
+            var trimmed = part.trimmingCharacters(in: .whitespaces)
+            if let last = trimmed.last, last == "°" || last == "%" { trimmed.removeLast() }
+            return trimmed.trimmingCharacters(in: .whitespaces)
+        }
         guard parts.allSatisfy({ !$0.isEmpty }) else { throw Stop.rejected("the display \"\(text)\" has an empty part") }
         return parts.enumerated().map { ($1, $0 > 0 || firstIsApproximate) }
     }
@@ -37,10 +43,10 @@ extension MathVerifier {
                                            uncertainty: Double, binding: [String: Double] = [:],
                                            exact: Rational? = nil) throws -> Agreement {
         if part.approximate {
-            guard let literal = DecimalLiteral(part.text), literal.significantDigits >= 3, let value = Double(part.text) else {
+            guard let literal = DecimalLiteral(part.text), literal.significantDigits >= 3 else {
                 throw Stop.rejected("\"\(part.text)\" after ≈ in \"\(line)\" isn't a decimal to 3 or more significant figures")
             }
-            return agreement(claimText: part.text, claimed: value, computed: computed, uncertainty: uncertainty,
+            return agreement(claimText: part.text, claimed: literal.value, computed: computed, uncertainty: uncertainty,
                              approximate: true)
         }
         let shown = try parseDisplay(part.text, line: line)

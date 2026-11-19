@@ -488,7 +488,9 @@ struct DecimalLiteralTests {
         #expect(DecimalLiteral("2.5")?.isApproximation == false)
         #expect(DecimalLiteral("12.35")?.isApproximation == true)
         #expect(DecimalLiteral("1234")?.isApproximation == false, "an integer is exact")
-        #expect(DecimalLiteral("1e5") == nil)
+        #expect(DecimalLiteral("1e5")?.exponent == 5 && DecimalLiteral("1e5")?.isApproximation == false, "one figure claims to be exact")
+        #expect(DecimalLiteral("6.022×10^23")?.isApproximation == true)
+        #expect(DecimalLiteral("1.6 x 10^(-19)")?.exponent == -19)
         #expect(DecimalLiteral("sqrt(2)") == nil)
         #expect(DecimalLiteral("3.") == nil)
     }

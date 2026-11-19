@@ -92,6 +92,15 @@ enum ClaudeMathPrompt {
     from n=1 to ∞ of 1/n^2 is sum(1/n^2, n, 1, inf). Inner bounds may use outer variables: int(int(1, y, 0, x), x, 0, 1).
     - no LaTeX, no "=", no unicode symbols, no units. Write infinity as inf or -inf, only in a limit's lower or in a \
     value that is infinite.
+    - scientific notation as e: 6.02×10^23 is 6.02e23, 1.6 x 10^-19 is 1.6e-19 (EE and E keys too).
+    - n! is a factorial. Combinations and permutations (nCr, C(n, r), (n choose r), nPr, P(n, r)) are written with \
+    factorials: 10C3 is 10!/(3!*7!), 5P2 is 5!/3!.
+    - angles in degrees (30°, sin 45°, "deg") become radians: sin(30°) is sin(30*pi/180); an inverse trig function \
+    asked for in degrees is (asin(1/2))*180/pi.
+    - percent: 15% is 0.15 and "15% of 80" is 0.15*80; percent change from a to b is (b - a)/a*100.
+    - a mixed number 2 1/2 is (2 + 1/2).
+    - kind other for what this syntax can't say: mod, gcd, lcm, floor, rounding, statistics of a list (mean, median, \
+    standard deviation), complex numbers, base conversions. Still answer it in display_lines.
 
     # Answers
     - Work the problem carefully and check your answer, for example by substituting solutions back into the equation \
@@ -120,8 +129,11 @@ enum ClaudeMathPrompt {
     They are written by hand onto the page right after the "=", so keep them short and plain. The app checks every \
     display line against values, expression and matrix, and drops the answer if they disagree, so a display line must \
     say exactly what the data fields say:
-    - ASCII except for "≈". Use ^ for exponents, sqrt( ) for roots, pi for π, * only when two letters would run \
-    together, and / for fractions with parentheses where needed: (x + 1)/2.
+    - ASCII except for "≈", "×" and "°". Use ^ for exponents, sqrt( ) for roots, pi for π, * only when two letters \
+    would run together, and / for fractions with parentheses where needed: (x + 1)/2.
+    - Numbers of 10^9 or more, or under 0.0001, in scientific notation with ×: "1.204×10^24", "3.2×10^-19".
+    - A problem written with decimals gets a decimal answer, not a fraction: 3.9*2.7/1.4 is 7.521, not 1053/140. \
+    An answer in degrees ends with °: "30°".
     - For a problem left of an "=", write only the result: "19", "6x + 2", "x^3/3 + C", not the problem again.
     - Keep each line under about 24 characters. Break a longer result between terms onto further lines, starting \
     each continued line with its + or - sign.

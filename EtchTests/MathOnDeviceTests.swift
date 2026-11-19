@@ -176,18 +176,32 @@ struct MathOnDeviceTests {
 
     // 6.63e-34 * 3e8 / 5e-7 is 3.978e-19, which sat within 1e-12 of 0 and was written "0", verified. 3^50 was written
     // "717897987691852578422784.0", its last eight digits invented, and as that couldn't be checked the reader's
-    // wrong 123 was written in its place.
+    // wrong 123 was written in its place. Both are written in scientific notation, to the six figures a Double holds.
     @Test func valuesPastDoublesDigitsAreNeitherZeroNorInvented() {
         let photon = reading(.arithmetic, expression: "6.63e-34 * 3e8 / 5e-7", display: ["5"], values: ["5"])
-        #expect(photon.recomputingOnDevice().answer?.values == ["0.000000000000000000397800"])
+        #expect(MathVerifier.verify(photon.recomputingOnDevice()) == .verified(display: ["3.978×10^-19"]))
         let sine = reading(.evaluate, expression: "sin(pi)", display: ["1"], values: ["1"])
         #expect(MathVerifier.verify(sine.recomputingOnDevice()) == .verified(display: ["0"]), "rounding noise is still zero")
         let tiny = reading(.arithmetic, expression: "2^-100", display: ["1"], values: ["1"])
-        #expect(tiny.deviceAnswer() == nil, "six figures of 7.9e-31 don't fit in 30 places")
+        #expect(MathVerifier.verify(tiny.recomputingOnDevice()) == .verified(display: ["7.88861×10^-31"]))
         let power = reading(.arithmetic, expression: "3^50", display: ["123"], values: ["123"])
-        #expect(power.deviceAnswer() == nil)
-        #expect(isRejected(MathVerifier.verify(power.recomputingOnDevice())))
-        #expect(MathFormat.number(1e300) == nil)
+        #expect(MathVerifier.verify(power.recomputingOnDevice()) == .verified(display: ["7.17898×10^23"]))
+        #expect(MathFormat.number(1e300) == "1×10^300")
+        let avogadro = reading(.arithmetic, expression: "6.02e23 * 2", display: ["1.204e24"], values: ["1.204e24"])
+        #expect(MathVerifier.verify(avogadro.recomputingOnDevice()) == .verified(display: ["1.204e24"]), "the reader's checked rounding stays")
+        #expect(NumberForm.handwritten(["1.204e24", "x = 3.2E-19", "2e+5", "e^2"]) == ["1.204×10^24", "x = 3.2×10^-19", "2×10^5", "e^2"])
+    }
+
+    // The reader's own rounding in scientific notation is checked to its figures, either way it's written.
+    @Test func scientificNotationAnswersAreCheckedToTheirFigures() {
+        for shown in ["1.204e24", "1.204×10^24", "1.204*10^24", "1.204 × 10^(24)"] {
+            let read = reading(.arithmetic, expression: "6.02e23 * 2", display: [shown], values: ["1.204e24"])
+            #expect(MathVerifier.verify(read) == .verified(display: [shown]), "\(shown)")
+        }
+        let off = reading(.arithmetic, expression: "6.02e23 * 2", display: ["1.24×10^24"], values: ["1.24e24"])
+        #expect(isRejected(MathVerifier.verify(off)))
+        #expect(abs((DecimalLiteral("6.674×10^-11")?.halfUnit ?? 0) - 5e-15) < 1e-24)
+        #expect(DecimalLiteral("3e8")?.isApproximation == false, "one figure claims to be exact")
     }
 
     @Test func aQuadraticWithAWrongRootIsFixed() {

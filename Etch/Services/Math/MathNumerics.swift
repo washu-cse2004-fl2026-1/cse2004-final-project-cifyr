@@ -4,9 +4,27 @@ import Foundation
 struct DecimalLiteral: Equatable, Sendable {
     let decimals: Int
     let significantDigits: Int
+    // Scientific notation's power of ten: "6.022e23", "6.022×10^23", "1.6*10^(-19)". Zero for a plain decimal.
+    var exponent = 0
+    let value: Double
+    // The same number held exactly in base ten, so "6.02e23" writes out as 602000000000000000000000.
+    let decimalValue: Decimal?
 
     init?(_ text: String) {
         var body = Substring(text.trimmingCharacters(in: .whitespacesAndNewlines))
+        if let match = body.wholeMatch(of: #/(.+?)\s*(?:[eE]|(?:[×x*·]\s*10\s*\^))\s*\(?\s*([-+−]?\d+)\s*\)?/#) {
+            guard let mantissa = DecimalLiteral(String(match.output.1)), mantissa.exponent == 0,
+                  let power = Int(match.output.2.replacingOccurrences(of: "−", with: "-")) else { return nil }
+            decimals = mantissa.decimals
+            significantDigits = mantissa.significantDigits
+            exponent = power
+            value = mantissa.value * Foundation.pow(10, Double(power))
+            decimalValue = mantissa.decimalValue.map { Decimal(sign: .plus, exponent: power, significand: $0) }
+            return
+        }
+        guard let plain = Double(body.replacingOccurrences(of: "−", with: "-")) else { return nil }
+        value = plain
+        decimalValue = Decimal(string: body.replacingOccurrences(of: "−", with: "-"), locale: Locale(identifier: "en_US_POSIX"))
         if body.first == "-" || body.first == "+" || body.first == "−" { body = body.dropFirst() }
         let parts = body.split(separator: ".", omittingEmptySubsequences: false)
         guard (1...2).contains(parts.count), !parts[0].isEmpty,
@@ -17,9 +35,13 @@ struct DecimalLiteral: Equatable, Sendable {
         significantDigits = (parts[0] + fraction).drop { $0 == "0" }.count
     }
 
-    var halfUnit: Double { 0.5 * Foundation.pow(10, -Double(decimals)) }
-    // Four significant figures with a point (the prompt's rounding), or three after at least three places ("0.739").
-    var isApproximation: Bool { decimals >= 1 && (significantDigits >= 4 || (decimals >= 3 && significantDigits >= 3)) }
+    var halfUnit: Double { 0.5 * Foundation.pow(10, Double(exponent - decimals)) }
+    // Four significant figures with a point (the prompt's rounding), or three after at least three places ("0.739");
+    // in scientific notation, three ("6.02e23" is Avogadro's number rounded).
+    var isApproximation: Bool {
+        guard decimals >= 1 else { return false }
+        return exponent != 0 ? significantDigits >= 3 : significantDigits >= 4 || (decimals >= 3 && significantDigits >= 3)
+    }
 }
 
 // Ascending coefficients with negligible leading terms trimmed against the scale of the two sides they came from, so
