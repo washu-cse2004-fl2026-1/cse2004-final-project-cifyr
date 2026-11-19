@@ -99,13 +99,13 @@ extension InkGestureSession {
     // The selection bar offers Solve only for what reads as math: a digit, or a sign words don't have. "hi" doesn't.
     var selectionLooksLikeMath: Bool { selectionText.map(Self.looksLikeMath) ?? false }
 
-    static func looksLikeMath(_ text: String) -> Bool {
+    nonisolated static func looksLikeMath(_ text: String) -> Bool {
         text.contains { $0.isNumber || "=+×÷^√∫∑Σπ≤≥<>²³⁴".contains($0) }
     }
 
     // Plain arithmetic the device can do itself ("3+2", "12 x 7 ="), from the recognizer's reading: digits, the four
     // operations, decimal points, brackets and a trailing "=", with x only between digits as a times sign.
-    static func deviceArithmetic(_ text: String) -> InkMath.Solution? {
+    nonisolated static func deviceArithmetic(_ text: String) -> InkMath.Solution? {
         var plain = text.trimmingCharacters(in: .whitespacesAndNewlines)
         while plain.hasSuffix("=") { plain = String(plain.dropLast()).trimmingCharacters(in: .whitespaces) }
         guard plain.contains(where: \.isNumber), plain.contains(where: { "+-−×÷*/x".contains($0) }),

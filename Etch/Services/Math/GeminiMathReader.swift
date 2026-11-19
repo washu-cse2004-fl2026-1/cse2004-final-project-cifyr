@@ -92,9 +92,23 @@ struct GeminiMathReader: Sendable {
                     }
                 }
                 var waiting = models.dropFirst(2)
+                // A model that says it can't read the picture loses to one still reading: on the iPad one read a "13"
+                // as "(3" and gave up. It's the answer only if nothing better comes.
+                var unreadable: MathReading?, unreadableCount = 0
                 while true {
                     do {
                         guard let reading = try await group.next() else { break }
+                        if !reading.readable {
+                            unreadable = unreadable ?? reading
+                            unreadableCount += 1
+                            // Two that agree it isn't readable settle it (prose before an "="), without the hedges.
+                            if unreadableCount >= 2 {
+                                group.cancelAll()
+                                return reading
+                            }
+                            Self.logger.notice("A Gemini model couldn't read it (\(reading.latex, privacy: .public)); waiting for the others")
+                            continue
+                        }
                         group.cancelAll()
                         Self.logger.info("Gemini math read finished in \(String(describing: ContinuousClock.now - started), privacy: .public)")
                         return reading
@@ -115,6 +129,7 @@ struct GeminiMathReader: Sendable {
                         }
                     }
                 }
+                if let unreadable { return unreadable }
                 throw lastError
             }
         } catch let error as GeminiMathError {

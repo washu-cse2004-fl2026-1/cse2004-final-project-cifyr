@@ -34,6 +34,17 @@ enum MathSolver {
         let recognizing = transcribe.map { transcribe in Task { await transcribe(problemStrokes) } }
         let result = await read(strokes: strokes, region: region, reader: reader, note: note)
         guard case .answer(var display, var reading) = result else {
+            // The reader couldn't read it, but the device's own recognizer sees a plain sum: worked out here, marked,
+            // since only one reader saw it (Gemini read the writer's "13+2" as "(3+2" and gave up).
+            if case .noAnswer(_, let unread) = result, unread?.readable == false || unread == nil,
+               let page = await recognizing?.value, let sum = InkGestureSession.deviceArithmetic(page) {
+                solverLog.notice("The reader couldn't read it; the page's \(page, privacy: .public) is \(sum.answer, privacy: .public), written unsure")
+                note("math-local-fallback", ["page": page, "answer": sum.answer])
+                let reading = MathReading(readable: true, kind: .arithmetic, latex: page, variable: nil, expression: sum.expression,
+                                          equation: nil, lower: nil, upper: nil, matrixOperation: nil, matrices: nil,
+                                          answer: MathReading.Answer(displayLines: [sum.answer], values: [sum.answer], expression: nil, matrix: nil))
+                return .answer(lines: marked([sum.answer]), reading: reading)
+            }
             recognizing?.cancel()
             return result
         }

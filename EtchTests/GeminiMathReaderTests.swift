@@ -250,6 +250,26 @@ struct GeminiRaceTests {
         #expect(FakeGeminiModels.asked.contains("gemini-3.1-flash-lite"))
     }
 
+    private static let unreadable: (Int, String) = (200, #"{"candidates":[{"content":{"parts":[{"text":"{\"readable\":false,\"kind\":\"arithmetic\",\"latex\":\"(3+2\"}"}]},"finishReason":"STOP"}]}"#)
+
+    @Test func aModelThatCantReadItLosesToOneThatCan() async throws {
+        FakeGeminiModels.asked = []
+        FakeGeminiModels.delays = ["gemini-flash-lite-latest": 0.3]
+        defer { FakeGeminiModels.delays = [:] }
+        FakeGeminiModels.replies = ["gemini-3.5-flash-lite": Self.unreadable, "gemini-flash-lite-latest": Self.good]
+        let reading = try await reader().read(image: OllamaMathReader.blankPicture, hint: .equals)
+        #expect(reading.readable && reading.answer?.displayLines == ["7"], "the quick \"(3+2\" didn't win")
+    }
+
+    @Test func twoThatCantReadItSettleItAtOnce() async throws {
+        FakeGeminiModels.asked = []
+        FakeGeminiModels.replies = ["gemini-3.5-flash-lite": Self.unreadable, "gemini-flash-lite-latest": Self.unreadable]
+        let started = ContinuousClock.now
+        let reading = try await reader().read(image: OllamaMathReader.blankPicture, hint: .equals)
+        #expect(!reading.readable)
+        #expect(ContinuousClock.now - started < .seconds(2), "no waiting on the hedges for prose")
+    }
+
     @Test func whenEveryModelIsBusyItSaysSo() async {
         FakeGeminiModels.asked = []
         FakeGeminiModels.replies = [:]

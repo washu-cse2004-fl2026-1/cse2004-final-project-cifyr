@@ -266,6 +266,24 @@ struct MathSessionTests {
         #expect(InkGestureSession.looksLikeMath(text) == math)
     }
 
+    // Gemini read the writer's "13+2" as "(3+2" and gave up; the device's recognizer read it right.
+    @Test func aSumTheReaderCantReadIsWorkedOutFromThePageMarkedUnsure() async throws {
+        let strokes = InkGestureSynthesizer.handwriting("13+2=", origin: CGPoint(x: 100, y: 300), style: .init(xHeight: 20))
+        let records = strokes.map(InkGestureSession.record(for:))
+        let equals = Array(records.suffix(2))
+        let region = try #require(MathRegion.region(leftOf: equals.reduce(CGRect.null) { $0.union($1.bounds) }, equalsStrokes: equals, in: Array(records.dropLast(2))))
+        let unreadable = MathReading(readable: false, kind: .arithmetic, latex: "(3+2", variable: nil, expression: nil, equation: nil,
+                                     lower: nil, upper: nil, matrixOperation: nil, matrices: nil, answer: nil)
+        let result = await MathSolver.solve(strokes: strokes, region: region, reader: { _, _ in unreadable }, secondLook: false,
+                                            transcribe: { _ in "13+2" })
+        guard case .answer(let lines, _) = result else { Issue.record("expected the page's sum: \(result)"); return }
+        #expect(lines == ["15 ?"])
+
+        let words = await MathSolver.solve(strokes: strokes, region: region, reader: { _, _ in unreadable }, secondLook: false,
+                                           transcribe: { _ in "hello" })
+        guard case .noAnswer = words else { Issue.record("words aren't worked out: \(words)"); return }
+    }
+
     @Test func aCircledRequestAsksToSolveOrEvaluate() {
         let text = ClaudeMathPrompt.request(for: .circled)
         #expect(text.contains("solve it for its unknown") && text.contains("as if an \"=\" followed it"))
