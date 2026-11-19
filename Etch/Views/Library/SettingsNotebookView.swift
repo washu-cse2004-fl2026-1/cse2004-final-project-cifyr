@@ -239,23 +239,48 @@ struct SettingsNotebookView: View {
     private static var traceURL: URL { InkGestureTrace().fileURL }
 }
 
-// Watches the controller itself, so its status line updates while the page is open.
+// Watches the controller and the account, so the status line and sign-in state update while the page is open.
 private struct SyncSettingsSection: View {
     @ObservedObject var sync: SyncController
 
     var body: some View {
         GraphiteFormSection(title: "Sync",
-                            note: "Notebooks are copied to your iCloud Drive and merged with your other iPads. Nothing is deleted "
-                                + "because it's missing; when two iPads change the same page, both versions are kept.") {
-            GraphiteToggle(title: "Sync notebooks with iCloud", isOn: $sync.isEnabled)
-                .accessibilityIdentifier("sync-icloud-toggle")
-            if sync.isEnabled {
-                GraphiteFormNote(text: sync.statusText, isProblem: sync.lastError != nil)
-                    .accessibilityIdentifier("sync-status")
-                GraphiteFormButton(title: "Sync Now", icon: .sync) { sync.syncNow() }
-                    .disabled(sync.isSyncing)
-                    .accessibilityIdentifier("sync-now")
+                            note: "Signed in, your notebooks are kept on Etch's server and merged with your other devices, and you'll "
+                                + "be able to open them in a browser. Nothing is deleted because it's missing; when two devices change "
+                                + "the same page, both versions are kept.") {
+            if let account = sync.account {
+                SyncAccountRows(sync: sync, account: account)
+            } else {
+                GraphiteFormNote(text: "Sync isn't available in this build.")
+                    .accessibilityIdentifier("sync-unavailable")
             }
+        }
+    }
+}
+
+private struct SyncAccountRows: View {
+    @ObservedObject var sync: SyncController
+    @ObservedObject var account: EtchAccount
+
+    var body: some View {
+        if let session = account.session {
+            GraphiteFormNote(text: "Signed in as \(session.email ?? "your Google account")")
+                .accessibilityIdentifier("sync-account")
+            GraphiteFormNote(text: sync.statusText, isProblem: sync.lastError != nil)
+                .accessibilityIdentifier("sync-status")
+            GraphiteFormButton(title: "Sync Now", icon: .sync) { sync.syncNow() }
+                .disabled(sync.isSyncing)
+                .accessibilityIdentifier("sync-now")
+            GraphiteFormButton(title: "Sign Out", icon: .back, isDestructive: true) { account.signOut() }
+                .accessibilityIdentifier("sync-sign-out")
+        } else {
+            GraphiteFormButton(title: account.isSigningIn ? "Signing In…" : "Sign in with Google", icon: .sync,
+                               isEnabled: !account.isSigningIn) { account.signIn() }
+                .accessibilityIdentifier("sync-sign-in")
+        }
+        if let problem = account.problem {
+            GraphiteFormNote(text: problem, isProblem: true)
+                .accessibilityIdentifier("sync-problem")
         }
     }
 }

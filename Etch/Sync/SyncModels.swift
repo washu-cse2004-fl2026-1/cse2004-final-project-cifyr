@@ -113,7 +113,7 @@ enum SyncError: LocalizedError {
         case .libraryNotReady:
             "The library isn't open yet, or couldn't be read, so nothing was synced."
         case .noAccount:
-            "Sign in to iCloud in Settings to sync notebooks."
+            "Sign in with Google in Etch's settings to sync notebooks."
         case .iCloudUnavailable(let reason):
             reason
         case .unreadableRemote(let path, let underlying):

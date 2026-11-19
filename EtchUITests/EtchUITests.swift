@@ -1609,9 +1609,9 @@ final class EtchUITests: XCTestCase {
         let page = app.descendants(matching: .any)["settings-page"]
         XCTAssertTrue(page.waitForExistence(timeout: 3))
         XCTAssertTrue(app.buttons["writing-hand-picker"].exists)
-        // Off until the writer turns it on; the test never does, so no notebook goes to iCloud from here.
-        XCTAssertEqual(app.switches["sync-icloud-toggle"].value as? String, "Off", "iCloud sync is on the settings page, off by default")
-        XCTAssertFalse(app.descendants(matching: .any)["sync-status"].exists, "and off by default")
+        // Test runs never sync, so no notebook goes to Etch's server from here; the section says so.
+        XCTAssertTrue(app.descendants(matching: .any)["sync-unavailable"].exists, "sync is on the settings page, off in test runs")
+        XCTAssertFalse(app.descendants(matching: .any)["sync-status"].exists)
         let engine = app.buttons["math-engine-picker"]
         XCTAssertTrue(engine.exists)
         // The simulator keeps settings between runs; an earlier run that stopped midway may have left Ollama chosen.

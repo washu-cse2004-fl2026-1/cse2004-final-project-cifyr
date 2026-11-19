@@ -435,7 +435,7 @@ struct SyncEngineTests {
             try await a.sync()
             Issue.record("expected the round to stop")
         } catch SyncError.noAccount {
-            #expect(SyncError.noAccount.localizedDescription.contains("Sign in to iCloud"))
+            #expect(SyncError.noAccount.localizedDescription.contains("Sign in with Google"))
         }
         #expect(await remote.writes.isEmpty)
     }
@@ -865,7 +865,7 @@ struct AppStoreSyncTests {
         controller.isEnabled = true
         #expect(defaults.bool(forKey: SyncController.enabledKey))
         try await waitUntil { controller.status == .noAccount }
-        #expect(controller.statusText.contains("Sign in to iCloud"))
+        #expect(controller.statusText.contains("Sign in with Google"))
 
         await remote.setAccount(.available)
         controller.syncNow()

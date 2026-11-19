@@ -1,14 +1,13 @@
 import SwiftUI
 
-// The switch and status for iCloud sync, for a settings page to bind to:
-//   Toggle("Sync with iCloud", isOn: $sync.isEnabled); Text(sync.statusText); Button("Sync now") { sync.syncNow() }
-// Off by default. Rounds run at launch, on leaving and returning to the app, every couple of minutes while open, and
-// when iCloud reports changed files.
+// Sync with Etch's own server (cloud/worker), on while the writer is signed in to their Etch account, for a settings
+// page to bind to: Text(sync.statusText); Button("Sync now") { sync.syncNow() }; sync.account for signing in and out.
+// Rounds run at launch, on leaving and returning to the app, and every couple of minutes while open. It replaced
+// iCloud, which never synced on a device: the app is signed by a free team, which can't use iCloud.
 @MainActor
 final class SyncController: ObservableObject {
-    static let enabledKey = "etch.sync.icloud"
-    static let lastSyncedKey = "etch.sync.icloud.lastSyncedAt"
-    static let containerIdentifier = "iCloud.com.cadenwarren.etch"
+    static let enabledKey = "etch.sync.server"
+    static let lastSyncedKey = "etch.sync.server.lastSyncedAt"
 
     enum Status: Equatable, Sendable {
         case off
@@ -45,11 +44,11 @@ final class SyncController: ObservableObject {
         case .upToDate:
             lastSyncedAt.map { "Up to date, last synced \($0.formatted(.relative(presentation: .named)))" } ?? "Up to date"
         case .waitingForDownloads(let count):
-            "Waiting for \(count) \(count == 1 ? "file" : "files") to download from iCloud"
+            "Waiting for \(count) \(count == 1 ? "file" : "files") to download"
         case .holdingOpenNotebook:
             "Synced. Changes to the open notebook arrive the next time you leave or open Etch."
         case .noAccount:
-            "Sign in to iCloud in Settings to sync notebooks."
+            "Sign in with Google to sync notebooks."
         case .unavailable(let reason):
             reason
         case .failed(let message):
@@ -71,10 +70,14 @@ final class SyncController: ObservableObject {
     private var query: NSMetadataQuery?
     private var observers: [NSObjectProtocol] = []
     private var backgroundTask: UIBackgroundTaskIdentifier = .invalid
+    // Nil in test runs. Signing in turns sync on; signing out turns it off.
+    let account: EtchAccount?
 
     // `engine` nil: test runs, where syncing a throwaway library into the writer's iCloud must never happen.
-    init(engine: SyncEngine?, defaults: UserDefaults = .standard, periodicInterval: Duration = .seconds(120), watchesICloud: Bool = false) {
+    init(engine: SyncEngine?, defaults: UserDefaults = .standard, periodicInterval: Duration = .seconds(120), watchesICloud: Bool = false,
+         account: EtchAccount? = nil) {
         self.engine = engine
+        self.account = account
         self.defaults = defaults
         self.periodicInterval = periodicInterval
         self.watchesICloud = watchesICloud
@@ -82,7 +85,14 @@ final class SyncController: ObservableObject {
         isEnabled = enabled
         status = enabled ? .waitingForLibrary : .off
         lastSyncedAt = defaults.object(forKey: Self.lastSyncedKey) as? Date
-        if enabled, engine == nil { status = .unavailable("iCloud sync is off in test runs.") }
+        if enabled, engine == nil { status = .unavailable("Sync is off in test runs.") }
+        account?.onChange = { [weak self] session in
+            guard let self else { return }
+            self.logger.notice("Etch account \(session == nil ? "signed out" : "signed in", privacy: .public); sync turns \(session == nil ? "off" : "on", privacy: .public)")
+            self.isEnabled = session != nil
+        }
+        // A session saved earlier keeps sync on; none keeps it off, whatever was stored.
+        if let account, (account.session != nil) != isEnabled { isEnabled = account.session != nil }
     }
 
     // The app's one controller, for pages presented outside the root view's environment (the settings sheet).
@@ -97,18 +107,22 @@ final class SyncController: ObservableObject {
     private static func makeLive(store: AppStore, repository: NoteRepository, isTestRun: Bool) -> SyncController {
         let underXCTest = ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil
         guard !isTestRun, !underXCTest else {
-            SyncLog.logger.info("iCloud sync disabled for this test run")
+            SyncLog.logger.info("Sync disabled for this test run")
+            return SyncController(engine: nil)
+        }
+        guard let url = (Bundle.main.object(forInfoDictionaryKey: "EtchSyncURL") as? String).flatMap(URL.init(string:)) else {
+            SyncLog.logger.error("No EtchSyncURL in Info.plist; sync is off")
             return SyncController(engine: nil)
         }
         let stateURL = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
             .appendingPathComponent("EtchSync/state.json")
         let engine = SyncEngine(
             local: AppStoreSyncLocal(store: store, repository: repository),
-            remote: FileSyncRemote.iCloud(containerIdentifier: containerIdentifier),
+            remote: WorkerSyncRemote(baseURL: url) { EtchAccount.currentToken() },
             stateStore: SyncStateStore(url: stateURL),
             deviceName: UIDevice.current.name
         )
-        return SyncController(engine: engine, watchesICloud: true)
+        return SyncController(engine: engine, account: EtchAccount())
     }
 
     func syncNow() {
@@ -136,9 +150,9 @@ final class SyncController: ObservableObject {
             periodic = nil
             guard libraryLoaded else { return }
             if backgroundTask == .invalid {
-                backgroundTask = UIApplication.shared.beginBackgroundTask(withName: "iCloud sync") { [weak self] in
+                backgroundTask = UIApplication.shared.beginBackgroundTask(withName: "Etch sync") { [weak self] in
                     MainActor.assumeIsolated {
-                        self?.logger.error("Ran out of background time during an iCloud sync; it finishes next launch")
+                        self?.logger.error("Ran out of background time during a sync; it finishes next launch")
                         self?.endBackgroundTask()
                     }
                 }
@@ -152,16 +166,16 @@ final class SyncController: ObservableObject {
     private func enabledChanged(from oldValue: Bool) {
         guard oldValue != isEnabled else { return }
         defaults.set(isEnabled, forKey: Self.enabledKey)
-        logger.notice("iCloud sync turned \(self.isEnabled ? "on" : "off", privacy: .public)")
+        logger.notice("Sync turned \(self.isEnabled ? "on" : "off", privacy: .public)")
         if isEnabled {
             guard engine != nil else {
-                status = .unavailable("iCloud sync is off in test runs.")
+                status = .unavailable("Sync is off in test runs.")
                 return
             }
             status = libraryLoaded ? .syncing : .waitingForLibrary
             startWatching()
             startPeriodic()
-            // The first round on: everything here goes up and merges with whatever iCloud already has.
+            // The first round on: everything here goes up and merges with whatever the server already has.
             requestSync("turned on", safePoint: false)
         } else {
             stopWatching()
@@ -205,7 +219,7 @@ final class SyncController: ObservableObject {
     private func runRound(engine: SyncEngine, safePoint: Bool, reason: String) async {
         lastRoundStarted = .now
         status = .syncing
-        logger.info("iCloud sync round for \(reason, privacy: .public), safe point \(safePoint)")
+        logger.info("Sync round for \(reason, privacy: .public), safe point \(safePoint)")
         do {
             let report = try await engine.run(safePoint: safePoint)
             lastSyncedAt = report.finishedAt
@@ -228,14 +242,14 @@ final class SyncController: ObservableObject {
             if !report.skippedWhileEditing.isEmpty {
                 scheduleRetry(after: .seconds(10), reason: "edited while syncing")
             }
-        } catch SyncError.noAccount {
+        } catch SyncError.noAccount, WorkerSyncRemote.Failure.signedOut {
             status = .noAccount
             lastError = SyncError.noAccount.localizedDescription
         } catch SyncError.iCloudUnavailable(let reason) {
             status = .unavailable(reason)
             lastError = reason
         } catch {
-            logger.error("iCloud sync round for \(reason, privacy: .public) failed: \(String(reflecting: error), privacy: .public)")
+            logger.error("Sync round for \(reason, privacy: .public) failed: \(String(reflecting: error), privacy: .public)")
             status = .failed(error.localizedDescription)
             lastError = error.localizedDescription
         }
