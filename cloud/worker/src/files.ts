@@ -5,7 +5,9 @@
 // file, and the copy it replaced is kept as a conflict version for the sync engine to merge. Nothing but a tombstone
 // is ever deleted.
 
-export interface FilesEnv {
+import { meter, type MeterEnv } from "./meter";
+
+export interface FilesEnv extends MeterEnv {
   FILES: R2Bucket;
 }
 
@@ -32,23 +34,35 @@ export function checkPath(path: string): string {
   return path;
 }
 
+// Counts what a request will cost against the free tier first, and refuses it when that would pass a budget.
+async function admit(env: FilesEnv, request: { classA?: number; classB?: number; addedBytes?: number }): Promise<void> {
+  const admission = await meter(env).admit({ classA: request.classA ?? 0, classB: request.classB ?? 0, addedBytes: request.addedBytes ?? 0 });
+  if (!admission.allowed) throw new FilesError(admission.reason ?? "Etch is at its free limit", (request.addedBytes ?? 0) > 0 ? 507 : 429);
+}
+
 const filesKey = (user: string, path: string) => `users/${user}/files/${path}`;
 const conflictsPrefix = (user: string, path: string) => `users/${user}/conflicts/${path}/`;
 
-async function listAll(bucket: R2Bucket, prefix: string): Promise<R2Object[]> {
-  const objects: R2Object[] = [];
-  let cursor: string | undefined;
+// Every object under the prefix, and how many list calls (Class A operations) that took.
+export async function listAll(bucket: R2Bucket, prefix: string): Promise<R2Object[] & { calls?: number }> {
+  const objects: R2Object[] & { calls?: number } = [];
+  let cursor: string | undefined, calls = 0;
   do {
     const page = await bucket.list({ prefix, cursor, limit: 1000 });
+    calls++;
     objects.push(...page.objects);
     cursor = page.truncated ? page.cursor : undefined;
   } while (cursor);
+  objects.calls = calls;
   return objects;
 }
 
 export async function listFiles(env: FilesEnv, user: string): Promise<FileEntry[]> {
   const prefix = `users/${user}/files/`;
+  await admit(env, { classA: 2 });
   const [files, conflicts] = await Promise.all([listAll(env.FILES, prefix), listAll(env.FILES, `users/${user}/conflicts/`)]);
+  const extra = (files.calls ?? 1) + (conflicts.calls ?? 1) - 2;
+  if (extra > 0) await meter(env).record({ bytes: 0, classA: extra });
   const conflicted = new Set(conflicts.map((object) => object.key.slice(`users/${user}/conflicts/`.length).replace(/\/[^/]+$/, "")));
   return files.map((object) => {
     const path = object.key.slice(prefix.length);
@@ -57,7 +71,9 @@ export async function listFiles(env: FilesEnv, user: string): Promise<FileEntry[
 }
 
 export async function readFile(env: FilesEnv, user: string, path: string): Promise<R2ObjectBody> {
-  const object = await env.FILES.get(filesKey(user, checkPath(path)));
+  const key = filesKey(user, checkPath(path));
+  await admit(env, { classB: 1 });
+  const object = await env.FILES.get(key);
   if (!object) throw new FilesError(`No file at ${path}`, 404);
   return object;
 }
@@ -72,19 +88,25 @@ export interface WriteResult {
 
 export async function writeFile(env: FilesEnv, user: string, path: string, body: ArrayBuffer, ifMatch: string | null): Promise<WriteResult> {
   const key = filesKey(user, checkPath(path));
-  let conflicted = false;
+  // At most the whole body is new; the size it replaces is taken off once known.
+  await admit(env, { classA: 1, classB: 1, addedBytes: body.byteLength });
+  let conflicted = false, extraA = 0, extraB = 0, keptBytes = 0;
   // The current file is read, then replaced only if it's still that file; a write that landed in between is
   // checked again, so every replaced version that wasn't the writer's base is kept.
   for (let attempt = 0; attempt < 5; attempt++) {
     const current = await env.FILES.head(key);
+    if (attempt > 0) { extraA++; extraB++; }
     if (current && ifMatch !== null && current.httpEtag !== ifMatch) {
       await keepConflict(env, user, path, current);
       conflicted = true;
+      extraA++; extraB++;
+      keptBytes += current.size;
     }
     const written = current
       ? await env.FILES.put(key, body, { onlyIf: { etagMatches: current.etag } })
       : await env.FILES.put(key, body);
     if (written) {
+      await meter(env).record({ bytes: written.size - (current?.size ?? 0) + keptBytes, classA: extraA, classB: extraB });
       console.log("Wrote file", { user, path, size: written.size, conflicted, attempt });
       return { etag: written.httpEtag, size: written.size, modified: written.uploaded.toISOString(), conflicted };
     }
@@ -105,25 +127,31 @@ async function keepConflict(env: FilesEnv, user: string, path: string, current: 
 export async function deleteTombstone(env: FilesEnv, user: string, path: string): Promise<void> {
   checkPath(path);
   if (!path.startsWith("tombstones/")) throw new FilesError(`Only tombstones are ever deleted, not ${path}`, 403);
+  // Deletes are free; the few bytes a tombstone held come off the total at the hourly recount.
   await env.FILES.delete(filesKey(user, path));
   console.log("Removed a tombstone", { user, path });
 }
 
 export async function conflictVersions(env: FilesEnv, user: string, path: string): Promise<string[]> {
   const prefix = conflictsPrefix(user, checkPath(path));
+  await admit(env, { classA: 1 });
   return (await listAll(env.FILES, prefix)).map((object) => object.key.slice(prefix.length));
 }
 
 export async function readConflict(env: FilesEnv, user: string, path: string, version: string): Promise<R2ObjectBody> {
   if (!/^[A-Za-z0-9-]+$/.test(version)) throw new FilesError(`Not a conflict version: ${version}`, 400);
+  await admit(env, { classB: 1 });
   const object = await env.FILES.get(`${conflictsPrefix(user, checkPath(path))}${version}`);
   if (!object) throw new FilesError(`No conflict version ${version} of ${path}`, 404);
   return object;
 }
 
 export async function resolveConflicts(env: FilesEnv, user: string, path: string): Promise<number> {
-  const keys = (await listAll(env.FILES, conflictsPrefix(user, checkPath(path)))).map((object) => object.key);
+  await admit(env, { classA: 1 });
+  const objects = await listAll(env.FILES, conflictsPrefix(user, checkPath(path)));
+  const keys = objects.map((object) => object.key);
   if (keys.length) await env.FILES.delete(keys);
+  await meter(env).record({ bytes: -objects.reduce((sum, object) => sum + object.size, 0) });
   console.log("Resolved conflict versions", { user, path, count: keys.length });
   return keys.length;
 }

@@ -4,6 +4,10 @@
   "main": "src/index.ts",
   "compatibility_date": "2026-08-01",
   "r2_buckets": [{ "binding": "FILES", "bucket_name": "etch-notebooks" }],
+  // The free-tier guard (src/meter.ts): one counter for the bucket, recounted hourly.
+  "durable_objects": { "bindings": [{ "name": "METER", "class_name": "UsageMeter" }] },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["UsageMeter"] }],
+  "triggers": { "crons": ["17 * * * *"] },
   "vars": {
     // Comma-separated: the iPad app's bundle ID, and the web app's Services ID once it exists.
     "APPLE_AUDIENCES": "com.cadenwarren.etch",

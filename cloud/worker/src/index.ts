@@ -8,8 +8,12 @@ import {
   readFile,
   resolveConflicts,
   writeFile,
+  listAll,
   type FilesEnv,
 } from "./files";
+import { budgets, meter } from "./meter";
+
+export { UsageMeter } from "./meter";
 
 // Routes, all JSON except file bodies:
 //   POST   /v1/auth/apple           {identityToken} -> {token, userID}
@@ -54,6 +58,7 @@ async function route(request: Request, env: Env): Promise<Response> {
 
   const user = await sessionUser(request, env);
   if (path === "/v1/account" && request.method === "GET") return json({ userID: user });
+  if (path === "/v1/usage" && request.method === "GET") return json({ usage: await meter(env).current(), budgets });
 
   if (path === "/v1/files" && request.method === "GET") return json({ files: await listFiles(env, user) });
   if (path.startsWith("/v1/files/")) {
@@ -80,7 +85,19 @@ async function route(request: Request, env: Env): Promise<Response> {
   return json({ error: `No route for ${request.method} ${url.pathname}` }, 404);
 }
 
+// The bucket's real size, hourly: the running total drifts with deletes and failed writes, and this corrects it.
+export async function recount(env: Env): Promise<void> {
+  const objects = await listAll(env.FILES, "");
+  const bytes = objects.reduce((sum, object) => sum + object.size, 0);
+  const usage = await meter(env).reconcile(bytes, objects.calls ?? 1);
+  console.log("Recounted storage", { objects: objects.length, bytes, usage });
+}
+
 export default {
+  async scheduled(_controller: ScheduledController, env: Env, ctx: ExecutionContext): Promise<void> {
+    ctx.waitUntil(recount(env));
+  },
+
   async fetch(request: Request, env: Env): Promise<Response> {
     const cors = corsHeaders(request, env);
     if (request.method === "OPTIONS") return new Response(null, { status: 204, headers: cors });

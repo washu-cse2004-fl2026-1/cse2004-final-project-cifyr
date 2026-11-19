@@ -8,6 +8,8 @@ const { publicKey, privateKey } = generateKeyPairSync("rsa", { modulusLength: 20
 const kid = "test-key";
 
 export default defineConfig({
+  // One usage meter serves the whole bucket, so test files that fill it up mustn't run alongside the others.
+  test: { fileParallelism: false },
   plugins: [
     cloudflareTest({
       wrangler: { configPath: "./wrangler.jsonc" },
