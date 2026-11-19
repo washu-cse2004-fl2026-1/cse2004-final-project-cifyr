@@ -22,6 +22,27 @@ struct FileStamp: Codable, Equatable, Sendable {
               let size = values.fileSize, let modified = values.contentModificationDate else { return nil }
         self.init(size: size, modified: modified)
     }
+
+    private enum CodingKeys: String, CodingKey { case size, modified }
+
+    // The date as seconds, to the full precision it was read with: an ISO 8601 date keeps whole seconds, and a stamp
+    // saved that way never again matched the file's own, so every round re-read every page. Older state files wrote
+    // the ISO date, which still reads.
+    func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(size, forKey: .size)
+        try container.encode(modified.timeIntervalSinceReferenceDate, forKey: .modified)
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        size = try container.decode(Int.self, forKey: .size)
+        if let seconds = try? container.decode(Double.self, forKey: .modified) {
+            modified = Date(timeIntervalSinceReferenceDate: seconds)
+        } else {
+            modified = try container.decode(Date.self, forKey: .modified)
+        }
+    }
 }
 
 enum SyncAccountStatus: Equatable, Sendable {
@@ -96,6 +117,16 @@ enum SyncCoding {
         let decoder = JSONDecoder()
         decoder.dateDecodingStrategy = .iso8601
         return decoder
+    }
+
+    // As it reads back after a save or a sync: dates cut to whole seconds.
+    static func roundTripped<Value: Codable>(_ value: Value) -> Value {
+        do {
+            return try decoder().decode(Value.self, from: encoder().encode(value))
+        } catch {
+            SyncLog.logger.error("Couldn't round-trip a \(String(describing: Value.self), privacy: .public) through sync's JSON: \(String(reflecting: error), privacy: .public)")
+            return value
+        }
     }
 }
 

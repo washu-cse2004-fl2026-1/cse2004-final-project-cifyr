@@ -143,8 +143,11 @@ actor MemoryRemote: SyncRemote {
         return listing
     }
 
+    private(set) var reads: [String] = []
+
     func read(_ path: String) async throws -> Data {
         if offline { throw URLError(.notConnectedToInternet) }
+        reads.append(path)
         guard !notDownloaded.contains(path) else { throw SyncError.notDownloaded(path: path) }
         if let hook = beforeRead.removeValue(forKey: path) { await hook() }
         guard let file = files[path] else { throw CocoaError(.fileNoSuchFile) }
@@ -696,6 +699,69 @@ extension Sequence {
         var result: [T] = []
         for element in self { result.append(await transform(element)) }
         return result
+    }
+}
+
+// Real dates have fractions of a second; saved ones keep whole seconds. Compared as they were, every round re-read
+// every page, re-uploaded notebooks made this session, and undid deletes from other iPads.
+struct SyncDatePrecisionTests {
+    private static let now = Date(timeIntervalSince1970: 1_790_000_000.437_215)
+
+    @Test func aSettledLibraryWithFractionalDatesReadsAndWritesNothing() async throws {
+        let remote = MemoryRemote()
+        var notebook = Notebook.make(name: "Made today", now: Self.now)
+        notebook.updatedAt = Self.now.addingTimeInterval(12.918_4)
+        let a = SyncDevice("A", remote, LibrarySnapshot(notebooks: [notebook]))
+        await a.local.draw(ink("notes"), notebookID: notebook.id, pageID: notebook.pages[0].id)
+        try await a.sync()
+        let writes = await remote.writes.count, reads = await remote.reads.count
+        let again = try await a.sync()
+        #expect(again.pushed + again.pulled == 0)
+        #expect(await remote.writes.count == writes, "notebook.json isn't uploaded again")
+        let pageReads = await remote.reads.dropFirst(reads).filter { $0.hasSuffix(".drawing") }
+        #expect(pageReads.isEmpty, "no page is downloaded again to compare: \(pageReads)")
+    }
+
+    @Test func aStampKeepsItsFractionThroughTheStateFile() throws {
+        let stamp = FileStamp(size: 10, modified: Date(timeIntervalSinceReferenceDate: 815_000_000.123_456_789))
+        let decoded = try SyncCoding.decoder().decode(FileStamp.self, from: SyncCoding.encoder().encode(stamp))
+        #expect(decoded == stamp)
+        let old = try SyncCoding.decoder().decode(FileStamp.self, from: Data(#"{"modified":"2026-11-18T10:00:00Z","size":10}"#.utf8))
+        #expect(old.size == 10, "state files from before still read")
+    }
+
+    @Test func aDeleteElsewhereRemovesANotebookMadeThisSession() async throws {
+        let remote = MemoryRemote()
+        let notebook = Notebook.make(name: "Scratch", now: Self.now)
+        let a = SyncDevice("A", remote, LibrarySnapshot(notebooks: [notebook]))
+        try await a.sync()
+        let b = SyncDevice("B", remote)
+        try await b.sync()
+        await b.local.edit { $0.notebooks.removeAll { $0.id == notebook.id } }
+        try await b.sync()
+
+        let report = try await a.sync()
+        #expect(report.deletedHere == [notebook.id], "not taken for an edit here and brought back")
+        #expect(await remote.data(SyncPaths.tombstone(.notebook, notebook.id)) != nil)
+    }
+
+    @Test func pullingOverThisIPadsInkKeepsItWhenTheServerSetItAside() async throws {
+        let remote = MemoryRemote()
+        let notebook = Notebook.make(name: "Shared", now: day)
+        let page = notebook.pages[0].id
+        let b = SyncDevice("B", remote, LibrarySnapshot(notebooks: [notebook]))
+        await b.local.draw(ink("B's ink"), notebookID: notebook.id, pageID: page)
+        try await b.sync()
+        // Another iPad wrote over a version it hadn't seen: its ink is current, and B's was kept as a conflict version.
+        let path = SyncPaths.drawing(notebook.id, page)
+        await remote.put(ink("A's ink"), at: path)
+        await remote.setConflictVersions([ink("B's ink")], for: path)
+
+        try await b.sync()
+        let pages = try #require(await b.notebook(notebook.id)?.pages)
+        let inks = await pages.asyncMap { await b.local.drawing(notebook.id, $0.id) }
+        #expect(inks.contains(ink("A's ink")))
+        #expect(inks.contains(ink("B's ink")), "B's own ink is on a page of its own, not deleted with the conflict version")
     }
 }
 

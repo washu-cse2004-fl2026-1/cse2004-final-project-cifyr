@@ -31,6 +31,9 @@ actor WorkerSyncRemote: SyncRemote {
     // The version of each file this iPad last listed, read or wrote: sent as If-Match, so the server keeps any newer
     // version this write would replace.
     private var etags: [String: String] = [:]
+    // The conflict versions of each file this iPad read: only those are resolved, so one set aside after the read
+    // waits for the next round.
+    private var readVersions: [String: [String]] = [:]
 
     init(baseURL: URL, session: URLSession = .shared, token: @escaping @Sendable () -> String?) {
         self.baseURL = baseURL
@@ -148,6 +151,7 @@ actor WorkerSyncRemote: SyncRemote {
         guard let versions = try? JSONDecoder().decode(Versions.self, from: data) else {
             throw Failure.unreadable(path: path, reason: "its conflict list")
         }
+        readVersions[path] = versions.versions
         var bodies: [Data] = []
         for version in versions.versions {
             bodies.append(try await send("GET", "v1/conflicts/\(path)", path: path, query: [URLQueryItem(name: "version", value: version)]).data)
@@ -157,7 +161,12 @@ actor WorkerSyncRemote: SyncRemote {
     }
 
     func markConflictVersionsResolved(of path: String) async throws {
-        _ = try await send("DELETE", "v1/conflicts/\(path)", path: path)
+        guard let versions = readVersions.removeValue(forKey: path) else {
+            Self.logger.notice("Not resolving conflicts of \(path, privacy: .public): this iPad hasn't read them")
+            return
+        }
+        _ = try await send("DELETE", "v1/conflicts/\(path)", path: path,
+                           query: [URLQueryItem(name: "versions", value: versions.joined(separator: ","))])
     }
 
     private func send(_ method: String, _ route: String, path: String, body: Data? = nil, headers: [String: String] = [:],

@@ -149,9 +149,15 @@ export async function readConflict(env: FilesEnv, user: string, path: string, ve
   return object;
 }
 
-export async function resolveConflicts(env: FilesEnv, user: string, path: string): Promise<number> {
+// `only`: the versions the device read and merged. One set aside after it read them (another device's write landing
+// between its read and this delete) is kept for its next round instead of deleted unseen.
+export async function resolveConflicts(env: FilesEnv, user: string, path: string, only?: string[]): Promise<number> {
+  for (const version of only ?? []) {
+    if (!/^[A-Za-z0-9-]+$/.test(version)) throw new FilesError(`Not a conflict version: ${version}`, 400);
+  }
   await admit(env, { classA: 1 });
-  const objects = await listAll(env.FILES, conflictsPrefix(user, checkPath(path)));
+  const prefix = conflictsPrefix(user, checkPath(path));
+  const objects = (await listAll(env.FILES, prefix)).filter((object) => !only || only.includes(object.key.slice(prefix.length)));
   const keys = objects.map((object) => object.key);
   if (keys.length) await env.FILES.delete(keys);
   await meter(env).record({ bytes: -objects.reduce((sum, object) => sum + object.size, 0) });

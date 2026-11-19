@@ -123,7 +123,12 @@ actor SyncEngine {
             throw SyncError.iCloudUnavailable(reason)
         }
 
-        let snapshot = try await local.snapshot(flushingInk: safePoint)
+        let taken = try await local.snapshot(flushingInk: safePoint)
+        // Saved and synced dates keep whole seconds, the library's in memory keep fractions: compared as they are, a
+        // notebook made or edited this session never matched its cloud copy, so every round re-uploaded it and a
+        // delete from another iPad was taken for an edit here.
+        var snapshot = taken
+        snapshot.library = SyncCoding.roundTripped(taken.library)
         var state = await stateStore.load()
         let listing: Listing
         do {
@@ -171,7 +176,7 @@ actor SyncEngine {
         let merged = mergedLibrary(snapshot: snapshot, folderPlans: folderPlans, notebookPlans: notebookPlans)
         var committed = false
         do {
-            report.skippedWhileEditing = try await local.commit(expected: snapshot.library, merged: merged, touched: touched, reloadOpenNotebook: safePoint)
+            report.skippedWhileEditing = try await local.commit(expected: taken.library, merged: merged, touched: touched, reloadOpenNotebook: safePoint)
             committed = true
             if !report.skippedWhileEditing.isEmpty {
                 logger.notice("Edited while syncing, merged next time: \(report.skippedWhileEditing.map(\.uuidString).sorted().joined(separator: ", "), privacy: .public)")
@@ -248,7 +253,12 @@ actor SyncEngine {
                 }
                 do {
                     plan.remote = try SyncCoding.decoder().decode(NotebookFolder.self, from: await remote.read(path))
-                    plan.resolveConflicts = file.hasConflictVersions
+                    if file.hasConflictVersions {
+                        // Read so the server resolves just these; a folder's name and place go to the current write.
+                        let versions = try await remote.conflictVersions(of: path)
+                        logger.notice("Folder \(id.uuidString, privacy: .public) had \(versions.count) simultaneous writes; keeping the current one")
+                        plan.resolveConflicts = true
+                    }
                 } catch {
                     report.failures.append("folder \(id.uuidString): \(error.localizedDescription)")
                     logger.error("Folder \(id.uuidString, privacy: .public) in iCloud couldn't be read; leaving it: \(String(reflecting: error), privacy: .public)")
@@ -323,7 +333,14 @@ actor SyncEngine {
                     throw SyncError.unreadableRemote(path: documentPath, underlying: error)
                 }
                 if file.hasConflictVersions {
-                    logger.notice("Notebook \(id.uuidString, privacy: .public) metadata had simultaneous iCloud writes; merging over the current one")
+                    // A write set aside may hold a page deletion the current one lacks; without it, the page would
+                    // come back on the device that deleted it.
+                    let decoder = SyncCoding.decoder()
+                    for version in try await remote.conflictVersions(of: documentPath) {
+                        guard let other = try? decoder.decode(RemoteNotebookDocument.self, from: version) else { continue }
+                        plan.remoteDocument?.deletedIDs.merge(other.deletedIDs) { max($0, $1) }
+                    }
+                    logger.notice("Notebook \(id.uuidString, privacy: .public) metadata had simultaneous writes; merging over the current one with their deletions")
                     plan.resolvePaths.append(documentPath)
                 }
             }
@@ -431,7 +448,10 @@ actor SyncEngine {
             }
             // Writes iCloud kept aside go on pages of their own, after the page they were for.
             for (pageID, versions) in plan.conflictVersions {
-                var known: Set<String> = Set([plan.hashes[pageID]?.local, plan.hashes[pageID]?.remote].compactMap { $0 })
+                // This iPad's ink counts as kept only if the page isn't about to be pulled over: a version that is
+                // this iPad's own write, set aside by the server, would otherwise be deleted with nothing left of it.
+                let keepsLocal = merge.drawingActions[pageID] != .pull
+                var known: Set<String> = Set([keepsLocal ? plan.hashes[pageID]?.local : nil, plan.hashes[pageID]?.remote].compactMap { $0 })
                 for data in versions where known.insert(SyncHash.of(data)).inserted {
                     guard let copyID = insertCopy(after: pageID, in: &merge.notebook) else { continue }
                     plan.versionCopies.append((copyID, data))

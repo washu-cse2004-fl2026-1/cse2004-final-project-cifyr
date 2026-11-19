@@ -27,7 +27,7 @@ import { clock } from "./clock";
 //   PUT    /v1/files/<path>         body, optional If-Match -> {etag, size, modified, conflicted}
 //   DELETE /v1/files/tombstones/... -> 204 (nothing else is ever deleted)
 //   GET    /v1/conflicts/<path>     -> {versions: [...]}; ?version=<id> -> that version's bytes
-//   DELETE /v1/conflicts/<path>     -> {resolved: n}
+//   DELETE /v1/conflicts/<path>     -> {resolved: n}; ?versions=<id>,<id> -> only those
 export type Env = AuthEnv & FilesEnv & { WEB_ORIGINS?: string };
 
 function json(body: unknown, status = 200, headers: HeadersInit = {}): Response {
@@ -93,7 +93,10 @@ async function route(request: Request, env: Env): Promise<Response> {
     const version = url.searchParams.get("version");
     if (request.method === "GET" && version) return new Response((await readConflict(env, user, file, version)).body);
     if (request.method === "GET") return json({ versions: await conflictVersions(env, user, file) });
-    if (request.method === "DELETE") return json({ resolved: await resolveConflicts(env, user, file) });
+    if (request.method === "DELETE") {
+      const only = url.searchParams.get("versions");
+      return json({ resolved: await resolveConflicts(env, user, file, only === null ? undefined : only.split(",").filter(Boolean)) });
+    }
   }
   return json({ error: `No route for ${request.method} ${url.pathname}` }, 404);
 }

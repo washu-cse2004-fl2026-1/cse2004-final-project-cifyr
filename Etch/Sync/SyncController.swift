@@ -253,7 +253,9 @@ final class SyncController: ObservableObject {
         logger.info("Sync round for \(reason, privacy: .public), safe point \(safePoint)")
         do {
             let report = try await engine.run(safePoint: safePoint)
-            if report.failures.isEmpty { syncedVersion = startVersion }
+            // Also after a failure: a lasting one (a full bucket, an unreadable notebook) would otherwise start a round
+            // at every poll. Edits and the periodic full round still retry it.
+            syncedVersion = startVersion
             await account?.renewIfNeeded()
             lastSyncedAt = report.finishedAt
             defaults.set(report.finishedAt, forKey: Self.lastSyncedKey)
@@ -283,6 +285,7 @@ final class SyncController: ObservableObject {
             status = .unavailable(reason)
             lastError = reason
         } catch {
+            syncedVersion = startVersion
             logger.error("Sync round for \(reason, privacy: .public) failed: \(String(reflecting: error), privacy: .public)")
             status = .failed(error.localizedDescription)
             lastError = error.localizedDescription

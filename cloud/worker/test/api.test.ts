@@ -138,6 +138,23 @@ describe("files", () => {
     expect(after.files.find((f) => f.path === path)?.conflicts).toBe(false);
   });
 
+  it("resolves only the conflict versions the device read", async () => {
+    const token = await signIn();
+    const path = "notebooks/CD34/drawings/P.drawing";
+    const first = (await (await call(`/v1/files/${path}`, { method: "PUT", token, body: "a" })).json()) as { etag: string };
+    await call(`/v1/files/${path}`, { method: "PUT", token, body: "b" });
+    await call(`/v1/files/${path}`, { method: "PUT", token, body: "c", headers: { "if-match": first.etag } });
+    const read = ((await (await call(`/v1/conflicts/${path}`, { token })).json()) as { versions: string[] }).versions;
+    expect(read).toHaveLength(1);
+    // Another device's stale write lands after the read: its replaced version is set aside too.
+    await call(`/v1/files/${path}`, { method: "PUT", token, body: "d", headers: { "if-match": first.etag } });
+    expect(await (await call(`/v1/conflicts/${path}?versions=${read.join(",")}`, { method: "DELETE", token })).json()).toEqual({ resolved: 1 });
+    const left = ((await (await call(`/v1/conflicts/${path}`, { token })).json()) as { versions: string[] }).versions;
+    expect(left).toHaveLength(1);
+    expect(await (await call(`/v1/conflicts/${path}?version=${left[0]}`, { token })).text()).toBe("c");
+    expect((await call(`/v1/conflicts/${path}?versions=../x`, { method: "DELETE", token })).status).toBe(400);
+  });
+
   it("deletes tombstones and nothing else", async () => {
     const token = await signIn();
     await call("/v1/files/tombstones/notebook-AB12.json", { method: "PUT", token, body: "{}" });
