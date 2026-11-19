@@ -17,6 +17,8 @@ export default defineConfig({
         bindings: {
           SESSION_SECRET: "test-session-secret-that-is-long-enough-for-hmac",
           APPLE_JWKS: JSON.stringify({ keys: [{ ...publicKey.export({ format: "jwk" }), kid, alg: "RS256", use: "sig" }] }),
+          GOOGLE_JWKS: JSON.stringify({ keys: [{ ...publicKey.export({ format: "jwk" }), kid, alg: "RS256", use: "sig" }] }),
+          GOOGLE_CLIENT_IDS: "ios-client.apps.googleusercontent.com, web-client.apps.googleusercontent.com",
           TEST_APPLE_PRIVATE_JWK: JSON.stringify({ ...privateKey.export({ format: "jwk" }), kid }),
           WEB_ORIGINS: "https://etch.example",
         },

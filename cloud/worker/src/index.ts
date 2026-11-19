@@ -1,4 +1,4 @@
-import { AuthError, issueSession, sessionUser, verifyAppleToken, type AuthEnv } from "./auth";
+import { AuthError, issueSession, providers, sessionUser, verifyIdentityToken, type AuthEnv } from "./auth";
 import {
   conflictVersions,
   deleteTombstone,
@@ -16,7 +16,7 @@ import { budgets, meter } from "./meter";
 export { UsageMeter } from "./meter";
 
 // Routes, all JSON except file bodies:
-//   POST   /v1/auth/apple           {identityToken} -> {token, userID}
+//   POST   /v1/auth/google|apple    {identityToken} -> {token, userID}
 //   GET    /v1/account              -> {userID}
 //   GET    /v1/files                -> {files: [{path, size, modified, etag, conflicts}]}
 //   GET    /v1/files/<path>         -> the file, with its ETag
@@ -48,11 +48,13 @@ async function route(request: Request, env: Env): Promise<Response> {
   const url = new URL(request.url);
   const path = decodeURIComponent(url.pathname);
 
-  if (path === "/v1/auth/apple" && request.method === "POST") {
+  const signIn = /^\/v1\/auth\/(apple|google)$/.exec(path);
+  if (signIn && request.method === "POST") {
+    const provider = providers[signIn[1] as "apple" | "google"];
     const body = (await request.json().catch(() => ({}))) as { identityToken?: unknown };
-    if (typeof body.identityToken !== "string") throw new AuthError("Send {identityToken} from Sign in with Apple", 400);
-    const userID = await verifyAppleToken(body.identityToken, env);
-    console.log("Signed in with Apple", { userID });
+    if (typeof body.identityToken !== "string") throw new AuthError(`Send {identityToken} from ${provider.title}`, 400);
+    const userID = await verifyIdentityToken(provider, body.identityToken, env);
+    console.log("Signed in", { provider: provider.name, userID });
     return json({ token: await issueSession(userID, env), userID });
   }
 

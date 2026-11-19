@@ -156,3 +156,48 @@ describe("files", () => {
     expect(other.headers.get("access-control-allow-origin")).toBeNull();
   });
 });
+
+describe("signing in with Google", () => {
+  async function googleToken(claims: Record<string, unknown>): Promise<string> {
+    const jwk = JSON.parse(testEnv.TEST_APPLE_PRIVATE_JWK) as JsonWebKey;
+    const key = await crypto.subtle.importKey("jwk", jwk, { name: "RSASSA-PKCS1-v1_5", hash: "SHA-256" }, false, ["sign"]);
+    const now = Math.floor(Date.now() / 1000);
+    const header = base64urlEncode(JSON.stringify({ alg: "RS256", kid: "test-key" }));
+    const body = base64urlEncode(JSON.stringify({
+      iss: "https://accounts.google.com", aud: "ios-client.apps.googleusercontent.com", sub: "1098765", email: "w@example.com",
+      email_verified: true, exp: now + 600, iat: now, ...claims,
+    }));
+    const signature = await crypto.subtle.sign("RSASSA-PKCS1-v1_5", key, new TextEncoder().encode(`${header}.${body}`));
+    return `${header}.${body}.${base64urlEncode(new Uint8Array(signature))}`;
+  }
+
+  it("trades a Google ID token from the iPad's client for a session", async () => {
+    const response = await call("/v1/auth/google", { method: "POST", body: JSON.stringify({ identityToken: await googleToken({}) }) });
+    expect(response.status).toBe(200);
+    const body = (await response.json()) as { token: string; userID: string };
+    expect(body.userID).toBe("google.1098765");
+    expect(await (await call("/v1/account", { token: body.token })).json()).toEqual({ userID: "google.1098765" });
+  });
+
+  it("accepts Google's short issuer and the web client", async () => {
+    const response = await call("/v1/auth/google", { method: "POST", body: JSON.stringify({
+      identityToken: await googleToken({ iss: "accounts.google.com", aud: "web-client.apps.googleusercontent.com" }) }) });
+    expect(response.status).toBe(200);
+  });
+
+  it.each([
+    ["another app's client", { aud: "someone-else.apps.googleusercontent.com" }, "not this app"],
+    ["an Apple-issued token", { iss: "https://appleid.apple.com" }, "issued by"],
+    ["an expired token", { exp: Math.floor(Date.now() / 1000) - 5 }, "expired"],
+  ])("refuses %s", async (_, claims, reason) => {
+    const response = await call("/v1/auth/google", { method: "POST", body: JSON.stringify({ identityToken: await googleToken(claims) }) });
+    expect(response.status).toBe(401);
+    expect(((await response.json()) as { error: string }).error).toContain(reason);
+  });
+
+  it("keeps a Google writer and an Apple writer with the same subject apart", async () => {
+    const google = (await (await call("/v1/auth/google", { method: "POST", body: JSON.stringify({ identityToken: await googleToken({ sub: "same" }) }) })).json()) as { userID: string };
+    const apple = (await (await call("/v1/auth/apple", { method: "POST", body: JSON.stringify({ identityToken: await appleToken({ sub: "same" }) }) })).json()) as { userID: string };
+    expect(google.userID).not.toBe(apple.userID);
+  });
+});
