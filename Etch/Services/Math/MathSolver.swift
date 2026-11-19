@@ -87,6 +87,17 @@ enum MathSolver {
                 }
             }
             let linear = digitChecked.contains(reading.kind) && !hasCalculus(reading)
+            // Still short of digits the recognizer saw, on a plain sum it reads cleanly: its sum, not the model's (Gemini
+            // read the writer's "13+2" as "3+2" twice). Still written unsure: only one reader saw it this way.
+            if case .veto = judgement, linear, Self.onlyDropped(page: page, reading: reading.latex),
+               Self.operators(in: page) == Self.operators(in: reading.latex), let sum = InkGestureSession.deviceArithmetic(page) {
+                solverLog.notice("The reading \(reading.latex, privacy: .public) dropped digits of the page's \(page, privacy: .public); writing its sum \(sum.answer, privacy: .public) unsure")
+                note("math-local-fallback", ["page": page, "latex": reading.latex, "answer": sum.answer])
+                display = [sum.answer]
+                reading = MathReading(readable: true, kind: .arithmetic, latex: page, variable: nil, expression: sum.expression,
+                                      equation: nil, lower: nil, upper: nil, matrixOperation: nil, matrices: nil,
+                                      answer: MathReading.Answer(displayLines: [sum.answer], values: [sum.answer], expression: nil, matrix: nil))
+            }
             switch judgement {
             case .veto(let why):
                 note("math-digits", ["page": page, "latex": reading.latex, "issue": why, "written": "unsure"])
@@ -134,6 +145,22 @@ enum MathSolver {
     static func onlyDropped(page: String, reading: String) -> Bool {
         let seen = digits(page), read = digits(reading)
         return contains(seen, read) && seen.values.reduce(0, +) > read.values.reduce(0, +)
+    }
+
+    // The arithmetic signs in order, with LaTeX's and the recognizer's spellings made one: "3 \\times 2" and "3x2" are
+    // both ["×"]. A recognizer that read "/" as a 1 has fewer signs than the model's reading, so its sum isn't used.
+    static func operators(in text: String) -> [Character] {
+        let plain = text.replacingOccurrences(of: "\\times", with: "×").replacingOccurrences(of: "\\cdot", with: "×")
+            .replacingOccurrences(of: "\\div", with: "÷").replacingOccurrences(of: "\\frac", with: "÷")
+            .replacingOccurrences(of: #"(\d)\s*[x*]\s*(?=\d)"#, with: "$1×", options: .regularExpression)
+            .replacingOccurrences(of: "−", with: "-").replacingOccurrences(of: ":", with: "÷")
+        return plain.compactMap { character -> Character? in
+            switch character {
+            case "+", "-", "×": character
+            case "÷", "/": "÷"
+            default: nil
+            }
+        }
     }
 
     static func contains(_ larger: [Character: Int], _ smaller: [Character: Int]) -> Bool {

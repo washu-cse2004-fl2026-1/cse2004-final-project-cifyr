@@ -284,6 +284,28 @@ struct MathSessionTests {
         guard case .noAnswer = words else { Issue.record("words aren't worked out: \(words)"); return }
     }
 
+    // Gemini read the writer's "13+2" as "3+2", again on the reread; the recognizer's "13+2" is the sum written.
+    @Test func aSumMissingADigitThePageHasUsesThePagesSum() async throws {
+        let strokes = InkGestureSynthesizer.handwriting("13+2=", origin: CGPoint(x: 100, y: 300), style: .init(xHeight: 20))
+        let records = strokes.map(InkGestureSession.record(for:))
+        let equals = Array(records.suffix(2))
+        let region = try #require(MathRegion.region(leftOf: equals.reduce(CGRect.null) { $0.union($1.bounds) }, equalsStrokes: equals, in: Array(records.dropLast(2))))
+        let short = MathReading(readable: true, kind: .arithmetic, latex: "3+2", variable: nil, expression: "3+2", equation: nil, lower: nil,
+                                upper: nil, matrixOperation: nil, matrices: nil,
+                                answer: MathReading.Answer(displayLines: ["5"], values: ["5"], expression: nil, matrix: nil))
+        let result = await MathSolver.solve(strokes: strokes, region: region, reader: { _, _ in short }, secondLook: false,
+                                            transcribe: { _ in "13+2" })
+        guard case .answer(let lines, _) = result else { Issue.record("\(result)"); return }
+        #expect(lines == ["15 ?"])
+    }
+
+    @Test func theRecognizersSumIsUsedOnlyWhenItsSignsMatch() {
+        #expect(MathSolver.operators(in: "13+2") == MathSolver.operators(in: "3+2"))
+        #expect(MathSolver.operators(in: "3x2") == MathSolver.operators(in: "3 \\times 2"))
+        #expect(MathSolver.operators(in: "61 2+1") != MathSolver.operators(in: "6/2+1"), "a slash read as a 1")
+        #expect(MathSolver.operators(in: "12:4") == MathSolver.operators(in: "12 \\div 4"))
+    }
+
     @Test func aCircledRequestAsksToSolveOrEvaluate() {
         let text = ClaudeMathPrompt.request(for: .circled)
         #expect(text.contains("solve it for its unknown") && text.contains("as if an \"=\" followed it"))
