@@ -66,7 +66,11 @@ struct GeminiMathReaderTests {
         #expect(MathSolver.status(for: error) == "Math: Gemini key rejected")
 
         let quota = Data(#"{"error":{"code":429,"message":"You exceeded your current quota.","status":"RESOURCE_EXHAUSTED"}}"#.utf8)
-        #expect(MathSolver.status(for: GeminiMathReader.httpError(status: 429, body: quota)) == "Gemini's free limit is used up; try later")
+        #expect(MathSolver.status(for: GeminiMathReader.httpError(status: 429, body: quota)) == "Gemini's free limit is reached; try again in a minute")
+        let daily = Data(#"{"error":{"code":429,"message":"Quota exceeded for quota metric 'GenerateRequestsPerDayPerProjectPerModel-FreeTier'","status":"RESOURCE_EXHAUSTED"}}"#.utf8)
+        #expect(MathSolver.status(for: GeminiMathReader.httpError(status: 429, body: daily)) == "Gemini's free limit is used up for today")
+        #expect(MathSolver.status(for: GeminiMathError.network(code: URLError.timedOut.rawValue, message: "timed out")) == "Gemini didn't answer in time; try again")
+        #expect(MathSolver.status(for: GeminiMathError.network(code: URLError.notConnectedToInternet.rawValue, message: "offline")) == "Math needs a connection")
 
         let other = GeminiMathReader.httpError(status: 400, body: Data(#"{"error":{"code":400,"message":"Invalid JSON payload","status":"INVALID_ARGUMENT"}}"#.utf8))
         #expect(other == .http(status: 400, code: "INVALID_ARGUMENT", message: "Invalid JSON payload"))
@@ -270,11 +274,31 @@ struct GeminiRaceTests {
         #expect(ContinuousClock.now - started < .seconds(2), "no waiting on the hedges for prose")
     }
 
-    @Test func whenEveryModelIsBusyItSaysSo() async {
+    @Test func whenEveryModelIsBusyItSaysSoWithoutWaitingForTheHedges() async {
         FakeGeminiModels.asked = []
         FakeGeminiModels.replies = [:]
+        let started = ContinuousClock.now
         await #expect(throws: GeminiMathError.self) { try await reader().read(image: OllamaMathReader.blankPicture, hint: .equals) }
         #expect(FakeGeminiModels.asked.count == 4)
+        #expect(ContinuousClock.now - started < .seconds(2), "four quick refusals end the read at once, not at the 6 s hedge")
+    }
+
+    @Test func oneModelsMinuteLimitDoesntHideThatTheRestWereBusy() async {
+        FakeGeminiModels.asked = []
+        let limited: (Int, String) = (429, #"{"error":{"code":429,"message":"You exceeded your current quota.","status":"RESOURCE_EXHAUSTED"}}"#)
+        FakeGeminiModels.replies = ["gemini-3-flash-preview": limited]
+        await #expect(throws: GeminiMathError.http(status: 503, code: "UNAVAILABLE", message: "high demand")) {
+            try await reader().read(image: OllamaMathReader.blankPicture, hint: .equals)
+        }
+    }
+
+    @Test func anUnreadableReplyWithEveryOtherModelFailingEndsAtOnce() async throws {
+        FakeGeminiModels.asked = []
+        FakeGeminiModels.replies = ["gemini-3.5-flash-lite": Self.unreadable]
+        let started = ContinuousClock.now
+        let reading = try await reader().read(image: OllamaMathReader.blankPicture, hint: .equals)
+        #expect(!reading.readable)
+        #expect(ContinuousClock.now - started < .seconds(2))
     }
 }
 

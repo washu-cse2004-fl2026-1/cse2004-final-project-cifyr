@@ -120,8 +120,12 @@ extension InkGestureSession {
         let records = drawing.strokes.filter { selection.strokeIDs.contains($0.id) }.map(cachedRecord)
         guard !records.isEmpty else { return }
         let reader = environment.mathReader()
-        let local = selection.recognizedText.flatMap(Self.deviceArithmetic)
-        guard reader != nil || local != nil else {
+        let text = selection.recognizedText
+        let trusted = text.map { InkMath.accountsForMarks($0, strokes: records) } ?? false
+        let local = trusted ? text.flatMap(Self.deviceArithmetic) : nil
+        // "3 mph to kph" the circle didn't take as a command: converted here rather than sent to the reader.
+        let conversion = trusted && local == nil ? text.flatMap(UnitConversion.parse) : nil
+        guard reader != nil || local != nil || conversion != nil else {
             logger.notice("Solve asked for, but no math reader is set up")
             environment.showStatus("Set up math in Settings to solve this")
             return
@@ -135,10 +139,10 @@ extension InkGestureSession {
         var job = MathJob(pageID: selection.pageID, equals: anchor, triggers: [], local: nil, region: region, reader: reader,
                           xHeight: xHeight, bounds: bounds.union(anchor))
         // A sum is answered here at once, like "3+2=" is; nothing goes to the reader.
-        if let local {
-            logger.info("Solved the selected \(selection.recognizedText ?? "", privacy: .public) on the iPad: \(local.answer, privacy: .public)")
-            trace.log("math", pageID: selection.pageID, fields: ["raw": selection.recognizedText ?? "", "answer": local.answer, "via": "selection"])
-            job.outcome = .answer(lines: [local.answer], origin: CGPoint(x: anchor.minX, y: bounds.maxY), xHeight: xHeight, problem: nil,
+        if let answer = local?.answer ?? conversion?.answer {
+            logger.info("Solved the selected \(text ?? "", privacy: .public) on the iPad: \(answer, privacy: .public)")
+            trace.log("math", pageID: selection.pageID, fields: ["raw": text ?? "", "answer": answer, "via": "selection"])
+            job.outcome = .answer(lines: [answer], origin: CGPoint(x: anchor.minX, y: bounds.maxY), xHeight: xHeight, problem: nil,
                                   hand: environment.handwriting?.hand, problemIDs: Set(records.map(\.id)))
         }
         logger.info("Solving \(records.count) selected strokes at \(Self.describe(bounds), privacy: .public)")
@@ -351,6 +355,15 @@ extension InkGestureSession {
                 let lesson = local.bar == nil ? MathLesson(strokeIDs: Set(local.numerator.map(\.id)), text: reading.raw) : nil
                 return .answer(lines: [solution.answer], origin: origin, xHeight: job.xHeight, problem: nil, lesson: lesson,
                                hand: environment.handwriting?.hand, problemIDs: Set(local.strokes.map(\.id)))
+            }
+            if local.bar == nil, let conversion = UnitConversion.parse(reading.raw),
+               InkMath.accountsForMarks(reading.raw, strokes: local.numerator) {
+                let answer = "\(conversion.result) \(conversion.to)"
+                logger.info("Read \(reading.raw, privacy: .public) as a unit conversion: \(conversion.summary, privacy: .public)")
+                trace.log("math", pageID: job.pageID, fields: ["raw": reading.raw, "answer": answer, "via": "conversion"])
+                return .answer(lines: [answer], origin: CGPoint(x: job.equals.maxX + job.xHeight * 0.45, y: local.answerLine.maxY),
+                               xHeight: job.xHeight, problem: nil, lesson: nil, hand: environment.handwriting?.hand,
+                               problemIDs: Set(local.strokes.map(\.id)))
             }
             logger.info("Read \(reading.raw, privacy: .public) before the =; no arithmetic answer: \(reading.outcome, privacy: .public)")
             trace.log("math", pageID: job.pageID, fields: ["raw": reading.raw, "outcome": reading.outcome])

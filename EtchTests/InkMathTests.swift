@@ -15,6 +15,19 @@ struct InkMathParserTests {
     func ignoresWhatIsNotArithmetic(text: String) {
         #expect(InkMath.solve(text) == nil, "\(text)")
     }
+
+    // "1,000 + 1" was read as 1.000 + 1 and offered as 2.
+    @Test(arguments: [("1,000+1", "1001"), ("12,345 x 2", "24690"), ("2,5+1", "3.5")])
+    func aCommaGroupsThousandsOrMarksDecimals(text: String, answer: String) {
+        #expect(InkMath.solve(text)?.answer == answer, "\(text)")
+    }
+
+    // A Double rounds past 2^53 (the true product ends ...269) and four decimals round 1/30000 to 0: the reader's exact
+    // math answers these instead.
+    @Test(arguments: ["123456789x987654321", "1/30000"])
+    func leavesWhatADoubleWouldWriteWrong(text: String) {
+        #expect(InkMath.solve(text) == nil, "\(text)")
+    }
 }
 
 // The writer's iPad, zoomed in to 3x: a pair of bars 6 page points wide looks 18 wide on screen and is an "=".

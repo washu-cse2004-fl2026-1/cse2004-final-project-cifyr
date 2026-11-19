@@ -241,6 +241,44 @@ struct MathSessionTests {
         #expect(await calls.hints.isEmpty, "nothing sent to the reader")
     }
 
+    // "23 x 2" read as "3x2" has a character fewer than the marks written: 6 isn't offered, the reader is asked.
+    @Test func aCircledSumMissingAMarkIsntWorkedOutOnTheIPad() async throws {
+        let calls = Calls()
+        let harness = harness(recognized: "3x2", calls: calls) { _ in throw GeminiMathError.http(status: 503, code: "UNAVAILABLE", message: "busy") }
+        let written = InkGestureSynthesizer.handwriting("23x2", origin: CGPoint(x: 100, y: 300))
+        harness.pencil(written)
+        harness.session.flushDeferred()
+        harness.pencil([InkGestureSynthesizer.loop(around: InkGestureSynthesizer.bounds(of: written))])
+        await harness.waitForRecognition()
+        #expect(harness.session.adoptPendingSelection())
+        harness.session.solveSelection()
+        #expect(readyLines(harness) != ["6"])
+        for _ in 0..<200 where await calls.hints.isEmpty { try? await Task.sleep(for: .milliseconds(20)) }
+        #expect(await calls.hints == [.circled], "sent to the reader instead")
+        await waitUntil { stage(harness) != .working }
+        #expect(readyLines(harness) == ["6 ?"], "the reader failed; the page's own sum is offered, marked")
+    }
+
+    @Test func tappingTheFaintAnswerWritesIt() async throws {
+        let calls = Calls()
+        let harness = harness(recognized: "1234+56789", calls: calls) { _ in throw GeminiMathError.http(status: 503, code: "UNAVAILABLE", message: "busy") }
+        let written = InkGestureSynthesizer.handwriting("1234+56789", origin: CGPoint(x: 100, y: 300))
+        harness.pencil(written)
+        harness.session.flushDeferred()
+        harness.pencil([InkGestureSynthesizer.loop(around: InkGestureSynthesizer.bounds(of: written))])
+        await harness.waitForRecognition()
+        #expect(harness.session.adoptPendingSelection())
+        harness.session.solveSelection()
+        #expect(readyLines(harness) == ["58023"])
+        let proposal = try #require(harness.session.proposal)
+        let answer = proposal.ghost.joined().reduce(CGRect.null) { $0.union(CGRect(origin: $1, size: .zero)) }
+        try #require(!answer.isNull)
+        let tap = CGPoint(x: answer.maxX, y: answer.midY)
+        #expect(!proposal.proposal.bounds.insetBy(dx: -24, dy: -24).contains(tap), "the tap is on the answer, past the problem")
+        await harness.session.fingerTap(pageID: harness.pageID, point: tap)
+        #expect(harness.drawing.strokes.count > written.count, "written, not dismissed")
+    }
+
     @Test func wordsDontOfferSolve() async throws {
         let harness = GestureHarness(recognizer: DelayedRecognizer(text: "ni", delay: .milliseconds(5)))
         let written = InkGestureSynthesizer.handwriting("hi", origin: CGPoint(x: 100, y: 300))
@@ -523,8 +561,9 @@ struct MathSessionTests {
         if case .answer(let lines, _) = result { Issue.record("wrote \(lines)") }
     }
 
-    // Asked for on the iPad: math the device can't check (here a proof-style "other" reading) is still answered.
-    @Test func anAnswerTheDeviceCantCheckIsWritten() async throws {
+    // Asked for on the iPad: math the device can't check (here a proof-style "other" reading) is still answered, with
+    // a "?": only the reader vouches for it ("3 mph to kph" with units the device doesn't know was written as certain).
+    @Test func anAnswerTheDeviceCantCheckIsWrittenMarked() async throws {
         let strokes = InkGestureSynthesizer.handwriting("2+2=", origin: CGPoint(x: 100, y: 300), style: .init(xHeight: 20))
         let records = strokes.map(InkGestureSession.record(for:))
         let equals = Array(records.suffix(2))
@@ -538,7 +577,7 @@ struct MathSessionTests {
             Issue.record("an unchecked answer should be written")
             return
         }
-        #expect(lines == ["a pretty answer"])
+        #expect(lines == ["a pretty answer ?"])
     }
 
     @Test func aDecimalPointTheRecognizerDidntSeeIsATimesDot() {

@@ -48,7 +48,7 @@ struct GeminiMathReader: Sendable {
 
     // `endpoint` is Google's own except in measurements, which put a recording proxy in front of it.
     init(model: String = GeminiMathReader.defaultModel, key: String, endpoint: URL = GeminiMathReader.baseURL, session: URLSession = .shared,
-         timeout: TimeInterval = 60) {
+         timeout: TimeInterval = 12) {
         self.model = model
         self.key = key
         self.endpoint = endpoint
@@ -73,7 +73,7 @@ struct GeminiMathReader: Sendable {
         }
         let models = self.models
         Self.logger.info("Gemini math read starting: racing \(models.prefix(2).joined(separator: " and "), privacy: .public), hint \(String(describing: hint), privacy: .public), \(image.count) PNG bytes")
-        var lastError: Error = GeminiMathError.decoding(reason: "no model was asked", raw: "")
+        var errors: [Error] = []
         do {
             let launch = Launch()
             return try await withThrowingTaskGroup(of: MathReading.self) { group in
@@ -94,10 +94,24 @@ struct GeminiMathReader: Sendable {
                 var waiting = models.dropFirst(2)
                 // A model that says it can't read the picture loses to one still reading: on the iPad one read a "13"
                 // as "(3" and gave up. It's the answer only if nothing better comes.
-                var unreadable: MathReading?, unreadableCount = 0
+                var unreadable: MathReading?, unreadableCount = 0, finished = 0
+                // Every model asked has answered or failed: the next one is asked now rather than at its hedge, and
+                // with none left the read ends instead of waiting for hedges that would find nothing to ask.
+                func askNextOrStop(after reason: String) async -> Bool {
+                    guard await launch.count == finished else { return false }
+                    while let next = waiting.popFirst() {
+                        guard await launch.claim(next) else { continue }
+                        Self.logger.notice("\(reason, privacy: .public); asking \(next, privacy: .public)")
+                        group.addTask { try await self.readOnce(image: image, hint: hint, model: next) }
+                        return false
+                    }
+                    group.cancelAll()
+                    return true
+                }
                 while true {
                     do {
                         guard let reading = try await group.next() else { break }
+                        finished += 1
                         if !reading.readable {
                             unreadable = unreadable ?? reading
                             unreadableCount += 1
@@ -107,6 +121,7 @@ struct GeminiMathReader: Sendable {
                                 return reading
                             }
                             Self.logger.notice("A Gemini model couldn't read it (\(reading.latex, privacy: .public)); waiting for the others")
+                            if await askNextOrStop(after: "A Gemini model couldn't read it") { break }
                             continue
                         }
                         group.cancelAll()
@@ -120,17 +135,13 @@ struct GeminiMathReader: Sendable {
                     } catch is Launch.AlreadyAsked {
                         continue
                     } catch {
-                        lastError = error
-                        while let next = waiting.popFirst() {
-                            guard await launch.claim(next) else { continue }
-                            Self.logger.notice("A Gemini model failed (\(error.localizedDescription, privacy: .public)); asking \(next, privacy: .public)")
-                            group.addTask { try await self.readOnce(image: image, hint: hint, model: next) }
-                            break
-                        }
+                        finished += 1
+                        errors.append(error)
+                        if await askNextOrStop(after: "A Gemini model failed (\(error.localizedDescription))") { break }
                     }
                 }
                 if let unreadable { return unreadable }
-                throw lastError
+                throw Self.mostTelling(errors)
             }
         } catch let error as GeminiMathError {
             Self.logger.error("Every Gemini model failed after \(String(describing: ContinuousClock.now - started), privacy: .public): \(error.localizedDescription, privacy: .public)")
@@ -147,6 +158,17 @@ struct GeminiMathReader: Sendable {
 
         @discardableResult
         func claim(_ model: String) -> Bool { asked.insert(model).inserted }
+        var count: Int { asked.count }
+    }
+
+    // One model's per-minute 429 says little when the others were only busy, and a busy model says more than a timeout.
+    static func mostTelling(_ errors: [Error]) -> Error {
+        let gemini = errors.compactMap { $0 as? GeminiMathError }
+        if let busy = gemini.first(where: { if case .http(let status, _, _) = $0 { status >= 500 } else { false } }),
+           !gemini.allSatisfy({ if case .rateLimited = $0 { true } else { false } }) {
+            return busy
+        }
+        return errors.last ?? GeminiMathError.decoding(reason: "no model was asked", raw: "")
     }
 
     static func isWorthAnotherModel(_ error: GeminiMathError) -> Bool {

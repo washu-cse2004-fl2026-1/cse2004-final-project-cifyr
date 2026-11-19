@@ -564,7 +564,12 @@ final class InkGestureSession: ObservableObject {
             if let pageID { selectObject(at: point, pageID: pageID, tolerance: padding * 0.6) }
             return
         }
-        guard pageID == current.pageID, current.proposal.acceptsFingerTap(at: point, padding: padding) else {
+        // The faint answer stands right of the "=", outside the problem's bounds: tapping it writes it (on the iPad a
+        // tap there dismissed "78" and the writer asked again).
+        let answerArea = current.ghost.joined().reduce(CGRect.null) { $0.union(CGRect(origin: $1, size: .zero)) }
+        guard pageID == current.pageID,
+              current.proposal.acceptsFingerTap(at: point, padding: padding)
+                || (!answerArea.isNull && answerArea.insetBy(dx: -padding, dy: -padding).contains(point)) else {
             logger.info("Finger tap at \(Self.describe(point), privacy: .public) missed proposal \(Self.describe(current.proposal.bounds), privacy: .public); keeping marks as ink")
             dismissProposal(reason: "tap outside")
             return

@@ -53,6 +53,12 @@ enum InkMath {
         guard !normalized.isEmpty, normalized.contains(where: \.isNumber) else { return nil }
         var parser = Parser(characters: Array(normalized))
         guard let value = parser.parseExpression(), parser.isAtEnd, value.isFinite else { return nil }
+        // Past 2^53 a Double rounds the last digits ("123456789 x 987654321" came out ...264, not ...269), and under
+        // 0.001 four decimals round most of it away ("1/30000" as 0): both are left to the reader's exact math.
+        guard abs(value) < 9_007_199_254_740_992, value == 0 || abs(value) >= 0.001 else {
+            logger.info("\(normalized, privacy: .public) is \(value), outside what four decimals of a Double write exactly")
+            return nil
+        }
         return value
     }
 
@@ -60,6 +66,8 @@ enum InkMath {
     static func normalize(_ text: String) -> String {
         var trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         while let last = trimmed.last, last == "=" || last == " " || last == "?" { trimmed.removeLast() }
+        // "1,000" groups thousands; any other comma between digits is a decimal comma ("2,5").
+        trimmed = trimmed.replacingOccurrences(of: #"(\d),(?=\d{3}(?!\d))"#, with: "$1", options: .regularExpression)
         let mapped = trimmed.map { character -> String in
             switch character {
             case "×", "x", "X", "·", "•": "*"
@@ -304,6 +312,20 @@ enum InkMath {
         }
     }
 
+    // A reading with a character for every mark written; one that dropped a mark ("23 x 2" read "3x2") isn't used.
+    static func accountsForMarks(_ text: String, strokes: [InkGestureStrokeRecord]) -> Bool {
+        let characters = text.filter { !$0.isWhitespace }.count, marks = markCount(of: strokes)
+        guard characters >= marks else {
+            logger.info("Reading \(text, privacy: .public) has \(characters) characters for \(marks) written marks; not trusting it")
+            return false
+        }
+        return true
+    }
+
+    private static func thousandsCommas(in text: String) -> Int {
+        text.matches(of: /\d,\d{3}(?!\d)/).count
+    }
+
     private enum Part {
         case value(String, Double)
         case rejected(String)
@@ -315,9 +337,14 @@ enum InkMath {
         let normalized = normalize(text)
         guard let value = evaluate(normalized) else { return .rejected("not arithmetic") }
         let marks = markCount(of: strokes)
-        guard normalized.count >= marks else {
+        guard normalized.count >= marks - thousandsCommas(in: text) else {
             logger.info("Reading \(text, privacy: .public) has \(normalized.count) characters for \(marks) written marks; not trusting it")
             return .rejected("reading has \(normalized.count) characters for \(marks) marks")
+        }
+        // The recognizer writes a times dot as "." ("2·3+1" as "2.3+1"): a decimal point is trusted only on the line.
+        if normalized.range(of: #"\d\.\d"#, options: .regularExpression) != nil, MathSolver.dotsRaised(strokes) == true {
+            logger.info("Reading \(text, privacy: .public) has a decimal point, but the dots stand halfway up like times signs")
+            return .rejected("raised dot read as a decimal point")
         }
         return .value(normalized, value)
     }

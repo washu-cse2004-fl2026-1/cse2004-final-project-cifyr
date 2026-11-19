@@ -53,7 +53,26 @@ actor InkGestureTextRecognizer: InkGestureTextRecognizing {
 
     // Recognizes only the strokes the loop selected so surrounding notes never leak into the command text.
     func recognizedText(drawing: PKDrawing, strokeIDs: Set<UUID>) async -> String? {
-        await read(Self.centerline(of: selected(drawing, strokeIDs)))
+        await takeTurn()
+        defer { endTurn() }
+        return await read(Self.centerline(of: selected(drawing, strokeIDs)))
+    }
+
+    // PencilKit's recognizer holds one drawing. Awaiting it lets another read in, which could swap the drawing between
+    // this read's update and its text: a cancelled "12x7=" read handed its 84 to a new "5+5=". One read at a time.
+    private var reading = false
+    private var waiting: [CheckedContinuation<Void, Never>] = []
+
+    private func takeTurn() async {
+        guard reading else {
+            reading = true
+            return
+        }
+        await withCheckedContinuation { waiting.append($0) }
+    }
+
+    private func endTurn() {
+        if waiting.isEmpty { reading = false } else { waiting.removeFirst().resume() }
     }
 
     // PencilKit's search looks through its other readings, so a scrawled "teal" read as "tea" is still found.
@@ -63,6 +82,8 @@ actor InkGestureTextRecognizer: InkGestureTextRecognizing {
         vocabulary: [String],
         accepts: @Sendable (String) -> Bool
     ) async -> [String] {
+        await takeTurn()
+        defer { endTurn() }
         let centerline = Self.centerline(of: selected(drawing, strokeIDs))
         #if DEBUG
         let started = ContinuousClock.now
