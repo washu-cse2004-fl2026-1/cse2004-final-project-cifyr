@@ -21,7 +21,7 @@
 	<string>https://etch-sync.bearhug-api.workers.dev</string>
 	<!-- The iPad's Google OAuth client (an iOS client for com.cadenwarren.etch); not a secret. -->
 	<key>EtchGoogleClientID</key>
-	<string></string>
+	<string>897636185520-8i5rd22nlv3pog4qvjq1is7fjfnm4g6r.apps.googleusercontent.com</string>
 	<key>NSMicrophoneUsageDescription</key>
 	<string>Etch listens while you dictate, and writes what you say on the page in your handwriting.</string>
 	<key>NSSpeechRecognitionUsageDescription</key>
