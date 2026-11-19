@@ -23,23 +23,36 @@ enum MathSolver {
     static func solve(
         strokes: [PKStroke],
         region: MathRegion.Region,
-        reader: Reader,
+        reader: @escaping Reader,
         secondLook: Bool,
         transcribe: Transcriber? = nil,
-        note: Note = { _, _ in }
+        note: @escaping Note = { _, _ in }
     ) async -> Result {
         let problemIDs = Set(region.problem.map(\.id))
         let problemStrokes = strokes.filter { problemIDs.contains($0.id) }
         // The recognizer runs on its own actor while the model reads, rather than after it.
         let recognizing = transcribe.map { transcribe in Task { await transcribe(problemStrokes) } }
-        let (result, checked) = await read(strokes: strokes, region: region, reader: reader, note: note)
+        let asking = Task { await read(strokes: strokes, region: region, reader: reader, note: note) }
+        // "1053/140 to decimal", or an answer asked for again ("... = 1053/140 ="): the same number in another form,
+        // worked out here from what's written. The reader would only read the problem again.
+        if let page = await recognizing?.value, let asked = NumberForm.requested(in: page),
+           let shown = NumberForm.write(asked.value, as: asked.form), InkMath.accountsForMarks(page, strokes: region.problem) {
+            asking.cancel()
+            solverLog.info("The page's \(page, privacy: .public) asks for a \(asked.form.rawValue, privacy: .public): \(shown, privacy: .public)")
+            note("math-number-form", ["recognized": page, "answer": shown])
+            let answer = MathReading.Answer(displayLines: [shown], values: [asked.value.description], expression: nil, matrix: nil)
+            return .answer(lines: [shown], reading: MathReading(readable: true, kind: .arithmetic, latex: page, variable: nil,
+                                                                 expression: asked.value.description, equation: nil, lower: nil, upper: nil,
+                                                                 matrixOperation: nil, matrices: nil, answer: answer))
+        }
+        let (result, checked) = await asking.value
         guard case .answer(var display, var reading) = result else {
             // The reader couldn't read it, but the device's own recognizer sees a plain sum: worked out here, marked,
             // since only one reader saw it (Gemini read the writer's "13+2" as "(3+2" and gave up).
             if case .noAnswer(_, let unread) = result, unread?.readable == false || unread == nil,
                let page = await recognizing?.value, let sum = InkGestureSession.deviceArithmetic(page) {
                 solverLog.notice("The reader couldn't read it; the page's \(page, privacy: .public) is \(sum.answer, privacy: .public), written unsure")
-                note("math-local-fallback", ["page": page, "answer": sum.answer])
+                note("math-local-fallback", ["recognized": page, "answer": sum.answer])
                 let reading = MathReading(readable: true, kind: .arithmetic, latex: page, variable: nil, expression: sum.expression,
                                           equation: nil, lower: nil, upper: nil, matrixOperation: nil, matrices: nil,
                                           answer: MathReading.Answer(displayLines: [sum.answer], values: [sum.answer], expression: nil, matrix: nil))
@@ -70,7 +83,7 @@ enum MathSolver {
             // digit it had. Not when the two read a digit differently: the recognizer's 140 for a written 100 was
             // copied into the reread and written as if checked.
             if case .veto(let why) = judgement, Self.onlyDropped(page: page, reading: reading.latex) {
-                note("math-digits", ["page": page, "latex": reading.latex, "issue": why, "settled by": "reading with the page's text"])
+                note("math-digits", ["recognized": page, "latex": reading.latex, "issue": why, "settled by": "reading with the page's text"])
                 let second = await read(strokes: strokes, region: region, reader: reader, note: note, recognized: page)
                 if case .answer(let again, let reread) = second.result {
                     let rejudged = judged(reread)
@@ -80,7 +93,7 @@ enum MathSolver {
                         solverLog.notice("The reread \(reread.latex, privacy: .public) still disagrees with the page's \(page, privacy: .public)")
                     } else {
                         solverLog.info("The reread with the page's text \(page, privacy: .public) fixed \(reading.latex, privacy: .public) to \(reread.latex, privacy: .public)")
-                        note("math-reread", ["page": page, "first": reading.latex, "latex": reread.latex, "answer": again.joined(separator: " | ")])
+                        note("math-reread", ["recognized": page, "first": reading.latex, "latex": reread.latex, "answer": again.joined(separator: " | ")])
                         display = again
                         reading = reread
                         judgement = rejudged
@@ -95,7 +108,7 @@ enum MathSolver {
             if case .veto = judgement, linear, Self.onlyDropped(page: page, reading: reading.latex),
                Self.operators(in: page) == Self.operators(in: reading.latex), let sum = InkGestureSession.deviceArithmetic(page) {
                 solverLog.notice("The reading \(reading.latex, privacy: .public) dropped digits of the page's \(page, privacy: .public); writing its sum \(sum.answer, privacy: .public) unsure")
-                note("math-local-fallback", ["page": page, "latex": reading.latex, "answer": sum.answer])
+                note("math-local-fallback", ["recognized": page, "latex": reading.latex, "answer": sum.answer])
                 display = [sum.answer]
                 reading = MathReading(readable: true, kind: .arithmetic, latex: page, variable: nil, expression: sum.expression,
                                       equation: nil, lower: nil, upper: nil, matrixOperation: nil, matrices: nil,
@@ -103,11 +116,11 @@ enum MathSolver {
             }
             switch judgement {
             case .veto(let why):
-                note("math-digits", ["page": page, "latex": reading.latex, "issue": why, "written": "unsure"])
+                note("math-digits", ["recognized": page, "latex": reading.latex, "issue": why, "written": "unsure"])
                 unsure = true
             case .doubt(let why):
                 // A disagreement the recognizer often causes itself: the model has to read it the same way twice.
-                note("math-digits", ["page": page, "latex": reading.latex, "issue": why, "settled by": "second look"])
+                note("math-digits", ["recognized": page, "latex": reading.latex, "issue": why, "settled by": "second look"])
                 doubted = true
             case .pass:
                 // A reread that now has every digit the recognizer saw was read twice already; a plain second look
@@ -124,6 +137,7 @@ enum MathSolver {
            !(await confirmed(display, strokes: strokes, region: region, reader: reader, note: note)) {
             unsure = true
         }
+        display = NumberForm.preferringDecimal(display, problem: reading.latex)
         // After "x =" the answer continues the writer's line, so it must be the letter they wrote. The device's
         // recognizer reads that letter itself; a digit there ("4 =" under an equation) asks for nothing.
         var written = reading.variable

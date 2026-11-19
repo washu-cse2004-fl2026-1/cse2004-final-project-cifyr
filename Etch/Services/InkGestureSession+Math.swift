@@ -125,7 +125,10 @@ extension InkGestureSession {
         let local = trusted ? text.flatMap(Self.deviceArithmetic) : nil
         // "3 mph to kph" the circle didn't take as a command: converted here rather than sent to the reader.
         let conversion = trusted && local == nil ? text.flatMap(UnitConversion.parse) : nil
-        guard reader != nil || local != nil || conversion != nil else {
+        // "1053/140 to decimal", "0.75 as a fraction": the same number in the form asked for.
+        let form = trusted && local == nil && conversion == nil
+            ? text.flatMap(NumberForm.requested).flatMap { NumberForm.write($0.value, as: $0.form) } : nil
+        guard reader != nil || local != nil || conversion != nil || form != nil else {
             logger.notice("Solve asked for, but no math reader is set up")
             environment.showStatus("Set up math in Settings to solve this")
             return
@@ -139,7 +142,7 @@ extension InkGestureSession {
         var job = MathJob(pageID: selection.pageID, equals: anchor, triggers: [], local: nil, region: region, reader: reader,
                           xHeight: xHeight, bounds: bounds.union(anchor))
         // A sum is answered here at once, like "3+2=" is; nothing goes to the reader.
-        if let answer = local?.answer ?? conversion?.answer {
+        if let answer = local?.answer ?? conversion?.answer ?? form.map({ "= \($0)" }) {
             logger.info("Solved the selected \(text ?? "", privacy: .public) on the iPad: \(answer, privacy: .public)")
             trace.log("math", pageID: selection.pageID, fields: ["raw": text ?? "", "answer": answer, "via": "selection"])
             job.outcome = .answer(lines: [answer], origin: CGPoint(x: anchor.minX, y: bounds.maxY), xHeight: xHeight, problem: nil,
@@ -361,6 +364,14 @@ extension InkGestureSession {
                 let answer = "\(conversion.result) \(conversion.to)"
                 logger.info("Read \(reading.raw, privacy: .public) as a unit conversion: \(conversion.summary, privacy: .public)")
                 trace.log("math", pageID: job.pageID, fields: ["raw": reading.raw, "answer": answer, "via": "conversion"])
+                return .answer(lines: [answer], origin: CGPoint(x: job.equals.maxX + job.xHeight * 0.45, y: local.answerLine.maxY),
+                               xHeight: job.xHeight, problem: nil, lesson: nil, hand: environment.handwriting?.hand,
+                               problemIDs: Set(local.strokes.map(\.id)))
+            }
+            if local.bar == nil, let asked = NumberForm.requested(in: reading.raw), let answer = NumberForm.write(asked.value, as: asked.form),
+               InkMath.accountsForMarks(reading.raw, strokes: local.numerator) {
+                logger.info("Read \(reading.raw, privacy: .public) as a request for a \(asked.form.rawValue, privacy: .public): \(answer, privacy: .public)")
+                trace.log("math", pageID: job.pageID, fields: ["raw": reading.raw, "answer": answer, "via": "number form"])
                 return .answer(lines: [answer], origin: CGPoint(x: job.equals.maxX + job.xHeight * 0.45, y: local.answerLine.maxY),
                                xHeight: job.xHeight, problem: nil, lesson: nil, hand: environment.handwriting?.hand,
                                problemIDs: Set(local.strokes.map(\.id)))
