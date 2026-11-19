@@ -658,7 +658,7 @@ enum InkShapeRecognizer {
     // A small box (or ring) drawn in one stroke, with the tick begun in or just above it and bottoming out inside it.
     // The upstroke goes wherever the hand flicks it: on the iPad it swung 2.6 box-heights up and past the right side.
     // Page points, with `scale` as for isCheckMark.
-    static func isCheckBox(_ box: InkGestureStrokeRecord, holding tick: [CGPoint], scale: CGFloat = 1) -> Bool {
+    static func isCheckBox(_ box: InkGestureStrokeRecord, holding tick: [CGPoint], scale: CGFloat = 1, pathRatio: CGFloat = 1.4) -> Bool {
         let bounds = box.bounds
         let small = min(bounds.width, bounds.height), large = max(bounds.width, bounds.height)
         guard small * scale >= 10, large <= checkBoxLimit, large / small <= 1.8,
@@ -666,7 +666,9 @@ enum InkShapeRecognizer {
               // Closed: the ends meet, or the pen went all the way round and stopped short of where it began (on the
               // iPad, 12 to 17 points short on boxes 20 to 28 across).
               first.distance(to: last) <= max(8 / scale, small * 0.35) || box.pathLength >= (bounds.width + bounds.height) * 1.9,
-              box.pathLength >= (bounds.width + bounds.height) * 1.6,
+              // A ring is pi/2 of its width plus height, and sampling cuts a small box's corners: the iPad's 17-point
+              // boxes measured 1.49 and 1.53, and their ticks never counted at 1.6.
+              box.pathLength >= (bounds.width + bounds.height) * pathRatio,
               let vertex = tick.max(by: { $0.y < $1.y }), bounds.insetBy(dx: -4 / scale, dy: -6 / scale).contains(vertex),
               let start = tick.first, tick.bounds.height <= bounds.height * 4, tick.bounds.width <= bounds.width * 4 else { return false }
         let entry = bounds.insetBy(dx: -small * 0.3, dy: 0).union(bounds.offsetBy(dx: 0, dy: -small * 0.5))

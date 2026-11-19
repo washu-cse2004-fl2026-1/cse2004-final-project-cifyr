@@ -27,8 +27,9 @@ extension InkGestureSession {
     func stopDictation(reason: String?) {
         guard let listener = dictationListener else { return }
         logger.info("Dictation stopping\(reason.map { ": \($0)" } ?? "", privacy: .public)")
-        dictationListener = nil
+        // Stopping hands over the phrase still being spoken; it's written only while this listener is the current one.
         listener.stop()
+        dictationListener = nil
         dictation = nil
         dictationInk = nil
         if let reason { environment.showStatus(reason) }

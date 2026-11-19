@@ -904,6 +904,21 @@ struct InkMenuGestureTests {
         #expect(!harness.session.isDictating)
     }
 
+    // "buy milk", then a tap within the pause: the phrase was dropped as listening stopped.
+    @Test func stoppingWritesThePhraseStillBeingSaid() async throws {
+        let harness = GestureHarness()
+        let listener = FakeDictation()
+        harness.session.environment.makeDictation = { listener }
+        harness.session.environment.pageBounds = { _ in CGRect(x: 0, y: 0, width: 1536, height: 2048) }
+        harness.session.startDictation(pageID: harness.pageID, at: CGRect(x: 100, y: 100, width: 50, height: 20), xHeight: 14,
+                                       ink: PKInk(.pen, color: .black), width: 3)
+        for _ in 0..<40 where listener.onEvent == nil { try? await Task.sleep(for: .milliseconds(10)) }
+        listener.speaking = "buy milk"
+        harness.session.stopDictation(reason: nil)
+        #expect(!harness.session.isDictating)
+        #expect(!harness.drawing.strokes.isEmpty, "the last phrase is written")
+    }
+
     @Test func dictationWithoutAListenerSaysSo() async throws {
         let harness = GestureHarness()
         var status: [String] = []
@@ -1584,8 +1599,15 @@ struct DelayedRecognizer: InkGestureTextRecognizing {
 final class FakeDictation: DictationListening {
     var onEvent: (@MainActor (DictationEvent) -> Void)?
     var stopped = false
+    // What was being said when it was stopped: handed over as SpeechDictation does, then the stop.
+    var speaking: String?
 
     func start(_ onEvent: @escaping @MainActor (DictationEvent) -> Void) async { self.onEvent = onEvent }
-    func stop() { stopped = true }
+    func stop() {
+        stopped = true
+        if let speaking { onEvent?(.phrase(speaking)) }
+        onEvent?(.stopped(reason: nil))
+        onEvent = nil
+    }
     func send(_ event: DictationEvent) { onEvent?(event) }
 }

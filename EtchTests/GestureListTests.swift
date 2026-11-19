@@ -862,6 +862,19 @@ struct CheckboxTests {
         #expect(InkShapeRecognizer.isCheckBox(open, holding: Self.tickCurvy, scale: 2.97))
     }
 
+    // Traced 2026-11-18 07:32: two small closed boxes, 17 points across, ticked again and again with nothing checked.
+    static let smallBox: [CGPoint] = [CGPoint(x: 529.0, y: 922.7), CGPoint(x: 535.8, y: 920.8), CGPoint(x: 540.0, y: 927.3), CGPoint(x: 542.3, y: 935.0), CGPoint(x: 539.8, y: 938.0), CGPoint(x: 532.3, y: 940.7), CGPoint(x: 528.9, y: 935.5), CGPoint(x: 525.8, y: 928.2), CGPoint(x: 525.7, y: 922.7)]
+    static let smallBoxTick: [CGPoint] = [CGPoint(x: 525.7, y: 912.9), CGPoint(x: 526.8, y: 920.8), CGPoint(x: 529.0, y: 928.5), CGPoint(x: 533.6, y: 927.1), CGPoint(x: 535.9, y: 919.4), CGPoint(x: 537.5, y: 911.6), CGPoint(x: 539.8, y: 903.9), CGPoint(x: 543.1, y: 896.7), CGPoint(x: 546.1, y: 891.7)]
+    static let flatBox: [CGPoint] = [CGPoint(x: 576.2, y: 977.3), CGPoint(x: 582.6, y: 974.4), CGPoint(x: 590.1, y: 976.3), CGPoint(x: 593.4, y: 983.2), CGPoint(x: 588.1, y: 986.9), CGPoint(x: 580.2, y: 988.4), CGPoint(x: 581.2, y: 983.1), CGPoint(x: 579.9, y: 977.8)]
+    static let flatBoxTick: [CGPoint] = [CGPoint(x: 580.1, y: 970.3), CGPoint(x: 582.4, y: 978.0), CGPoint(x: 586.3, y: 982.0), CGPoint(x: 589.1, y: 974.5), CGPoint(x: 592.8, y: 967.4), CGPoint(x: 597.2, y: 960.7), CGPoint(x: 602.0, y: 954.3), CGPoint(x: 607.0, y: 948.1), CGPoint(x: 611.3, y: 943.1)]
+
+    @Test func smallRoundedBoxesTakeATick() {
+        for (box, tick) in [(Self.smallBox, Self.smallBoxTick), (Self.flatBox, Self.flatBoxTick)] {
+            #expect(InkShapeRecognizer.isCheckMark(tick, scale: 4.58))
+            #expect(InkShapeRecognizer.isCheckBox(InkGestureStrokeRecord(points: box, beganAt: 0, endedAt: 1), holding: tick, scale: 4.58))
+        }
+    }
+
     @Test func aHalfDrawnBoxStillIsnt() {
         // Three sides of a 24-point box: the pen didn't go round.
         let threeSides = InkGestureStrokeRecord(points: [CGPoint(x: 0, y: 0), CGPoint(x: 0, y: 24), CGPoint(x: 24, y: 24), CGPoint(x: 24, y: 0)],

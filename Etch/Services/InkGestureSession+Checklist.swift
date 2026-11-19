@@ -105,7 +105,9 @@ extension InkGestureSession {
         var reach = band.maxX + max(band.width * 3, 60)
         for candidate in candidates {
             guard candidate.bounds.minX <= reach else { break }
-            if line.count > 0, InkShapeRecognizer.isCheckBox(cachedRecord(candidate.stroke), holding: [CGPoint(x: candidate.bounds.midX, y: candidate.bounds.midY)], scale: gestureScale) { break }
+            // The next box on the row ends this item's line. Held to the stricter 1.6: at a ticked box's 1.4, the
+            // letters of "buy milk" counted as boxes and cut the strike short.
+            if line.count > 0, InkShapeRecognizer.isCheckBox(cachedRecord(candidate.stroke), holding: [CGPoint(x: candidate.bounds.midX, y: candidate.bounds.midY)], scale: gestureScale, pathRatio: 1.6) { break }
             line.append(candidate.stroke)
             reach = max(reach, candidate.bounds.maxX + max(height * 2.5, 50))
         }
