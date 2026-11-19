@@ -1,4 +1,5 @@
 import AuthenticationServices
+import SwiftUI
 import CryptoKit
 import Foundation
 import OSLog
@@ -28,6 +29,15 @@ struct EtchSession: Codable, Equatable, Sendable {
     let token: String
     let userID: String
     let email: String?
+
+    // When the server stops taking this session: its token's exp claim. Read for renewing; the server checks it.
+    var expiresAt: Date? {
+        let parts = token.split(separator: ".")
+        guard parts.count == 3, let data = Data(base64URLEncoded: String(parts[1])),
+              let claims = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let exp = claims["exp"] as? Double else { return nil }
+        return Date(timeIntervalSince1970: exp)
+    }
 }
 
 enum EtchAccountError: Error, LocalizedError, Equatable {
@@ -163,6 +173,11 @@ final class EtchAccount: NSObject, ObservableObject, ASWebAuthenticationPresenta
     @Published private(set) var session: EtchSession?
     @Published private(set) var isSigningIn = false
     @Published private(set) var problem: String?
+    // The server turned the saved session away (it expired): the app asks the writer to sign in again.
+    @Published var needsSignIn = false
+
+    // Sessions last 60 days; one with less than this left is renewed on the next sync.
+    static let renewWithin: TimeInterval = 30 * 24 * 60 * 60
 
     let config: EtchAccountConfig?
     private let store: MathKeyStore
@@ -226,7 +241,41 @@ final class EtchAccount: NSObject, ObservableObject, ASWebAuthenticationPresenta
     func save(_ session: EtchSession) throws {
         try store.save(String(decoding: try JSONEncoder().encode(session), as: UTF8.self))
         self.session = session
+        needsSignIn = false
         onChange(session)
+    }
+
+    // Trades the session for a fresh one once it's within `renewWithin` of expiring; an expired one asks for sign-in.
+    func renewIfNeeded(urlSession: URLSession = .shared, now: Date = .now) async {
+        guard let session, let config, let expires = session.expiresAt, expires.timeIntervalSince(now) < Self.renewWithin else { return }
+        logger.info("Etch session expires \(expires.formatted(), privacy: .public); renewing it")
+        var request = URLRequest(url: config.syncURL.appending(path: "v1/auth/renew"), timeoutInterval: 30)
+        request.httpMethod = "POST"
+        request.setValue("Bearer \(session.token)", forHTTPHeaderField: "authorization")
+        do {
+            let (data, response) = try await urlSession.data(for: request)
+            let status = (response as? HTTPURLResponse)?.statusCode ?? -1
+            if status == 401 {
+                sessionRejected()
+                return
+            }
+            struct Renewed: Decodable { let token: String; let userID: String }
+            guard status == 200, let renewed = try? JSONDecoder().decode(Renewed.self, from: data) else {
+                logger.error("Renewing the session got HTTP \(status); trying again next sync")
+                return
+            }
+            try save(EtchSession(token: renewed.token, userID: renewed.userID, email: session.email))
+            logger.info("Renewed the Etch session")
+        } catch {
+            logger.notice("Couldn't renew the session (\(error.localizedDescription, privacy: .public)); trying again next sync")
+        }
+    }
+
+    // The server refused the saved session: sync stops until the writer signs in again, and the app asks them to.
+    func sessionRejected() {
+        guard session != nil, !needsSignIn else { return }
+        logger.notice("Etch's server refused the saved session; asking the writer to sign in again")
+        needsSignIn = true
     }
 
     func signOut() {
@@ -257,5 +306,32 @@ extension Data {
         var base64 = text.replacingOccurrences(of: "-", with: "+").replacingOccurrences(of: "_", with: "/")
         base64 += String(repeating: "=", count: (4 - base64.count % 4) % 4)
         self.init(base64Encoded: base64)
+    }
+}
+
+// Asked for on the iPad: when sync's sign-in has run out, the app says so and offers to sign in again, wherever the
+// writer is, rather than syncing quietly stopping.
+struct SyncSignInPrompt: ViewModifier {
+    let account: EtchAccount?
+
+    func body(content: Content) -> some View {
+        if let account {
+            content.modifier(Prompt(account: account))
+        } else {
+            content
+        }
+    }
+
+    private struct Prompt: ViewModifier {
+        @ObservedObject var account: EtchAccount
+
+        func body(content: Content) -> some View {
+            content.alert("Sign in to keep syncing", isPresented: $account.needsSignIn) {
+                Button("Sign in with Google") { account.signIn() }
+                Button("Later", role: .cancel) {}
+            } message: {
+                Text("Your Etch sign-in ran out, so your notebooks aren't syncing. They're safe on this iPad; sign in to pick up where you left off.")
+            }
+        }
     }
 }

@@ -102,6 +102,8 @@ final class SyncController: ObservableObject {
         account?.onChange = { [weak self] session in
             guard let self else { return }
             self.logger.notice("Etch account \(session == nil ? "signed out" : "signed in", privacy: .public); sync turns \(session == nil ? "off" : "on", privacy: .public)")
+            // Signed in again after the server refused the old session: sync was on all along, so it just goes now.
+            if session != nil, self.isEnabled, self.status == .noAccount { self.syncNow() }
             self.isEnabled = session != nil
         }
         // A session saved earlier keeps sync on; none keeps it off, whatever was stored.
@@ -252,6 +254,7 @@ final class SyncController: ObservableObject {
         do {
             let report = try await engine.run(safePoint: safePoint)
             if report.failures.isEmpty { syncedVersion = startVersion }
+            await account?.renewIfNeeded()
             lastSyncedAt = report.finishedAt
             defaults.set(report.finishedAt, forKey: Self.lastSyncedKey)
             if !report.conflicts.isEmpty { lastConflicts = report.conflicts }
@@ -275,6 +278,7 @@ final class SyncController: ObservableObject {
         } catch SyncError.noAccount, WorkerSyncRemote.Failure.signedOut {
             status = .noAccount
             lastError = SyncError.noAccount.localizedDescription
+            account?.sessionRejected()
         } catch SyncError.iCloudUnavailable(let reason) {
             status = .unavailable(reason)
             lastError = reason

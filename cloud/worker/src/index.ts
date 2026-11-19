@@ -19,6 +19,7 @@ import { clock } from "./clock";
 
 // Routes, all JSON except file bodies:
 //   POST   /v1/auth/google|apple    {identityToken} -> {token, userID}
+//   POST   /v1/auth/renew           (with a valid session) -> {token, userID}
 //   GET    /v1/account              -> {userID}
 //   GET    /v1/version              -> {version}: goes up with every change to the library
 //   GET    /v1/files                -> {files: [{path, size, modified, etag, conflicts}]}
@@ -63,6 +64,11 @@ async function route(request: Request, env: Env): Promise<Response> {
 
   const user = await sessionUser(request, env);
   if (path === "/v1/account" && request.method === "GET") return json({ userID: user });
+  // A session still valid is traded for a fresh one, so a device that syncs now and then never has to sign in again.
+  if (path === "/v1/auth/renew" && request.method === "POST") {
+    console.log("Renewed a session", { userID: user });
+    return json({ token: await issueSession(user, env), userID: user });
+  }
   // Polled every few seconds by open devices; costs no R2 operations.
   if (path === "/v1/version" && request.method === "GET") return json({ version: await clock(env, user).current() });
   if (path === "/v1/usage" && request.method === "GET") return json({ usage: await meter(env).current(), budgets });

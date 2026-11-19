@@ -263,7 +263,13 @@ private struct SyncAccountRows: View {
     @ObservedObject var account: EtchAccount
 
     var body: some View {
-        if let session = account.session {
+        if account.needsSignIn {
+            GraphiteFormNote(text: "Your sign-in ran out; sign in again to keep syncing.", isProblem: true)
+                .accessibilityIdentifier("sync-needs-sign-in")
+            GraphiteFormButton(title: account.isSigningIn ? "Signing In…" : "Sign in with Google", icon: .sync,
+                               isEnabled: !account.isSigningIn) { account.signIn() }
+                .accessibilityIdentifier("sync-sign-in")
+        } else if let session = account.session {
             GraphiteFormNote(text: "Signed in as \(session.email ?? "your Google account")")
                 .accessibilityIdentifier("sync-account")
             GraphiteFormNote(text: sync.statusText, isProblem: sync.lastError != nil)

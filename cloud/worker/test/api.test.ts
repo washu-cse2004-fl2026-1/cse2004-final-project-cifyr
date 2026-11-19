@@ -217,3 +217,19 @@ describe("the library version devices poll", () => {
     expect(await version(mine), "reading changes nothing").toBe(3);
   });
 });
+
+describe("renewing a session", () => {
+  it("trades a valid session for a fresh one, and an expired one for nothing", async () => {
+    const now = Math.floor(Date.now() / 1000);
+    const old = await issueSession("google.renewer", testEnv, now - 50 * 24 * 60 * 60);
+    const renewed = await call("/v1/auth/renew", { method: "POST", token: old });
+    expect(renewed.status).toBe(200);
+    const body = (await renewed.json()) as { token: string; userID: string };
+    expect(body.userID).toBe("google.renewer");
+    const claims = JSON.parse(atob(body.token.split(".")[1].replace(/-/g, "+").replace(/_/g, "/"))) as { exp: number };
+    expect(claims.exp).toBeGreaterThan(now + 59 * 24 * 60 * 60);
+
+    const expired = await issueSession("google.renewer", testEnv, now - 61 * 24 * 60 * 60);
+    expect((await call("/v1/auth/renew", { method: "POST", token: expired })).status).toBe(401);
+  });
+});

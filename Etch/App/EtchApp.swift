@@ -51,6 +51,7 @@ struct EtchApp: App {
                     await store.load()
                     sync.libraryDidLoad()
                 }
+                .modifier(SyncSignInPrompt(account: sync.account))
         }
         .onChange(of: scenePhase) { _, phase in
             if phase != .active { store.saveBeforeSuspending() }

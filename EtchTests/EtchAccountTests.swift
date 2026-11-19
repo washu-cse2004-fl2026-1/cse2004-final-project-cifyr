@@ -125,4 +125,59 @@ struct EtchAccountTests {
         #expect(!controller.isEnabled)
         #expect(EtchAccount.currentToken(store) == nil, "the sync remote stops sending a token at once")
     }
+
+    private static func token(expiringIn days: Double) -> String {
+        let claims = Data(#"{"sub":"google.42","exp":\#(Date().timeIntervalSince1970 + days * 86_400)}"#.utf8).base64URLEncoded
+        return "eyJhbGciOiJIUzI1NiJ9.\(claims).c2ln"
+    }
+
+    @Test func aSessionNearItsEndIsRenewedQuietly() async throws {
+        let store = MathKeyStore(service: "com.cadenwarren.etch.account-tests.\(UUID().uuidString)")
+        defer { try? store.delete() }
+        let account = EtchAccount(config: config, store: store)
+        try account.save(EtchSession(token: Self.token(expiringIn: 10), userID: "google.42", email: "w@gmail.com"))
+        let fresh = Self.token(expiringIn: 60)
+        FakeSignInServices.requests = []
+        FakeSignInServices.serverReply = (200, #"{"token":"\#(fresh)","userID":"google.42"}"#)
+        await account.renewIfNeeded(urlSession: session)
+        #expect(account.session?.token == fresh)
+        #expect(account.session?.email == "w@gmail.com", "the email stays")
+        #expect(FakeSignInServices.requests.last?.url?.path == "/v1/auth/renew")
+        #expect(!account.needsSignIn)
+
+        FakeSignInServices.requests = []
+        await account.renewIfNeeded(urlSession: session)
+        #expect(FakeSignInServices.requests.isEmpty, "a fresh session isn't renewed again")
+    }
+
+    @Test func anExpiredSessionAsksToSignInAgain() async throws {
+        let store = MathKeyStore(service: "com.cadenwarren.etch.account-tests.\(UUID().uuidString)")
+        defer { try? store.delete() }
+        let account = EtchAccount(config: config, store: store)
+        try account.save(EtchSession(token: Self.token(expiringIn: -1), userID: "google.42", email: "w@gmail.com"))
+        FakeSignInServices.serverReply = (401, #"{"error":"The session has expired; sign in again"}"#)
+        await account.renewIfNeeded(urlSession: session)
+        #expect(account.needsSignIn, "the app asks")
+        try account.save(EtchSession(token: Self.token(expiringIn: 60), userID: "google.42", email: "w@gmail.com"))
+        #expect(!account.needsSignIn, "signing in again settles it")
+    }
+
+    @Test func aSyncTheServerRefusesAsksToSignInAgain() async throws {
+        let store = MathKeyStore(service: "com.cadenwarren.etch.account-tests.\(UUID().uuidString)")
+        defer { try? store.delete() }
+        let account = EtchAccount(config: config, store: store)
+        try account.save(EtchSession(token: "refused", userID: "google.42", email: nil))
+        let remote = MemoryRemote()
+        await remote.setAccount(.noAccount)
+        let engine = SyncEngine(local: MemoryLocal(LibrarySnapshot()), remote: remote,
+                                stateStore: SyncStateStore(url: FileManager.default.temporaryDirectory.appendingPathComponent("acct-\(UUID().uuidString)/s.json")),
+                                deviceName: "Test")
+        let defaults = try #require(UserDefaults(suiteName: "EtchAccountTests-\(UUID().uuidString)"))
+        let controller = SyncController(engine: engine, defaults: defaults, account: account)
+        #expect(controller.isEnabled)
+        controller.libraryDidLoad()
+        for _ in 0..<100 where !account.needsSignIn { try await Task.sleep(for: .milliseconds(10)) }
+        #expect(account.needsSignIn)
+        controller.isEnabled = false
+    }
 }
