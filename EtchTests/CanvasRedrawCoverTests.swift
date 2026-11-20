@@ -81,4 +81,50 @@ struct CanvasRedrawCoverTests {
         surface.layoutIfNeeded()
         #expect(surface.redrawCover == nil)
     }
+
+    // A snapped square drawn half: PencilKit left the tile above y 1024 without a picture (UI tests, 2026-11-20).
+    @Test func aTileLeftBlankUnderInkIsFound() {
+        let root = CALayer()
+        let attachment = FakeCanvasAttachmentView(frame: CGRect(x: 0, y: 0, width: 1536, height: 2048))
+        root.addSublayer(attachment.layer)
+        let grid = CALayer()
+        attachment.layer.addSublayer(grid)
+        func tile(_ x: CGFloat, _ y: CGFloat, picture: Bool) {
+            let layer = CALayer()
+            layer.frame = CGRect(x: x, y: y, width: 512, height: 512)
+            if picture { layer.contents = UIImage(systemName: "circle")?.cgImage }
+            grid.addSublayer(layer)
+        }
+        tile(512, 512, picture: false)
+        tile(512, 1024, picture: true)
+        tile(0, 0, picture: false)
+        let square = [CGRect(x: 648, y: 904, width: 240, height: 240)]
+        #expect(NotebookPageSurfaceView.blankInkedTiles(in: root, ink: square, window: nil) == [CGRect(x: 512, y: 512, width: 512, height: 512)],
+                "only the blank tile the ink crosses; the empty corner tile has no ink to show")
+        #expect(NotebookPageSurfaceView.blankInkedTiles(in: grid, ink: square, window: nil).isEmpty, "only inside PencilKit's attachment view")
+    }
+
+    @Test func pencilKitsOwnTilesAreFoundAndDrawn() async throws {
+        let (window, _, surface) = try await shownPage()
+        defer { window.isHidden = true }
+        try await Task.sleep(for: .seconds(1))
+        let tiles = NotebookPageSurfaceView.tiles(in: surface.canvasView.layer, window: window.layer)
+        #expect(!tiles.isEmpty, "PencilKit's tile layers are found; if this fails, its layout changed and the check is blind")
+        #expect(tiles.contains { $0.hasPicture }, "the inked tiles have their pictures")
+        #expect(surface.checkTiles().isEmpty, "a page drawn as it should be isn't redrawn")
+    }
+
+    @Test func aRetileRedrawsEveryTileUnderTheCover() async throws {
+        let (window, _, surface) = try await shownPage()
+        defer { window.isHidden = true }
+        let before = surface.canvasView.zoomScale
+        surface.retile()
+        #expect(abs(surface.canvasView.zoomScale - before * 0.999) < 1e-6, "a hair's re-zoom makes PencilKit redraw every tile")
+        #expect(surface.redrawCover != nil, "and the still covers it")
+        surface.retile()
+        #expect(abs(surface.canvasView.zoomScale - before) < 1e-6, "the next one goes back")
+    }
 }
+
+private final class FakeCanvasAttachmentView: UIView {}
+

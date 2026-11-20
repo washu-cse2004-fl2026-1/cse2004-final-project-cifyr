@@ -1507,6 +1507,10 @@ struct NotebookEditorView: View {
             ], hold: words == "@heldsquare" ? 0.4 : 0), pageID: pageID)
             session.flushDeferred()
             session.dismissProposal(reason: "test shape")
+            if UserDefaults.standard.bool(forKey: "EtchDumpCanvas") {
+                try? await Task.sleep(for: .seconds(2))
+                canvasController.containerView?.dumpCanvasLayers(pageID: pageID)
+            }
             return
         }
         if words == "@area" {

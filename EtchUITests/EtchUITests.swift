@@ -679,8 +679,17 @@ final class EtchUITests: XCTestCase {
         XCTAssertTrue(waitForValue(containing: "1 strokes", of: workspace))
         let frame = selection.frame
         // The square's left side runs 14 pt inside the selection's frame.
-        XCTAssertTrue(predicateWait { self.hasRedInk(along: frame.minX + 6...frame.minX + 34, y: frame.midY, in: app.screenshot().image) },
-                      "the square is red now: \(frame)")
+        let turnedRed = predicateWait { self.hasRedInk(along: frame.minX + 6...frame.minX + 34, y: frame.midY, in: app.screenshot().image) }
+        if !turnedRed {
+            let image = app.screenshot().image
+            let samples = stride(from: frame.minX, through: frame.minX + 40, by: 2).map { x -> String in
+                let pixel = color(at: CGPoint(x: x, y: frame.midY), in: image)
+                return "\(Int(x)):\(pixel.red)/\(pixel.green)/\(pixel.blue)"
+            }
+            print("ETCH-UI red check failed; selection then \(frame), now \(selection.frame); along y \(Int(frame.midY)): \(samples.joined(separator: " "))")
+            keepScreenshot(of: app, named: "Etch Recolor Not Red")
+        }
+        XCTAssertTrue(turnedRed, "the square is red now: \(frame)")
         keepScreenshot(of: app, named: "Etch Recolored Square")
 
         app.buttons["weight-thicker"].tap()
@@ -1282,10 +1291,18 @@ final class EtchUITests: XCTestCase {
         XCTAssertTrue(menu.waitForExistence(timeout: 3))
         let inks = menu.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'color-#'"))
         XCTAssertEqual(inks.count, 0, "no picked inks yet")
-        menu.buttons["More colors"].tap()
+        let more = menu.buttons["More colors"]
+        XCTAssertTrue(more.waitForExistence(timeout: 3) && predicateWait(timeout: 3) { more.isHittable }, "the menu has settled")
+        more.tap()
 
         let picker = app.descendants(matching: .any)["ink-color-picker"]
-        XCTAssertTrue(picker.waitForExistence(timeout: 5), "the color picker opens")
+        // The system picker can take several seconds to present on a loaded Mac; a tap taken as the menu animated in is
+        // tried once more, and said so.
+        if !picker.waitForExistence(timeout: 10), more.exists, more.isHittable {
+            print("ETCH-UI More colors tapped again: the picker hadn't opened after 10 s")
+            more.tap()
+        }
+        XCTAssertTrue(picker.waitForExistence(timeout: 10), "the color picker opens")
         Thread.sleep(forTimeInterval: 1)
         keepScreenshot(of: app, named: "Etch Ink Color Picker")
         // A cell of the picker's grid (its first tab) well away from black, red and blue: orange, in the middle rows.
@@ -1782,6 +1799,8 @@ final class EtchUITests: XCTestCase {
             app.launchArguments += ["-EtchResetWritingHand", "YES"]
         }
         app.launchArguments += extraArguments
+        // For A/B runs from the command line: TEST_RUNNER_ETCH_UI_EXTRA="-EtchCanvasZoomOne YES".
+        if let extra = ProcessInfo.processInfo.environment["ETCH_UI_EXTRA"] { app.launchArguments += extra.split(separator: " ").map(String.init) }
         app.launch()
         return app
     }

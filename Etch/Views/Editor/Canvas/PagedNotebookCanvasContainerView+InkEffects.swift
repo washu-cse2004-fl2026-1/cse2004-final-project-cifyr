@@ -228,3 +228,26 @@ extension PagedNotebookCanvasContainerView {
         CATransaction.commit()
     }
 }
+
+#if DEBUG
+extension PagedNotebookCanvasContainerView {
+    // -EtchDumpCanvas YES: the page's views and PencilKit's layers, to find ink that's on the page but not on screen.
+    func dumpCanvasLayers(pageID: UUID) {
+        guard let surface = pageViews[pageID] else { return }
+        var lines: [String] = []
+        func walk(_ layer: CALayer, depth: Int) {
+            let owner = layer.delegate.map { String(describing: type(of: $0)) } ?? ""
+            let contents = layer.contents == nil ? "" : " contents"
+            let shown = layer.isHidden ? " HIDDEN" : layer.opacity < 1 ? " opacity \(layer.opacity)" : ""
+            let onScreen = layer.convert(layer.bounds, to: window?.layer)
+            lines.append(String(repeating: "  ", count: depth) + "\(type(of: layer)) \(owner) frame \(layer.frame.integral) screen \(onScreen.integral)\(contents)\(shown)")
+            guard depth < 12 else { return }
+            for sublayer in layer.sublayers ?? [] { walk(sublayer, depth: depth + 1) }
+        }
+        walk(surface.layer, depth: 0)
+        logger.debug("ETCH-DUMP canvas zoom \(surface.canvasView.zoomScale) bounds \(surface.canvasView.bounds.debugDescription, privacy: .public) offset \(surface.canvasView.contentOffset.debugDescription, privacy: .public) size \(surface.canvasView.contentSize.debugDescription, privacy: .public) strokes \(surface.canvasView.drawing.strokes.count)")
+        for (index, line) in lines.enumerated() { logger.debug("ETCH-DUMP \(index) \(line, privacy: .public)") }
+    }
+}
+#endif
+

@@ -208,14 +208,17 @@ final class NotebookPageSurfaceView: UIView, UIPencilInteractionDelegate {
     // zoom then shows its tiles at one tile pixel per screen pixel.
     private func layoutCanvas() {
         let area = isEndless ? (canvasWindow ?? bounds) : bounds
-        let zoom = Self.forcesUnitCanvasZoom
+        let zoom = (Self.forcesUnitCanvasZoom
             ? 1
-            : NotebookCanvasLayout.cappedRenderZoom(renderZoom, pageSize: area.size, screenScale: window?.screen.scale ?? traitCollection.displayScale)
+            : NotebookCanvasLayout.cappedRenderZoom(renderZoom, pageSize: area.size, screenScale: window?.screen.scale ?? traitCollection.displayScale))
+            * retileNudge
         let rezooms = canvasView.zoomScale != zoom
         let size = canvasView.bounds.size, offset = canvasView.contentOffset
         let windowMoves = abs(size.width - area.width * zoom) > 0.5 || abs(size.height - area.height * zoom) > 0.5
             || abs(offset.x - (area.minX + inkShift) * zoom) > 0.5 || abs(offset.y - (area.minY + inkShift) * zoom) > 0.5
         if rezooms || windowMoves {
+            let change = rezooms ? "zoom \(canvasView.zoomScale) -> \(zoom)" : "window moved to \(area.debugDescription)"
+            Logger(subsystem: "com.cadenwarren.etch", category: "canvas").debug("Page \(self.pageID.uuidString, privacy: .public) canvas \(change, privacy: .public); \(self.canvasView.drawing.strokes.count) strokes")
             coverRedraw(reason: rezooms ? "zoom \(canvasView.zoomScale) -> \(zoom)" : "canvas window moved")
         }
         if canvasView.zoomScale != zoom || canvasView.minimumZoomScale != zoom || canvasView.maximumZoomScale != zoom {
@@ -337,6 +340,7 @@ final class NotebookPageSurfaceView: UIView, UIPencilInteractionDelegate {
         if let start = drawingAtInteractionStart {
             drawingAtInteractionStart = Self.rebased(start, from: shown, to: self.drawing)
         }
+        scheduleTileCheck()
     }
 
     // Applies the app's change (shown -> drawing) to a touch's starting drawing, keeping what the touch itself did.
@@ -353,6 +357,70 @@ final class NotebookPageSurfaceView: UIView, UIPencilInteractionDelegate {
     // Ink drawn on the canvas is already there; remembering it stops the next update from setting it again.
     func noteCanvasDrawing(_ drawing: PKDrawing) {
         appliedDrawing = drawing
+        scheduleTileCheck()
+    }
+
+    // PencilKit draws the page in square tiles of the drawing. On a busy device one can be left without its picture for
+    // good, even as the ink under it changes: a snapped square showed only the half below a tile edge, through a recolor
+    // and a reweight (UI tests, 2026-11-20). A while after the ink changes, a tile on screen that ink crosses but that
+    // has no picture is redrawn by re-zooming the canvas a hair, which redraws every tile under the redraw cover.
+    static let tileCheckDelay: Duration = .milliseconds(1500)
+    private(set) var retileNudge: CGFloat = 1
+    private var tileCheck: Task<Void, Never>?
+
+    private func scheduleTileCheck() {
+        tileCheck?.cancel()
+        tileCheck = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: Self.tileCheckDelay)
+            guard let self, !Task.isCancelled else { return }
+            self.checkTiles()
+        }
+    }
+
+    // Returns the tiles it found blank, for tests.
+    @discardableResult
+    func checkTiles() -> [CGRect] {
+        guard window != nil, !hasInkInFlight else { return [] }
+        let ink = canvasView.drawing.strokes.map(\.renderBounds)
+        guard !ink.isEmpty else { return [] }
+        let blank = Self.blankInkedTiles(in: canvasView.layer, ink: ink, window: window?.layer)
+        guard !blank.isEmpty else { return [] }
+        Logger(subsystem: "com.cadenwarren.etch", category: "canvas").notice("Page \(self.pageID.uuidString, privacy: .public): PencilKit left \(blank.count) inked tile(s) without a picture \(blank.map(\.debugDescription).joined(separator: " "), privacy: .public); redrawing")
+        retile()
+        return blank
+    }
+
+    func retile() {
+        retileNudge = retileNudge == 1 ? 0.999 : 1
+        setNeedsLayout()
+        layoutIfNeeded()
+    }
+
+    // PencilKit's tiles are plain layers inside its attachment view, frames in drawing coordinates. Found by shape, not
+    // by private API: if PencilKit lays them out some other way, this finds none and nothing happens.
+    static func tiles(in root: CALayer, window: CALayer?) -> [(frame: CGRect, hasPicture: Bool, onScreen: Bool)] {
+        var tiles: [(frame: CGRect, hasPicture: Bool, onScreen: Bool)] = []
+        func walk(_ layer: CALayer, insideAttachment: Bool) {
+            let owner = layer.delegate.map { String(describing: type(of: $0)) } ?? ""
+            let inside = insideAttachment || owner.contains("CanvasAttachmentView")
+            for sublayer in layer.sublayers ?? [] {
+                let frame = sublayer.frame
+                if inside, sublayer.delegate == nil, frame.width > 64, abs(frame.width - frame.height) < 1, sublayer.sublayers?.isEmpty ?? true {
+                    let onScreen = window.map { sublayer.convert(sublayer.bounds, to: $0).intersects($0.bounds) } ?? true
+                    tiles.append((frame, sublayer.contents != nil, onScreen))
+                } else {
+                    walk(sublayer, insideAttachment: inside)
+                }
+            }
+        }
+        walk(root, insideAttachment: false)
+        return tiles
+    }
+
+    static func blankInkedTiles(in root: CALayer, ink: [CGRect], window: CALayer?) -> [CGRect] {
+        tiles(in: root, window: window).filter { tile in
+            !tile.hasPicture && tile.onScreen && ink.contains { $0.intersects(tile.frame) }
+        }.map(\.frame)
     }
 
     func isShowing(_ drawing: PKDrawing) -> Bool { appliedDrawing == drawing }
