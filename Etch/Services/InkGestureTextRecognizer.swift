@@ -32,6 +32,9 @@ actor InkGestureTextRecognizer: InkGestureTextRecognizing {
     static let searchStrokeLimit = 40
     static let searchCandidateLimit = 12
     static let searchBudget: Duration = .milliseconds(450)
+    // The tap waits on the search, so it stops at `searchBudget`; tests of what it finds pass more, so the answer
+    // doesn't depend on how busy the Mac is.
+    let budget: Duration
 
     // Vocabulary words ordered by how few letter edits turn the reading into them; far-off words are dropped.
     static func nearest(to reading: String, in vocabulary: [String], limit: Int) -> [String] {
@@ -47,8 +50,9 @@ actor InkGestureTextRecognizer: InkGestureTextRecognizing {
         return scored.prefix(limit).map(\.word)
     }
 
-    init(preferredLanguages: [Locale.Language]? = nil) {
+    init(preferredLanguages: [Locale.Language]? = nil, searchBudget: Duration = InkGestureTextRecognizer.searchBudget) {
         recognizer = PKStrokeRecognizer(preferredLanguages: preferredLanguages)
+        budget = searchBudget
     }
 
     // Recognizes only the strokes the loop selected so surrounding notes never leak into the command text.
@@ -104,7 +108,7 @@ actor InkGestureTextRecognizer: InkGestureTextRecognizing {
         // Each search costs ~120 ms on an iPad Air once a loop holds a couple dozen strokes, so only the words
         // spelled closest to what was read are tried, within a fixed budget.
         let candidates = Self.nearest(to: top, in: vocabulary, limit: Self.searchCandidateLimit)
-        let deadline = ContinuousClock.now + Self.searchBudget
+        let deadline = ContinuousClock.now + budget
         var best: [String] = []
         var bestCoverage = 0.0
         for word in candidates {

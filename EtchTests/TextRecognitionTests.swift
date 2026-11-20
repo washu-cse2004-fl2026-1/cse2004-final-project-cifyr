@@ -82,7 +82,7 @@ struct HandwritingSearchTests {
         ("12 pt", PKInk(.fountainPen, color: .systemBlue), CGFloat(12))
     ])
     func wideInkCommandsWork(word: String, ink: PKInk, width: CGFloat) async {
-        let harness = GestureHarness()
+        let harness = GestureHarness(recognizer: InkGestureTextRecognizer(searchBudget: .seconds(10)))
         let strokes = InkGestureSynthesizer.handwriting(word, origin: CGPoint(x: 120, y: 200), style: .init(xHeight: 34), ink: ink, width: width)
         harness.pencil(strokes)
         harness.session.flushDeferred()
@@ -96,7 +96,8 @@ struct HandwritingSearchTests {
     }
 
     @Test func scrawledTealLoopedOnThePageOffersTeal() async {
-        let harness = GestureHarness()
+        // What the search finds, not how fast: on a busy Mac the tap's 450 ms ran out before "teal" was tried.
+        let harness = GestureHarness(recognizer: InkGestureTextRecognizer(searchBudget: .seconds(10)))
         let style = InkGestureSynthesizer.Style(xHeight: 26, slant: 0.25, jitter: 0.14, letterSpacing: 0.18, pointsPerSecond: 500, seed: 3)
         let proposal = await harness.writeAndCircle("teal", style: style)
         guard case .semantic(.color(let color)) = proposal?.proposal.kind else {

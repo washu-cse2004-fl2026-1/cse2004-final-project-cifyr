@@ -357,8 +357,8 @@ struct HandwritingFixtureTests {
         let loop = InkGestureSynthesizer.loop(around: CGRect(x: 120, y: 110, width: 280, height: 50))
         let store = HandwritingStore(url: nil, observeIdle: .milliseconds(50))
         store.observe(line + [loop], pageID: UUID())
-        // Vision can take seconds on a busy machine.
-        for _ in 0..<500 where store.profile.sampleCount == 0 { try await Task.sleep(for: .milliseconds(20)) }
+        // Vision can take a minute or more on a busy simulator (50-100 s seen); the wait ends as soon as it's done.
+        for _ in 0..<4500 where store.profile.sampleCount == 0 { try await Task.sleep(for: .milliseconds(20)) }
         #expect(store.profile.sampleCount > 0, "Vision's confident reading of the line taught the hand")
         #expect(HandwritingObserver.writing(in: (line + [loop]).map(HandwritingInk.init)).count == line.count, "the loop isn't writing")
     }
