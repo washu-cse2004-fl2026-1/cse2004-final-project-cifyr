@@ -10,6 +10,8 @@ enum MathHint: Equatable, Sendable {
     case solveFor(variable: String?)
     // The writer circled the math and asked for it worked out: there's no "=" written for the answer.
     case circled
+    // The writer circled a question written in words.
+    case question
     // A second read after the device's own recognizer saw digits the first reading lacked: its text goes with the
     // request so the model looks for what it missed (a "/2" under a fraction bar it read as plain division).
     indirect case recheck(MathHint, recognized: String)
@@ -112,8 +114,11 @@ struct ClaudeMathReader: Sendable {
     // A longer retry-after than this fails at once instead of leaving the writer waiting at the "=".
     let longestRetryWait: TimeInterval
     let sleep: Sleeper
+    // What the iPad has learned about the writer (LearnerProfile.note), sent with each read for the worked steps.
+    let learner: String?
 
     init(
+        learner: String? = nil,
         session: URLSession = .shared,
         keyProvider: @escaping KeyProvider = { try MathKeyStore().load() },
         endpoint: URL = ClaudeMathReader.endpoint,
@@ -129,6 +134,7 @@ struct ClaudeMathReader: Sendable {
         self.maxRetries = maxRetries
         self.longestRetryWait = longestRetryWait
         self.sleep = sleep
+        self.learner = learner
     }
 
     func read(image: Data, hint: MathHint) async throws -> MathReading {
@@ -166,7 +172,7 @@ struct ClaudeMathReader: Sendable {
     // MARK: Request
 
     func makeRequest(image: Data, hint: MathHint, key: String) throws -> URLRequest {
-        let body = Self.requestBody(image: image, hint: hint).serialized()
+        let body = Self.requestBody(image: image, hint: hint, learner: learner).serialized()
         var request = URLRequest(url: endpoint, timeoutInterval: timeout)
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "content-type")
@@ -179,7 +185,7 @@ struct ClaudeMathReader: Sendable {
     }
 
     // Thinking is left out on purpose: Opus 5.5 always thinks (adaptive), and an explicit budget or "disabled" is a 400.
-    static func requestBody(image: Data, hint: MathHint) -> JSONValue {
+    static func requestBody(image: Data, hint: MathHint, learner: String? = nil) -> JSONValue {
         .object([
             ("model", .string(model)),
             ("max_tokens", .int(maxTokens)),
@@ -206,7 +212,7 @@ struct ClaudeMathReader: Sendable {
                         ]),
                         .object([
                             ("type", .string("text")),
-                            ("text", .string(ClaudeMathPrompt.request(for: hint))),
+                            ("text", .string(ClaudeMathPrompt.request(for: hint, learner: learner))),
                         ]),
                     ])),
                 ]),
@@ -385,8 +391,8 @@ struct ClaudeMathReader: Sendable {
 
 enum ClaudeMathSchema {
     // Every property is required and nullable ones use a union with null, because each optional property and union
-    // multiplies the grammar the API compiles (limits: 24 optional, 16 unions; this uses 0 and 12). Properties are
-    // listed in the order Claude writes them, so it reads the problem before it answers.
+    // multiplies the grammar the API compiles (limits: 24 optional, 16 unions; this uses 0 and 13). Properties are
+    // listed in the order Claude writes them, so it reads the problem before it answers, and works it before the result.
     static var reading: JSONValue { reading(compact: false) }
 
     // For the writer's own Ollama, which generates every key it's made to write at about 20 tokens a second: only the
@@ -414,11 +420,13 @@ enum ClaudeMathSchema {
             ]))),
             ("matrices", nullable(array(array(array(string))))),
             ("answer", nullable(object([
+                ("work", nullable(array(object([("math", string), ("why", string)])))),
                 ("display_lines", array(string)),
                 ("values", array(string)),
                 ("expression", nullableString),
                 ("matrix", nullable(array(array(string)))),
             ], required: compact ? ["display_lines"] : nil))),
+            ("skills", array(string)),
         ], required: compact ? ["readable", "kind", "latex"] : nil)
     }
 

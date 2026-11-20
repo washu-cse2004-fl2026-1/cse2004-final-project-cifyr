@@ -23,6 +23,8 @@ struct MathReading: Codable, Equatable, Sendable {
         case differentialEquation = "differential_equation"
         case limit
         case other
+        // A question in words ("half-life of carbon-14?"), answered in display_lines; nothing for the device to check.
+        case question
     }
 
     // Vectors are 1xn (or nx1) matrices. scale takes the number as a 1x1 matrix first; power takes the whole-number
@@ -37,7 +39,17 @@ struct MathReading: Codable, Equatable, Sendable {
         let right: String
     }
 
+    // One line of worked steps: the math as it's written under the problem, and the rule that gets there ("power
+    // rule"), empty when the line needs no reason.
+    struct Step: Codable, Equatable, Sendable {
+        let math: String
+        let why: String
+    }
+
     struct Answer: Codable, Equatable, Sendable {
+        // The steps from the problem to the answer, for a writer still learning what they take; nil or empty when the
+        // problem is routine for them.
+        var work: [Step]? = nil
         // How to write the answer in the notebook, one entry per line ("x = 2", "x = -3"; "[19 22]", "[43 50]").
         let displayLines: [String]
         // Solve: every solution; arithmetic, evaluate and definite integrals: the single value. Calculator syntax.
@@ -48,10 +60,11 @@ struct MathReading: Codable, Equatable, Sendable {
         let matrix: [[String]]?
 
         enum CodingKeys: String, CodingKey {
-            case displayLines = "display_lines", values, expression, matrix
+            case work, displayLines = "display_lines", values, expression, matrix
         }
 
-        init(displayLines: [String], values: [String], expression: String?, matrix: [[String]]?) {
+        init(displayLines: [String], values: [String], expression: String?, matrix: [[String]]?, work: [Step]? = nil) {
+            self.work = work
             self.displayLines = displayLines
             self.values = values
             self.expression = expression
@@ -61,6 +74,7 @@ struct MathReading: Codable, Equatable, Sendable {
         // The local model's compact replies leave out keys it has nothing for.
         init(from decoder: Decoder) throws {
             let container = try decoder.container(keyedBy: CodingKeys.self)
+            work = try container.decodeIfPresent([Step].self, forKey: .work)
             displayLines = try container.decode([String].self, forKey: .displayLines)
             values = try container.decodeIfPresent([String].self, forKey: .values) ?? []
             expression = try container.decodeIfPresent(String.self, forKey: .expression)
@@ -89,10 +103,13 @@ struct MathReading: Codable, Equatable, Sendable {
     // Operands in order, each a matrix of calculator-syntax entries.
     let matrices: [[[String]]]?
     let answer: Answer?
+    // The named techniques the solution uses ("chain rule", "u-substitution"), lowercase; how the iPad learns what the
+    // writer has met. Optional so older replies decode.
+    var skills: [String]? = nil
 
     enum CodingKeys: String, CodingKey {
         case readable, kind, latex, variable, variables, expression, equation, equations, lower, upper
-        case matrixOperation = "matrix_operation", matrices, answer
+        case matrixOperation = "matrix_operation", matrices, answer, skills
     }
 }
 
@@ -134,7 +151,7 @@ extension MathReading {
             case .cross: return "cross product"
             case nil: return nil
             }
-        case .other: return nil
+        case .other, .question: return nil
         }
     }
 }

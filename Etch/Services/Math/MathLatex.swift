@@ -89,8 +89,9 @@ extension MathReading {
             matrices: matrices?.map { $0.map { $0.map(fix) } },
             answer: answer.map {
                 Answer(displayLines: $0.displayLines.map(fix), values: $0.values.map(fix), expression: $0.expression.map(fix),
-                       matrix: $0.matrix?.map { $0.map(fix) })
-            }
+                       matrix: $0.matrix?.map { $0.map(fix) }, work: $0.work)
+            },
+            skills: skills
         )
     }
 }

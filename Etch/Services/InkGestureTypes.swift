@@ -28,6 +28,8 @@ struct InkGestureActiveProposal: Equatable {
     // The hand the previewed answer was laid out in, and the strokes of the problem it answers.
     var mathHand: HandwritingHand?
     var mathProblemIDs: Set<UUID> = []
+    // Worked steps shown with the answer and written with it.
+    var mathWork: MathWorkLayout?
 }
 
 struct InkMenuState: Equatable {

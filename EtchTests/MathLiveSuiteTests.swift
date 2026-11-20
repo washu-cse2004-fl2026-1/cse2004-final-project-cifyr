@@ -418,6 +418,59 @@ struct MathLiveSuiteTests {
         #expect(wrong.isEmpty, "wrong answers offered as certain: \(wrong)")
     }
 
+    // Worked steps and word questions through Gemini (2026-11-20): a beginner gets steps naming the rules, a writer who
+    // knows them doesn't, plain arithmetic never does, and a question in words is answered. Printed for reading.
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["ETCH_GEMINI_KEY"] != nil), .timeLimit(.minutes(20)))
+    func learnerThroughGemini() async throws {
+        let environment = ProcessInfo.processInfo.environment
+        let key = try #require(environment["ETCH_GEMINI_KEY"])
+        let pace = Double(environment["ETCH_LIVE_PACE"] ?? "") ?? 9
+        let beginner = LearnerProfile().note
+        var knows = LearnerProfile()
+        knows.erased(["chain rule", "power rule"], at: .now)
+        knows.erased(["integration by parts"], at: .now)
+        let cases: [(name: String, strokes: [PKStroke], request: MathRegion.Region.Request, note: String)] = [
+            ("chain rule, beginner", Self.text(["d/dx (x^2 + 1)^3 ="], xHeight: 18), .equals, beginner),
+            ("chain rule, knows it", Self.text(["d/dx (x^2 + 1)^3 ="], xHeight: 18), .equals, knows.note),
+            ("by parts, beginner", Self.row([.big("∫", lower: nil, upper: nil), .text("x e^x dx =")], xHeight: 18), .equals, beginner),
+            ("by parts, knows it", Self.row([.big("∫", lower: nil, upper: nil), .text("x e^x dx =")], xHeight: 18), .equals, knows.note),
+            ("solve, beginner", Self.text(["3x + 7 = 22", "x ="], xHeight: 16), .solveFor, beginner),
+            ("arithmetic", Self.text(["127 × 46 ="], xHeight: 18), .equals, beginner),
+            ("question circled", Self.text(["half-life of carbon-14?"], xHeight: 18), .question, beginner),
+            ("question before =", Self.text(["capital of France ="], xHeight: 18), .equals, beginner),
+        ]
+        var summary: [String] = []
+        for (index, item) in cases.enumerated() {
+            if index > 0 { try await Task.sleep(for: .seconds(pace)) }
+            let reader = GeminiMathReader(key: key, learner: item.note)
+            let records = item.strokes.map(InkGestureSession.record(for:))
+            let region: MathRegion.Region
+            if item.request == .question {
+                region = MathRegion.Region(request: .question, strokes: records, problem: records)
+            } else {
+                let equals = Array(records.suffix(2))
+                region = try #require(MathRegion.region(leftOf: equals.reduce(CGRect.null) { $0.union($1.bounds) }, equalsStrokes: equals,
+                                                        in: Array(records.dropLast(2))), "\(item.name)")
+            }
+            let ids = Set(region.strokes.map(\.id))
+            let started = ContinuousClock.now
+            let result = await MathSolver.solve(strokes: item.strokes.filter { ids.contains(InkGestureSession.record(for: $0).id) },
+                                                region: region, reader: { try await reader.read(image: $0, hint: $1) }, secondLook: false)
+            let took = ContinuousClock.now - started
+            switch result {
+            case .answer(let lines, let reading):
+                let work = (reading.answer?.work ?? []).map { $0.why.isEmpty ? $0.math : "\($0.math)  [\($0.why)]" }
+                print("ETCH-LEARNER \(item.name) (\(took)) [\(reading.kind.rawValue)] -> \(lines.joined(separator: "; ")) skills \(reading.skills ?? [])")
+                for line in work { print("ETCH-LEARNER     \(line)") }
+                summary.append("\(item.name): \(work.count) steps, \(lines.joined(separator: "; "))")
+            case .noAnswer(let status, let reading):
+                print("ETCH-LEARNER \(item.name) (\(took)) no answer: \(status ?? "quiet") [\(reading?.kind.rawValue ?? "-")] \(reading?.latex ?? "")")
+                summary.append("\(item.name): no answer")
+            }
+        }
+        print("ETCH-LEARNER SUMMARY " + summary.joined(separator: " | "))
+    }
+
     // Whatever the device does to a reading before checking it, as the session does.
     private static func prepared(_ reading: MathReading) -> MathReading {
         reading.recomputingOnDevice()

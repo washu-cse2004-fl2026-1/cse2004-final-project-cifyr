@@ -120,7 +120,7 @@ struct OllamaMathReaderTests {
         let schema = try #require(try JSONSerialization.jsonObject(with: ClaudeMathSchema.compactReading.serialized()) as? [String: Any])
         #expect(schema["required"] as? [String] == ["readable", "kind", "latex"])
         let full = try #require(try JSONSerialization.jsonObject(with: ClaudeMathSchema.reading.serialized()) as? [String: Any])
-        #expect((full["required"] as? [String])?.count == 13, "Claude's schema still requires every key")
+        #expect((full["required"] as? [String])?.count == 14, "Claude's schema still requires every key")
         let reply = #"{"readable":true,"kind":"arithmetic","latex":"3+3","expression":"3+3","answer":{"display_lines":["6"]}}"#
         let reading = try JSONDecoder().decode(MathReading.self, from: Data(reply.utf8))
         #expect(reading.answer?.values == [] && reading.variable == nil && reading.matrices == nil)

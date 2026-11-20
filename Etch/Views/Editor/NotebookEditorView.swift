@@ -695,6 +695,7 @@ struct NotebookEditorView: View {
             mathSecondLook: { MathEngine.current() == .ollama },
             warmMath: { warmMath() },
             handwriting: .shared,
+            learner: .shared,
             makeDictation: { SpeechDictation() },
             pageBounds: { pageID in orderedPages.first(where: { $0.id == pageID }).map { CGRect(origin: .zero, size: $0.size.cgSize) } },
             pickImage: { pageID, area in pickImage(pageID: pageID, area: area) },
@@ -753,7 +754,7 @@ struct NotebookEditorView: View {
                 logger.error("Couldn't read the Anthropic key from the Keychain: \(error.localizedDescription, privacy: .public)")
                 return nil
             }
-            let reader = ClaudeMathReader()
+            let reader = ClaudeMathReader(learner: LearnerStore.shared.note)
             return { image, hint in try await reader.read(image: image, hint: hint) }
         case .ollama:
             let token: String?
@@ -781,7 +782,7 @@ struct NotebookEditorView: View {
                 logger.info("Math engine is Gemini but no key is saved")
                 return nil
             }
-            let reader = GeminiMathReader(model: MathEngine.geminiModel(), key: key)
+            let reader = GeminiMathReader(model: MathEngine.geminiModel(), key: key, learner: LearnerStore.shared.note)
             return { image, hint in try await reader.read(image: image, hint: hint) }
         }
     }

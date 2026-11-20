@@ -60,6 +60,11 @@ enum MathSolver {
             note("math-local", ["latex": latex, "answer": other.lines.joined(separator: " | "), "written": "unsure"])
             return .answer(lines: marked(other.lines), reading: other.reading)
         }
+        // A question in words: the reader's answer, as the writer chose; there are no digits or roots to hold it to.
+        if case .answer(let lines, let reading) = result, reading.kind == .question {
+            recognizing?.cancel()
+            return .answer(lines: lines, reading: reading)
+        }
         guard case .answer(var display, var reading) = result else {
             // The reader couldn't read it, but the device's own recognizer sees a plain sum: worked out here, marked,
             // since only one reader saw it (Gemini read the writer's "13+2" as "(3+2" and gave up).
@@ -573,6 +578,7 @@ enum MathSolver {
         case .equals: .equals
         case .solveFor: .solveFor(variable: nil)
         case .circled: .circled
+        case .question: .question
         }
     }
 
@@ -604,6 +610,16 @@ enum MathSolver {
             solverLog.error("Math read failed unexpectedly: \(String(reflecting: error), privacy: .public)")
             note("math-remote", ["error": String(reflecting: error)])
             return (.noAnswer(status: "Couldn't read that math", reading: nil), false)
+        }
+        if reading.kind == .question {
+            let display = (reading.answer?.displayLines ?? []).map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
+            guard reading.readable, !display.isEmpty else {
+                solverLog.notice("The reader took \(reading.latex, privacy: .public) for a question but gave no answer")
+                return (.noAnswer(status: reading.readable ? "No answer to that" : nil, reading: reading), false)
+            }
+            solverLog.info("Answering the question \(reading.latex, privacy: .public): \(display.joined(separator: " | "), privacy: .public)")
+            note("math-remote", ["latex": reading.latex, "answer": display.joined(separator: " | "), "kind": "question"])
+            return (.answer(lines: display, reading: reading), true)
         }
         let verdict = MathRegion.conflict(between: reading, and: region).map { MathVerifier.Verdict.rejected(reason: $0) }
             ?? MathVerifier.verify(reading.recomputingOnDevice())

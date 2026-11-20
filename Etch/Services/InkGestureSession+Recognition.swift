@@ -262,6 +262,7 @@ extension InkGestureSession {
             current.label = Self.label(for: action)
             setRejection(nil)
         case .rejected(let normalized, let reason):
+            if let text, Self.isQuestion(text), askQuestion(current) { return }
             logger.info("Handwriting \(text ?? "<nil>", privacy: .public) -> \(normalized, privacy: .public) is not a command (\(reason, privacy: .public)); offering selection")
             current.label = "Tap to select"
             setRejection("Read \"\(text ?? "")\": \(reason)")

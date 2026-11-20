@@ -173,6 +173,9 @@ struct SyncState: Codable, Equatable, Sendable {
     // Keyed "notebookID/pageID".
     var drawings: [String: Drawing] = [:]
     var lastSyncedAt: Date?
+    // Other devices' learner files as last read, and the hash of this device's as last written.
+    var learnerStamps: [String: FileStamp]?
+    var learnerHash: String?
 
     static func drawingKey(_ notebookID: UUID, _ pageID: UUID) -> String { "\(notebookID.uuidString)/\(pageID.uuidString)" }
 }

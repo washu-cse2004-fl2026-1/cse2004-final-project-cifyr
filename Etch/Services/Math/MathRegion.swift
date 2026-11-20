@@ -16,6 +16,8 @@ enum MathRegion {
             case solveFor
             // Circled and asked for from the selection: whatever it is, with no "=" after it.
             case circled
+            // A question written in words and circled.
+            case question
         }
 
         let request: Request

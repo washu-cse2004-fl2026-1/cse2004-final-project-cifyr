@@ -27,13 +27,16 @@ actor SyncEngine {
     private let stateStore: SyncStateStore
     private let deviceName: String
     private let clock: @Sendable () -> Date
+    private let learner: (any LearnerSyncing)?
     private let logger = SyncLog.logger
 
-    init(local: any SyncLocal, remote: any SyncRemote, stateStore: SyncStateStore, deviceName: String, clock: @escaping @Sendable () -> Date = { .now }) {
+    init(local: any SyncLocal, remote: any SyncRemote, stateStore: SyncStateStore, deviceName: String,
+         learner: (any LearnerSyncing)? = nil, clock: @escaping @Sendable () -> Date = { .now }) {
         self.local = local
         self.remote = remote
         self.stateStore = stateStore
         self.deviceName = deviceName
+        self.learner = learner
         self.clock = clock
     }
 
@@ -206,6 +209,8 @@ actor SyncEngine {
             }
         }
 
+        await exchangeLearner(listing: listing, state: &state)
+
         // A pulled page that was written again before the round ended keeps its old base, so the next round sees
         // both sides changed and keeps both.
         for pulled in pulledPages {
@@ -232,6 +237,35 @@ actor SyncEngine {
             logger.notice("Sync conflict: \(conflict, privacy: .public)")
         }
         return report
+    }
+
+    // Each device writes only its own learner file, so there's nothing to merge: other devices' files are read when
+    // they changed, this one's written when it did. A failure here is logged and left for the next round; it never
+    // holds up the notebooks.
+    private func exchangeLearner(listing: Listing, state: inout SyncState) async {
+        guard let learner else { return }
+        var stamps = state.learnerStamps ?? [:]
+        for (path, file) in listing.files.sorted(by: { $0.key < $1.key }) where learner.otherDevice(at: path) != nil {
+            guard file.isDownloaded, file.stamp == nil || stamps[path] != file.stamp else { continue }
+            do {
+                learner.absorb(try await remote.read(path), from: path)
+                stamps[path] = file.stamp
+                logger.info("Pulled the learner profile at \(path, privacy: .public)")
+            } catch {
+                logger.error("Couldn't pull the learner profile at \(path, privacy: .public): \(String(reflecting: error), privacy: .public)")
+            }
+        }
+        state.learnerStamps = stamps
+        guard let data = learner.ownData() else { return }
+        let hash = SyncHash.of(data)
+        guard hash != state.learnerHash || listing.files[learner.ownPath] == nil else { return }
+        do {
+            _ = try await remote.write(data, to: learner.ownPath)
+            state.learnerHash = hash
+            logger.info("Pushed this iPad's learner profile to \(learner.ownPath, privacy: .public) (\(data.count) bytes)")
+        } catch {
+            logger.error("Couldn't push the learner profile to \(learner.ownPath, privacy: .public): \(String(reflecting: error), privacy: .public)")
+        }
     }
 
     // MARK: Planning

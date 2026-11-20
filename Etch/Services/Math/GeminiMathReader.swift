@@ -45,15 +45,18 @@ struct GeminiMathReader: Sendable {
     let endpoint: URL
     let session: URLSession
     let timeout: TimeInterval
+    // What the iPad has learned about the writer (LearnerProfile.note), sent with each read for the worked steps.
+    let learner: String?
 
     // `endpoint` is Google's own except in measurements, which put a recording proxy in front of it.
     init(model: String = GeminiMathReader.defaultModel, key: String, endpoint: URL = GeminiMathReader.baseURL, session: URLSession = .shared,
-         timeout: TimeInterval = 12) {
+         timeout: TimeInterval = 12, learner: String? = nil) {
         self.model = model
         self.key = key
         self.endpoint = endpoint
         self.session = session
         self.timeout = timeout
+        self.learner = learner
     }
 
     // Free models it may also ask, in order. On 2026-11-19 each of these, the chosen one included, turned requests away
@@ -215,7 +218,7 @@ struct GeminiMathReader: Sendable {
 
     func makeRequest(image: Data, hint: MathHint, model: String? = nil) -> URLRequest {
         let model = model ?? self.model
-        let body = Self.requestBody(image: image, hint: hint, model: model).serialized()
+        let body = Self.requestBody(image: image, hint: hint, model: model, learner: learner).serialized()
         var request = URLRequest(url: endpoint.appending(path: "\(model):generateContent"), timeoutInterval: timeout)
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "content-type")
@@ -225,7 +228,7 @@ struct GeminiMathReader: Sendable {
         return request
     }
 
-    static func requestBody(image: Data, hint: MathHint, model: String) -> JSONValue {
+    static func requestBody(image: Data, hint: MathHint, model: String, learner: String? = nil) -> JSONValue {
         .object([
             ("systemInstruction", .object([("parts", .array([.object([("text", .string(ClaudeMathPrompt.system))])]))])),
             ("contents", .array([
@@ -233,7 +236,7 @@ struct GeminiMathReader: Sendable {
                     ("role", .string("user")),
                     ("parts", .array([
                         .object([("inlineData", .object([("mimeType", .string("image/png")), ("data", .string(image.base64EncodedString()))]))]),
-                        .object([("text", .string(ClaudeMathPrompt.request(for: hint)))]),
+                        .object([("text", .string(ClaudeMathPrompt.request(for: hint, learner: learner)))]),
                     ])),
                 ]),
             ])),

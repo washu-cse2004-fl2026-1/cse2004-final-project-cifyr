@@ -332,7 +332,7 @@ struct OllamaMathReader: Sendable {
             variables: kind == .differentialEquation && reading.kind == .system ? nil : reading.variables,
             expression: expression, equation: kind == .simplify ? nil : equation, equations: equations,
             lower: lower, upper: reading.upper, matrixOperation: matrixOperation, matrices: matrices,
-            answer: reading.answer
+            answer: reading.answer, skills: reading.skills
         ) : reading
         if changed {
             logger.info("Reclassified a \(reading.kind.rawValue, privacy: .public) reading as \(kind.rawValue, privacy: .public) with expression \(expression ?? "nil")")
@@ -446,7 +446,7 @@ struct OllamaMathReader: Sendable {
             }
         }
         let fixed = MathReading.Answer(displayLines: answer.displayLines.map(split), values: answer.values.map(split),
-                                       expression: answer.expression.map(split), matrix: answer.matrix)
+                                       expression: answer.expression.map(split), matrix: answer.matrix, work: answer.work)
         guard fixed != answer else { return reading }
         logger.info("Split letter products in the answer: \(answer.expression ?? answer.values.joined(separator: ", ")) -> \(fixed.expression ?? fixed.values.joined(separator: ", "))")
         return reading.replacingAnswer(fixed)

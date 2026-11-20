@@ -136,7 +136,8 @@ final class SyncController: ObservableObject {
             local: AppStoreSyncLocal(store: store, repository: repository),
             remote: remote,
             stateStore: SyncStateStore(url: stateURL),
-            deviceName: UIDevice.current.name
+            deviceName: UIDevice.current.name,
+            learner: LearnerStore.shared
         )
         let controller = SyncController(engine: engine, account: EtchAccount(), libraryVersion: { try await remote.libraryVersion() })
         store.onLocalChange = { [weak controller] in controller?.localChanged() }

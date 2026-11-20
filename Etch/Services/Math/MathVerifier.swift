@@ -65,7 +65,7 @@ enum MathVerifier {
         case .quantity: try checkQuantity(reading, answer, display)
         case .limit: try checkLimit(reading, answer, display)
         case .differentialEquation: try checkDifferentialEquation(reading, answer, display)
-        case .other:
+        case .other, .question:
             throw Stop.unverifiable("\(reading.kind.rawValue) answers can't be checked on the device")
         }
         return display

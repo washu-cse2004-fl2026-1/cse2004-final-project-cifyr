@@ -29,11 +29,14 @@ extension MathReading {
         (answer.displayLines + answer.values).contains { MathQuantity.unit(of: $0).map(isLeftover) ?? false }
     }
 
+    // The reader's worked steps and skills stay with a reading whose answer the device rewrote.
     func replacingAnswer(_ answer: Answer?) -> MathReading {
-        MathReading(
+        var replacement = answer
+        if replacement != nil, replacement?.work == nil { replacement?.work = self.answer?.work }
+        return MathReading(
             readable: readable, kind: kind, latex: latex, variable: variable, variables: variables, expression: expression,
             equation: equation, equations: equations, lower: lower, upper: upper, matrixOperation: matrixOperation,
-            matrices: matrices, answer: answer
+            matrices: matrices, answer: replacement, skills: skills
         )
     }
 
@@ -48,7 +51,7 @@ extension MathReading {
         case .quantity: return deviceQuantity()
         case .simplify: return deviceSimplify()
         case .derivative: return deviceConstantDerivative()
-        case .gradient, .indefiniteIntegral, .differentialEquation, .limit, .other: return nil
+        case .gradient, .indefiniteIntegral, .differentialEquation, .limit, .other, .question: return nil
         }
     }
 

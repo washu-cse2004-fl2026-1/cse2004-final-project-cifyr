@@ -49,6 +49,9 @@ final class InkGestureSession: ObservableObject {
         // The writer's learned hand: answers are written in it, confirmed math readings and plain writing teach it.
         // Nil writes in the stock hand and learns nothing.
         var handwriting: HandwritingStore? = nil
+        // What the iPad learns about the writer from their problems and the worked steps they keep or erase; nil
+        // learns nothing.
+        var learner: LearnerStore? = nil
         // Speech to text for dictation; nil when the device can't listen.
         var makeDictation: () -> DictationListening? = { nil }
         // The page's extent in page points, so dictated lines wrap before its edge and stop at its foot.
@@ -111,8 +114,9 @@ final class InkGestureSession: ObservableObject {
     enum MathOutcome {
         // `hand` is the hand the answer was laid out in, so preview and ink match; `problemIDs` are the strokes it
         // answers, which must still be on the page when it's written.
+        // `work` is the worked steps shown and written with it, for a writer still learning what the problem takes.
         case answer(lines: [String], origin: CGPoint, xHeight: CGFloat, problem: String?, lesson: MathLesson? = nil,
-                    hand: HandwritingHand? = nil, problemIDs: Set<UUID> = [])
+                    hand: HandwritingHand? = nil, problemIDs: Set<UUID> = [], work: MathWorkLayout? = nil)
         // nil: nothing worth saying (prose before an "=", a cancelled read).
         case noAnswer(status: String?)
     }
@@ -200,6 +204,8 @@ final class InkGestureSession: ObservableObject {
     // The problem behind the answer on offer; writing the answer confirms the reading, so it becomes handwriting
     // samples then.
     var handwritingLesson: (proposalID: UUID, lesson: MathLesson)?
+    // Worked steps written lately, watched to learn whether the writer keeps or erases them (reviewLearnerWork).
+    var learnerWatch: [LearnerWatchEntry] = []
     var remoteMathPause: Duration = .milliseconds(450)
     var drag: SelectionDrag?
     var handleDrag: HandleDrag?
@@ -287,6 +293,7 @@ final class InkGestureSession: ObservableObject {
         #endif
         var commit = NotebookStrokeCommit(pageID: pageID, before: before, after: after)
         guard !commit.addedStrokes.isEmpty || !commit.removedStrokeIDs.isEmpty else { return }
+        reviewLearnerWork()
         // A tap on a line opens the menu only while that line is the last thing written.
         recentLine = nil
         // Writing on ends the moment a snapped shape can be reshaped; a selected one stays until the selection ends.
@@ -724,10 +731,14 @@ final class InkGestureSession: ObservableObject {
             // The hand the preview was drawn in, so the ink lands exactly where and how it was shown.
             let hand = current.mathStage == nil ? environment.handwriting?.hand : current.mathHand
             let strokes = MathAnswerWriter.strokes(lines: lines, origin: origin, xHeight: xHeight, ink: ink, width: width, hand: hand)
-            let updated = PKDrawing(strokes: drawing.strokes + strokes)
+            // The rule names in the same ink, lighter, so the steps read first.
+            let noteInk = PKInk(ink.inkType, color: ink.color.withAlphaComponent(0.55))
+            let work = current.mathWork?.strokes(ink: ink, noteInk: noteInk, width: width, hand: hand) ?? []
+            let updated = PKDrawing(strokes: drawing.strokes + strokes + work.flatMap(\.strokes))
             environment.applyDrawing(updated, current.pageID)
             recordDrawingChange(pageID: current.pageID, before: drawing, after: updated, name: "Write answer")
-            logger.info("Wrote the answer \(lines.joined(separator: " | "), privacy: .public) as \(strokes.count) strokes")
+            logger.info("Wrote the answer \(lines.joined(separator: " | "), privacy: .public) as \(strokes.count) strokes\(work.isEmpty ? "" : " with \(work.count) steps", privacy: .public)")
+            if let layout = current.mathWork, !work.isEmpty { watchWork(work, layout: layout, pageID: current.pageID) }
             if let taught = handwritingLesson, taught.proposalID == current.proposal.id, let store = environment.handwriting {
                 store.teach(strokes: drawing.strokes.filter { taught.lesson.strokeIDs.contains($0.id) }, text: taught.lesson.text, source: .verifiedMath)
             }
@@ -850,6 +861,7 @@ final class InkGestureSession: ObservableObject {
         // PKDrawing equality is not by content, so rebuilt drawings with the same strokes would add a step undo can't show.
         // A commit that added or removed strokes has already shown the change, and reading both pages' strokes isn't free.
         guard (changed && usesStrokeCaches) || !before.hasSameStrokes(as: after) else { return nil }
+        defer { reviewLearnerWork() }
         return history.record(name: name) { [weak self] in
             self?.environment.applyDrawing(before, pageID)
         } redo: { [weak self] in

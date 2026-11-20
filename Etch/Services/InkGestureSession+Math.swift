@@ -205,6 +205,12 @@ extension InkGestureSession {
         )
     }
 
+    // A job asked for outright, like a circled question: offered and requested at once, so the answer shows when back.
+    func askMath(_ job: MathJob) {
+        offerMath(job)
+        if let offered = proposal, offered.mathStage == .offered { requestMath(offered) }
+    }
+
     // The offered "=" has its answer (or its failure) back, whether or not anyone has asked yet.
     var hasMathOutcome: Bool { mathJob?.outcome != nil }
 
@@ -315,10 +321,11 @@ extension InkGestureSession {
         guard var current = proposal, let job = mathJob, current.proposal.id == job.proposalID else { return }
         current.isReading = false
         switch outcome {
-        case .answer(let lines, let origin, let xHeight, let problem, let lesson, let hand, let problemIDs):
+        case .answer(let lines, let origin, let xHeight, let problem, let lesson, let hand, let problemIDs, let work):
             if let lesson { handwritingLesson = (current.proposal.id, lesson) }
             current.mathHand = hand
             current.mathProblemIDs = problemIDs
+            current.mathWork = work
             current.proposal = InkGestureProposal(
                 id: current.proposal.id,
                 kind: .writeAnswer(lines, origin: origin, xHeight: xHeight),
@@ -326,8 +333,8 @@ extension InkGestureSession {
                 triggerStrokeIDs: current.proposal.triggerStrokeIDs
             )
             current.mathStage = .ready
-            current.ghost = MathAnswerWriter.paths(lines: lines, origin: origin, xHeight: xHeight, hand: hand)
-            current.label = Self.answerLabel(lines, problem: problem)
+            current.ghost = MathAnswerWriter.paths(lines: lines, origin: origin, xHeight: xHeight, hand: hand) + (work?.paths(hand: hand) ?? [])
+            current.label = Self.answerLabel(lines, problem: problem, steps: work?.lines.count ?? 0)
             proposal = current
             reach(.answerShown)
         case .noAnswer(let status):
@@ -400,15 +407,21 @@ extension InkGestureSession {
         switch result {
         case .answer(let lines, let reading):
             let hand = environment.handwriting?.hand
+            environment.learner?.saw(reading.skills ?? [])
             let frame = MathAnswerWriter.frame(lines: lines, origin: .zero, xHeight: job.xHeight, hand: hand)
             // The answer block starts just right of the "=" and centres on it, so a matrix stands level with the problem.
-            let origin = CGPoint(x: job.equals.maxX + job.xHeight * 0.45 - frame.minX, y: job.equals.midY - frame.midY)
+            // A circled question's answer reads as a reply instead: under it, from its left edge.
+            let origin = region.request == .question
+                ? CGPoint(x: job.equals.minX - frame.minX, y: job.equals.minY - frame.minY)
+                : CGPoint(x: job.equals.maxX + job.xHeight * 0.45 - frame.minX, y: job.equals.midY - frame.midY)
+            let work = workLayout(for: reading, region: region, answer: frame.offsetBy(dx: origin.x, dy: origin.y), xHeight: job.xHeight,
+                                  hand: hand, drawing: drawing, triggers: job.triggers)
             // Only kinds whose plain text is exactly what's written: "∫", "d/dx" and limits add marks the page doesn't have,
             // and after "x =" the problem's strokes are the letter, not the equation the text spells.
             let lessonText = region.request == .equals && [.arithmetic, .evaluate, .simplify].contains(reading.kind) ? reading.plainProblem : nil
             let lesson = lessonText.map { MathLesson(strokeIDs: Set(region.problem.map(\.id)), text: $0) }
             return .answer(lines: lines, origin: origin, xHeight: job.xHeight, problem: reading.plainProblem, lesson: lesson,
-                           hand: hand, problemIDs: Set(region.strokes.map(\.id)).subtracting(job.triggers))
+                           hand: hand, problemIDs: Set(region.strokes.map(\.id)).subtracting(job.triggers), work: work)
         case .noAnswer(let status, _):
             return .noAnswer(status: status)
         }
@@ -416,9 +429,10 @@ extension InkGestureSession {
 
     // Names the problem as it was read, so a misreading shows before the tap writes anything; the answer itself is
     // already showing faintly on the page.
-    static func answerLabel(_ lines: [String], problem: String?) -> String {
-        guard var problem, !problem.isEmpty else { return "Tap to write" }
+    static func answerLabel(_ lines: [String], problem: String?, steps: Int = 0) -> String {
+        let write = steps > 0 ? "tap to write with steps" : "tap to write"
+        guard var problem, !problem.isEmpty else { return write.prefix(1).uppercased() + write.dropFirst() }
         if problem.count > 30 { problem = String(problem.prefix(28)).trimmingCharacters(in: .whitespaces) + "…" }
-        return "Read \(problem) · tap to write"
+        return "Read \(problem) · \(write)"
     }
 }
