@@ -9,6 +9,11 @@ extension MathVerifier {
         out = out.replacingOccurrences(of: #"d\^?2\s*"# + d + #"\s*/\s*d[a-z]\s*\^?\s*2"#, with: dependent + "''",
                                        options: .regularExpression)
         out = out.replacingOccurrences(of: #"d\s*"# + d + #"\s*/\s*d[a-z]"#, with: dependent + "'", options: .regularExpression)
+        // The calculator syntax for the same thing (Gemini wrote "diff(y, x) = 2*y" on 2026-11-20).
+        out = out.replacingOccurrences(of: #"diff\(\s*diff\(\s*"# + d + #"\s*,\s*[a-z]\s*\)\s*,\s*[a-z]\s*\)"#, with: dependent + "''",
+                                       options: .regularExpression)
+        out = out.replacingOccurrences(of: #"diff\(\s*"# + d + #"\s*,\s*[a-z]\s*,\s*2\s*\)"#, with: dependent + "''", options: .regularExpression)
+        out = out.replacingOccurrences(of: #"diff\(\s*"# + d + #"\s*(?:,\s*[a-z]\s*)?\)"#, with: dependent + "'", options: .regularExpression)
         for (marks, order) in [("'''", 3), ("''", 2), ("'", 1)] {
             out = out.replacingOccurrences(of: dependent + marks, with: "\(dependent)_\(order)")
         }

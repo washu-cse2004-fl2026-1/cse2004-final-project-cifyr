@@ -732,3 +732,26 @@ struct MathVerifierDisplayTests {
     }
 
 }
+
+// Gemini wrote "diff(y, x) = 2*y" for dy/dx = 2y on 2026-11-20; the device read no derivative in it.
+struct DifferentialEquationSyntaxTests {
+    @Test func theCalculatorsDerivativeIsYPrime() {
+        #expect(MathVerifier.derivativeNames("diff(y, x) - 2*y") == "y_1 - 2*y")
+        #expect(MathVerifier.derivativeNames("diff(diff(y, x), x) + y") == "y_2 + y")
+        #expect(MathVerifier.derivativeNames("diff(y, x, 2) + y") == "y_2 + y")
+        #expect(MathVerifier.derivativeNames("diff(y) = y") == "y_1 = y")
+        #expect(MathVerifier.derivativeNames("diff(sin(x), x)") == "diff(sin(x), x)", "only y's derivative")
+    }
+
+    @Test func anODEWrittenWithDiffIsChecked() {
+        let reading = MathReading(readable: true, kind: .differentialEquation, latex: "dy/dx = 2y", variable: "x", expression: nil,
+                                  equation: MathReading.Equation(left: "diff(y, x)", right: "2*y"), lower: nil, upper: nil,
+                                  matrixOperation: nil, matrices: nil,
+                                  answer: MathReading.Answer(displayLines: ["y = C*e^(2x)"], values: [], expression: "C*e^(2*x)", matrix: nil))
+        guard case .verified = MathVerifier.verify(reading) else {
+            Issue.record("not verified: \(MathVerifier.verify(reading))")
+            return
+        }
+    }
+}
+

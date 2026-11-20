@@ -698,6 +698,9 @@ struct NotebookEditorView: View {
             learner: .shared,
             makeDictation: { SpeechDictation() },
             pageBounds: { pageID in orderedPages.first(where: { $0.id == pageID }).map { CGRect(origin: .zero, size: $0.size.cgSize) } },
+            sheetBounds: { pageID in
+                canvasMode == .canvas ? nil : orderedPages.first(where: { $0.id == pageID }).map { CGRect(origin: .zero, size: $0.size.cgSize) }
+            },
             pickImage: { pageID, area in pickImage(pageID: pageID, area: area) },
             openPageEditor: { openPageEditor() }
         )

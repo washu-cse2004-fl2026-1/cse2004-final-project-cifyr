@@ -27,9 +27,10 @@ struct MathWorkLayout: Equatable, Sendable {
 
     var noteXHeight: CGFloat { xHeight * Self.noteScale }
 
-    // `problem` and `answer` are the page rects of the problem's ink and the answer's; `ink` the rest of the page's.
+    // `problem` and `answer` are the page rects of the problem's ink and the answer's; `ink` the rest of the page's;
+    // `page` the sheet, when it has edges (an endless canvas has none).
     static func layout(steps: [MathReading.Step], skills: [String], problem: CGRect, answer: CGRect, xHeight: CGFloat,
-                       hand: HandwritingHand?, avoiding ink: [CGRect]) -> MathWorkLayout? {
+                       hand: HandwritingHand?, avoiding ink: [CGRect], page: CGRect? = nil) -> MathWorkLayout? {
         let steps = steps.map { MathReading.Step(math: handwritten($0.math),
                                                  why: $0.why.trimmingCharacters(in: .whitespacesAndNewlines)) }
             .filter { !$0.math.isEmpty }
@@ -56,11 +57,13 @@ struct MathWorkLayout: Equatable, Sendable {
         }
         let below = CGPoint(x: problem.minX - local.minX, y: max(problem.maxY, answer.maxY) + xHeight * 1.2 - local.minY)
         let beside = CGPoint(x: answer.maxX + xHeight * 2 - local.minX, y: problem.minY - local.minY)
+        func onPage(_ shift: CGPoint) -> Bool { page.map { $0.contains(local.offsetBy(dx: shift.x, dy: shift.y)) } ?? true }
         func clear(_ shift: CGPoint) -> Bool {
             let placed = local.offsetBy(dx: shift.x, dy: shift.y)
-            return !ink.contains { $0.intersects(placed) }
+            return onPage(shift) && !ink.contains { $0.intersects(placed) }
         }
-        let shift = clear(below) ? below : clear(beside) ? beside : below
+        // Off the sheet is worse than over other ink: steps past its foot can't be seen or written.
+        let shift = clear(below) ? below : clear(beside) ? beside : !onPage(below) && onPage(beside) ? beside : below
         workLog.info("Laid out \(steps.count) steps \(shift == below ? "under the problem" : "right of the answer", privacy: .public) at x-height \(xHeight)\(clear(shift) ? "" : ", over other ink", privacy: .public)")
         let lower = skills.compactMap(LearnerProfile.name)
         let lines = steps.enumerated().map { index, step in
@@ -77,14 +80,25 @@ struct MathWorkLayout: Equatable, Sendable {
         return MathWorkLayout(lines: lines, xHeight: xHeight, skills: lower, frame: local.offsetBy(dx: shift.x, dy: shift.y))
     }
 
-    // A step as it's written on paper. Seen live: "= 3(x^2 + 1)^2 * diff(x^2 + 1)", "= x*e^x - \\int e^x dx",
-    // "= x*e^x - int(e^x, x)" and "= 3x = 15".
+    // A step as it's written on paper, in marks the hand has (no "_"). Seen live: "= 3(x^2 + 1)^2 * diff(x^2 + 1)",
+    // "= x*e^x - \\int e^x dx", "= x*e^x - int(e^x, x)", "= 3x = 15", "= lim_{x to 0} frac{cos(x)}{1}", "= [x^3]_0^2".
     static func handwritten(_ raw: String) -> String {
         var text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         for (latex, plain) in [("\\int", "∫"), ("\\cdot", "*"), ("\\times", "×"), ("\\left", ""), ("\\right", ""), ("\\,", " ")] {
             text = text.replacingOccurrences(of: latex, with: plain)
         }
+        text = text.replacingOccurrences(of: #"\\to\b"#, with: "→", options: .regularExpression)
         text = text.replacingOccurrences(of: #"\\([A-Za-z]+)"#, with: "$1", options: .regularExpression)
+        // frac{a}{b}, innermost first so a fraction inside a fraction comes out too.
+        while let range = text.range(of: #"d?frac\{([^{}]*)\}\{([^{}]*)\}"#, options: .regularExpression) {
+            let match = String(text[range])
+            text.replaceSubrange(range, with: match.replacingOccurrences(of: #"d?frac\{([^{}]*)\}\{([^{}]*)\}"#, with: "($1)/($2)", options: .regularExpression))
+        }
+        text = text.replacingOccurrences(of: #"lim_\{?\s*([A-Za-z])\s*(?:to|->|→)\s*([^}\s]+)\s*\}?"#, with: "lim $1→$2", options: .regularExpression)
+        text = text.replacingOccurrences(of: #"\]_\{?([^}^\s]+)\}?\^\{?([^}\s]+)\}?"#, with: "] from $1 to $2", options: .regularExpression)
+        text = text.replacingOccurrences(of: #"_\{([^{}]*)\}"#, with: "$1", options: .regularExpression)
+        text = text.replacingOccurrences(of: "_", with: "")
+        text = text.replacingOccurrences(of: #"\s{2,}"#, with: " ", options: .regularExpression)
         text = rewriting(text, call: "int") { arguments in
             switch arguments.count {
             case 2: "∫ \(arguments[0]) d\(arguments[1])"

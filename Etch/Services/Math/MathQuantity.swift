@@ -128,6 +128,15 @@ enum MathQuantity {
         out = out.replacingOccurrences(of: #"(\d)\s*[×x*·]\s*10\s*\^\s*\(?\s*([+\-−]?\d+)\)?"#, with: "$1e$2",
                                        options: .regularExpression)
         out = out.replacingOccurrences(of: "e−", with: "e-")
+        // A unit sticks to its number before "/" does: "12 V/4 ohm" is 12 V over 4 ohm, as written on paper (Gemini
+        // dropped the brackets on 2026-11-20 and the device read V/4*ohm). "9.8 m/s^2" divides by a unit, not a number.
+        while let range = out.range(of: #"/\s*(\d[\d.]*(?:e[+-]?\d+)?)\s*\*?\s*([A-Za-z][A-Za-z_]*)(\s*\^\s*-?\d+)?(?![A-Za-z0-9_(])"#,
+                                    options: .regularExpression) {
+            let divisor = String(out[range].dropFirst()).trimmingCharacters(in: .whitespaces)
+            let unit = divisor.drop { !$0.isLetter }.prefix { $0.isLetter || $0 == "_" }
+            guard table[String(unit)] != nil else { break }
+            out.replaceSubrange(range, with: "/(\(divisor))")
+        }
         while let range = out.range(of: #"molar_mass\(\s*([A-Za-z0-9()\[\]·.]+)\s*\)"#, options: .regularExpression) {
             let call = String(out[range])
             let formula = String(call.dropFirst("molar_mass(".count).dropLast()).trimmingCharacters(in: .whitespaces)

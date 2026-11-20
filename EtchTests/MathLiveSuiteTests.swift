@@ -240,7 +240,8 @@ struct MathLiveSuiteTests {
         let model: String
         let read: MathSolver.Reader
         if gemini {
-            let reader = GeminiMathReader(key: try #require(environment["ETCH_GEMINI_KEY"]))
+            // As a new iPad asks: with the learner note of an empty profile, so steps come back as they would there.
+            let reader = GeminiMathReader(key: try #require(environment["ETCH_GEMINI_KEY"]), learner: LearnerProfile().note)
             model = reader.model
             read = { try await reader.read(image: $0, hint: $1) }
         } else {
@@ -282,7 +283,11 @@ struct MathLiveSuiteTests {
                     region: region,
                     reader: read,
                     secondLook: !gemini && environment["ETCH_SECOND_LOOK"] != "0",
-                    transcribe: Self.transcriber(environment)
+                    transcribe: Self.transcriber(environment),
+                    note: { event, fields in
+                        guard environment["ETCH_LIVE_TRACE"] == "1", fields["unchecked"] != nil || fields["issue"] != nil else { return }
+                        print("ETCH-SUITE   trace \(event) \(fields.sorted { $0.key < $1.key }.map { "\($0.key)=\($0.value)" }.joined(separator: " "))")
+                    }
                 )
                 context = "[\(problem.level)] \(problem.name) (\(missed) strokes outside the crop, \(ContinuousClock.now - started))"
                 if case .answer(let marked, let reading) = result {
@@ -368,7 +373,7 @@ struct MathLiveSuiteTests {
     @Test(.enabled(if: ProcessInfo.processInfo.environment["ETCH_GEMINI_KEY"] != nil), .timeLimit(.minutes(60)))
     func collegeToolsThroughGemini() async throws {
         let environment = ProcessInfo.processInfo.environment
-        let reader = GeminiMathReader(key: try #require(environment["ETCH_GEMINI_KEY"]))
+        let reader = GeminiMathReader(key: try #require(environment["ETCH_GEMINI_KEY"]), learner: LearnerProfile().note)
         let only = environment["ETCH_LIVE_ONLY"]
         let pace = Double(environment["ETCH_LIVE_PACE"] ?? "") ?? 9
         var right = 0, unsureRight = 0, unsureWrong: [String] = [], wrong: [String] = [], refused: [String] = [], tried = 0
@@ -418,30 +423,85 @@ struct MathLiveSuiteTests {
         #expect(wrong.isEmpty, "wrong answers offered as certain: \(wrong)")
     }
 
-    // Worked steps and word questions through Gemini (2026-11-20): a beginner gets steps naming the rules, a writer who
-    // knows them doesn't, plain arithmetic never does, and a question in words is answered. Printed for reading.
-    @Test(.enabled(if: ProcessInfo.processInfo.environment["ETCH_GEMINI_KEY"] != nil), .timeLimit(.minutes(20)))
+    // Worked steps and word questions through Gemini (2026-11-20), as a beginner, a Calc II student and a writer who
+    // knows every rule asks them. Answers are graded; a wrong one offered without "?" fails. Steps, the rules they
+    // name, the questions and the prose that should stay quiet are counted and printed, since they're the reader's call.
+    struct LearnerCase {
+        let name: String
+        let strokes: [PKStroke]
+        var request: MathRegion.Region.Request = .equals
+        var note: String
+        var answer: [String]? = nil
+        // A question's answer must contain one of these, ignoring case.
+        var says: [String] = []
+        var steps: Bool? = nil
+        var names: String? = nil
+        var quiet = false
+    }
+
+    static var learnerCases: [LearnerCase] {
+        let beginner = LearnerProfile().note
+        var calc2Profile = LearnerProfile()
+        calc2Profile.erased(["power rule", "chain rule", "product rule", "quotient rule", "u-substitution"], at: .now)
+        calc2Profile.kept(["integration by parts", "partial fractions"], at: .now)
+        let calc2 = calc2Profile.note
+        return [
+            LearnerCase(name: "product rule", strokes: text(["d/dx x^3 sin(x) ="], xHeight: 18), note: beginner,
+                        answer: ["3x^2 sin(x) + x^3 cos(x)"], steps: true, names: "product"),
+            LearnerCase(name: "chain rule", strokes: text(["d/dx (x^2 + 1)^3 ="], xHeight: 18), note: beginner,
+                        answer: ["6x(x^2 + 1)^2"], steps: true, names: "chain"),
+            LearnerCase(name: "quotient rule", strokes: row([.text("d/dx"), .fraction("ln(x)", "x"), .text("=")], xHeight: 18), note: beginner,
+                        answer: ["(1 - ln(x))/x^2"], steps: true, names: "quotient"),
+            LearnerCase(name: "sin x over x", strokes: row([.under("lim", "x→0"), .fraction("sin(x)", "x"), .text("=")], xHeight: 16),
+                        note: beginner, answer: ["1"]),
+            LearnerCase(name: "by parts", strokes: row([.big("∫", lower: nil, upper: nil), .text("x e^x dx =")], xHeight: 18), note: beginner,
+                        answer: ["x e^x - e^x + C"], steps: true, names: "parts"),
+            LearnerCase(name: "u-substitution", strokes: row([.big("∫", lower: nil, upper: nil), .text("2x cos(x^2) dx =")], xHeight: 18),
+                        note: beginner, answer: ["sin(x^2) + C"], steps: true, names: "substitution"),
+            LearnerCase(name: "definite integral", strokes: row([.big("∫", lower: "0", upper: "2"), .text("3x^2 dx =")], xHeight: 18),
+                        note: beginner, answer: ["8"]),
+            LearnerCase(name: "chain rule, calc 2", strokes: text(["d/dx (x^2 + 1)^3 ="], xHeight: 18), note: calc2,
+                        answer: ["6x(x^2 + 1)^2"]),
+            LearnerCase(name: "by parts, calc 2", strokes: row([.big("∫", lower: nil, upper: nil), .text("x e^x dx =")], xHeight: 18), note: calc2,
+                        answer: ["x e^x - e^x + C"], steps: true, names: "parts"),
+            LearnerCase(name: "u-substitution, calc 2", strokes: row([.big("∫", lower: nil, upper: nil), .text("2x cos(x^2) dx =")], xHeight: 18),
+                        note: calc2, answer: ["sin(x^2) + C"]),
+            LearnerCase(name: "factoring", strokes: text(["x^2 - 5x + 6 = 0", "x ="], xHeight: 16), request: .solveFor, note: beginner,
+                        answer: ["2", "3"], steps: true),
+            LearnerCase(name: "linear", strokes: text(["2x + 3 = 11", "x ="], xHeight: 16), request: .solveFor, note: beginner,
+                        answer: ["4"], steps: true),
+            LearnerCase(name: "system", strokes: text(["x + y = 5", "x - y = 1", "x ="], xHeight: 16), request: .solveFor, note: beginner,
+                        answer: ["3", "y = 2"]),
+            LearnerCase(name: "weight", strokes: text(["(5 kg)(9.8 m/s^2) ="], xHeight: 16), note: beginner, answer: ["49 N"]),
+            LearnerCase(name: "kinetic energy", strokes: text(["1/2 (2 kg)(3 m/s)^2 ="], xHeight: 16), note: beginner, answer: ["9 J"]),
+            LearnerCase(name: "multiplication", strokes: text(["127 × 46 ="], xHeight: 18), note: beginner, answer: ["5842"], steps: false),
+            LearnerCase(name: "fraction sum", strokes: text(["3/4 + 1/8 ="], xHeight: 18), note: beginner, answer: ["7/8"]),
+            LearnerCase(name: "powerhouse", strokes: text(["what is the powerhouse of the cell?"], xHeight: 16), request: .question,
+                        note: beginner, says: ["mitochondri"]),
+            LearnerCase(name: "speed of light", strokes: text(["speed of light?"], xHeight: 18), request: .question, note: beginner,
+                        says: ["3×10", "3 x 10", "3x10", "2.99", "299", "300,000", "3 × 10", "3e8"]),
+            LearnerCase(name: "define entropy", strokes: text(["define entropy"], xHeight: 18), request: .question, note: beginner,
+                        says: ["disorder", "randomness", "energy", "microstates", "dispersal"]),
+            LearnerCase(name: "who discovered penicillin", strokes: text(["who discovered penicillin?"], xHeight: 16), request: .question,
+                        note: beginner, says: ["fleming"]),
+            LearnerCase(name: "boiling point before =", strokes: text(["boiling point of water in °F ="], xHeight: 16), note: beginner,
+                        says: ["212"]),
+            LearnerCase(name: "capital before =", strokes: text(["capital of Japan ="], xHeight: 18), note: beginner, says: ["tokyo"]),
+            LearnerCase(name: "note with =", strokes: text(["mitosis = cell division", "notes ="], xHeight: 16), note: beginner, quiet: true),
+            LearnerCase(name: "heading with =", strokes: text(["Chapter 3 ="], xHeight: 18), note: beginner, quiet: true),
+        ]
+    }
+
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["ETCH_GEMINI_KEY"] != nil), .timeLimit(.minutes(40)))
     func learnerThroughGemini() async throws {
         let environment = ProcessInfo.processInfo.environment
         let key = try #require(environment["ETCH_GEMINI_KEY"])
         let pace = Double(environment["ETCH_LIVE_PACE"] ?? "") ?? 9
-        let beginner = LearnerProfile().note
-        var knows = LearnerProfile()
-        knows.erased(["chain rule", "power rule"], at: .now)
-        knows.erased(["integration by parts"], at: .now)
-        let cases: [(name: String, strokes: [PKStroke], request: MathRegion.Region.Request, note: String)] = [
-            ("chain rule, beginner", Self.text(["d/dx (x^2 + 1)^3 ="], xHeight: 18), .equals, beginner),
-            ("chain rule, knows it", Self.text(["d/dx (x^2 + 1)^3 ="], xHeight: 18), .equals, knows.note),
-            ("by parts, beginner", Self.row([.big("∫", lower: nil, upper: nil), .text("x e^x dx =")], xHeight: 18), .equals, beginner),
-            ("by parts, knows it", Self.row([.big("∫", lower: nil, upper: nil), .text("x e^x dx =")], xHeight: 18), .equals, knows.note),
-            ("solve, beginner", Self.text(["3x + 7 = 22", "x ="], xHeight: 16), .solveFor, beginner),
-            ("arithmetic", Self.text(["127 × 46 ="], xHeight: 18), .equals, beginner),
-            ("question circled", Self.text(["half-life of carbon-14?"], xHeight: 18), .question, beginner),
-            ("question before =", Self.text(["capital of France ="], xHeight: 18), .equals, beginner),
-        ]
-        var summary: [String] = []
-        for (index, item) in cases.enumerated() {
-            if index > 0 { try await Task.sleep(for: .seconds(pace)) }
+        let only = environment["ETCH_LIVE_ONLY"]
+        var wrong: [String] = [], findings: [String] = [], tried = 0, passed = 0, busy: [String] = []
+        for item in Self.learnerCases where only.map({ $0.split(separator: "|").contains { item.name.contains($0) } }) ?? true {
+            if tried > 0 { try await Task.sleep(for: .seconds(pace)) }
+            tried += 1
             let reader = GeminiMathReader(key: key, learner: item.note)
             let records = item.strokes.map(InkGestureSession.record(for:))
             let region: MathRegion.Region
@@ -449,26 +509,65 @@ struct MathLiveSuiteTests {
                 region = MathRegion.Region(request: .question, strokes: records, problem: records)
             } else {
                 let equals = Array(records.suffix(2))
-                region = try #require(MathRegion.region(leftOf: equals.reduce(CGRect.null) { $0.union($1.bounds) }, equalsStrokes: equals,
-                                                        in: Array(records.dropLast(2))), "\(item.name)")
+                guard let found = MathRegion.region(leftOf: equals.reduce(CGRect.null) { $0.union($1.bounds) }, equalsStrokes: equals,
+                                                    in: Array(records.dropLast(2))) else {
+                    findings.append("\(item.name): no region before the =")
+                    continue
+                }
+                region = found
             }
             let ids = Set(region.strokes.map(\.id))
             let started = ContinuousClock.now
             let result = await MathSolver.solve(strokes: item.strokes.filter { ids.contains(InkGestureSession.record(for: $0).id) },
-                                                region: region, reader: { try await reader.read(image: $0, hint: $1) }, secondLook: false)
+                                                region: region, reader: { try await reader.read(image: $0, hint: $1) }, secondLook: false,
+                                                transcribe: Self.transcriber(environment),
+                                                note: { event, fields in
+                                                    guard event != "math-remote" || fields["error"] != nil else { return }
+                                                    print("ETCH-LEARNER   trace \(event) \(fields.sorted { $0.key < $1.key }.map { "\($0.key)=\($0.value)" }.joined(separator: " "))")
+                                                })
             let took = ContinuousClock.now - started
+            var issues: [String] = []
             switch result {
-            case .answer(let lines, let reading):
-                let work = (reading.answer?.work ?? []).map { $0.why.isEmpty ? $0.math : "\($0.math)  [\($0.why)]" }
-                print("ETCH-LEARNER \(item.name) (\(took)) [\(reading.kind.rawValue)] -> \(lines.joined(separator: "; ")) skills \(reading.skills ?? [])")
-                for line in work { print("ETCH-LEARNER     \(line)") }
-                summary.append("\(item.name): \(work.count) steps, \(lines.joined(separator: "; "))")
+            case .answer(let offered, let reading):
+                let unsure = offered.last?.hasSuffix(" " + MathSolver.unsureMark) == true
+                let lines = unsure ? MathSolver.unmarked(offered) : offered
+                let steps = (reading.answer?.work ?? []).map { MathReading.Step(math: MathWorkLayout.handwritten($0.math), why: $0.why) }
+                print("ETCH-LEARNER \(item.name) (\(took)) [\(reading.kind.rawValue)] -> \(offered.joined(separator: "; ")) skills \(reading.skills ?? [])")
+                for step in steps { print("ETCH-LEARNER     \(step.math)\(step.why.isEmpty ? "" : "  [\(step.why)]")") }
+                if item.quiet { issues.append("answered prose that asks nothing: \(lines.joined(separator: "; "))") }
+                if unsure, item.answer.map({ Self.grade(lines, against: $0) }) == true { issues.append("right but marked ?") }
+                if let expected = item.answer, !Self.grade(lines, against: expected) {
+                    if unsure { issues.append("wrong with ?: \(lines.joined(separator: "; "))") } else { wrong.append(item.name) }
+                }
+                if !item.says.isEmpty, !item.says.contains(where: { word in lines.joined(separator: " ").localizedCaseInsensitiveContains(word) }) {
+                    issues.append("answer doesn't say \(item.says.first!): \(lines.joined(separator: "; "))")
+                }
+                if item.says.count > 0, reading.kind != .question { issues.append("read as \(reading.kind.rawValue), not a question") }
+                if item.steps == true, steps.isEmpty { issues.append("no steps") }
+                if item.steps == false, !steps.isEmpty { issues.append("steps for something routine") }
+                if let rule = item.names, !steps.contains(where: { $0.why.localizedCaseInsensitiveContains(rule) }) {
+                    issues.append("no step names \(rule)")
+                }
+                if let raw = steps.first(where: { step in ["\\", "int(", "diff(", "_", "{", "frac"].contains { step.math.contains($0) } }) {
+                    issues.append("step not written as on paper: \(raw.math)")
+                }
+                let profile = item.note
+                if !steps.isEmpty, let skills = reading.skills, !skills.isEmpty, profile.contains("Knows well") {
+                    var known = LearnerProfile()
+                    known.erased(["power rule", "chain rule", "product rule", "quotient rule", "u-substitution"], at: .now)
+                    if skills.allSatisfy({ known.standing($0) == .knows }) { print("ETCH-LEARNER     (the iPad leaves these steps out: every rule is known)") }
+                }
             case .noAnswer(let status, let reading):
                 print("ETCH-LEARNER \(item.name) (\(took)) no answer: \(status ?? "quiet") [\(reading?.kind.rawValue ?? "-")] \(reading?.latex ?? "")")
-                summary.append("\(item.name): no answer")
+                if let status, status.contains("busy") || status.contains("in time") { busy.append(item.name) }
+                else if !item.quiet { issues.append("no answer: \(status ?? "quiet")") }
             }
+            if busy.last == item.name { continue }
+            if issues.isEmpty { passed += 1 } else { findings.append("\(item.name): \(issues.joined(separator: "; "))") }
         }
-        print("ETCH-LEARNER SUMMARY " + summary.joined(separator: " | "))
+        print("ETCH-LEARNER RESULT \(passed) of \(tried - busy.count) answered as hoped, \(wrong.count) WRONG \(wrong), \(busy.count) busy \(busy)")
+        for finding in findings { print("ETCH-LEARNER FINDING \(finding)") }
+        #expect(wrong.isEmpty, "wrong answers offered as certain: \(wrong)")
     }
 
     // Whatever the device does to a reading before checking it, as the session does.
@@ -547,9 +646,10 @@ struct MathLiveSuiteTests {
         guard let left = try? MathExpression(MathLatex.calculatorSyntax(renamed(a))), let right = try? MathExpression(MathLatex.calculatorSyntax(renamed(b))) else { return false }
         // A decimal to 4 or more figures ("1.64493" for pi^2/6) matches to its own last digit.
         for (text, other) in [(a, right), (b, left)] {
+            // literal.value, not Double(text): "1.204×10^24" is a literal Double can't read.
             if let literal = DecimalLiteral(text), literal.isApproximation, other.variables.isEmpty,
-               let shown = Double(text), let exact = try? other.evaluate() {
-                return abs(shown - exact) <= literal.halfUnit * (1 + 1e-9)
+               let exact = try? other.evaluate() {
+                return abs(literal.value - exact) <= literal.halfUnit * (1 + 1e-9)
             }
         }
         let names = left.variables.union(right.variables).sorted()
@@ -568,6 +668,8 @@ struct MathLiveSuiteTests {
         #expect(Self.grade(["-3, 3"], against: ["3", "-3"]))
         #expect(Self.grade(["1, y = 1, z = 4"], against: ["1", "y = 1", "z = 4"]))
         #expect(Self.grade(["[1 -1]", "[-1 2]"], against: ["[1 -1]", "[-1 2]"]))
+        #expect(Self.grade(["1.204×10^24"], against: ["1.2044e24"]), "rounded to its last figure")
+        #expect(!Self.grade(["1.21×10^24"], against: ["1.2044e24"]))
         #expect(Self.grade(["0.5"], against: ["1/2"]))
         #expect(!Self.grade(["7a^2 + C"], against: ["196"]))
         #expect(!Self.grade(["162"], against: ["486"]))

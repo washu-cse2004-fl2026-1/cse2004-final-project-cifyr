@@ -56,6 +56,8 @@ final class InkGestureSession: ObservableObject {
         var makeDictation: () -> DictationListening? = { nil }
         // The page's extent in page points, so dictated lines wrap before its edge and stop at its foot.
         var pageBounds: (UUID) -> CGRect? = { _ in nil }
+        // The sheet's edges, which written steps stay inside; nil on an endless canvas.
+        var sheetBounds: (UUID) -> CGRect? = { _ in nil }
         // Asks the writer for a photo for the area (page points); the editor answers with finishImagePick.
         var pickImage: (UUID, CGRect) -> Void = { _, _ in }
         var openPageEditor: () -> Void = {}
@@ -738,7 +740,7 @@ final class InkGestureSession: ObservableObject {
             environment.applyDrawing(updated, current.pageID)
             recordDrawingChange(pageID: current.pageID, before: drawing, after: updated, name: "Write answer")
             logger.info("Wrote the answer \(lines.joined(separator: " | "), privacy: .public) as \(strokes.count) strokes\(work.isEmpty ? "" : " with \(work.count) steps", privacy: .public)")
-            if let layout = current.mathWork, !work.isEmpty { watchWork(work, layout: layout, pageID: current.pageID) }
+            if let layout = current.mathWork, !work.isEmpty { watchWork(work, layout: layout, answer: strokes, pageID: current.pageID) }
             if let taught = handwritingLesson, taught.proposalID == current.proposal.id, let store = environment.handwriting {
                 store.teach(strokes: drawing.strokes.filter { taught.lesson.strokeIDs.contains($0.id) }, text: taught.lesson.text, source: .verifiedMath)
             }

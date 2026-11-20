@@ -25,7 +25,7 @@ struct MathQuantityTests {
         #expect(try MathQuantity.prepare("2.16 × 10^-5 C") == "2.16e-5 QQC")
         #expect(try MathQuantity.prepare("5m + 2 cm") == "5QQm + 2 QQcm")
         #expect(try MathQuantity.prepare("2e-6 C") == "2e-6 QQC")
-        #expect(try MathQuantity.prepare("3 μC / 2 Ω") == "3 QQuC / 2 QQohm")
+        #expect(try MathQuantity.prepare("3 μC / 2 Ω") == "3 QQuC /(2 QQohm)", "the unit sticks to its number before / does")
         #expect(try MathQuantity.prepare("molar_mass(H2O)") == "(18.015 QQg/QQmol)")
         #expect(try MathQuantity.prepare("k_e*q_e") == "QQk_e*QQq_e")
         #expect(throws: QuantityError.self) { _ = try MathQuantity.prepare("molar_mass(Xx2)") }
@@ -45,6 +45,15 @@ struct MathQuantityTests {
         #expect(abs(force.value - 21.576) < 1e-9)
         #expect(force.dimension == Quantity.Dimension(kg: 1, m: 1, s: -2))
         #expect(try MathQuantity.evaluate("(12 V)/(4 ohm)").dimension == Quantity.Dimension(A: 1))
+        // Gemini's readings on 2026-11-20, without the brackets.
+        let current = try MathQuantity.evaluate("12 V/4 ohm")
+        #expect(current.dimension == Quantity.Dimension(A: 1) && abs(current.value - 3) < 1e-12)
+        let molarity = try MathQuantity.evaluate("0.5 mol/2 L"), bracketed = try MathQuantity.evaluate("(0.5 mol)/(2 L)")
+        #expect(abs(molarity.value - bracketed.value) < 1e-9 && molarity.dimension == bracketed.dimension)
+        let starred = try MathQuantity.evaluate("0.5*mol/2*L")
+        #expect(abs(starred.value - bracketed.value) < 1e-9 && starred.dimension == bracketed.dimension)
+        #expect(try MathQuantity.prepare("9.8 m/s^2") == "9.8 QQm/QQs^2", "a unit over a unit stays as it is")
+        #expect(try MathQuantity.prepare("1/2 (2 kg)") == "1/2 (2 QQkg)")
         #expect(throws: QuantityError.self) { _ = try MathQuantity.evaluate("(2 m) + (3 s)") }
         #expect(throws: QuantityError.self) { _ = try MathQuantity.evaluate("log(2 m)") }
         #expect(throws: QuantityError.self) { _ = try MathQuantity.evaluate("2 furlong") }

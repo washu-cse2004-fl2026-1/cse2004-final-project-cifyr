@@ -95,7 +95,8 @@ enum ClaudeMathPrompt {
     - 2 to 8 entries. math is the next line a student would write under the problem, following the display-line \
     rules below and starting with "=" when it continues the line before: "u = 2x, du = 2 dx", "= (1/2)sin(u) + C". \
     It is written by hand, so write calculus as on paper (∫ e^x dx, d/dx(x^2 + 1)), never int( ), diff( ) or LaTeX, \
-    and an equation line ("3x = 15") doesn't start with "=".
+    and an equation line ("3x = 15") doesn't start with "=". No LaTeX and no subscripts: a limit is "lim x→0 cos(x)", \
+    an evaluated antiderivative is "2^3 - 0^3", a fraction is (a)/(b).
     - why names the rule or move in at most 4 words ("chain rule", "divide both sides by 3"). Name it when the note \
     says the writer is still learning it or hasn't met it; leave why as "" for moves they know.
     - The last entry reaches the answer, which display_lines then states.

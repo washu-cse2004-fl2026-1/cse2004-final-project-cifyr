@@ -670,9 +670,8 @@ final class EtchUITests: XCTestCase {
         XCTAssertTrue(app.buttons["weight-thicker"].exists && app.buttons["weight-thinner"].exists)
         XCTAssertTrue(app.buttons["selection-fan-button"].exists)
         XCTAssertFalse(app.buttons["Capture"].exists, "picture and share sit under the one fan button")
-        let solve = app.buttons["selection-solve"]
-        XCTAssertTrue(solve.exists, "selected ink can be solved as math")
-        XCTAssertTrue(app.windows.firstMatch.frame.contains(solve.frame) && solve.isHittable, "and the bar keeps it on screen")
+        // Solve is offered only for ink that reads as math (b8bdfc0); a square isn't.
+        XCTAssertFalse(app.buttons["selection-solve"].exists, "a shape isn't math, so the bar offers no Solve")
         keepScreenshot(of: app, named: "Etch Selection Bar")
 
         red.tap()

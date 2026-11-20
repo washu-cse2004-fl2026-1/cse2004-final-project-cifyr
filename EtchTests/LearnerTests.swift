@@ -178,9 +178,26 @@ struct MathWorkLayoutTests {
         ("= 3x = 15", "3x = 15"),
         ("u = 2x, du = 2 dx", "u = 2x, du = 2 dx"),
         ("= print(x)", "= print(x)"),
+        ("= lim_{x to 0} frac{cos(x)}{1}", "= lim x→0 (cos(x))/(1)"),
+        ("= lim_{x \\to 0} \\frac{1}{x}", "= lim x→0 (1)/(x)"),
+        ("= [x^3]_0^2", "= [x^3] from 0 to 2"),
+        ("= [x^3]_{0}^{2}", "= [x^3] from 0 to 2"),
+        ("= ∫ cos(u)   du", "= ∫ cos(u) du"),
+        ("x_1 + x_{2}", "x1 + x2"),
     ])
     func stepsAreWrittenAsOnPaper(raw: String, written: String) {
         #expect(MathWorkLayout.handwritten(raw) == written)
+    }
+
+    @Test func stepsStayOnTheSheet() throws {
+        let page = CGRect(x: 0, y: 0, width: 1536, height: 400)
+        let work = try #require(MathWorkLayout.layout(steps: steps, skills: [], problem: problem, answer: answer, xHeight: 14,
+                                                      hand: nil, avoiding: [], page: page))
+        #expect(page.contains(work.frame), "past the foot they could neither be seen nor written")
+        #expect(work.frame.minX > answer.maxX, "beside the answer, as the space under it is off the sheet")
+        let endless = try #require(MathWorkLayout.layout(steps: steps, skills: [], problem: problem, answer: answer, xHeight: 14,
+                                                         hand: nil, avoiding: [], page: nil))
+        #expect(endless.frame.minY > problem.maxY, "a canvas has no foot")
     }
 
     @Test func emptyStepsAreNoWork() {
@@ -332,6 +349,26 @@ struct LearnerSessionTests {
         harness.pencil([InkGestureSynthesizer.tap(at: CGPoint(x: 600, y: 900))])
         #expect(learner.profile.standing("power rule") == .knows, "erased soon after: the writer didn't need it")
         #expect(harness.session.learnerWatch.isEmpty)
+    }
+
+    @Test func undoingTheAnswerTeachesNothing() async throws {
+        let learner = LearnerStore(directory: nil)
+        let harness = harness(Self.derivative(work: Self.steps, skills: ["power rule"]), learner: learner)
+        let problem = await answerAndWrite(harness)
+        await harness.tapProposal()
+        #expect(harness.drawing.strokes.count > problem.count)
+        harness.history.undo()
+        #expect(harness.drawing.strokes.count == problem.count, "the answer and its steps are one undo step")
+        harness.session.reviewLearnerWork()
+        #expect(learner.profile.standing("power rule") == .learning, "taking back the answer isn't saying the rule is known")
+        #expect(harness.session.learnerWatch.isEmpty)
+    }
+
+    @Test func aCircledQuestionWithNoReaderIsJustSelected() async throws {
+        let harness = GestureHarness(recognizer: DelayedRecognizer(text: "half-life of C-14?", delay: .milliseconds(5)))
+        let proposal = await harness.writeAndCircle("halflife")
+        if case .selection = proposal?.proposal.kind {} else { Issue.record("expected a selection, got \(String(describing: proposal?.proposal.kind))") }
+        #expect(proposal?.label == "Tap to select")
     }
 
     @Test func stepsLeftOnThePageAreKept() async throws {

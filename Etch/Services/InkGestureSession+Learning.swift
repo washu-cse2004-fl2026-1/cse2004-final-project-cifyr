@@ -7,6 +7,9 @@ import PencilKit
 struct LearnerWatchEntry: Equatable {
     let pageID: UUID
     let marks: Set<TimeInterval>
+    // The answer written with the steps: gone too, the writer took back the whole answer (an undo), which says nothing
+    // about the rules.
+    var answerMarks: Set<TimeInterval> = []
     let skills: [String]
     let writtenAt: TimeInterval
 }
@@ -17,7 +20,7 @@ extension InkGestureSession {
     // Steps for an answer, when the reader gave some and the problem isn't all rules the writer knows. Laid out under
     // the problem, clear of other ink on the page.
     func workLayout(for reading: MathReading, region: MathRegion.Region, answer: CGRect, xHeight: CGFloat,
-                    hand: HandwritingHand?, drawing: PKDrawing, triggers: Set<UUID>) -> MathWorkLayout? {
+                    hand: HandwritingHand?, drawing: PKDrawing, triggers: Set<UUID>, pageID: UUID) -> MathWorkLayout? {
         guard reading.kind != .question, let steps = reading.answer?.work, !steps.isEmpty else { return nil }
         let skills = reading.skills ?? []
         if let learner = environment.learner, !skills.isEmpty {
@@ -30,23 +33,25 @@ extension InkGestureSession {
         let problemIDs = Set(region.strokes.map(\.id)).union(triggers)
         let problem = region.strokes.reduce(CGRect.null) { $0.union($1.bounds) }
         let others = drawing.strokes.filter { !problemIDs.contains($0.id) }.map(\.renderBounds)
-        return MathWorkLayout.layout(steps: steps, skills: skills, problem: problem, answer: answer, xHeight: xHeight, hand: hand, avoiding: others)
+        return MathWorkLayout.layout(steps: steps, skills: skills, problem: problem, answer: answer, xHeight: xHeight, hand: hand,
+                                     avoiding: others, page: environment.sheetBounds(pageID))
     }
 
-    func watchWork(_ written: [(line: Int, strokes: [PKStroke])], layout: MathWorkLayout, pageID: UUID) {
+    func watchWork(_ written: [(line: Int, strokes: [PKStroke])], layout: MathWorkLayout, answer: [PKStroke], pageID: UUID) {
         guard let learner = environment.learner else { return }
         let now = environment.now()
+        let answerMarks = Set(answer.map(\.path.creationDate.timeIntervalSinceReferenceDate))
         var named: Set<String> = []
         for (line, strokes) in written where layout.lines.indices.contains(line) && !layout.lines[line].skills.isEmpty {
             named.formUnion(layout.lines[line].skills)
             learnerWatch.append(LearnerWatchEntry(pageID: pageID, marks: Set(strokes.map(\.path.creationDate.timeIntervalSinceReferenceDate)),
-                                                  skills: layout.lines[line].skills, writtenAt: now))
+                                                  answerMarks: answerMarks, skills: layout.lines[line].skills, writtenAt: now))
         }
         // Skills no line names stand with the steps as a whole: erasing them all says the writer didn't need them.
         let unnamed = layout.skills.filter { !named.contains($0) }
         if !unnamed.isEmpty {
             learnerWatch.append(LearnerWatchEntry(pageID: pageID, marks: Set(written.flatMap(\.strokes).map(\.path.creationDate.timeIntervalSinceReferenceDate)),
-                                                  skills: unnamed, writtenAt: now))
+                                                  answerMarks: answerMarks, skills: unnamed, writtenAt: now))
         }
         learner.explained(layout.skills)
         logger.info("Watching \(written.count) written steps for \(layout.skills.joined(separator: ", "), privacy: .public)")
@@ -66,7 +71,9 @@ extension InkGestureSession {
             let marks = marksByPage[entry.pageID] ?? Set(environment.drawing(entry.pageID).strokes.map(\.path.creationDate.timeIntervalSinceReferenceDate))
             marksByPage[entry.pageID] = marks
             let left = entry.marks.intersection(marks).count
-            if left * 2 < entry.marks.count {
+            if left * 2 < entry.marks.count, entry.answerMarks.intersection(marks).count * 2 < entry.answerMarks.count {
+                logger.info("Steps for \(entry.skills.joined(separator: ", "), privacy: .public) went with their answer; learning nothing from it")
+            } else if left * 2 < entry.marks.count {
                 logger.info("Steps for \(entry.skills.joined(separator: ", "), privacy: .public) were erased (\(left) of \(entry.marks.count) strokes left)")
                 trace.log("learner", pageID: entry.pageID, fields: ["erased": entry.skills.joined(separator: ", ")])
                 learner.erased(entry.skills)

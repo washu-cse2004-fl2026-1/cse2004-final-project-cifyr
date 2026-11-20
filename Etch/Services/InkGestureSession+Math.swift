@@ -415,7 +415,7 @@ extension InkGestureSession {
                 ? CGPoint(x: job.equals.minX - frame.minX, y: job.equals.minY - frame.minY)
                 : CGPoint(x: job.equals.maxX + job.xHeight * 0.45 - frame.minX, y: job.equals.midY - frame.midY)
             let work = workLayout(for: reading, region: region, answer: frame.offsetBy(dx: origin.x, dy: origin.y), xHeight: job.xHeight,
-                                  hand: hand, drawing: drawing, triggers: job.triggers)
+                                  hand: hand, drawing: drawing, triggers: job.triggers, pageID: job.pageID)
             // Only kinds whose plain text is exactly what's written: "∫", "d/dx" and limits add marks the page doesn't have,
             // and after "x =" the problem's strokes are the letter, not the equation the text spells.
             let lessonText = region.request == .equals && [.arithmetic, .evaluate, .simplify].contains(reading.kind) ? reading.plainProblem : nil
