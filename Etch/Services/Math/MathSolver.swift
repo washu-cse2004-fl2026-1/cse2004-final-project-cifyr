@@ -133,6 +133,11 @@ enum MathSolver {
                                       equation: nil, lower: nil, upper: nil, matrixOperation: nil, matrices: nil,
                                       answer: MathReading.Answer(displayLines: [sum.answer], values: [sum.answer], expression: nil, matrix: nil))
             }
+            if case .veto(let why) = judgement, let transcribe,
+               await raisedMarksSettle(page: page, reading: reading, problem: region.problem, strokes: strokes, transcribe: transcribe) {
+                note("math-digits", ["recognized": page, "latex": reading.latex, "issue": why, "settled by": "raised marks read alone"])
+                judgement = .pass
+            }
             switch judgement {
             case .veto(let why):
                 note("math-digits", ["recognized": page, "latex": reading.latex, "issue": why, "written": "unsure"])
@@ -480,6 +485,71 @@ enum MathSolver {
         return dots.allSatisfy { baseline - $0.bounds.midY > typical * 0.3 }
     }
 
+    // The recognizer reads a raised digit badly in its line ("cos(x^2)" as "cos(x3)"). Read alone, the raised marks are
+    // the device's second opinion: when they show every digit the reading has beyond the page's, in its exponents, and
+    // no more of the page's odd digits than the reading's exponents hold, the odd digit was the recognizer's.
+    static func raisedMarksSettle(page: String, reading: MathReading, problem: [InkGestureStrokeRecord], strokes: [PKStroke],
+                                  transcribe: Transcriber) async -> Bool {
+        let seen = digits(page), read = digits(reading.latex), exponents = exponentDigits(in: reading.latex)
+        var pageExtra: [Character: Int] = [:], readingExtra: [Character: Int] = [:]
+        for digit in Set(seen.keys).union(read.keys) {
+            let difference = seen[digit, default: 0] - read[digit, default: 0]
+            if difference > 0 { pageExtra[digit] = difference }
+            if difference < 0 { readingExtra[digit] = -difference }
+        }
+        guard !pageExtra.isEmpty, !readingExtra.isEmpty, pageExtra.values.reduce(0, +) <= 2,
+              readingExtra.allSatisfy({ exponents[$0.key, default: 0] >= $0.value }) else { return false }
+        let groups = raisedMarks(problem)
+        guard !groups.isEmpty else { return false }
+        var alone: [Character: Int] = [:], texts: [String] = []
+        for group in groups {
+            let ids = Set(group.map(\.id))
+            let text = await transcribe(strokes.filter { ids.contains($0.id) }) ?? ""
+            texts.append(text)
+            // Alone, a raised 1 or 0 reads as a letter.
+            for character in text {
+                let digit: Character? = character.isNumber ? character : "lI|".contains(character) ? "1" : "Oo".contains(character) ? "0" : nil
+                if let digit, let ascii = digit.wholeNumberValue.map({ Character(String($0)) }) { alone[ascii, default: 0] += 1 }
+            }
+        }
+        let settled = readingExtra.allSatisfy { alone[$0.key, default: 0] >= $0.value }
+            && pageExtra.allSatisfy { alone[$0.key, default: 0] <= exponents[$0.key, default: 0] }
+        solverLog.info("Raised marks read alone as \(texts, privacy: .public): \(settled ? "they agree with" : "they don't settle", privacy: .public) \(reading.latex, privacy: .public) against the page's \(page, privacy: .public)")
+        return settled
+    }
+
+    // Small marks whose foot stands well above the line's: exponents, in groups a gap apart ("x^2" and "e^10" give two).
+    // Tall signs (∫, Σ) and their bounds aren't counted: a bound is small but sits under or over the sign, not raised
+    // off a baseline of ordinary symbols.
+    static func raisedMarks(_ problem: [InkGestureStrokeRecord]) -> [[InkGestureStrokeRecord]] {
+        let heights = problem.map(\.bounds.height).sorted()
+        guard heights.count >= 3 else { return [] }
+        let typical = heights[heights.count / 2]
+        guard typical > 0 else { return [] }
+        let ordinary = problem.filter { $0.bounds.height >= typical * 0.75 && $0.bounds.height <= typical * 1.8 }
+        let feet = ordinary.map(\.bounds.maxY).sorted()
+        guard !feet.isEmpty else { return [] }
+        let baseline = feet[feet.count / 2]
+        let tall = problem.filter { $0.bounds.height > typical * 2.2 }.map(\.bounds)
+        // A plus's or minus's bar is small and above the baseline too, but flat; a raised digit isn't.
+        let raised = problem.filter { record in
+            record.bounds.height < typical * 0.85 && baseline - record.bounds.maxY > typical * 0.35
+                && record.bounds.height >= max(record.bounds.width * 0.5, typical * 0.2)
+                && !tall.contains { $0.insetBy(dx: -typical, dy: -typical).intersects(record.bounds) }
+        }.sorted { $0.bounds.minX < $1.bounds.minX }
+        let small = raised.map(\.bounds.height).sorted()
+        let raisedHeight = small.isEmpty ? typical : small[small.count / 2]
+        var groups: [[InkGestureStrokeRecord]] = []
+        for record in raised {
+            if let last = groups.last?.last, record.bounds.minX - last.bounds.maxX < max(typical * 0.5, raisedHeight * 0.9) {
+                groups[groups.count - 1].append(record)
+            } else {
+                groups.append([record])
+            }
+        }
+        return groups
+    }
+
     // Problems written as one run of symbols, where the recognizer reads digits well; not integrals or matrices.
     static let digitChecked: Set<MathReading.Kind> = [.arithmetic, .evaluate, .simplify, .quantity]
 
@@ -588,7 +658,7 @@ enum MathSolver {
     static func readAndCheck(_ picture: Data, hint: MathHint, region: MathRegion.Region, reader: Reader, note: Note) async -> Checked {
         solverLog.info("Sending a \(picture.count)-byte PNG to the reader as \(String(describing: hint), privacy: .public)")
         note("math-remote", ["bytes": "\(picture.count)", "hint": String(describing: hint)])
-        let reading: MathReading
+        var reading: MathReading
         do {
             reading = try await reader(picture, hint)
         } catch is CancellationError {
@@ -621,6 +691,7 @@ enum MathSolver {
             note("math-remote", ["latex": reading.latex, "answer": display.joined(separator: " | "), "kind": "question"])
             return (.answer(lines: display, reading: reading), true)
         }
+        reading = reading.repairingCopiedIntegrand()
         let verdict = MathRegion.conflict(between: reading, and: region).map { MathVerifier.Verdict.rejected(reason: $0) }
             ?? MathVerifier.verify(reading.recomputingOnDevice())
         switch verdict {

@@ -1,4 +1,5 @@
 import Foundation
+import OSLog
 
 // Small models write LaTeX into fields that ask for calculator syntax ("\frac{3}{4} + \frac{1}{6}"). The common forms
 // convert exactly; anything left over still fails to parse in MathVerifier, which rejects it.
@@ -78,6 +79,31 @@ enum MathLatex {
 }
 
 extension MathReading {
+    // An integral whose integrand field holds its own answer: Gemini copied the antiderivative there while writing
+    // steps (2026-11-20, "∫ x e^x dx" with expression "x*e^x - e^x"). The integrand is taken from the reading's own
+    // transcription instead, and the answer is still checked against it.
+    func repairingCopiedIntegrand() -> MathReading {
+        guard kind == .indefiniteIntegral || kind == .definiteIntegral, let expression, let result = answer?.expression,
+              expression.filter({ !$0.isWhitespace }) == result.filter({ !$0.isWhitespace }) else { return self }
+        let v = variable ?? "x"
+        var text = latex.replacingOccurrences(of: #"^\s*\\int(?:\s*_\s*(?:\{[^}]*\}|\S))?(?:\s*\^\s*(?:\{[^}]*\}|\S))?"#, with: "",
+                                              options: .regularExpression)
+        text = text.replacingOccurrences(of: #"\s*=\s*$"#, with: "", options: .regularExpression)
+            .replacingOccurrences(of: #"\\[,;!]"#, with: " ", options: .regularExpression)
+        guard let differential = text.range(of: #"\s*\\?d\s*"# + NSRegularExpression.escapedPattern(for: v) + #"\s*$"#, options: .regularExpression) else {
+            return self
+        }
+        text.removeSubrange(differential)
+        let integrand = MathLatex.calculatorSyntax(text).trimmingCharacters(in: .whitespaces)
+        guard !integrand.isEmpty, let parsed = try? MathExpression(integrand), parsed.variables.isSubset(of: [v]) else { return self }
+        Logger(subsystem: "com.cadenwarren.etch", category: "math").notice("The integrand field held the answer \(expression, privacy: .public); using \(integrand, privacy: .public) from \(self.latex, privacy: .public)")
+        return MathReading(
+            readable: readable, kind: kind, latex: latex, variable: variable, variables: variables, expression: integrand,
+            equation: equation, equations: equations, lower: lower, upper: upper, matrixOperation: matrixOperation,
+            matrices: matrices, answer: answer, skills: skills
+        )
+    }
+
     // Every calculator-syntax field passed through MathLatex; latex itself is left alone.
     func normalizingLatex() -> MathReading {
         let fix = MathLatex.calculatorSyntax

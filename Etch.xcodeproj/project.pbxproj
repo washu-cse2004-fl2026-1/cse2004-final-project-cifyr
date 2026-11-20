@@ -74,6 +74,7 @@
 		3EDA8C6CE90C67FC88EE17BC /* GeminiMathReaderTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 893C35920057EFB9FA0CE2AF /* GeminiMathReaderTests.swift */; };
 		421472ED2CEC13F581DD071A /* MathVerifier+Matrices.swift in Sources */ = {isa = PBXBuildFile; fileRef = C41B2E7D1675A61F2B3BDB9A /* MathVerifier+Matrices.swift */; };
 		4447489263AC0FE4FCDA0647 /* EraseAndPenTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 649B6769A89A4FD064E88A21 /* EraseAndPenTests.swift */; };
+		4480A40F8A49C212F7AF32F6 /* RaisedMarksTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 03CA508040C31238256B9074 /* RaisedMarksTests.swift */; };
 		45840719EB23D539ABF08777 /* InkGeometry.swift in Sources */ = {isa = PBXBuildFile; fileRef = 078A0745DE05E813F2353A1F /* InkGeometry.swift */; };
 		459653CF943F92A28C36AECC /* GraphitePaper.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7ED7508EBDDE08AE020653DA /* GraphitePaper.swift */; };
 		494CD2AA8E45FFBD36F6F0A4 /* LearnerProfile.swift in Sources */ = {isa = PBXBuildFile; fileRef = 893D284CE5223C355C24E4A6 /* LearnerProfile.swift */; };
@@ -263,6 +264,7 @@
 
 /* Begin PBXFileReference section */
 		035AA38DC47B587437659C1F /* InkGestureTraceTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = InkGestureTraceTests.swift; sourceTree = "<group>"; };
+		03CA508040C31238256B9074 /* RaisedMarksTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RaisedMarksTests.swift; sourceTree = "<group>"; };
 		055EA00AB165EDA2339D4F79 /* InkColorCatalog.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = InkColorCatalog.swift; sourceTree = "<group>"; };
 		0668E3CAB4BE5CD41731D267 /* ipad-air-scribble.drawing */ = {isa = PBXFileReference; path = "ipad-air-scribble.drawing"; sourceTree = "<group>"; };
 		078A0745DE05E813F2353A1F /* InkGeometry.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = InkGeometry.swift; sourceTree = "<group>"; };
@@ -914,6 +916,7 @@
 				D7147A2811D2427B149F35E3 /* PDFImportTests.swift */,
 				86DA541C536BB5CBA65C163E /* PortableInkTests.swift */,
 				78F88D69AEB77583BD382892 /* PracticeSheetTests.swift */,
+				03CA508040C31238256B9074 /* RaisedMarksTests.swift */,
 				3CA0DC6379DB7847C5C4BA9D /* SelectionRestyleTests.swift */,
 				12F5C00BFF8901ADF0A8DDFC /* ShapeFillTests.swift */,
 				54555706AA8613BA1EC1314B /* SpeechDictationTests.swift */,
@@ -1283,6 +1286,7 @@
 				FEB1DC19184E2BFB04403871 /* PaperBackgroundTests.swift in Sources */,
 				161CE0505BECA7380FE34868 /* PortableInkTests.swift in Sources */,
 				E04F63EB8244F4402DB743E9 /* PracticeSheetTests.swift in Sources */,
+				4480A40F8A49C212F7AF32F6 /* RaisedMarksTests.swift in Sources */,
 				126515F0D0B3DE7B2E0886C2 /* SelectionRestyleTests.swift in Sources */,
 				5B150C364A508253AAEF7F65 /* ShapeFillTests.swift in Sources */,
 				8DC10148C923E97B4E649AF9 /* SpeechDictationTests.swift in Sources */,

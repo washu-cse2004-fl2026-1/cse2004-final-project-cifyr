@@ -99,7 +99,8 @@ enum ClaudeMathPrompt {
     an evaluated antiderivative is "2^3 - 0^3", a fraction is (a)/(b).
     - why names the rule or move in at most 4 words ("chain rule", "divide both sides by 3"). Name it when the note \
     says the writer is still learning it or hasn't met it; leave why as "" for moves they know.
-    - The last entry reaches the answer, which display_lines then states.
+    - The last entry reaches the answer, which display_lines then states. Steps change no other field: expression is \
+    still the integrand or function as written, never the result.
 
     # Calculator syntax
     Every field except latex and display_lines uses this syntax, so the app's calculator can check it:

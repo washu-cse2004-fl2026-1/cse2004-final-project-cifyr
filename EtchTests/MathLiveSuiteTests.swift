@@ -522,7 +522,7 @@ struct MathLiveSuiteTests {
                                                 region: region, reader: { try await reader.read(image: $0, hint: $1) }, secondLook: false,
                                                 transcribe: Self.transcriber(environment),
                                                 note: { event, fields in
-                                                    guard event != "math-remote" || fields["error"] != nil else { return }
+                                                    guard event != "math-remote" || fields["error"] != nil || fields["unchecked"] != nil else { return }
                                                     print("ETCH-LEARNER   trace \(event) \(fields.sorted { $0.key < $1.key }.map { "\($0.key)=\($0.value)" }.joined(separator: " "))")
                                                 })
             let took = ContinuousClock.now - started
@@ -559,6 +559,9 @@ struct MathLiveSuiteTests {
                 }
             case .noAnswer(let status, let reading):
                 print("ETCH-LEARNER \(item.name) (\(took)) no answer: \(status ?? "quiet") [\(reading?.kind.rawValue ?? "-")] \(reading?.latex ?? "")")
+                if let reading {
+                    print("ETCH-LEARNER     expression \(reading.expression ?? "nil") answer \(reading.answer?.expression ?? "nil") display \(reading.answer?.displayLines ?? []) work \((reading.answer?.work ?? []).map(\.math))")
+                }
                 if let status, status.contains("busy") || status.contains("in time") { busy.append(item.name) }
                 else if !item.quiet { issues.append("no answer: \(status ?? "quiet")") }
             }
