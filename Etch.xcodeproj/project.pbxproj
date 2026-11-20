@@ -210,6 +210,7 @@
 		DA208C6C50D8F4D1DD1DD40A /* ipad-attempt-20.drawing in Resources */ = {isa = PBXBuildFile; fileRef = C3704F001A7D58924D0F6F18 /* ipad-attempt-20.drawing */; };
 		DC3BF66305B2016234D8B7C1 /* PagedNotebookCanvasContainerView+Commit.swift in Sources */ = {isa = PBXBuildFile; fileRef = 18670EC8710FB7797EBEACFE /* PagedNotebookCanvasContainerView+Commit.swift */; };
 		DFD265DE8899B1BEB765476B /* NumberForm.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3E7A39E1709DBE2DAB6572A1 /* NumberForm.swift */; };
+		E03C01B061A75C6C469377D4 /* CanvasRedrawCoverTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = FCC308086F084B94781BC27A /* CanvasRedrawCoverTests.swift */; };
 		E04F63EB8244F4402DB743E9 /* PracticeSheetTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 78F88D69AEB77583BD382892 /* PracticeSheetTests.swift */; };
 		E0D82F83E7228494A984762D /* MathVerifier+DifferentialEquations.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6B8496E0458293248DAF3F71 /* MathVerifier+DifferentialEquations.swift */; };
 		E25DF7838D69ECBA624ABF42 /* GraphiteGallery.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8F9FE308B675251C0B92BB42 /* GraphiteGallery.swift */; };
@@ -485,6 +486,7 @@
 		F754AF0233423D915BBA38D6 /* MathAnalysisTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MathAnalysisTests.swift; sourceTree = "<group>"; };
 		F7E146BFB9EAA8A2DFACD659 /* NotebookExportTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NotebookExportTests.swift; sourceTree = "<group>"; };
 		FB5E01A4400658B81E4C74E9 /* PortableInk.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PortableInk.swift; sourceTree = "<group>"; };
+		FCC308086F084B94781BC27A /* CanvasRedrawCoverTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CanvasRedrawCoverTests.swift; sourceTree = "<group>"; };
 		FD8CBA451B2195EBF11A8A5E /* ipad-raised-two.drawing */ = {isa = PBXFileReference; path = "ipad-raised-two.drawing"; sourceTree = "<group>"; };
 		FE38167BC05C9FEFC26AD6F0 /* NotebookCanvasController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NotebookCanvasController.swift; sourceTree = "<group>"; };
 		FFEA4E29729708FF6F24CAC2 /* HandwritingBackfillTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HandwritingBackfillTests.swift; sourceTree = "<group>"; };
@@ -832,6 +834,7 @@
 			children = (
 				2F07A0BD3308CD95F56E5B1E /* AppStoreTests.swift */,
 				4EA35D5CBD8C3D6BBF0B9A4A /* BinderIndexTests.swift */,
+				FCC308086F084B94781BC27A /* CanvasRedrawCoverTests.swift */,
 				B80372534979B22A0409EDF1 /* CanvasStrokeCommitTests.swift */,
 				EBC92329E66F6BB631953F39 /* CanvasSystemMenuTests.swift */,
 				D6A2AB52CF4EF1C5A6ACF357 /* CircleControlTests.swift */,
@@ -1195,6 +1198,7 @@
 			files = (
 				CB2BE922E3BCF1EC3C14781A /* AppStoreTests.swift in Sources */,
 				9B99ABF8A6DC15B730685F6B /* BinderIndexTests.swift in Sources */,
+				E03C01B061A75C6C469377D4 /* CanvasRedrawCoverTests.swift in Sources */,
 				1D5F7EDD4DF9A082542A63BA /* CanvasStrokeCommitTests.swift in Sources */,
 				998EC6A15149EB630BC71749 /* CanvasSystemMenuTests.swift in Sources */,
 				22AAF1FE16593577DFE89F8B /* CircleControlTests.swift in Sources */,

@@ -211,6 +211,13 @@ final class NotebookPageSurfaceView: UIView, UIPencilInteractionDelegate {
         let zoom = Self.forcesUnitCanvasZoom
             ? 1
             : NotebookCanvasLayout.cappedRenderZoom(renderZoom, pageSize: area.size, screenScale: window?.screen.scale ?? traitCollection.displayScale)
+        let rezooms = canvasView.zoomScale != zoom
+        let size = canvasView.bounds.size, offset = canvasView.contentOffset
+        let windowMoves = abs(size.width - area.width * zoom) > 0.5 || abs(size.height - area.height * zoom) > 0.5
+            || abs(offset.x - (area.minX + inkShift) * zoom) > 0.5 || abs(offset.y - (area.minY + inkShift) * zoom) > 0.5
+        if rezooms || windowMoves {
+            coverRedraw(reason: rezooms ? "zoom \(canvasView.zoomScale) -> \(zoom)" : "canvas window moved")
+        }
         if canvasView.zoomScale != zoom || canvasView.minimumZoomScale != zoom || canvasView.maximumZoomScale != zoom {
             canvasView.transform = .identity
             canvasView.minimumZoomScale = zoom
@@ -224,6 +231,43 @@ final class NotebookPageSurfaceView: UIView, UIPencilInteractionDelegate {
         canvasView.contentSize = CGSize(width: max(inked.maxX, 1) * zoom, height: max(inked.maxY, 1) * zoom)
         canvasView.contentOffset = CGPoint(x: inked.minX * zoom, y: inked.minY * zoom)
         canvasView.center = CGPoint(x: area.midX, y: area.midY)
+    }
+
+    // PencilKit redraws every stroke when its zoom or size changes, blank until it's done, so the page flashed after a
+    // pinch (or at the next lift, when the Pencil was down as the zoom settled). A still of the ink on screen sits under
+    // the canvas meanwhile. PencilKit's canvasViewDidFinishRendering doesn't come for a rezoom, so it's held for a time.
+    static let redrawHold: Duration = .milliseconds(600)
+    private(set) var redrawCover: UIView?
+    private var redrawCoverTimeout: Task<Void, Never>?
+
+    private func coverRedraw(reason: String) {
+        guard redrawCover == nil, let window, !canvasView.drawing.strokes.isEmpty, canvasView.bounds.width > 0 else { return }
+        let onScreen = convert(window.bounds, from: window).intersection(bounds)
+        let area = canvasView.convert(onScreen, from: self).intersection(canvasView.bounds)
+        guard !onScreen.isNull, !area.isNull, area.width >= 1, area.height >= 1,
+              let still = canvasView.resizableSnapshotView(from: area, afterScreenUpdates: false, withCapInsets: .zero) else { return }
+        still.isUserInteractionEnabled = false
+        still.bounds = CGRect(origin: .zero, size: area.size)
+        still.transform = canvasView.transform
+        still.center = convert(CGPoint(x: area.midX, y: area.midY), from: canvasView)
+        insertSubview(still, belowSubview: canvasView)
+        redrawCover = still
+        Logger(subsystem: "com.cadenwarren.etch", category: "canvas").debug("Page \(self.pageID.uuidString, privacy: .public) redraws (\(reason, privacy: .public)); covering \(onScreen.debugDescription, privacy: .public) until it's done")
+        redrawCoverTimeout?.cancel()
+        redrawCoverTimeout = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: Self.redrawHold)
+            guard !Task.isCancelled else { return }
+            self?.uncoverRedraw(reason: "redraw had time to finish")
+        }
+    }
+
+    private func uncoverRedraw(reason: String) {
+        guard let still = redrawCover else { return }
+        redrawCover = nil
+        redrawCoverTimeout?.cancel()
+        redrawCoverTimeout = nil
+        Logger(subsystem: "com.cadenwarren.etch", category: "canvas").debug("Page \(self.pageID.uuidString, privacy: .public) uncovered: \(reason, privacy: .public)")
+        UIView.animate(withDuration: 0.2, animations: { still.alpha = 0 }, completion: { _ in still.removeFromSuperview() })
     }
 
     func update(
@@ -280,6 +324,7 @@ final class NotebookPageSurfaceView: UIView, UIPencilInteractionDelegate {
     func setDrawing(_ drawing: PKDrawing) {
         let shown = self.drawing
         appliedDrawing = drawing
+        uncoverRedraw(reason: "the page's ink was replaced")
         isApplyingDrawing = true
         // A PKDrawing carries its edit history and merges with newer versions of itself: an undo that puts back an
         // older copy gets merged with the canvas's state on the next stroke, and the undone ink returns. A new drawing
