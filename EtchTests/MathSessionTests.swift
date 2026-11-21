@@ -952,3 +952,40 @@ struct MathSessionTests {
     }
 
 }
+
+// Found in review: the read ran as its own task, so dismissing the "=" left it running and spending the reader's quota.
+@MainActor
+struct MathSolverCancellationTests {
+    actor Seen {
+        var cancelled = false
+        func mark() { cancelled = true }
+    }
+
+    @Test func cancellingASolveCancelsTheRead() async throws {
+        let seen = Seen()
+        let strokes = InkGestureSynthesizer.handwriting("12+7=", origin: CGPoint(x: 100, y: 300))
+        let records = strokes.map(InkGestureSession.record(for:))
+        let region = MathRegion.Region(request: .equals, strokes: records, problem: records)
+        let solving = Task {
+            await MathSolver.solve(strokes: strokes, region: region, reader: { _, _ in
+                do {
+                    try await Task.sleep(for: .seconds(30))
+                } catch {
+                    await seen.mark()
+                    throw error
+                }
+                throw CancellationError()
+            }, secondLook: false, transcribe: { _ in
+                try? await Task.sleep(for: .seconds(30))
+                return nil
+            })
+        }
+        try await Task.sleep(for: .milliseconds(200))
+        let started = ContinuousClock.now
+        solving.cancel()
+        _ = await solving.value
+        #expect(ContinuousClock.now - started < .seconds(5), "the solve ends when cancelled")
+        #expect(await seen.cancelled, "and so does the read")
+    }
+}
+

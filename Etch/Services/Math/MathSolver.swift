@@ -36,7 +36,12 @@ enum MathSolver {
         // "1053/140 to decimal", "60 mph to m/s", or an answer asked for again ("... = 1053/140 ="): worked out here
         // from what's written. With a character for every mark it's answered at once; words often draw more marks than
         // letters ("fraction" did), so otherwise the reader's reading of the same digits has to agree.
-        let page = await recognizing?.value.map(Self.decimalCommas)
+        // Both run as their own tasks, which a cancelled solve (the "=" dismissed) must cancel too, or the read goes
+        // on spending the reader's quota for an answer nobody will see.
+        let page = await withTaskCancellationHandler { await recognizing?.value } onCancel: {
+            recognizing?.cancel()
+            asking.cancel()
+        }.map(Self.decimalCommas)
         let local = page.flatMap { Self.localAnswer(for: $0, request: region.request) }
         if let page, let local, InkMath.accountsForMarks(page, strokes: region.problem) {
             asking.cancel()
@@ -44,7 +49,10 @@ enum MathSolver {
             note("math-local", ["recognized": page, "answer": local.lines.joined(separator: " | ")])
             return .answer(lines: local.lines, reading: local.reading)
         }
-        let (result, checked) = await asking.value
+        let (result, checked) = await withTaskCancellationHandler { await asking.value } onCancel: {
+            recognizing?.cancel()
+            asking.cancel()
+        }
         if let local, let page {
             let latex = Self.reading(of: result)?.latex ?? ""
             if !digits(page).isEmpty, digits(page) == digits(Self.plain(latex)) {
