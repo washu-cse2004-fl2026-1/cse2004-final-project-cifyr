@@ -385,6 +385,25 @@ struct AppStoreTests {
         #expect(store.presentedError != nil, "the writer is told the page came from an earlier copy")
     }
 
+    // Found in review: every read of a damaged page (the handwriting backfill 10 s after launch, each thumbnail) put up
+    // the alert again, in whatever notebook was open.
+    @Test func aDamagedPageIsAnnouncedOnceAndNeverFromTheBackground() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        let repository = NoteRepository(rootURL: root)
+        let store = AppStore(repository: repository)
+        let notebookID = UUID()
+        let pageID = UUID()
+        try await repository.saveDrawing(Data("not a drawing".utf8), notebookID: notebookID, pageID: pageID)
+
+        #expect(await store.readDrawing(notebookID: notebookID, pageID: pageID, announcing: false) == nil)
+        #expect(store.presentedError == nil, "the backfill only logs it")
+        #expect(await store.readDrawing(notebookID: notebookID, pageID: pageID) == nil)
+        #expect(store.presentedError != nil, "opening it says so")
+        store.presentedError = nil
+        #expect(await store.readDrawing(notebookID: notebookID, pageID: pageID) == nil)
+        #expect(store.presentedError == nil, "once")
+    }
+
     // Found in review: a page that failed to decode loaded as empty, and the next stroke overwrote its file.
     @Test func anUnreadablePageWithNoCopyIsNotReadAsEmpty() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)

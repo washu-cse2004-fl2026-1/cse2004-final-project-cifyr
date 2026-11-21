@@ -56,6 +56,7 @@ final class AppStore: ObservableObject {
     // the editor under the next word), so saves while writing only collect here; leaving the notebook or the app
     // records them all at once.
     private var unrecordedSaves: [UUID: Set<UUID>] = [:]
+    private var announcedDamage: Set<PageKey> = []
     private var recordingDeferrals = 0
     private var librarySequence: UInt64 = 0
     // Every window's root view asks for a load; a second one would replace the library already being edited.
@@ -898,7 +899,7 @@ final class AppStore: ObservableObject {
             notebook.pages.map { HandwritingBackfill.Page(notebookID: notebook.id, pageID: $0.id) }
         }
         let backfill = HandwritingBackfill(store: handwriting) { [weak self] page in
-            await self?.readDrawing(notebookID: page.notebookID, pageID: page.pageID)
+            await self?.readDrawing(notebookID: page.notebookID, pageID: page.pageID, announcing: false)
         }
         handwritingBackfill = Task(priority: .background) {
             try? await Task.sleep(for: Self.backfillDelay)
@@ -913,8 +914,11 @@ final class AppStore: ObservableObject {
 
     // The page's newest ink: still queued, or on disk once any write under way lands. Nil when the file and every kept
     // version fail to read; an editor must then refuse ink on the page, or the next save would replace the file.
-    func readDrawing(notebookID: UUID, pageID: UUID) async -> PKDrawing? {
+    // `announcing` false for reads the writer didn't ask for (the handwriting backfill): a damaged page is only logged.
+    func readDrawing(notebookID: UUID, pageID: UUID, announcing: Bool = true) async -> PKDrawing? {
         let key = PageKey(notebookID: notebookID, pageID: pageID)
+        // Once per page per launch: thumbnails and exports read a damaged page again and again.
+        let announce = announcing && !announcedDamage.contains(key)
         while let running = pageWrites[key] { await running.value }
         if let queued = unsavedDrawings[key] {
             logger.info("Page \(pageID.uuidString, privacy: .public) read from ink still waiting to save (\(queued.strokes.count) strokes)")
@@ -935,6 +939,8 @@ final class AppStore: ObservableObject {
                 do {
                     let drawing = try await Self.decoded(Data(contentsOf: version))
                     logger.notice("Page \(pageID.uuidString, privacy: .public) recovered from kept copy \(version.lastPathComponent, privacy: .public) with \(drawing.strokes.count) strokes")
+                    guard announce else { return drawing }
+                    announcedDamage.insert(key)
                     presentedError = AppError(
                         title: "Page restored from an earlier copy",
                         message: "This page's file couldn't be read (\(failure.localizedDescription)), so its copy from \(version.deletingPathExtension().lastPathComponent) is shown."
@@ -947,7 +953,10 @@ final class AppStore: ObservableObject {
         } catch {
             logger.error("Could not list kept copies of page \(pageID.uuidString, privacy: .public): \(String(reflecting: error), privacy: .public)")
         }
-        report("Could not load this page's drawing; it won't take ink until it can be read", failure)
+        if announce {
+            announcedDamage.insert(key)
+            report("Could not load this page's drawing; it won't take ink until it can be read", failure)
+        }
         return nil
     }
 
@@ -1077,18 +1086,24 @@ final class AppStore: ObservableObject {
             }
         }
         logger.info("Saving before the app is suspended; background task \(self.suspendTaskID.rawValue)")
+        let taskID = suspendTaskID
         Task {
             repeat {
                 suspendSaveAgain = false
                 await suspendPreparation?.run()
                 await saveUnsavedDrawings(reason: "app left the foreground")
-            } while suspendSaveAgain && suspendTaskID != .invalid
-            endSuspendTask()
+            } while suspendSaveAgain && suspendTaskID == taskID
+            // Its own task only: one that ran out of time was ended already, and the current one may be a newer
+            // save's, still writing.
+            endSuspendTask(only: taskID)
         }
     }
 
-    private func endSuspendTask() {
-        guard suspendTaskID != .invalid else { return }
+    private func endSuspendTask(only taskID: UIBackgroundTaskIdentifier? = nil) {
+        guard suspendTaskID != .invalid, taskID == nil || taskID == suspendTaskID else {
+            logger.info("A suspend save finished after its background time ended; leaving the current task \(self.suspendTaskID.rawValue) running")
+            return
+        }
         UIApplication.shared.endBackgroundTask(suspendTaskID)
         suspendTaskID = .invalid
     }
