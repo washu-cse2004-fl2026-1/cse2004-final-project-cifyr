@@ -205,3 +205,194 @@ struct EtchAccountTests {
         controller.isEnabled = false
     }
 }
+
+// Signing in to a different account used to merge this iPad's notebooks into it. Now each account keeps its own
+// library here: the old one is set aside, uploaded first when signing out, and comes back when that account returns.
+@Suite(.serialized)
+@MainActor
+struct AccountSwitchTests {
+    private let config = EtchAccountConfig(googleClientID: "123-abc.apps.googleusercontent.com", syncURL: URL(string: "https://sync.etch.test")!)
+
+    private final class Calls {
+        var owner: NoteRepository.Owner?
+        var switched: [String] = []
+        var claimed: [String] = []
+        var failSwitch = false
+    }
+
+    private func hooks(_ calls: Calls) -> SyncController.AccountLibraries {
+        SyncController.AccountLibraries(
+            owner: { calls.owner },
+            claim: { calls.claimed.append($0.userID); calls.owner = $0 },
+            switchTo: { owner in
+                if calls.failSwitch { throw CocoaError(.fileWriteNoPermission) }
+                calls.switched.append(owner.userID)
+                calls.owner = owner
+            }
+        )
+    }
+
+    private func engine(_ local: MemoryLocal, _ remote: MemoryRemote) -> SyncEngine {
+        SyncEngine(local: local, remote: remote,
+                   stateStore: SyncStateStore(url: FileManager.default.temporaryDirectory.appendingPathComponent("switch-\(UUID().uuidString)/s.json")),
+                   deviceName: "Test")
+    }
+
+    private func waitUntil(_ condition: () async -> Bool) async throws {
+        for _ in 0..<300 where !(await condition()) { try await Task.sleep(for: .milliseconds(10)) }
+    }
+
+    @Test func whoOwnsTheLibraryDecidesWhatSigningInDoes() {
+        #expect(SyncController.accountChange(owner: nil, signingIn: "a") == .claim)
+        #expect(SyncController.accountChange(owner: "a", signingIn: "a") == .same)
+        #expect(SyncController.accountChange(owner: "a", signingIn: "b") == .switchLibrary)
+    }
+
+    @Test func anotherAccountGetsItsOwnLibraryBeforeAnyRound() async throws {
+        let store = MathKeyStore(service: "com.cadenwarren.etch.account-tests.\(UUID().uuidString)")
+        defer { try? store.delete() }
+        let account = EtchAccount(config: config, store: store)
+        let defaults = try #require(UserDefaults(suiteName: "AccountSwitch-\(UUID().uuidString)"))
+        let calls = Calls()
+        calls.owner = NoteRepository.Owner(userID: "google.a", email: nil)
+        let local = MemoryLocal(LibrarySnapshot(notebooks: [Notebook.make(name: "A's notes")]))
+        let remote = MemoryRemote()
+        let controller = SyncController(engine: engine(local, remote), defaults: defaults, account: account, libraries: hooks(calls))
+        controller.libraryDidLoad()
+
+        try account.save(EtchSession(token: "t", userID: "google.b", email: "b@x.com"))
+        try await waitUntil { controller.isEnabled }
+        #expect(calls.switched == ["google.b"])
+        #expect(controller.isEnabled)
+        controller.isEnabled = false
+    }
+
+    @Test func aSwitchThatFailsKeepsSyncOffSoNothingMixes() async throws {
+        let store = MathKeyStore(service: "com.cadenwarren.etch.account-tests.\(UUID().uuidString)")
+        defer { try? store.delete() }
+        let account = EtchAccount(config: config, store: store)
+        let defaults = try #require(UserDefaults(suiteName: "AccountSwitch-\(UUID().uuidString)"))
+        let calls = Calls()
+        calls.owner = NoteRepository.Owner(userID: "google.a", email: nil)
+        calls.failSwitch = true
+        let remote = MemoryRemote()
+        let controller = SyncController(engine: engine(MemoryLocal(LibrarySnapshot()), remote), defaults: defaults, account: account, libraries: hooks(calls))
+        controller.libraryDidLoad()
+
+        try account.save(EtchSession(token: "t", userID: "google.b", email: nil))
+        try await waitUntil { controller.accountProblem != nil }
+        #expect(!controller.isEnabled)
+        #expect(controller.accountProblem?.contains("don't mix") == true)
+        #expect(await remote.writes.isEmpty, "nothing went to the new account")
+    }
+
+    @Test func aFirstSignInClaimsTheLibraryAndUploadsIt() async throws {
+        let store = MathKeyStore(service: "com.cadenwarren.etch.account-tests.\(UUID().uuidString)")
+        defer { try? store.delete() }
+        let account = EtchAccount(config: config, store: store)
+        let defaults = try #require(UserDefaults(suiteName: "AccountSwitch-\(UUID().uuidString)"))
+        let calls = Calls()
+        let controller = SyncController(engine: nil, defaults: defaults, account: account, libraries: hooks(calls))
+        controller.libraryDidLoad()
+        try account.save(EtchSession(token: "t", userID: "google.a", email: nil))
+        try await waitUntil { controller.isEnabled }
+        #expect(calls.claimed == ["google.a"])
+        #expect(calls.switched.isEmpty)
+    }
+
+    @Test func signingOutUploadsFirst() async throws {
+        let store = MathKeyStore(service: "com.cadenwarren.etch.account-tests.\(UUID().uuidString)")
+        defer { try? store.delete() }
+        let account = EtchAccount(config: config, store: store)
+        try account.save(EtchSession(token: "t", userID: "google.a", email: nil))
+        let defaults = try #require(UserDefaults(suiteName: "AccountSwitch-\(UUID().uuidString)"))
+        let remote = MemoryRemote()
+        let local = MemoryLocal(LibrarySnapshot())
+        let controller = SyncController(engine: engine(local, remote), defaults: defaults, account: account)
+        controller.libraryDidLoad()
+        try await waitUntil { controller.status == .upToDate }
+        // Written just before signing out: the edit's own round is seconds away.
+        let notebook = Notebook.make(name: "Last minute")
+        await local.add(notebook)
+
+        let result = await controller.signOut()
+        #expect(result == .signedOut)
+        #expect(await remote.data(SyncPaths.notebook(notebook.id)) != nil, "uploaded before the session went")
+        #expect(account.session == nil)
+        #expect(!controller.isEnabled)
+    }
+
+    @Test func aSignOutWhoseUploadFailsAsksFirst() async throws {
+        let store = MathKeyStore(service: "com.cadenwarren.etch.account-tests.\(UUID().uuidString)")
+        defer { try? store.delete() }
+        let account = EtchAccount(config: config, store: store)
+        try account.save(EtchSession(token: "t", userID: "google.a", email: nil))
+        let defaults = try #require(UserDefaults(suiteName: "AccountSwitch-\(UUID().uuidString)"))
+        let notebook = Notebook.make(name: "Offline")
+        let remote = MemoryRemote()
+        await remote.setRefused([SyncPaths.notebook(notebook.id)])
+        let controller = SyncController(engine: engine(MemoryLocal(LibrarySnapshot(notebooks: [notebook])), remote), defaults: defaults, account: account)
+        controller.libraryDidLoad()
+
+        guard case .notUploaded = await controller.signOut() else {
+            Issue.record("signed out with an upload that failed")
+            return
+        }
+        #expect(account.session != nil, "still signed in until the writer says otherwise")
+        #expect(await controller.signOut(force: true) == .signedOut)
+        #expect(account.session == nil)
+    }
+}
+
+// The files behind switching: one library per account on this iPad, moved aside and back, never merged.
+struct AccountLibraryFilesTests {
+    @Test func eachAccountsLibraryComesBackAsItWasLeft() async throws {
+        let documents = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        let root = documents.appendingPathComponent("Etch Library", isDirectory: true)
+        let state = documents.appendingPathComponent("Support/state.json")
+        let repository = NoteRepository(rootURL: root)
+        let a = NoteRepository.Owner(userID: "google.a", email: "a@x.com"), b = NoteRepository.Owner(userID: "google.b", email: nil)
+        try await repository.setOwner(a)
+        let notebook = Notebook.make(name: "A's")
+        try await repository.saveLibrary(LibrarySnapshot(notebooks: [notebook]))
+        try await repository.saveDrawing(Data("a ink".utf8), notebookID: notebook.id, pageID: notebook.pages[0].id)
+        try FileManager.default.createDirectory(at: state.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data("a state".utf8).write(to: state)
+
+        try await repository.switchLibrary(to: b, carrying: [state])
+        #expect(try await repository.loadLibrary().notebooks.isEmpty, "b starts empty, for sync to fill")
+        #expect(await repository.owner() == b)
+        #expect(!FileManager.default.fileExists(atPath: state.path), "a's sync state went with a's library")
+        try await repository.saveLibrary(LibrarySnapshot(notebooks: [Notebook.make(name: "B's")]))
+        try Data("b state".utf8).write(to: state)
+
+        try await repository.switchLibrary(to: a, carrying: [state])
+        #expect(try await repository.loadLibrary().notebooks.map(\.name) == ["A's"])
+        #expect(try await repository.loadDrawing(notebookID: notebook.id, pageID: notebook.pages[0].id) == Data("a ink".utf8))
+        #expect(try Data(contentsOf: state) == Data("a state".utf8))
+        #expect(await repository.owner() == a)
+
+        try await repository.switchLibrary(to: b, carrying: [state])
+        #expect(try await repository.loadLibrary().notebooks.map(\.name) == ["B's"])
+        #expect(try Data(contentsOf: state) == Data("b state".utf8))
+    }
+
+    @MainActor
+    @Test func theAppOpensTheOtherAccountsLibrary() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true).appendingPathComponent("Etch Library")
+        let repository = NoteRepository(rootURL: root)
+        let store = AppStore(repository: repository)
+        await store.load()
+        await store.claimLibrary(for: NoteRepository.Owner(userID: "google.a", email: nil))
+        let mine = try #require(await store.createNotebook(name: "Mine"))
+        await store.openNotebook(id: mine)
+        let generation = store.editorGeneration
+
+        try await store.switchAccountLibrary(to: NoteRepository.Owner(userID: "google.b", email: nil), carrying: [])
+        #expect(!store.library.notebooks.contains { $0.id == mine })
+        #expect(store.library.notebooks.count == 1)
+        #expect(store.selectedNotebook?.isQuickNote == true)
+        #expect(store.editorGeneration != generation, "the editor is rebuilt on the other library")
+        #expect(await store.libraryOwner()?.userID == "google.b")
+    }
+}

@@ -26,6 +26,7 @@ actor MemoryLocal: SyncLocal {
     func setPendingInk(_ keys: Set<String>) { pendingInk = keys }
     func setSavedRightAfterPull(_ ink: [String: Data]) { savedRightAfterPull = ink }
     func setEditDuringRound(_ edit: (@Sendable (inout LibrarySnapshot) -> Void)?) { editDuringRound = edit }
+    func add(_ notebook: Notebook) { library.notebooks.append(notebook) }
     func edit(_ change: (inout LibrarySnapshot) -> Void) { change(&library) }
 
     private func nextStamp(_ data: Data) -> FileStamp {

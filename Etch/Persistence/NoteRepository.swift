@@ -249,6 +249,76 @@ actor NoteRepository {
         return directory.appendingPathComponent(filename)
     }
 
+    // MARK: Accounts
+
+    // Which Etch account this library syncs with; nil before it ever synced.
+    struct Owner: Codable, Equatable, Sendable {
+        var userID: String
+        var email: String?
+    }
+
+    private var ownerURL: URL { rootURL.appendingPathComponent("account.json") }
+    private var accountsURL: URL { rootURL.deletingLastPathComponent().appendingPathComponent("Etch Accounts", isDirectory: true) }
+
+    private static func accountFolderName(_ userID: String) -> String {
+        String(userID.map { $0.isLetter || $0.isNumber || $0 == "-" || $0 == "_" ? $0 : "_" })
+    }
+
+    func owner() -> Owner? {
+        guard let data = try? Data(contentsOf: ownerURL) else { return nil }
+        do {
+            return try decoder.decode(Owner.self, from: data)
+        } catch {
+            logger.error("The library's account record doesn't read; treating the library as unclaimed: \(String(reflecting: error), privacy: .public)")
+            return nil
+        }
+    }
+
+    func setOwner(_ owner: Owner) throws {
+        try prepareRoot()
+        try encoder.encode(owner).write(to: ownerURL, options: .atomic)
+        logger.info("This library now syncs with account \(owner.userID, privacy: .private)")
+    }
+
+    // Sets this library aside for its account under "Etch Accounts" and opens the one kept for `account`, or an
+    // empty one. `carrying`: files outside the library that belong to it (sync's state), moved with it both ways.
+    func switchLibrary(to account: Owner, carrying: [URL]) throws {
+        let current = owner()
+        let leaving = accountsURL.appendingPathComponent(Self.accountFolderName(current?.userID ?? "unclaimed-\(UUID().uuidString)"), isDirectory: true)
+        var parked = leaving.appendingPathComponent("Library", isDirectory: true)
+        try fileManager.createDirectory(at: leaving, withIntermediateDirectories: true)
+        if fileManager.fileExists(atPath: parked.path) {
+            // Never written over: an older copy for the same account stays beside this one.
+            parked = leaving.appendingPathComponent("Library \(Date.now.formatted(Self.versionStamp))", isDirectory: true)
+        }
+        if fileManager.fileExists(atPath: rootURL.path) {
+            try fileManager.moveItem(at: rootURL, to: parked)
+        } else {
+            try fileManager.createDirectory(at: parked, withIntermediateDirectories: true)
+        }
+        for file in carrying where fileManager.fileExists(atPath: file.path) {
+            try fileManager.moveItem(at: file, to: parked.appendingPathComponent("carried-\(file.lastPathComponent)"))
+        }
+        logger.notice("Set the library of \(current?.userID ?? "no account", privacy: .private) aside at \(parked.lastPathComponent, privacy: .public)")
+
+        let kept = accountsURL.appendingPathComponent(Self.accountFolderName(account.userID), isDirectory: true).appendingPathComponent("Library", isDirectory: true)
+        if fileManager.fileExists(atPath: kept.path) {
+            try fileManager.moveItem(at: kept, to: rootURL)
+            for file in carrying {
+                let saved = rootURL.appendingPathComponent("carried-\(file.lastPathComponent)")
+                guard fileManager.fileExists(atPath: saved.path) else { continue }
+                try fileManager.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+                try fileManager.moveItem(at: saved, to: file)
+            }
+            logger.notice("Opened the library kept on this iPad for \(account.userID, privacy: .private)")
+        } else {
+            logger.notice("No library kept here for \(account.userID, privacy: .private); starting an empty one for sync to fill")
+        }
+        forgetFolders()
+        primaryLibraryReads = true
+        try setOwner(account)
+    }
+
     // MARK: Recently deleted
 
     private var trashURL: URL { rootURL.appendingPathComponent("Recently Deleted", isDirectory: true) }

@@ -247,7 +247,8 @@ private struct SyncSettingsSection: View {
         GraphiteFormSection(title: "Sync",
                             note: "Signed in, your notebooks are kept on Etch's server and merged with your other devices, and you'll "
                                 + "be able to open them in a browser. Nothing is deleted because it's missing; when two devices change "
-                                + "the same page, both versions are kept.") {
+                                + "the same page, both versions are kept. Each Google account keeps its own notebooks: signing in to "
+                                + "another sets this iPad's aside, and they come back when you sign in to theirs again.") {
             if let account = sync.account {
                 SyncAccountRows(sync: sync, account: account)
             } else {
@@ -261,6 +262,7 @@ private struct SyncSettingsSection: View {
 private struct SyncAccountRows: View {
     @ObservedObject var sync: SyncController
     @ObservedObject var account: EtchAccount
+    @State private var notUploaded: String?
 
     var body: some View {
         if account.needsSignIn {
@@ -277,12 +279,32 @@ private struct SyncAccountRows: View {
             GraphiteFormButton(title: "Sync Now", icon: .sync) { sync.syncNow() }
                 .disabled(sync.isSyncing)
                 .accessibilityIdentifier("sync-now")
-            GraphiteFormButton(title: "Sign Out", icon: .back, isDestructive: true) { account.signOut() }
-                .accessibilityIdentifier("sync-sign-out")
+            GraphiteFormButton(title: sync.isSigningOut ? "Uploading, Then Signing Out…" : "Sign Out", icon: .back, isDestructive: true,
+                               isEnabled: !sync.isSigningOut) {
+                Task {
+                    if case .notUploaded(let why) = await sync.signOut() { notUploaded = why }
+                }
+            }
+            .accessibilityIdentifier("sync-sign-out")
+            .confirmationDialog("Some changes haven't reached your account",
+                                isPresented: Binding(get: { notUploaded != nil }, set: { if !$0 { notUploaded = nil } }),
+                                titleVisibility: .visible) {
+                Button("Sign Out Anyway", role: .destructive) {
+                    notUploaded = nil
+                    Task { await sync.signOut(force: true) }
+                }
+                Button("Stay Signed In", role: .cancel) { notUploaded = nil }
+            } message: {
+                Text("\(notUploaded ?? ""). They stay on this iPad and go up the next time you sign in to this account.")
+            }
         } else {
             GraphiteFormButton(title: account.isSigningIn ? "Signing In…" : "Sign in with Google", icon: .sync,
                                isEnabled: !account.isSigningIn) { account.signIn() }
                 .accessibilityIdentifier("sync-sign-in")
+        }
+        if let problem = sync.accountProblem {
+            GraphiteFormNote(text: problem, isProblem: true)
+                .accessibilityIdentifier("sync-account-problem")
         }
         if let problem = account.problem {
             GraphiteFormNote(text: problem, isProblem: true)

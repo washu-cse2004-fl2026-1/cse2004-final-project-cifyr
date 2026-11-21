@@ -422,6 +422,44 @@ final class AppStore: ObservableObject {
         await load()
     }
 
+    // Another account signed in: this library goes aside for the account it synced with, and the new account's own
+    // (kept here from before, or empty for sync to fill) opens in its place. Nothing is merged between accounts.
+    func switchAccountLibrary(to owner: NoteRepository.Owner, carrying: [URL]) async throws {
+        guard isLoaded, !libraryLoadFailed else { throw SyncError.libraryNotReady }
+        await saveUnsavedDrawings(reason: "switching to another account's library")
+        for task in saveTasks.values { task.cancel() }
+        saveTasks.removeAll()
+        unsavedDrawings.removeAll()
+        unrecordedSaves.removeAll()
+        logger.notice("Switching from \(self.library.notebooks.count) notebooks to the library of account \(owner.userID, privacy: .private)")
+        try await repository.switchLibrary(to: owner, carrying: carrying)
+        library = try await repository.loadLibrary()
+        if !library.notebooks.contains(where: \.isQuickNote) {
+            var quickNote = Notebook.make(name: Self.quickNotesName, paper: .dotted, isQuickNote: true)
+            quickNote.lastOpenedAt = .now
+            library.notebooks.append(quickNote)
+            try await writeLibrary()
+        }
+        selectedFolderID = nil
+        selectedNotebookID = Self.launchNotebookID(in: library)
+        if let id = selectedNotebookID { UserDefaults.standard.set(id.uuidString, forKey: Self.lastNotebookKey) }
+        editorGeneration &+= 1
+        await refreshRecentlyDeleted()
+        logger.notice("Opened account \(owner.userID, privacy: .private)'s library: \(self.library.notebooks.count) notebooks")
+    }
+
+    func libraryOwner() async -> NoteRepository.Owner? {
+        await repository.owner()
+    }
+
+    func claimLibrary(for owner: NoteRepository.Owner) async {
+        do {
+            try await repository.setOwner(owner)
+        } catch {
+            logger.error("Couldn't record which account this library syncs with: \(String(reflecting: error), privacy: .public)")
+        }
+    }
+
     func openQuickNote() async {
         guard !libraryLoadFailed else {
             logger.error("Not opening Quick Notes: the library failed to load, so its ink would be recorded nowhere")

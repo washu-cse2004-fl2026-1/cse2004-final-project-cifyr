@@ -32,7 +32,38 @@ final class SyncController: ObservableObject {
     // Conflicts from the most recent round that had any, as logged.
     @Published private(set) var lastConflicts: [String] = []
 
+    // Sign Out is uploading this iPad's changes first.
+    @Published private(set) var isSigningOut = false
+    // An account switch that couldn't set the old library aside; sync stays off rather than merge the two.
+    @Published private(set) var accountProblem: String?
+
     var isSyncing: Bool { status == .syncing }
+
+    // This iPad keeps one library per account (AppStore and NoteRepository in the app). Nil: tests that don't sign in.
+    struct AccountLibraries {
+        var owner: @MainActor () async -> NoteRepository.Owner?
+        var claim: @MainActor (NoteRepository.Owner) async -> Void
+        var switchTo: @MainActor (NoteRepository.Owner) async throws -> Void
+    }
+
+    enum AccountChange: Equatable {
+        // A library that never synced: its notebooks join the account.
+        case claim
+        case same
+        // Another account's library: set aside, never merged.
+        case switchLibrary
+    }
+
+    static func accountChange(owner: String?, signingIn: String) -> AccountChange {
+        guard let owner else { return .claim }
+        return owner == signingIn ? .same : .switchLibrary
+    }
+
+    enum SignOutResult: Equatable {
+        case signedOut
+        // The last upload didn't finish; signing out anyway leaves those changes on this iPad for the next sign-in.
+        case notUploaded(String)
+    }
 
     var statusText: String {
         switch status {
@@ -67,6 +98,8 @@ final class SyncController: ObservableObject {
     private var syncedVersion: Int?
     private var editSync: Task<Void, Never>?
     private let watchesICloud: Bool
+    private let libraries: AccountLibraries?
+    private let carriedFiles: [URL]
     private let logger = SyncLog.logger
     private var libraryLoaded = false
     private var running: Task<Void, Never>?
@@ -85,9 +118,12 @@ final class SyncController: ObservableObject {
     // no R2 operation; a round (two list calls, plus the files that changed) runs only when it moved.
     init(engine: SyncEngine?, defaults: UserDefaults = .standard, periodicInterval: Duration = .seconds(20), watchesICloud: Bool = false,
          account: EtchAccount? = nil, libraryVersion: (@Sendable () async throws -> Int)? = nil,
-         fullRoundInterval: TimeInterval = 10 * 60, editDelay: Duration = .seconds(8)) {
+         fullRoundInterval: TimeInterval = 10 * 60, editDelay: Duration = .seconds(8),
+         libraries: AccountLibraries? = nil, carriedFiles: [URL] = []) {
         self.engine = engine
         self.account = account
+        self.libraries = libraries
+        self.carriedFiles = carriedFiles
         self.libraryVersion = libraryVersion
         self.fullRoundInterval = fullRoundInterval
         self.editDelay = editDelay
@@ -102,9 +138,15 @@ final class SyncController: ObservableObject {
         account?.onChange = { [weak self] session in
             guard let self else { return }
             self.logger.notice("Etch account \(session == nil ? "signed out" : "signed in", privacy: .public); sync turns \(session == nil ? "off" : "on", privacy: .public)")
-            // Signed in again after the server refused the old session: sync was on all along, so it just goes now.
-            if session != nil, self.isEnabled, self.status == .noAccount { self.syncNow() }
-            self.isEnabled = session != nil
+            guard let session else {
+                self.isEnabled = false
+                return
+            }
+            guard self.libraries != nil, self.libraryLoaded else {
+                self.enableSync()
+                return
+            }
+            Task { await self.signedIn(session) }
         }
         // A session saved earlier keeps sync on; none keeps it off, whatever was stored.
         if let account, (account.session != nil) != isEnabled { isEnabled = account.session != nil }
@@ -139,7 +181,13 @@ final class SyncController: ObservableObject {
             deviceName: UIDevice.current.name,
             learner: LearnerStore.shared
         )
-        let controller = SyncController(engine: engine, account: EtchAccount(), libraryVersion: { try await remote.libraryVersion() })
+        let libraries = AccountLibraries(
+            owner: { await store.libraryOwner() },
+            claim: { await store.claimLibrary(for: $0) },
+            switchTo: { try await store.switchAccountLibrary(to: $0, carrying: [stateURL]) }
+        )
+        let controller = SyncController(engine: engine, account: EtchAccount(), libraryVersion: { try await remote.libraryVersion() },
+                                        libraries: libraries, carriedFiles: [stateURL])
         store.onLocalChange = { [weak controller] in controller?.localChanged() }
         return controller
     }
@@ -159,8 +207,86 @@ final class SyncController: ObservableObject {
         requestSync("asked from settings", safePoint: false)
     }
 
+    // Signed in again after the server refused the old session: sync was on all along, so it just goes now.
+    private func enableSync() {
+        if isEnabled, status == .noAccount { syncNow() }
+        isEnabled = true
+    }
+
+    // Sync starts only once the library is the signed-in account's own.
+    private func signedIn(_ session: EtchSession) async {
+        guard let libraries else {
+            enableSync()
+            return
+        }
+        let owner = await libraries.owner()
+        let signingIn = NoteRepository.Owner(userID: session.userID, email: session.email)
+        switch Self.accountChange(owner: owner?.userID, signingIn: session.userID) {
+        case .claim:
+            logger.notice("Library had no account; it now syncs with the one signed in")
+            await libraries.claim(signingIn)
+        case .same:
+            break
+        case .switchLibrary:
+            logger.notice("Another account signed in; setting this library aside instead of merging it")
+            isEnabled = false
+            while let current = running { await current.value }
+            do {
+                try await libraries.switchTo(signingIn)
+                accountProblem = nil
+            } catch {
+                logger.error("Couldn't switch to the new account's library; sync stays off: \(String(reflecting: error), privacy: .public)")
+                accountProblem = "Couldn't open this account's notebooks (\(error.localizedDescription)). Sync is off so the two accounts' notebooks don't mix."
+                return
+            }
+        }
+        enableSync()
+    }
+
+    // Uploads what this iPad has before the session goes, so nothing waits on an iPad that's no longer signed in.
+    @discardableResult
+    func signOut(force: Bool = false) async -> SignOutResult {
+        guard let account else { return .signedOut }
+        if !force, isEnabled, libraryLoaded, let engine {
+            isSigningOut = true
+            defer { isSigningOut = false }
+            editSync?.cancel()
+            while let current = running { await current.value }
+            logger.info("Uploading before signing out")
+            let round = Task { try await engine.run(safePoint: true) }
+            running = Task { _ = try? await round.value }
+            status = .syncing
+            defer { running = nil }
+            do {
+                var report = try await round.value
+                // Edited while it ran: once more picks those up.
+                if !report.skippedWhileEditing.isEmpty { report = try await engine.run(safePoint: true) }
+                lastSyncedAt = report.finishedAt
+                defaults.set(report.finishedAt, forKey: Self.lastSyncedKey)
+                guard report.failures.isEmpty, report.waitingForDownload.isEmpty, report.skippedWhileEditing.isEmpty else {
+                    let why = report.failures.first ?? "some changes are still on their way"
+                    logger.error("Not signing out yet: the last upload didn't finish: \(why, privacy: .public)")
+                    status = .failed(why)
+                    return .notUploaded(why)
+                }
+                status = .upToDate
+            } catch {
+                logger.error("Not signing out yet: the last upload failed: \(String(reflecting: error), privacy: .public)")
+                status = .failed(error.localizedDescription)
+                return .notUploaded(error.localizedDescription)
+            }
+        }
+        account.signOut()
+        return .signedOut
+    }
+
     func libraryDidLoad() {
         libraryLoaded = true
+        // A library from before accounts were recorded, or a switch cut short by a quit: settled before any round.
+        if let session = account?.session, libraries != nil {
+            Task { await self.signedIn(session) }
+            return
+        }
         guard isEnabled else { return }
         startWatching()
         startPeriodic()
