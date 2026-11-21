@@ -130,6 +130,14 @@ final class ActivePageState: ObservableObject {
             write()
         }
     }
+
+    // The page a reopened notebook was put back on: it's already remembered, and a remember still waiting from the
+    // canvas's first layout (always page 1) would write over it.
+    func restored(_ pageID: UUID) {
+        rememberTask?.cancel()
+        rememberTask = nil
+        id = pageID
+    }
 }
 
 // "Page 2 of 3", plus the stroke count UI tests read; only this re-renders when the page on screen changes.

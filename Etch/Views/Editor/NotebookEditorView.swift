@@ -985,13 +985,13 @@ struct NotebookEditorView: View {
             return
         }
         if let saved, saved.pageID == target, canvasController.restore(saved) {
-            activePage.id = target
+            activePage.restored(target)
             return
         }
         guard canvasMode == .pages, target != pages.first?.id else { return }
         logger.info("Reopening notebook \(notebookID.uuidString, privacy: .public) on its last page \(target.uuidString, privacy: .public)")
         canvasController.scrollToPage(id: target, animated: false)
-        activePage.id = target
+        activePage.restored(target)
     }
 
     private func waitForCanvas(pageID: UUID) async -> Bool {
@@ -1086,6 +1086,9 @@ struct NotebookEditorView: View {
     }
 
     private static func settle(_ session: InkGestureSession) {
+        // Leaving the notebook or the app ends listening, and the phrase still being said is written while the page is
+        // here to take it; otherwise the mic stays on and later phrases go nowhere.
+        session.stopDictation(reason: nil)
         session.flushDeferred()
         session.dismissProposal(reason: "editor left")
         session.endSelection()

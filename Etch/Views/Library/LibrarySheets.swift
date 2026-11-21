@@ -52,6 +52,8 @@ struct NameEntrySheet: View {
     let prompt: String
     let onSave: (String) async -> Void
     @State private var value: String
+    // Return and then Save, or a double tap, while the first save is still writing would save twice.
+    @State private var isSaving = false
     @FocusState private var isFocused: Bool
 
     init(title: String, prompt: String, initialValue: String = "", onSave: @escaping (String) async -> Void) {
@@ -79,7 +81,7 @@ struct NameEntrySheet: View {
                     ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
                     ToolbarItem(placement: .confirmationAction) {
                         Button("Save", action: save)
-                            .disabled(trimmed.isEmpty)
+                            .disabled(trimmed.isEmpty || isSaving)
                     }
                 }
         }
@@ -90,7 +92,8 @@ struct NameEntrySheet: View {
     private var trimmed: String { value.trimmingCharacters(in: .whitespacesAndNewlines) }
 
     private func save() {
-        guard !trimmed.isEmpty else { return }
+        guard !trimmed.isEmpty, !isSaving else { return }
+        isSaving = true
         Task { await onSave(trimmed); dismiss() }
     }
 }

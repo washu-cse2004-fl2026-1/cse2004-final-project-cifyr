@@ -37,12 +37,25 @@ extension PagedNotebookCanvasContainerView {
             return
         }
 
+        // The page on screen stays on screen when pages are added, deleted or moved around it; the content's own
+        // center would land on whichever page now sits there.
+        let anchor = currentLayout == nil ? nil : activePageID.flatMap { id -> (id: UUID, origin: CGPoint, center: CGPoint)? in
+            guard let frame = pageViews[id]?.frame, frame != .zero,
+                  let center = visibleContentCenter(zoomScale: scrollView.zoomScale) else { return nil }
+            return (id, frame.origin, center)
+        }
         for (index, item) in items.enumerated() {
             pageViews[item.id]?.frame = index < layout.pageFrames.count ? layout.pageFrames[index] : .zero
         }
-        guard layout != currentLayout else { return }
-        resizeContent(to: layout)
-        setNeedsLayout()
+        if layout != currentLayout {
+            resizeContent(to: layout)
+            setNeedsLayout()
+        }
+        if let anchor, let frame = pageViews[anchor.id]?.frame, frame != .zero, frame.origin != anchor.origin {
+            logger.info("Keeping page \(anchor.id.uuidString, privacy: .public) in view: it moved from \(anchor.origin.y) to \(frame.minY)")
+            restoreVisibleCenter(CGPoint(x: anchor.center.x - anchor.origin.x + frame.minX, y: anchor.center.y - anchor.origin.y + frame.minY),
+                                 zoomScale: scrollView.zoomScale)
+        }
     }
 
     private func configureCanvasContent(_ layout: NotebookCanvasLayout) {

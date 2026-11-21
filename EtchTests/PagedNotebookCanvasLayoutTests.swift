@@ -419,6 +419,34 @@ struct PagedNotebookCanvasLayoutTests {
         container.willMove(toWindow: nil)
     }
 
+    // Found in review: adding, deleting or moving pages kept the content's center, so a different page came on screen.
+    @MainActor
+    @Test func thePageOnScreenStaysWhenPagesChangeAroundIt() throws {
+        let pages = (0..<6).map { NotePage.make(order: $0) }
+        let configuration = DrawingToolConfiguration(kind: .pen, color: .black, width: 4, fingerDrawing: false)
+        func items(_ list: [NotePage]) -> [NotebookCanvasPage] { list.map { NotebookCanvasPage(page: $0, drawing: PKDrawing(), assetURL: nil) } }
+        let container = PagedNotebookCanvasContainerView(frame: CGRect(x: 0, y: 0, width: 1_032, height: 1_376))
+        container.update(pages: items(pages), mode: .pages, configuration: configuration)
+        container.layoutIfNeeded()
+        container.scrollToPage(id: pages[4].id, animated: false)
+        container.updateActivePage()
+        #expect(container.activePageID == pages[4].id)
+
+        container.update(pages: items(Array(pages.dropFirst())), mode: .pages, configuration: configuration)
+        container.layoutIfNeeded()
+        #expect(container.activePageID == pages[4].id, "deleting page 1 keeps page 5 on screen")
+
+        let added = NotePage.make(order: 0)
+        container.update(pages: items([added] + Array(pages.dropFirst())), mode: .pages, configuration: configuration)
+        container.layoutIfNeeded()
+        #expect(container.activePageID == pages[4].id, "adding a page above keeps it too")
+
+        container.update(pages: items([pages[4], added] + pages.dropFirst().filter { $0.id != pages[4].id }), mode: .pages, configuration: configuration)
+        container.layoutIfNeeded()
+        #expect(container.activePageID == pages[4].id, "and moving it to the front follows it")
+        container.willMove(toWindow: nil)
+    }
+
     // A rotation while zoomed in keeps the same spot in the middle of the screen.
     @MainActor
     @Test func resizingWhileZoomedKeepsTheCenterInView() {
@@ -739,5 +767,24 @@ struct PageDrawingLoadTests {
         // Records the premise: if fresh empty drawings ever compare equal, the shared one is no longer needed.
         let freshAreEqual = PKDrawing() == PKDrawing()
         print("PKDrawing() == PKDrawing(): \(freshAreEqual)")
+    }
+}
+
+// Found in review: reopening on page 4 left a remember of page 1, from the canvas's first layout, to write over it.
+@MainActor
+struct ActivePageRestoreTests {
+    @Test func aRestoredPageIsntOverwrittenByTheFirstLayoutsPage() async throws {
+        let state = ActivePageState()
+        var written: [String] = []
+        state.id = UUID()
+        state.remember(after: .milliseconds(50)) { written.append("page 1") }
+        let restored = UUID()
+        state.restored(restored)
+        try await Task.sleep(for: .milliseconds(200))
+        #expect(written.isEmpty)
+        #expect(state.id == restored)
+        state.remember(after: .milliseconds(10)) { written.append("page 5") }
+        try await Task.sleep(for: .milliseconds(150))
+        #expect(written == ["page 5"], "later scrolling is remembered as before")
     }
 }
