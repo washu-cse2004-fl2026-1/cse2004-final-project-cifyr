@@ -122,7 +122,8 @@ async function keepConflict(env: FilesEnv, user: string, path: string, current: 
   const body = await env.FILES.get(current.key);
   if (!body) return;
   const key = `${conflictsPrefix(user, path)}${current.uploaded.getTime()}-${crypto.randomUUID()}`;
-  await env.FILES.put(key, await body.arrayBuffer());
+  // Streamed, not buffered: a large page beside the incoming body held twice its size, past the isolate's memory.
+  await env.FILES.put(key, body.body);
   console.log("Kept the replaced version as a conflict", { user, path, key });
 }
 
@@ -159,7 +160,8 @@ export async function resolveConflicts(env: FilesEnv, user: string, path: string
   const prefix = conflictsPrefix(user, checkPath(path));
   const objects = (await listAll(env.FILES, prefix)).filter((object) => !only || only.includes(object.key.slice(prefix.length)));
   const keys = objects.map((object) => object.key);
-  if (keys.length) await env.FILES.delete(keys);
+  // R2 takes at most 1,000 keys a call; past that one call failed every time and the pile could never be cleared.
+  for (let start = 0; start < keys.length; start += 1000) await env.FILES.delete(keys.slice(start, start + 1000));
   await meter(env).record({ bytes: -objects.reduce((sum, object) => sum + object.size, 0) });
   if (keys.length) await clock(env, user).bump();
   console.log("Resolved conflict versions", { user, path, count: keys.length });
