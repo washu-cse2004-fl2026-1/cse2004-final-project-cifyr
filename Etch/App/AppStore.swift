@@ -61,8 +61,8 @@ final class AppStore: ObservableObject {
     // Every window's root view asks for a load; a second one would replace the library already being edited.
     private var loadStarted = false
     // Set when library.json and its backup both failed to decode. Saving the empty library then would overwrite
-    // both, so library saves stop until the app is relaunched.
-    private(set) var libraryLoadFailed = false
+    // both, so library saves stop, and no notebook opens (its ink would be recorded nowhere), until a retry reads it.
+    @Published private(set) var libraryLoadFailed = false
     // The open editor's settle-and-flush, run first by a suspend save so ink a gesture holds is written too.
     private var suspendPreparation: (owner: UUID, run: @MainActor () async -> Void)?
     private(set) var suspendTaskID: UIBackgroundTaskIdentifier = .invalid
@@ -121,7 +121,12 @@ final class AppStore: ObservableObject {
                 quickNote.lastOpenedAt = .now
                 library.notebooks.append(quickNote)
                 logger.info("Made Quick Notes \(quickNote.id.uuidString, privacy: .public) for a library of \(self.library.notebooks.count - 1) notebooks")
-                try await writeLibrary()
+                // The library read fine, so a failed write here mustn't stop later saves; the next one records it.
+                do {
+                    try await writeLibrary()
+                } catch {
+                    report("Could not save the new Quick Notes", error)
+                }
             }
             let startHere = isFresh && makesStartHere ? await makeStartHere() : nil
             // Launches go back to the notebook that was open last, not to Quick Notes.
@@ -351,7 +356,21 @@ final class AppStore: ObservableObject {
     }
 
 
+    // The library couldn't be read: read it again, as at launch. Nothing was written in between.
+    func retryLoad() async {
+        guard libraryLoadFailed else { return }
+        logger.info("Reading the library again after it failed to load")
+        libraryLoadFailed = false
+        loadStarted = false
+        isLoaded = false
+        await load()
+    }
+
     func openQuickNote() async {
+        guard !libraryLoadFailed else {
+            logger.error("Not opening Quick Notes: the library failed to load, so its ink would be recorded nowhere")
+            return
+        }
         if let quickNote = library.notebooks.first(where: \.isQuickNote) {
             await openNotebook(id: quickNote.id)
         } else if let id = await createNotebook(name: Self.quickNotesName, paper: .dotted, isQuickNote: true) {

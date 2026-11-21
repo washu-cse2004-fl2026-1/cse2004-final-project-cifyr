@@ -31,6 +31,9 @@ actor NoteRepository {
     // The newest library snapshot written, by its caller's number. This actor runs queued calls highest priority
     // first, so a snapshot taken earlier on a lower-priority task can arrive after a newer one; it is dropped.
     private var newestLibrarySequence: UInt64 = 0
+    // False after library.json failed to decode and the backup was loaded instead: copying it over the backup then
+    // would leave no good copy if the next write dies.
+    private var primaryLibraryReads = true
 
     init(rootURL: URL? = nil, fileManager: FileManager = .default) {
         self.fileManager = fileManager
@@ -65,7 +68,9 @@ actor NoteRepository {
         } catch {
             guard fileManager.fileExists(atPath: backupURL.path) else { throw error }
             logger.error("Primary library metadata failed to load; trying the backup: \(String(reflecting: error), privacy: .public)")
-            return try decodeLibrary(at: backupURL)
+            let snapshot = try decodeLibrary(at: backupURL)
+            primaryLibraryReads = false
+            return snapshot
         }
     }
 
@@ -80,13 +85,16 @@ actor NoteRepository {
         let data = try encoder.encode(snapshot)
         let libraryURL = rootURL.appendingPathComponent("library.json")
         let backupURL = rootURL.appendingPathComponent("library.backup.json")
-        if fileManager.fileExists(atPath: libraryURL.path) {
+        if !primaryLibraryReads {
+            logger.error("Keeping library.backup.json as it is: library.json didn't decode, so it isn't copied over the backup")
+        } else if fileManager.fileExists(atPath: libraryURL.path) {
             // A file copy instead of reading the old library in and writing it out again. Losing the old backup first
             // is safe: library.json is still whole until the write below replaces it atomically.
             if fileManager.fileExists(atPath: backupURL.path) { try fileManager.removeItem(at: backupURL) }
             try fileManager.copyItem(at: libraryURL, to: backupURL)
         }
         try data.write(to: libraryURL, options: .atomic)
+        primaryLibraryReads = true
         if let sequence { newestLibrarySequence = sequence }
     }
 

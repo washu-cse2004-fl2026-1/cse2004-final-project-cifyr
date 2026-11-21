@@ -420,6 +420,57 @@ struct AppStoreTests {
         #expect(try Data(contentsOf: backup) == Data("damaged backup".utf8))
     }
 
+    // Found in review: after a failed load the binder still opened a new Quick Notes the library never recorded, so
+    // its ink was lost on relaunch. Nothing opens now, and a retry reads the library once it's readable.
+    @Test func aLibraryThatFailedToLoadOpensNothingUntilARetryReadsIt() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        let primary = root.appendingPathComponent("library.json")
+        try Data("damaged primary".utf8).write(to: primary)
+        let store = AppStore(repository: NoteRepository(rootURL: root), makesStartHere: false)
+
+        await store.load()
+        await store.openQuickNote()
+        #expect(store.libraryLoadFailed)
+        #expect(store.selectedNotebookID == nil)
+        #expect(store.library.notebooks.isEmpty)
+
+        let notebook = Notebook.make(name: "Biology", paper: .ruled)
+        try await NoteRepository(rootURL: root.appendingPathComponent("elsewhere")).saveLibrary(LibrarySnapshot(notebooks: [notebook]))
+        try FileManager.default.removeItem(at: primary)
+        try FileManager.default.copyItem(at: root.appendingPathComponent("elsewhere/library.json"), to: primary)
+        await store.retryLoad()
+        #expect(!store.libraryLoadFailed)
+        #expect(store.isLoaded)
+        #expect(store.library.notebooks.contains { $0.id == notebook.id })
+        #expect(store.library.notebooks.contains { $0.isQuickNote })
+    }
+
+    // Found in review: loading from the backup and then saving copied the damaged library.json over the only good copy.
+    @Test func aDamagedLibraryIsNotCopiedOverTheBackup() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        let notebook = Notebook.make(name: "Biology", paper: .ruled)
+        try await NoteRepository(rootURL: root).saveLibrary(LibrarySnapshot(notebooks: [notebook]))
+        let primary = root.appendingPathComponent("library.json")
+        let backup = root.appendingPathComponent("library.backup.json")
+        try FileManager.default.copyItem(at: primary, to: backup)
+        try Data("damaged primary".utf8).write(to: primary)
+
+        let repository = NoteRepository(rootURL: root)
+        let loaded = try await repository.loadLibrary()
+        #expect(loaded.notebooks.map(\.id) == [notebook.id])
+        var changed = loaded
+        changed.notebooks[0].name = "Biology II"
+        try await repository.saveLibrary(changed)
+        #expect(try await NoteRepository(rootURL: root).loadLibrary().notebooks.first?.name == "Biology II")
+        let kept = try JSONDecoder.etchTestDecoder.decode(LibrarySnapshot.self, from: Data(contentsOf: backup))
+        #expect(kept.notebooks.first?.name == "Biology", "the backup is still the last good library")
+
+        try await repository.saveLibrary(changed)
+        let next = try JSONDecoder.etchTestDecoder.decode(LibrarySnapshot.self, from: Data(contentsOf: backup))
+        #expect(next.notebooks.first?.name == "Biology II", "once library.json is whole again, saves back it up as before")
+    }
+
     // The editor's settle (putting back ink a gesture holds) runs inside the suspend save's background time.
     @Test func suspendSaveRunsTheEditorsPreparationFirstAndEndsItsTask() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
@@ -794,5 +845,13 @@ private final class GatedFileManager: FileManager {
     override func attributesOfItem(atPath path: String) throws -> [FileAttributeKey: Any] {
         gate.pass()
         return try super.attributesOfItem(atPath: path)
+    }
+}
+
+extension JSONDecoder {
+    static var etchTestDecoder: JSONDecoder {
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601
+        return decoder
     }
 }

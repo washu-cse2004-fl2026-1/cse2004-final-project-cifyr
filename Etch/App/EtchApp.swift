@@ -75,6 +75,8 @@ struct RootView: View {
             if let notebook = store.selectedNotebook {
                 NotebookEditorView(notebookID: notebook.id)
                     .id("\(notebook.id.uuidString)-\(store.editorGeneration)")
+            } else if store.libraryLoadFailed {
+                LibraryUnreadableView { Task { await store.retryLoad() } }
             } else if store.isLoaded {
                 // There's no library screen to fall back to; with nothing open the binder opens on Quick Notes.
                 Color.clear
@@ -115,5 +117,28 @@ struct RootView: View {
         .alert(item: $store.presentedError) { error in
             Alert(title: Text(error.title), message: Text(error.message), dismissButton: .default(Text("OK")))
         }
+    }
+}
+
+// Shown in place of the binder when library.json and its backup both fail to decode, so nothing is written over them.
+struct LibraryUnreadableView: View {
+    let retry: () -> Void
+
+    var body: some View {
+        VStack(spacing: EtchTheme.Space.md) {
+            Text("Your notebooks couldn't be opened")
+                .font(.title3.weight(.semibold))
+                .foregroundStyle(EtchTheme.ink)
+            Text("Nothing has been changed or saved over them. Try again, or restart Etch.")
+                .font(.body)
+                .foregroundStyle(EtchTheme.muted)
+                .multilineTextAlignment(.center)
+            Button("Try again", action: retry)
+                .buttonStyle(.bordered)
+                .tint(EtchTheme.accent)
+                .accessibilityIdentifier("library-retry")
+        }
+        .padding(EtchTheme.Space.xl)
+        .frame(maxWidth: 420)
     }
 }
