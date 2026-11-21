@@ -47,6 +47,12 @@ describe("reading the iPad's ink", () => {
     ["another format", { ...sample, format: "svg" }, "Not Etch ink"],
     ["a newer version", { ...sample, version: 2 }, "newer than this web app"],
     ["a short channel", { ...sample, strokes: [{ ...(sample as InkPage).strokes[0], points: { ...(sample as InkPage).strokes[0].points, x: [1, 2] } }] }, "values of x"],
+    // Found in review: these threw TypeErrors or hung the tab instead of naming the damage.
+    ["a null stroke", { ...sample, strokes: [null] }, "not an object"],
+    ["a billion steady points", { ...sample, strokes: [{ ...(sample as InkPage).strokes[0], points: { count: 1e9, x: 1, y: 1, t: 0, width: 1, height: 1, opacity: 1, force: 1, azimuth: 0, altitude: 1, secondaryScale: 1 } }] }, "over the"],
+    ["a fractional count", { ...sample, strokes: [{ ...(sample as InkPage).strokes[0], points: { ...(sample as InkPage).strokes[0].points, count: 2.5 } }] }, "no point count"],
+    ["a mask that isn't a list", { ...sample, strokes: [{ ...(sample as InkPage).strokes[0], mask: "M 0 0" }] }, "mask isn't a list"],
+    ["a color with a string", { ...sample, strokes: [{ ...(sample as InkPage).strokes[0], color: [0, 0, 0, "1); background: url(x"] }] }, "no RGBA color"],
   ])("names what's wrong with %s", (_, json, message) => {
     expect(() => parseInk(json)).toThrow(InkFormatError);
     expect(() => parseInk(json)).toThrow(message);

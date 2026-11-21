@@ -49,6 +49,8 @@ export interface Point {
 export class InkFormatError extends Error {}
 
 export const supportedVersion = 1;
+// Far past any stroke PencilKit records; a count past it is damage, and expanding it would hang the tab.
+export const maximumPoints = 100_000;
 const channels = ["x", "y", "t", "width", "height", "opacity", "force", "azimuth", "altitude", "secondaryScale"] as const;
 const pathArity: Record<string, number> = { M: 2, L: 2, Q: 4, C: 6, Z: 0 };
 
@@ -60,20 +62,29 @@ export function parseInk(json: unknown): InkPage {
     throw new InkFormatError(`Etch ink version ${page.version} is newer than this web app reads (${supportedVersion})`);
   }
   if (!Array.isArray(page.strokes)) throw new InkFormatError("Etch ink has no strokes list");
-  for (const stroke of page.strokes) {
+  for (const stroke of page.strokes as unknown[] as InkStroke[]) {
+    if (typeof stroke !== "object" || stroke === null) throw new InkFormatError(`A stroke is ${JSON.stringify(stroke)}, not an object`);
     const count = stroke.points?.count;
-    if (typeof count !== "number" || count < 0) throw new InkFormatError(`Stroke ${stroke.id} has no point count`);
+    if (typeof count !== "number" || !Number.isInteger(count) || count < 0) throw new InkFormatError(`Stroke ${stroke.id} has no point count`);
+    if (count > maximumPoints) throw new InkFormatError(`Stroke ${stroke.id} has ${count} points, over the ${maximumPoints} a stroke can hold`);
     for (const name of channels) {
       const channel = stroke.points[name];
-      if (typeof channel === "number") continue;
+      if (typeof channel === "number" && Number.isFinite(channel)) continue;
       if (!Array.isArray(channel) || channel.length !== count) {
         throw new InkFormatError(`Stroke ${stroke.id} has ${Array.isArray(channel) ? channel.length : "no"} values of ${name} for ${count} points`);
       }
+      if (!channel.every((v) => typeof v === "number" && Number.isFinite(v))) throw new InkFormatError(`Stroke ${stroke.id} has a value of ${name} that isn't a number`);
     }
-    if (!Array.isArray(stroke.color) || stroke.color.length !== 4) throw new InkFormatError(`Stroke ${stroke.id} has no RGBA color`);
-    if (stroke.transform && stroke.transform.length !== 6) throw new InkFormatError(`Stroke ${stroke.id} has a ${stroke.transform.length}-value transform`);
-    for (const [op, ...values] of stroke.mask ?? []) {
-      if (pathArity[op] !== values.length) throw new InkFormatError(`Stroke ${stroke.id}'s mask has ${op} with ${values.length} values`);
+    const numbers = (list: unknown[]) => list.every((v) => typeof v === "number" && Number.isFinite(v));
+    if (!Array.isArray(stroke.color) || stroke.color.length !== 4 || !numbers(stroke.color)) throw new InkFormatError(`Stroke ${stroke.id} has no RGBA color`);
+    if (stroke.transform !== undefined && (!Array.isArray(stroke.transform) || stroke.transform.length !== 6 || !numbers(stroke.transform))) {
+      throw new InkFormatError(`Stroke ${stroke.id} has a transform that isn't 6 numbers`);
+    }
+    if (stroke.mask !== undefined && !Array.isArray(stroke.mask)) throw new InkFormatError(`Stroke ${stroke.id}'s mask isn't a list`);
+    for (const command of stroke.mask ?? []) {
+      if (!Array.isArray(command)) throw new InkFormatError(`Stroke ${stroke.id}'s mask has ${JSON.stringify(command)}, not a command`);
+      const [op, ...values] = command;
+      if (pathArity[op] !== values.length || !numbers(values)) throw new InkFormatError(`Stroke ${stroke.id}'s mask has ${op} with ${values.length} values`);
     }
   }
   return page as InkPage;
@@ -123,8 +134,12 @@ export function strokeBounds(stroke: InkStroke): Rect {
 export function pageBounds(page: InkPage): Rect | null {
   const rects = page.strokes.map(strokeBounds).filter((r) => r.width > 0 || r.height > 0);
   if (rects.length === 0) return null;
-  const minX = Math.min(...rects.map((r) => r.x)), minY = Math.min(...rects.map((r) => r.y));
-  const maxX = Math.max(...rects.map((r) => r.x + r.width)), maxY = Math.max(...rects.map((r) => r.y + r.height));
+  // A loop, not Math.min(...rects): spreading tens of thousands of strokes overflows the call stack.
+  let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+  for (const r of rects) {
+    minX = Math.min(minX, r.x); minY = Math.min(minY, r.y);
+    maxX = Math.max(maxX, r.x + r.width); maxY = Math.max(maxY, r.y + r.height);
+  }
   return { x: minX, y: minY, width: maxX - minX, height: maxY - minY };
 }
 
