@@ -394,11 +394,13 @@ actor SyncEngine {
                 let key = SyncState.drawingKey(id, pageID)
                 let drawingBase = state.drawings[key]
                 var hashes = DrawingHashes(base: drawingBase?.hash)
-                if plan.local != nil, let stamp = await local.drawingStamp(notebookID: id, pageID: pageID) {
+                // A notebook deleted here keeps its files on disk: their stamp is read so a pull may replace them, but
+                // their ink isn't this side's, or it would come back over newer ink as a conflict.
+                if let stamp = await local.drawingStamp(notebookID: id, pageID: pageID) {
                     plan.localStamps[pageID] = stamp
-                    if let drawingBase, drawingBase.local == stamp {
+                    if plan.local != nil, let drawingBase, drawingBase.local == stamp {
                         hashes.local = drawingBase.hash
-                    } else {
+                    } else if plan.local != nil {
                         hashes.local = try await local.readDrawing(notebookID: id, pageID: pageID).map(SyncHash.of)
                     }
                 }
@@ -596,10 +598,17 @@ actor SyncEngine {
         guard let merge = plan.merge else { return }
         let id = plan.id
         for name in plan.assetsToPush {
-            let data = try await local.readAsset(notebookID: id, filename: name)
-            _ = try await remote.write(data, to: SyncPaths.asset(id, name))
-            report.pushed += 1
-            logger.info("Uploaded asset \(name, privacy: .public) of notebook \(id.uuidString, privacy: .public) (\(data.count) bytes)")
+            // One asset the server won't take (a PDF over its size limit) is reported and tried again next round;
+            // it doesn't hold back the notebook's ink and pages.
+            do {
+                let data = try await local.readAsset(notebookID: id, filename: name)
+                _ = try await remote.write(data, to: SyncPaths.asset(id, name))
+                report.pushed += 1
+                logger.info("Uploaded asset \(name, privacy: .public) of notebook \(id.uuidString, privacy: .public) (\(data.count) bytes)")
+            } catch {
+                logger.error("Couldn't upload asset \(name, privacy: .public) of notebook \(id.uuidString, privacy: .public): \(String(reflecting: error), privacy: .public)")
+                report.failures.append("asset \(name) of notebook \(id.uuidString): \(error.localizedDescription)")
+            }
         }
         for name in plan.assetsToPull {
             let data = try await remote.read(SyncPaths.asset(id, name))

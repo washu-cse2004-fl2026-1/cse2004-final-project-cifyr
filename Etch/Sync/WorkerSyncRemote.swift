@@ -95,7 +95,35 @@ actor WorkerSyncRemote: SyncRemote {
                                            isDownloaded: true, hasConflictVersions: entry.conflicts)
         }
         Self.logger.info("Listed \(files.count) files on Etch's server, \(listing.files.filter(\.conflicts).count) with conflict versions")
+        await repairMirrors(in: files)
         return files
+    }
+
+    // Pages whose portable ink is missing or older than their ink, from a mirror write that failed or a page synced
+    // before mirroring: written again, a few each round so a listing stays quick.
+    static let mirrorRepairsPerRound = 5
+
+    static func staleMirrors(in files: [String: RemoteFile]) -> [String] {
+        files.keys.sorted().filter { path in
+            guard let inkPath = inkPath(forDrawing: path), let drawn = files[path]?.stamp?.modified else { return false }
+            guard let mirrored = files[inkPath]?.stamp?.modified else { return true }
+            return mirrored < drawn
+        }
+    }
+
+    private func repairMirrors(in files: [String: RemoteFile]) async {
+        let stale = Self.staleMirrors(in: files)
+        guard !stale.isEmpty else { return }
+        Self.logger.notice("\(stale.count) pages' portable ink is behind their ink; mirroring up to \(Self.mirrorRepairsPerRound) again")
+        for path in stale.prefix(Self.mirrorRepairsPerRound) {
+            guard let inkPath = Self.inkPath(forDrawing: path) else { continue }
+            do {
+                let (data, _) = try await send("GET", "v1/files/\(path)", path: path)
+                await mirrorInk(data, to: inkPath)
+            } catch {
+                Self.logger.error("Couldn't read \(path, privacy: .public) to mirror it again: \(String(describing: error), privacy: .public)")
+            }
+        }
     }
 
     func read(_ path: String) async throws -> Data {

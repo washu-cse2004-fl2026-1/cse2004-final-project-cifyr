@@ -143,6 +143,23 @@ struct WorkerSyncRemoteTests {
         #expect(FakeEtchServer.files["notebooks/N1/drawings/P1.drawing"]?.data == Self.page)
     }
 
+    // Found in review: a mirror write that failed was only logged, and the web showed the old ink until the page changed.
+    @Test func aMissingOrStaleMirrorIsWrittenAgainAtTheNextListing() async throws {
+        let remote = remote()
+        _ = try await remote.write(Self.page, to: "notebooks/N1/drawings/P1.drawing")
+        _ = try await remote.write(Self.page, to: "notebooks/N1/drawings/P2.drawing")
+        FakeEtchServer.files["notebooks/N1/drawings/P1.ink.json"] = nil
+        FakeEtchServer.files["notebooks/N1/drawings/P2.ink.json"]?.modified = Date(timeIntervalSince1970: 1_000)
+        _ = try await remote.listFiles()
+        #expect(FakeEtchServer.files["notebooks/N1/drawings/P1.ink.json"] != nil)
+        #expect((FakeEtchServer.files["notebooks/N1/drawings/P2.ink.json"]?.modified ?? .distantPast) > Date(timeIntervalSince1970: 1_000))
+        let listed = try await remote.listFiles()
+        #expect(WorkerSyncRemote.staleMirrors(in: listed).isEmpty)
+        let puts = FakeEtchServer.requests.filter { $0.httpMethod == "PUT" }.count
+        _ = try await remote.listFiles()
+        #expect(FakeEtchServer.requests.filter { $0.httpMethod == "PUT" }.count == puts, "nothing to repair, nothing sent")
+    }
+
     @Test func aWriteNamesTheVersionItReplaces() async throws {
         let remote = remote()
         _ = try await remote.write(Data("one".utf8), to: "notebooks/N1/notebook.json")

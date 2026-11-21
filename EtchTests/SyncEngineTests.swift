@@ -99,6 +99,8 @@ actor MemoryRemote: SyncRemote {
     var account: SyncAccountStatus = .available
     var offline = false
     var conflictVersionsByPath: [String: [Data]] = [:]
+    // Writes the server refuses, as Cloudflare does a body over 100 MB.
+    var refusedWrites: Set<String> = []
     // Runs once as a file is read, before its data comes back: the writer saving a page while its cloud ink downloads.
     var beforeRead: [String: @Sendable () async -> Void] = [:]
     private(set) var downloadRequests: [String] = []
@@ -109,6 +111,7 @@ actor MemoryRemote: SyncRemote {
     func setOffline(_ value: Bool) { offline = value }
     func setNotDownloaded(_ paths: Set<String>) { notDownloaded = paths }
     func setHidden(_ paths: Set<String>) { hiddenFromListing = paths }
+    func setRefused(_ paths: Set<String>) { refusedWrites = paths }
     func setConflictVersions(_ versions: [Data], for path: String) { conflictVersionsByPath[path] = versions }
     func setBeforeRead(_ path: String, _ hook: @escaping @Sendable () async -> Void) { beforeRead[path] = hook }
     func data(_ path: String) -> Data? { files[path]?.data }
@@ -155,6 +158,7 @@ actor MemoryRemote: SyncRemote {
     }
 
     func write(_ data: Data, to path: String) async throws -> FileStamp? {
+        if refusedWrites.contains(path) { throw URLError(.dataLengthExceedsMaximum) }
         put(data, at: path)
         writes.append(path)
         return files[path]?.stamp
@@ -326,6 +330,55 @@ struct SyncEngineTests {
         try await a.sync()
         #expect(await a.notebook(notebook.id) != nil, "and the notebook comes back where it was deleted")
         #expect(await a.local.drawing(notebook.id, page) == ink("results"))
+    }
+
+    // Found in review: the deleted notebook's old ink stayed on disk here, so its pulls were skipped as if just saved,
+    // and the next round pushed the old ink over the other iPad's as a conflict.
+    @Test func aNotebookBackFromADeleteTakesTheNewerInk() async throws {
+        let remote = MemoryRemote()
+        let notebook = Notebook.make(name: "Lab", now: day)
+        let page = notebook.pages[0].id
+        let a = SyncDevice("A", remote, LibrarySnapshot(notebooks: [notebook]))
+        await a.local.draw(ink("old"), notebookID: notebook.id, pageID: page)
+        try await a.sync()
+        let b = SyncDevice("B", remote)
+        try await b.sync()
+
+        await a.local.edit { $0.notebooks.removeAll { $0.id == notebook.id } }
+        try await a.sync()
+        await b.local.draw(ink("results"), notebookID: notebook.id, pageID: page)
+        try await b.sync()
+        let first = try await a.sync()
+        let second = try await a.sync()
+        try await b.sync()
+
+        #expect(first.conflicts.isEmpty && second.conflicts.isEmpty)
+        #expect(await a.local.drawing(notebook.id, page) == ink("results"))
+        #expect(await remote.data(SyncPaths.drawing(notebook.id, page)) == ink("results"))
+        #expect(await b.local.drawing(notebook.id, page) == ink("results"))
+        #expect(await a.notebook(notebook.id)?.pages.count == 1, "no conflicted copy")
+    }
+
+    // Found in review: assets go up first, and one the server refused failed the notebook, so its ink never synced.
+    @Test func anAssetTheServerRefusesDoesntHoldBackTheInk() async throws {
+        let remote = MemoryRemote()
+        let notebook = Notebook.make(name: "Lecture", now: day)
+        let page = notebook.pages[0].id
+        let a = SyncDevice("A", remote, LibrarySnapshot(notebooks: [notebook]))
+        await a.local.draw(ink("notes"), notebookID: notebook.id, pageID: page)
+        await a.local.addAsset(Data([1, 2, 3]), notebookID: notebook.id, filename: "huge.pdf")
+        await remote.setRefused([SyncPaths.asset(notebook.id, "huge.pdf")])
+
+        let report = try await a.sync()
+        #expect(report.failures.count == 1 && report.failures[0].contains("huge.pdf"), "\(report.failures)")
+        #expect(!report.isComplete)
+        #expect(await remote.data(SyncPaths.drawing(notebook.id, page)) == ink("notes"))
+        #expect(try await remote.document(notebook.id) != nil)
+
+        await remote.setRefused([])
+        let retried = try await a.sync()
+        #expect(retried.isComplete)
+        #expect(await remote.data(SyncPaths.asset(notebook.id, "huge.pdf")) == Data([1, 2, 3]))
     }
 
     @Test func notebookMissingFromTheCloudIsUploadedAgainNotDeleted() async throws {
