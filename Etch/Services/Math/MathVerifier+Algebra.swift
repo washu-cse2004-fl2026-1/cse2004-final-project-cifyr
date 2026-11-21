@@ -98,9 +98,9 @@ extension MathVerifier {
             throw Stop.unverifiable("can't confirm that a non-polynomial equation has no solutions")
         }
         let roots = scanRoots { residual($0)?.value ?? .nan }
-        logger.debug("Scan found real roots \(roots) in [-100, 100]")
-        for root in roots where !claims.contains(where: { matches($0, root, touching: false) }) {
-            throw Stop.rejected("missed the real solution \(variable) ≈ \(format(root))")
+        logger.debug("Scan found real roots \(roots.map(\.value)) (touching: \(roots.map(\.touching))) in [-1e6, 1e6]")
+        for root in roots where !claims.contains(where: { matches($0, root.value, touching: root.touching) }) {
+            throw Stop.rejected("missed the real solution \(variable) ≈ \(format(root.value))")
         }
     }
 
@@ -118,16 +118,28 @@ extension MathVerifier {
         return low == 0 || high == 0 || (low < 0) != (high < 0)
     }
 
-    // Sign changes on a grid, refined by bisection; a sign change across a pole doesn't shrink and is dropped.
-    private static func scanRoots(_ f: (Double) -> Double) -> [Double] {
+    // Sign changes on a grid, refined by bisection; a sign change across a pole doesn't shrink and is dropped. Past
+    // 100 the grid spaces out geometrically to 1e6 (|x - 150| = 100 has 250 too), and a dip of |f| to 0 without a
+    // sign change is a touching root (sin(x) = 1 at pi/2).
+    private static func scanRoots(_ f: (Double) -> Double) -> [(value: Double, touching: Bool)] {
         let coarse = stride(from: -100.0, through: 100.0, by: 0.1).map { $0 + 0.000_123 }
         let fine = stride(from: -10.0, through: 10.0, by: 0.01).map { $0 + 0.000_037 }
-        let grid = (coarse + fine).sorted()
+        let far = (1...1500).map { 100 * pow(10, Double($0) / 375) + 0.000_071 }
+        let grid = (coarse + fine + far + far.map { -$0 }).sorted()
         let samples = grid.map { ($0, f($0)) }
         var roots: [Double] = []
-        for ((a, fa), (b, fb)) in zip(samples, samples.dropFirst()) where fa.isFinite && fb.isFinite {
+        var touching: [Double] = []
+        for ((a, fa), ((_, fb), (c, fc))) in zip(samples, zip(samples.dropFirst(), samples.dropFirst(2)))
+            where fa.isFinite && fb.isFinite && fc.isFinite && fb != 0 && (fa < 0) == (fb < 0) && (fb < 0) == (fc < 0)
+            && abs(fb) < abs(fa) && abs(fb) <= abs(fc) {
+            if let dip = lowestPoint(of: { abs(f($0)) }, from: a, to: c), abs(f(dip)) <= 1e-9 * max(abs(fa), abs(fc)) {
+                touching.append(dip)
+            }
+        }
+        for (index, ((a, fa), (b, fb))) in zip(samples, samples.dropFirst()).enumerated() where fa.isFinite && fb.isFinite {
             if fa == 0 {
-                roots.append(a)
+                // A run of zeros is underflow (e^x far left), not a root.
+                if fb != 0, index == 0 || samples[index - 1].1 != 0 { roots.append(a) }
                 continue
             }
             guard (fa < 0) != (fb < 0), fb != 0 else { continue }
@@ -153,11 +165,39 @@ extension MathVerifier {
             let value = f(root)
             if value.isFinite, abs(value) <= 1e-6 * max(abs(fa), abs(fb)) { roots.append(root) }
         }
-        var distinct: [Double] = []
-        for root in roots where !distinct.contains(where: { abs($0 - root) <= 1e-9 * max(1, abs(root)) }) {
-            distinct.append(root)
+        var distinct: [(value: Double, touching: Bool)] = []
+        for root in roots where !distinct.contains(where: { abs($0.value - root) <= 1e-9 * max(1, abs(root)) }) {
+            distinct.append((root, false))
+        }
+        for root in touching where !distinct.contains(where: { abs($0.value - root) <= 1e-6 * max(1, abs(root)) }) {
+            distinct.append((root, true))
         }
         return distinct
+    }
+
+    // Golden-section search for the lowest point of g on [a, b], which holds one dip.
+    private static func lowestPoint(of g: (Double) -> Double, from a: Double, to b: Double) -> Double? {
+        let ratio = (5.0.squareRoot() - 1) / 2
+        var (low, high) = (a, b)
+        var left = high - ratio * (high - low), right = low + ratio * (high - low)
+        var (gLeft, gRight) = (g(left), g(right))
+        for _ in 0..<120 where high - low > 1e-15 * max(1, abs(low)) {
+            guard gLeft.isFinite, gRight.isFinite else { return nil }
+            if gLeft < gRight {
+                high = right
+                right = left
+                gRight = gLeft
+                left = high - ratio * (high - low)
+                gLeft = g(left)
+            } else {
+                low = left
+                left = right
+                gLeft = gRight
+                right = low + ratio * (high - low)
+                gRight = g(right)
+            }
+        }
+        return (low + high) / 2
     }
 
     static func checkSimplify(_ reading: MathReading, _ answer: MathReading.Answer, _ display: [String]) throws {

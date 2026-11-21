@@ -179,7 +179,8 @@ extension MathReading {
             if evaluation.inconclusive { unsettled = true }
             return evaluation.value
         }
-        switch Quadrature.combine(Quadrature.integrateSplitting(from: low, to: high, f)) {
+        let scan = integrand.containsCalculus ? 0 : Quadrature.peakScan
+        switch Quadrature.combine(Quadrature.integrateSplitting(from: low, to: high, scan: scan, f)) {
         case .converged(let value, _):
             guard let shown = MathFormat.number(value) else { return nil }
             return Answer(displayLines: [shown], values: [shown], expression: nil, matrix: nil)

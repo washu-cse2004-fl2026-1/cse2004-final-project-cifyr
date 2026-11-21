@@ -82,13 +82,19 @@ enum MathVerifier {
                 throw Stop.rejected("the display says undefined but the expression is \(format(truth.value))")
             }
             if truth.overflowed { throw Stop.unverifiable("the expression is outside Double's range") }
-            if truth.inconclusive { throw Stop.unverifiable("an integral, series or derivative in it didn't settle") }
+            if truth.inconclusive { throw Stop.unverifiable("an integral, series or derivative in it didn't settle, or it takes a root of a negative number") }
             logger.debug("Expression \(expression.description) is undefined (\(truth.value)), as displayed")
             return
         }
         let (claimText, claim) = try singleValue(answer)
         let claimed = try constant(claim, "answer value")
         logger.debug("Expression \(expression.description) = \(truth.value) (magnitude \(truth.magnitude)); claimed \(claimed.value)")
+        // "25%" checks its number against the value, which is a percent only when the expression multiplies by 100;
+        // otherwise 0.25 shown as "0.25%" would pass.
+        if display.contains(where: { $0.trimmingCharacters(in: .whitespaces).hasSuffix("%") }),
+           expression.source.range(of: #"(?<![\d.])100(?![\d.])"#, options: .regularExpression) == nil {
+            throw Stop.rejected("the display shows a percent, but the expression \(expression.source) doesn't work one out")
+        }
         // Rational arithmetic is decided exactly, so a large integer product isn't left to Double's 16 digits.
         if let exact = expression.exactValue() {
             if DecimalLiteral(claimText)?.isApproximation != true, let claimedExact = claim.exactValue() {
@@ -105,7 +111,7 @@ enum MathVerifier {
         }
         if !truth.value.isFinite {
             if truth.overflowed { throw Stop.unverifiable("the expression is outside Double's range") }
-            if truth.inconclusive { throw Stop.unverifiable("an integral, series or derivative in it didn't settle") }
+            if truth.inconclusive { throw Stop.unverifiable("an integral, series or derivative in it didn't settle, or it takes a root of a negative number") }
             throw Stop.rejected("the expression is undefined (a division by zero or a value outside a domain)")
         }
         guard claimed.value.isFinite else { throw Stop.rejected("the claimed value \(claimText) isn't a finite number") }

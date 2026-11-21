@@ -128,7 +128,7 @@ extension MathVerifier {
             if evaluation.inconclusive { unsettled = true }
             return evaluation.value
         }
-        let pieces = Quadrature.integrateSplitting(from: lower, to: upper, f)
+        let pieces = Quadrature.integrateSplitting(from: lower, to: upper, scan: integrand.containsCalculus ? 0 : Quadrature.peakScan, f)
         let result = Quadrature.combine(pieces)
         logger.debug("Integral of \(integrand.description) over [\(lower), \(upper)] in \(pieces.count) piece(s): \(String(describing: result))")
         if unsettled {
@@ -212,7 +212,17 @@ extension MathVerifier {
     // the value; rounding noise past that point (1 - cos(x) near 0) is ignored.
     static func limitEstimate(_ f: MathExpression, _ variable: String, at point: Double) -> LimitEstimate {
         enum Side { case settled(Double, Double), undefined, unsettled }
+        // Powers of ten alone alias anything periodic (cos(2 pi x) is 1 at every 10^k, cos(pi/x) at every 10^-k), so a
+        // side counts only when a second run, offset by an irrational factor, settles on the same value.
         func side(_ place: (Double) -> Double) -> Side {
+            switch (run { place($0) }, run { place($0 - 0.15051499783199057) }) {
+            case (.undefined, .undefined): return .undefined
+            case (.settled(let a, let ua), .settled(let b, let ub)) where abs(a - b) <= ua + ub + 1e-12 * max(1, abs(a)):
+                return .settled(a, max(ua, ub) + abs(a - b))
+            default: return .unsettled
+            }
+        }
+        func run(_ place: (Double) -> Double) -> Side {
             let values = (1...14).map { k in (try? f.evaluate([variable: place(Double(k))])) ?? .nan }
             if values.allSatisfy({ !$0.isFinite }) { return .undefined }
             let differences = zip(values, values.dropFirst()).map { abs($1 - $0) }

@@ -172,11 +172,13 @@ enum Quadrature {
 
     // A point where the integrand isn't finite inside the interval (sin(x)/x at 0, 1/sqrt(abs(x)) at 0) may still be
     // integrable around; the rule never evaluates endpoints, so splitting there lets each side converge on its own.
-    static func integrateSplitting(from a: Double, to b: Double, depth: Int = 0, _ f: (Double) -> Double) -> [Piece] {
-        let result = integrate(from: a, to: b, f)
+    static func integrateSplitting(from a: Double, to b: Double, depth: Int = 0, scan: Int = 0,
+                                   _ f: (Double) -> Double) -> [Piece] {
+        var worst: (Double, Double)?
+        let result = integrate(from: a, to: b, maximumIntervals: 2000, scan: scan, worst: &worst, f)
         if case .nonFinite(let x) = result, depth < 4, x > min(a, b), x < max(a, b) {
-            return integrateSplitting(from: a, to: x, depth: depth + 1, f)
-                + integrateSplitting(from: x, to: b, depth: depth + 1, f)
+            return integrateSplitting(from: a, to: x, depth: depth + 1, scan: scan, f)
+                + integrateSplitting(from: x, to: b, depth: depth + 1, scan: scan, f)
         }
         return [Piece(low: a, high: b, result: result)]
     }
@@ -226,11 +228,16 @@ enum Quadrature {
         return worst
     }
 
-    private static func integrate(from a: Double, to b: Double, maximumIntervals: Int, worst: inout (Double, Double)?,
-                                  _ f: (Double) -> Double) -> Result {
+    // Samples a converged answer is checked against, for integrals not nested in another: a peak narrower than the
+    // first panels can sit between every node, and the rule then calls the integrand 0 there (e^(-(x-30)^2) over the
+    // whole line came out 0).
+    static let peakScan = 2048
+
+    private static func integrate(from a: Double, to b: Double, maximumIntervals: Int, scan: Int = 0,
+                                  worst: inout (Double, Double)?, _ f: (Double) -> Double) -> Result {
         if a == b { return .converged(value: 0, error: 0) }
         if a > b {
-            switch integrate(from: b, to: a, maximumIntervals: maximumIntervals, worst: &worst, f) {
+            switch integrate(from: b, to: a, maximumIntervals: maximumIntervals, scan: scan, worst: &worst, f) {
             case .converged(let value, let error): return .converged(value: -value, error: error)
             case .notConverged(let value, let error): return .notConverged(value: -value, error: error)
             case .nonFinite(let x): return .nonFinite(at: x)
@@ -258,6 +265,8 @@ enum Quadrature {
             let low: Double, high: Double, value: Double, error: Double
         }
         var nonFiniteAt: Double?
+        // The largest |f| the rule has seen, which a peak it missed would exceed.
+        var largest = 0.0
         func rule(_ low: Double, _ high: Double) -> Piece? {
             let center = (low + high) / 2, half = (high - low) / 2
             var kronrod = 0.0, gauss = 0.0
@@ -270,6 +279,7 @@ enum Quadrature {
                         nonFiniteAt = x
                         return nil
                     }
+                    largest = max(largest, abs(y))
                     kronrod += kronrodWeights[i] * y
                     if i % 2 == 1 { gauss += gaussWeights[i / 2] * y }
                 }
@@ -284,10 +294,30 @@ enum Quadrature {
             guard let piece = rule(low, high) else { return .nonFinite(at: nonFiniteAt ?? .nan) }
             pieces.append(piece)
         }
+        var rescans = 0
         while true {
             let value = pieces.reduce(0) { $0 + $1.value }
             let error = pieces.reduce(0) { $0 + $1.error }
-            if error <= max(1e-12 * abs(value), 1e-14) { return .converged(value: value, error: error) }
+            if error <= max(1e-12 * abs(value), 1e-14) {
+                guard scan > 0, let peak = unseenPeak(range, cells: scan, above: largest, { let (x, w) = map($0); return f(x) * w })
+                else { return .converged(value: value, error: error) }
+                rescans += 1
+                guard rescans <= 8, pieces.count + 2 < maximumIntervals,
+                      let index = pieces.firstIndex(where: { $0.low < peak.t && peak.t < $0.high }) else {
+                    worst = (map(peak.t - peak.cell).x, map(peak.t + peak.cell).x)
+                    return .notConverged(value: value, error: error)
+                }
+                // The piece holding the peak, cut around it so the rule's nodes land on it.
+                let piece = pieces[index]
+                let cuts = [piece.low, max(piece.low, peak.t - peak.cell), min(piece.high, peak.t + peak.cell), piece.high]
+                var parts: [Piece] = []
+                for (low, high) in zip(cuts, cuts.dropFirst()) where high > low {
+                    guard let part = rule(low, high) else { return .nonFinite(at: nonFiniteAt ?? .nan) }
+                    parts.append(part)
+                }
+                pieces.replaceSubrange(index...index, with: parts)
+                continue
+            }
             guard let largest = pieces.indices.max(by: { pieces[$0].error < pieces[$1].error }) else {
                 return .notConverged(value: value, error: error)
             }
@@ -308,6 +338,23 @@ enum Quadrature {
             pieces[largest] = left
             pieces.append(right)
         }
+    }
+}
+
+extension Quadrature {
+    // The middle of each of `cells` equal cells of `range`, where |g| is over 4 times the largest the rule saw (any
+    // nonzero value when it saw only zeros): the biggest such point, or nil.
+    static func unseenPeak(_ range: (Double, Double), cells: Int, above largest: Double,
+                           _ g: (Double) -> Double) -> (t: Double, cell: Double)? {
+        let cell = (range.1 - range.0) / Double(cells)
+        var best: (t: Double, size: Double)?
+        for index in 0..<cells {
+            let t = range.0 + cell * (Double(index) + 0.5)
+            let size = abs(g(t))
+            guard size.isFinite, size > 4 * largest, size > (best?.size ?? 0) else { continue }
+            best = (t, size)
+        }
+        return best.map { ($0.t, cell) }
     }
 }
 

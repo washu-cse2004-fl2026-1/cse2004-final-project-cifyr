@@ -63,7 +63,8 @@ struct MathExpression: Equatable, Sendable, CustomStringConvertible {
         let roundingError: Double
         // Some operation on finite inputs exceeded Double's range, as opposed to a division by zero or a domain error.
         let overflowed: Bool
-        // An integral, series or derivative couldn't be computed to its tolerance, so a NaN here proves nothing.
+        // An integral, series or derivative couldn't be computed to its tolerance, or a negative number was raised to a
+        // fractional power, so a NaN here proves nothing.
         let inconclusive: Bool
     }
 
@@ -545,6 +546,7 @@ private struct EvaluationState {
     var magnitude = 0.0
     var overflowed = false
     var inconclusive = false
+    var integralDepth = 0
     // Nested integrals and series multiply their work, so one evaluation is capped rather than left to hang.
     var steps = 0
     static let maximumSteps = 4_000_000
@@ -615,6 +617,8 @@ extension MathExpression {
                 return Bounded(value: value, error: error + unit * abs(value))
             case .power:
                 guard x != 0 else { return Bounded(value: Foundation.pow(x, y), error: ex) }
+                // (-8)^(1/3) is -2 to many writers; its NaN is a branch left unchosen, not proof of "undefined".
+                if x < 0, y.isFinite, y != y.rounded() { state.inconclusive = true }
                 let value = state.record(power(x, y), from: x, y)
                 let sensitivity = abs(y) * ex / abs(x) + (x > 0 ? abs(Foundation.log(x)) * ey : 0)
                 return Bounded(value: value, error: abs(value) * (sensitivity + 2 * unit))
@@ -918,7 +922,11 @@ extension MathExpression {
         guard !a.value.isNaN, !b.value.isNaN else { return Bounded(value: .nan, error: .infinity) }
 
         if calculus == .integral {
-            let pieces = Quadrature.integrateSplitting(from: a.value, to: b.value, at)
+            // Only the outermost integral scans for peaks; inside another, the scan's cost would multiply.
+            let scan = state.integralDepth == 0 && !containsCalculus(body) ? Quadrature.peakScan : 0
+            state.integralDepth += 1
+            let pieces = Quadrature.integrateSplitting(from: a.value, to: b.value, scan: scan, at)
+            state.integralDepth -= 1
             if let failure { throw failure }
             guard case .converged(let value, let error) = Quadrature.combine(pieces) else { return inconclusive() }
             let width = a.value.isFinite && b.value.isFinite ? abs(b.value - a.value) : 1

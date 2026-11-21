@@ -94,11 +94,19 @@ extension MathVerifier {
             }
             try requireIndependentConstants(constants, order: order, derivatives: derivatives)
         } else {
-            guard constants.isEmpty else {
-                throw Stop.rejected("initial conditions were given but \(constants.joined(separator: ", ")) is left free")
+            // Fewer conditions than the order leave a family: y'' + y = 0 with y(0) = 0 is C*sin(x), not sin(x).
+            let free = max(order - conditions.count, 0)
+            guard constants.count == free else {
+                throw Stop.rejected(free == 0
+                    ? "initial conditions were given but \(constants.joined(separator: ", ")) is left free"
+                    : "\(conditions.count) condition(s) on an order-\(order) equation leave \(free) constant(s), not \(constants.count)")
             }
-            for condition in conditions {
-                try checkInitialCondition(condition, dependent: y, x: x, derivatives: derivatives)
+            // The conditions hold whatever the constants left are.
+            for attempt in 0..<(free == 0 ? 1 : 3) {
+                let binding = Dictionary(uniqueKeysWithValues: constants.map { ($0, 0.7 + 0.9 * Double(attempt)) })
+                for condition in conditions {
+                    try checkInitialCondition(condition, dependent: y, x: x, binding: binding, derivatives: derivatives)
+                }
             }
         }
         try checkSolutionDisplay(display, dependent: y, solution: solution)
@@ -125,6 +133,7 @@ extension MathVerifier {
     }
 
     private static func checkInitialCondition(_ condition: MathReading.Equation, dependent y: String, x: String,
+                                              binding: [String: Double],
                                               derivatives: (Double, [String: Double]) -> [Double]?) throws {
         let text = condition.left.replacingOccurrences(of: " ", with: "").replacingOccurrences(of: "′", with: "'")
         guard text.hasPrefix(y), text.hasSuffix(")"), let open = text.firstIndex(of: "(") else {
@@ -137,7 +146,7 @@ extension MathVerifier {
         let inside = String(text[text.index(after: open)..<text.index(before: text.endIndex)])
         let at = try constant(try parse(inside, "the condition point"), "the condition point").value
         let wanted = try constant(try parse(condition.right, "the condition value"), "the condition value").value
-        guard let values = derivatives(at, [:]) else { throw Stop.rejected("the solution isn't defined at \(x) = \(format(at))") }
+        guard let values = derivatives(at, binding) else { throw Stop.rejected("the solution isn't defined at \(x) = \(format(at))") }
         let tolerance = (marks.isEmpty ? 1e-9 : 1e-6) * max(1, abs(wanted))
         guard abs(values[marks.count] - wanted) <= tolerance else {
             throw Stop.rejected("the solution gives \(condition.left) = \(format(values[marks.count])), not \(condition.right)")

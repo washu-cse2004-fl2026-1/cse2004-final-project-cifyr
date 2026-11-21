@@ -52,6 +52,13 @@ struct MathLimitTests {
         #expect(isUnverifiable(MathVerifier.verify(limit("abs(x)/x", at: "0", display: ["1"], values: ["1"]))))
     }
 
+    // Found in review: sampled only at powers of ten, periodic functions looked settled (cos(2 pi x) is 1 at every 10^k).
+    @Test(arguments: [("cos(2*pi*x)", "inf", "1"), ("(-1)^x", "inf", "1"), ("cos(pi/x)", "0", "1"), ("sin(pi*x)", "inf", "0")])
+    func periodicSamplesDontFakeALimit(expression: String, point: String, value: String) {
+        let verdict = MathVerifier.verify(limit(expression, at: point, display: [value], values: [value]))
+        #expect(isUnverifiable(verdict), "lim \(expression) at \(point): \(verdict)")
+    }
+
     @Test func slowOrInfiniteLimitsAreUnverifiable() {
         #expect(isUnverifiable(MathVerifier.verify(limit("1/ln(x)", at: "0", display: ["0"], values: ["0"]))), "converges too slowly")
         #expect(isUnverifiable(MathVerifier.verify(limit("1/x^2", at: "0", display: ["inf"], values: ["inf"]))))
@@ -83,6 +90,20 @@ struct MathDifferentialEquationTests {
         #expect(MathVerifier.verify(ode("y'' - 3y' + 2y", "0", solution: "C_1*e^x + C_2*e^(2x)", display: ["y = C_1 e^x + C_2 e^(2x)"]))
             == .verified(display: ["y = C_1 e^x + C_2 e^(2x)"]))
         #expect(MathVerifier.verify(ode("y'", "x", solution: "x^2/2 + C", display: ["y = x^2/2 + C"])) == .verified(display: ["y = x^2/2 + C"]))
+    }
+
+    // Found in review: one condition on a second-order equation verified a particular solution, so 5sin(x) passed too.
+    @Test func fewerConditionsThanTheOrderLeaveAConstant() {
+        let one = [("y(0)", "0")]
+        #expect(isRejected(MathVerifier.verify(ode("y''+y", "0", conditions: one, solution: "sin(x)", display: ["y = sin(x)"]))))
+        #expect(isRejected(MathVerifier.verify(ode("y''+y", "0", conditions: one, solution: "5*sin(x)", display: ["y = 5 sin(x)"]))))
+        #expect(MathVerifier.verify(ode("y''+y", "0", conditions: one, solution: "C*sin(x)", display: ["y = C sin(x)"]))
+            == .verified(display: ["y = C sin(x)"]))
+        #expect(isRejected(MathVerifier.verify(ode("y''+y", "0", conditions: one, solution: "C*cos(x)", display: ["y = C cos(x)"]))),
+                "y(0) is C, not 0")
+        let both = [("y(0)", "0"), ("y'(0)", "2")]
+        #expect(MathVerifier.verify(ode("y''+y", "0", conditions: both, solution: "2*sin(x)", display: ["y = 2 sin(x)"]))
+            == .verified(display: ["y = 2 sin(x)"]))
     }
 
     @Test func wrongOrIncompleteGeneralSolutionsAreRejected() {
