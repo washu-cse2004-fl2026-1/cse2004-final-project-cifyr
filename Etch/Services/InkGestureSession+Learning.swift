@@ -68,7 +68,9 @@ extension InkGestureSession {
                 waiting.append(entry)
                 continue
             }
-            let marks = marksByPage[entry.pageID] ?? Set(environment.drawing(entry.pageID).strokes.map(\.path.creationDate.timeIntervalSinceReferenceDate))
+            // As saved, not as shown: steps lifted for a drag or hidden under a proposal are still there.
+            let page = persistableDrawing(for: entry.pageID, shown: environment.drawing(entry.pageID))
+            let marks = marksByPage[entry.pageID] ?? Set(page.strokes.map(\.path.creationDate.timeIntervalSinceReferenceDate))
             marksByPage[entry.pageID] = marks
             let left = entry.marks.intersection(marks).count
             if left * 2 < entry.marks.count, entry.answerMarks.intersection(marks).count * 2 < entry.answerMarks.count {

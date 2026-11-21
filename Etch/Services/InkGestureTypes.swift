@@ -22,6 +22,8 @@ struct InkGestureActiveProposal: Equatable {
     // Page-coordinate paths of the trigger strokes, drawn by the overlay while the strokes are hidden from the page.
     var outline: [[CGPoint]] = []
     var outlineWidth: CGFloat = 3
+    // False for an "=" offered with its bars left on the page: a bar missing then was erased, not hidden.
+    var hidesTriggers = true
     // Set only for an "=": which of its stages it's in, and the answer's page-coordinate paths while it's previewed.
     var mathStage: MathStage?
     var ghost: [[CGPoint]] = []

@@ -114,6 +114,28 @@ struct MathSessionTests {
                 "the ink lands where the preview was")
     }
 
+    // Found in review: the offer leaves the "=" on the page, so erasing it looked like the offer hiding it, and the
+    // bars came straight back.
+    @Test func erasingTheOfferedEqualsKeepsItErased() async throws {
+        let calls = Calls()
+        let harness = harness(recognized: "ab", calls: calls) { _ in
+            Self.reading(kind: .arithmetic, variable: nil, expression: "12+7", display: ["19"], values: ["19"])
+        }
+        let problem = InkGestureSynthesizer.handwriting("12+7", origin: CGPoint(x: 100, y: 300))
+        let equals = InkGestureSynthesizer.handwriting("=", origin: CGPoint(x: InkGestureSynthesizer.bounds(of: problem).maxX + 12, y: 300))
+        harness.pencil(problem + equals)
+        await waitUntil { stage(harness) == .offered }
+        #expect(stage(harness) == .offered)
+
+        harness.tools.tool = .eraser
+        let before = harness.drawing
+        harness.drawing = PKDrawing(strokes: problem)
+        harness.session.strokeCommitted(pageID: harness.pageID, before: before, after: harness.drawing)
+        #expect(harness.drawing.strokes.count == problem.count, "the erased bars stay erased")
+        #expect(harness.session.persistableDrawing(for: harness.pageID, shown: harness.drawing).strokes.count == problem.count,
+                "and aren't saved back either")
+    }
+
     @Test func theWritersOwnOllamaIsReadAheadSoTheTapShowsTheAnswerAtOnce() async {
         let calls = Calls()
         let harness = harness(recognized: "ab", calls: calls, prefetch: true) { _ in

@@ -486,8 +486,10 @@ final class InkGestureSession: ObservableObject {
         logger.info("Held stroke landed as a \(name, privacy: .public)")
         reach(.shapeCleaned)
         trace.log("shape", pageID: pageID, fields: ["shape": name, "live": "1"])
-        // The commit went through as ordinary ink; it's the page's newest stroke unless a proposal took it off the page.
-        guard let stroke = environment.drawing(pageID).strokes.last, let shape = Self.cleanShape(of: stroke) else {
+        // The commit went through as ordinary ink: the stroke last written, unless a proposal took it off the page (then
+        // the page's newest stroke is an older shape that must not get handles).
+        guard let written = lastWritten[pageID], let stroke = environment.drawing(pageID).strokes.last(where: { $0.id == written.id }),
+              let shape = Self.cleanShape(of: stroke) else {
             logger.debug("The placed \(name, privacy: .public) isn't on the page as a clean shape; nothing to reshape")
             return
         }
@@ -1033,6 +1035,11 @@ final class InkGestureSession: ObservableObject {
         if let drag, drag.pageID == pageID, !drag.originals.isEmpty {
             drawing = Self.merging(drag.originals, into: drawing, order: drag.pageBefore)
         }
+        // A shape being reshaped is off the page until the Pencil lifts; a save meanwhile keeps it as it was.
+        if let handleDrag, handleDrag.target.pageID == pageID {
+            let originals = [handleDrag.original] + (handleDrag.fill.map { [$0.stroke] } ?? [])
+            drawing = Self.merging(originals, into: drawing, order: handleDrag.pageBefore)
+        }
         return drawing
     }
 
@@ -1050,6 +1057,7 @@ final class InkGestureSession: ObservableObject {
     }
 
     private static func hiddenStrokes(of current: InkGestureActiveProposal, visible drawing: PKDrawing) -> [PKStroke] {
+        guard current.hidesTriggers else { return [] }
         let visible = Set(drawing.strokes.map(\.id))
         return current.drawingWithGesture.strokes.filter {
             current.proposal.triggerStrokeIDs.contains($0.id) && !visible.contains($0.id)

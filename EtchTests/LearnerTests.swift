@@ -351,6 +351,22 @@ struct LearnerSessionTests {
         #expect(harness.session.learnerWatch.isEmpty)
     }
 
+    // Found in review: steps lifted off the page by a drag still under way were counted as erased.
+    @Test func stepsBeingDraggedArentErased() async throws {
+        let learner = LearnerStore(directory: nil)
+        let harness = harness(Self.derivative(work: Self.steps, skills: ["power rule"]), learner: learner)
+        let problem = await answerAndWrite(harness)
+        await harness.tapProposal()
+        let steps = harness.drawing.strokes.dropFirst(problem.count)
+        harness.session.selection = InkGestureSelection(pageID: harness.pageID, strokeIDs: Set(steps.map(\.id)),
+                                                        bounds: PKDrawing(strokes: Array(steps)).bounds)
+        harness.session.moveSelection(by: CGPoint(x: 40, y: 0), finished: false)
+        #expect(harness.drawing.strokes.count == problem.count, "the steps are off the page while they're dragged")
+        harness.session.reviewLearnerWork()
+        #expect(learner.profile.standing("power rule") == .learning, "dragged, not erased")
+        #expect(harness.session.learnerWatch.count == 1)
+    }
+
     @Test func undoingTheAnswerTeachesNothing() async throws {
         let learner = LearnerStore(directory: nil)
         let harness = harness(Self.derivative(work: Self.steps, skills: ["power rule"]), learner: learner)

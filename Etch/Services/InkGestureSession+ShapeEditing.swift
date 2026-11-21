@@ -79,12 +79,17 @@ extension InkGestureSession {
     // The Pencil came down at `point`: on a handle it takes the touch from the page and starts reshaping. False leaves
     // the touch to write as usual.
     func beginShapeHandleDrag(pageID: UUID, at point: CGPoint, radius: CGFloat) -> Bool {
-        guard handleDrag == nil, let handle = shapeHandle(at: point, pageID: pageID, radius: radius), let target = shapeEdit.target else { return false }
+        guard handleDrag == nil, shapeHandle(at: point, pageID: pageID, radius: radius) != nil else { return false }
         // Whatever waits on the page settles first; a proposal showing the shape as dashes puts it back as ink.
         flushDeferred()
         if proposal != nil { dismissProposal(reason: "shape handle grabbed") }
         if menu != nil { closeMenu() }
-        finishDrag()
+        // A drag left open lands first, which gives the shape a new stroke and handles where it landed.
+        if drag != nil {
+            finishDrag()
+            refreshSelectedShapeEdit()
+        }
+        guard let handle = shapeHandle(at: point, pageID: pageID, radius: radius), let target = shapeEdit.target else { return false }
         let drawing = environment.drawing(pageID)
         guard let original = drawing.strokes.first(where: { $0.id == target.strokeID }) else {
             logger.notice("The \(target.shape.name, privacy: .public) offering handles is no longer on the page")

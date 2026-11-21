@@ -302,6 +302,19 @@ struct ShapeEditSessionTests {
         #expect(harness.drawing.strokes.isEmpty)
     }
 
+    // Found in review: the shape left the page for the drag, and a save while dragging (the app sent to the
+    // background) wrote the page without it.
+    @Test func aShapeBeingReshapedIsStillSaved() throws {
+        let harness = GestureHarness()
+        let clean = try #require(heldLine(harness, from: CGPoint(x: 200, y: 300), to: CGPoint(x: 460, y: 306)))
+        guard case .line(_, let end) = try #require(InkGestureSession.cleanShape(of: clean)) else { Issue.record("not a line"); return }
+        #expect(harness.session.beginShapeHandleDrag(pageID: harness.pageID, at: end, radius: 12))
+        harness.session.moveShapeHandle(to: CGPoint(x: 420, y: 380))
+        #expect(harness.drawing.strokes.isEmpty)
+        #expect(harness.session.persistableDrawing(for: harness.pageID, shown: harness.drawing).strokes.map(\.id) == [clean.id])
+        #expect(harness.session.persistableDrawing(for: UUID(), shown: harness.drawing).strokes.isEmpty, "only on its own page")
+    }
+
     @Test func aHeldLevelLineInOpenSpaceStaysALine() throws {
         let harness = GestureHarness()
         let clean = try #require(heldLine(harness, from: CGPoint(x: 150, y: 500), to: CGPoint(x: 560, y: 503)))
@@ -411,5 +424,19 @@ struct ShapeEditSessionTests {
         #expect(harness.session.editableShape?.strokeID == line.id)
         harness.history.undo()
         #expect(harness.drawing.strokes.isEmpty, "its writing step was recorded")
+    }
+    // Found in review: when the placed shape left the page (a loop around ink is taken off as a proposal), the page's
+    // last stroke, an older shape, got the handles.
+    @Test func aPlacedShapeOffThePageGivesNoOtherShapeHandles() {
+        let harness = GestureHarness()
+        let older = InkGestureSession.stroke(for: .line(CGPoint(x: 150, y: 500), CGPoint(x: 560, y: 500)), ink: PKInk(.pen, color: .black), width: 3)
+        harness.pencil([older])
+        harness.session.flushDeferred()
+        harness.session.endShapeEdit(reason: "test")
+        let placed = InkGestureSession.stroke(for: .line(CGPoint(x: 150, y: 600), CGPoint(x: 560, y: 600)), ink: PKInk(.pen, color: .black), width: 3)
+        harness.pencil([placed])
+        harness.drawing = PKDrawing(strokes: [older])
+        harness.session.shapePlaced("line", pageID: harness.pageID)
+        #expect(harness.session.editableShape == nil, "the older line isn't offered handles")
     }
 }

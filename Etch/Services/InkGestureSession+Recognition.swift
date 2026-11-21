@@ -309,7 +309,8 @@ extension InkGestureSession {
             label: label,
             isReading: isReading,
             outline: outline,
-            outlineWidth: outlineWidth
+            outlineWidth: outlineWidth,
+            hidesTriggers: hidesTriggers
         )
         // The overlay draws the marks as a moving dashed line until they're tapped or written past. Hidden only once the
         // proposal is set, so a save of the page already counts them (persistableDrawing).
