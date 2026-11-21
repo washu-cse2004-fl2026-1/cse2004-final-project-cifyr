@@ -339,6 +339,12 @@ final class AppStore: ObservableObject {
             // A folder deleted meanwhile leaves it loose rather than pointing at nothing.
             if let folderID = notebook.folderID, !library.folders.contains(where: { $0.id == folderID }) { notebook.folderID = nil }
             notebook.isQuickNote = false
+            // A notebook left or unshared comes back as this account's own copy; still marked as someone else's, the
+            // next sync would set it aside again.
+            if notebook.sharedFrom != nil {
+                notebook.sharedFrom = nil
+                notebook.isShared = false
+            }
             notebook.updatedAt = .now
             library.notebooks.append(notebook)
             logger.info("Restored notebook \(notebook.id.uuidString, privacy: .public) \(notebook.name, privacy: .public) from Recently Deleted")

@@ -969,6 +969,29 @@ struct RecentlyDeletedTests {
         #expect(await repository.trash().isEmpty)
     }
 
+    @Test func aSharedNotebookNoLongerSharedIsSetAsideAndComesBackAsYourOwn() async throws {
+        let (store, _) = await freshStore()
+        var theirs = Notebook.make(name: "Their physics")
+        theirs.sharedFrom = SharedOrigin(owner: "google.them", ownerEmail: "sam@x.com", role: .edit)
+        theirs.isShared = true
+        let before = store.library
+        var after = before
+        after.notebooks.append(theirs)
+        _ = try await store.applySyncedLibrary(expected: before, merged: after, touched: [], reloadOpenNotebook: false)
+        let entry = SharedNotebookEntry(owner: "google.them", ownerEmail: "sam@x.com", notebookID: theirs.id, name: "Their physics", role: .view)
+        await store.reconcileShared([entry])
+        #expect(store.library.notebooks.first { $0.id == theirs.id }?.sharedFrom?.role == .view, "the new role applies")
+
+        await store.reconcileShared([])
+        #expect(!store.library.notebooks.contains { $0.id == theirs.id })
+        let deleted = try #require(store.recentlyDeleted.first { $0.notebook.id == theirs.id })
+        _ = await store.restoreDeletedNotebook(deleted)
+        let restored = try #require(store.library.notebooks.first { $0.id == theirs.id })
+        #expect(restored.sharedFrom == nil && !restored.isShared)
+        await store.reconcileShared([])
+        #expect(store.library.notebooks.contains { $0.id == theirs.id }, "an inbox without it leaves your copy alone")
+    }
+
     @Test func theIndexOffersRecentlyDeletedOnlyWhenThereIsSome() {
         let library = LibrarySnapshot(notebooks: [Notebook.make(name: "Quick Notes", isQuickNote: true)])
         let deleted = DeletedNotebook(notebook: Notebook.make(name: "Gone"), deletedAt: .now, entry: "x")
