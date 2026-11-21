@@ -877,3 +877,106 @@ extension JSONDecoder {
         return decoder
     }
 }
+
+// Deleting a notebook used to leave its files on disk for good with no way back; now they wait 30 days in Recently
+// Deleted, where the switcher offers them back.
+@MainActor
+struct RecentlyDeletedTests {
+    private func freshStore() async -> (AppStore, NoteRepository) {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        let repository = NoteRepository(rootURL: root)
+        let store = AppStore(repository: repository)
+        await store.load()
+        return (store, repository)
+    }
+
+    @Test func aDeletedNotebookComesBackWithItsInk() async throws {
+        let (store, repository) = await freshStore()
+        let id = try #require(await store.createNotebook(name: "Lab notes"))
+        let page = try #require(store.library.notebooks.first { $0.id == id }?.pages.first?.id)
+        try await repository.saveDrawing(Data("ink".utf8), notebookID: id, pageID: page)
+
+        await store.deleteNotebook(id: id)
+        #expect(!store.library.notebooks.contains { $0.id == id })
+        #expect(try await repository.loadDrawing(notebookID: id, pageID: page) == nil, "its files moved out of Notebooks")
+        let deleted = try #require(store.recentlyDeleted.first)
+        #expect(deleted.notebook.id == id)
+        #expect(deleted.daysLeft() == 30)
+
+        let restored = await store.restoreDeletedNotebook(deleted)
+        #expect(restored == id)
+        #expect(store.library.notebooks.contains { $0.id == id && $0.name == "Lab notes" })
+        #expect(try await repository.loadDrawing(notebookID: id, pageID: page) == Data("ink".utf8))
+        #expect(store.recentlyDeleted.isEmpty)
+    }
+
+    @Test func notebooksDeletedOverThirtyDaysAgoAreCleared() async throws {
+        let (store, repository) = await freshStore()
+        let old = Notebook.make(name: "Old")
+        let recent = Notebook.make(name: "Recent")
+        let now = Date.now
+        try await repository.moveToTrash(old, deletedAt: now.addingTimeInterval(-31 * 86_400))
+        try await repository.moveToTrash(recent, deletedAt: now.addingTimeInterval(-29 * 86_400))
+
+        await store.clearOldDeletedNotebooks(now: now)
+        #expect(store.recentlyDeleted.map(\.notebook.id) == [recent.id])
+        #expect(await repository.trash().count == 1, "the old one's files are gone")
+    }
+
+    @Test func aDeleteFromAnotherIPadIsRecoverableHereToo() async throws {
+        let (store, repository) = await freshStore()
+        let id = try #require(await store.createNotebook(name: "Shared"))
+        let page = try #require(store.library.notebooks.first { $0.id == id }?.pages.first?.id)
+        try await repository.saveDrawing(Data("ink".utf8), notebookID: id, pageID: page)
+        let before = store.library
+        var after = before
+        after.notebooks.removeAll { $0.id == id }
+
+        _ = try await store.applySyncedLibrary(expected: before, merged: after, touched: [], reloadOpenNotebook: false)
+        #expect(store.recentlyDeleted.map(\.notebook.id) == [id])
+    }
+
+    @Test func restoringNeverMakesASecondCopyOfANotebookSyncBroughtBack() async throws {
+        let (store, repository) = await freshStore()
+        let id = try #require(await store.createNotebook(name: "Twice"))
+        let notebook = try #require(store.library.notebooks.first { $0.id == id })
+        await store.deleteNotebook(id: id)
+        let deleted = try #require(store.recentlyDeleted.first)
+        // Sync brought it back from another iPad that edited it.
+        let before = store.library
+        var after = before
+        after.notebooks.append(notebook)
+        _ = try await store.applySyncedLibrary(expected: before, merged: after, touched: [], reloadOpenNotebook: false)
+
+        #expect(await store.restoreDeletedNotebook(deleted) == nil)
+        #expect(store.library.notebooks.filter { $0.id == id }.count == 1)
+        #expect(await repository.trash().count == 1, "the deleted copy waits out its 30 days")
+    }
+
+    @Test func aRestoreKeepsInkSyncWroteSinceAndAddsTheRest() async throws {
+        let (_, repository) = await freshStore()
+        let notebook = Notebook.make(name: "Merged")
+        let (kept, pulled) = (UUID(), UUID())
+        try await repository.saveDrawing(Data("deleted copy".utf8), notebookID: notebook.id, pageID: kept)
+        try await repository.saveDrawing(Data("old".utf8), notebookID: notebook.id, pageID: pulled)
+        try await repository.moveToTrash(notebook)
+        try await repository.saveDrawing(Data("pulled since".utf8), notebookID: notebook.id, pageID: pulled)
+
+        let deleted = try #require(await repository.trash().first)
+        _ = try await repository.restoreFromTrash(deleted)
+        #expect(try await repository.loadDrawing(notebookID: notebook.id, pageID: kept) == Data("deleted copy".utf8))
+        #expect(try await repository.loadDrawing(notebookID: notebook.id, pageID: pulled) == Data("pulled since".utf8))
+        #expect(await repository.trash().isEmpty)
+    }
+
+    @Test func theIndexOffersRecentlyDeletedOnlyWhenThereIsSome() {
+        let library = LibrarySnapshot(notebooks: [Notebook.make(name: "Quick Notes", isQuickNote: true)])
+        let deleted = DeletedNotebook(notebook: Notebook.make(name: "Gone"), deletedAt: .now, entry: "x")
+        let empty = BinderIndex.groups(for: library, current: nil, place: .front, query: "")
+        #expect(!empty.flatMap(\.rows).contains { $0.id == "recently-deleted" })
+        let front = BinderIndex.groups(for: library, current: nil, place: .front, query: "", deleted: [deleted])
+        #expect(front.flatMap(\.rows).contains(.recentlyDeleted(count: 1)))
+        let inside = BinderIndex.groups(for: library, current: nil, place: .deleted, query: "", deleted: [deleted])
+        #expect(inside.flatMap(\.rows) == [.deleted(deleted)])
+    }
+}

@@ -10,6 +10,7 @@ enum BinderIndex {
     enum Place: Equatable, Hashable {
         case front
         case folder(UUID?)
+        case deleted
     }
 
     enum Row: Equatable, Identifiable {
@@ -19,6 +20,8 @@ enum BinderIndex {
         case newNotebook(folderID: UUID?)
         // A search that found nothing offers to start a notebook with that name.
         case newNamed(String)
+        case recentlyDeleted(count: Int)
+        case deleted(DeletedNotebook)
 
         var id: String {
             switch self {
@@ -27,6 +30,8 @@ enum BinderIndex {
             case .folder(let id, _, _): "folder-\(id?.uuidString ?? "loose")"
             case .newNotebook(let folderID): "new-\(folderID?.uuidString ?? "loose")"
             case .newNamed(let name): "new-named-\(name)"
+            case .recentlyDeleted: "recently-deleted"
+            case .deleted(let deleted): "deleted-\(deleted.entry)"
             }
         }
     }
@@ -38,18 +43,23 @@ enum BinderIndex {
     }
 
     static let looseTitle = "Loose sheets"
+    static let deletedTitle = "Recently deleted"
 
-    static func groups(for library: LibrarySnapshot, current: UUID?, place: Place, query: String) -> [Group] {
-        groups(for: library, current: current, place: place, query: query, keys: nil)
+    static func groups(for library: LibrarySnapshot, current: UUID?, place: Place, query: String, deleted: [DeletedNotebook] = []) -> [Group] {
+        groups(for: library, current: current, place: place, query: query, keys: nil, deleted: deleted)
     }
 
     // `keys`, when given, must have been built from this same library; it spares a search re-reading every name.
-    static func groups(for library: LibrarySnapshot, current: UUID?, place: Place, query: String, keys: SearchKeys?) -> [Group] {
+    static func groups(for library: LibrarySnapshot, current: UUID?, place: Place, query: String, keys: SearchKeys?,
+                       deleted: [DeletedNotebook] = []) -> [Group] {
         let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
         if !trimmed.isEmpty { return search(trimmed, in: library, keys: keys ?? SearchKeys(library)) }
         switch place {
-        case .front: return front(of: library, current: current)
+        case .front: return front(of: library, current: current, deletedCount: deleted.count)
         case .folder(let folderID): return section(folderID, of: library)
+        case .deleted:
+            guard !deleted.isEmpty else { return [Group(title: "Nothing deleted in the last 30 days", rows: [])] }
+            return [Group(title: "Tap one to put it back", rows: deleted.map { .deleted($0) })]
         }
     }
 
@@ -58,6 +68,7 @@ enum BinderIndex {
         case .front: nil
         case .folder(nil): looseTitle
         case .folder(let id?): library.folderPath(id)
+        case .deleted: deletedTitle
         }
     }
 
@@ -67,7 +78,7 @@ enum BinderIndex {
         return .folder(folderExists(notebook.folderID, in: library) ? notebook.folderID : nil)
     }
 
-    private static func front(of library: LibrarySnapshot, current: UUID?) -> [Group] {
+    private static func front(of library: LibrarySnapshot, current: UUID?, deletedCount: Int) -> [Group] {
         var groups: [Group] = []
         if let quickNotes = library.notebooks.first(where: \.isQuickNote) {
             groups.append(Group(title: nil, rows: [.quickNotes(quickNotes)]))
@@ -84,6 +95,7 @@ enum BinderIndex {
             .map { .folder(id: $0.id, title: $0.name, count: count(in: $0.id, of: library)) }
         let loose = looseNotebooks(library).count
         if loose > 0 { sections.append(.folder(id: nil, title: looseTitle, count: loose)) }
+        if deletedCount > 0 { sections.append(.recentlyDeleted(count: deletedCount)) }
         sections.append(.newNotebook(folderID: nil))
         groups.append(Group(title: "Sections", rows: sections))
         return groups
@@ -235,6 +247,7 @@ final class BinderIndexCache {
         let current: UUID?
         let place: BinderIndex.Place
         let query: String
+        let deleted: [DeletedNotebook]
     }
 
     private var library: LibrarySnapshot?
@@ -245,12 +258,13 @@ final class BinderIndexCache {
     // How many times the groups were worked out rather than reused; read by tests.
     private(set) var computeCount = 0
 
-    func groups(for library: LibrarySnapshot, current: UUID?, place: BinderIndex.Place, query: String) -> [BinderIndex.Group] {
-        let request = Request(current: current, place: place, query: query)
+    func groups(for library: LibrarySnapshot, current: UUID?, place: BinderIndex.Place, query: String,
+                deleted: [DeletedNotebook] = []) -> [BinderIndex.Group] {
+        let request = Request(current: current, place: place, query: query, deleted: deleted)
         refresh(library)
         if request == self.request { return groups }
         if keys == nil, !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { keys = BinderIndex.SearchKeys(library) }
-        groups = BinderIndex.groups(for: library, current: current, place: place, query: query, keys: keys)
+        groups = BinderIndex.groups(for: library, current: current, place: place, query: query, keys: keys, deleted: deleted)
         self.request = request
         computeCount += 1
         return groups

@@ -249,6 +249,98 @@ actor NoteRepository {
         return directory.appendingPathComponent(filename)
     }
 
+    // MARK: Recently deleted
+
+    private var trashURL: URL { rootURL.appendingPathComponent("Recently Deleted", isDirectory: true) }
+
+    // The notebook's folder and what it was, set aside under "Recently Deleted" until `purgeTrash` clears it.
+    func moveToTrash(_ notebook: Notebook, deletedAt: Date = .now) throws {
+        let source = rootURL.appendingPathComponent("Notebooks", isDirectory: true).appendingPathComponent(notebook.id.uuidString, isDirectory: true)
+        var entry = trashURL.appendingPathComponent(notebook.id.uuidString, isDirectory: true)
+        // Deleted, brought back by sync and deleted again: the earlier copy stays beside this one.
+        if fileManager.fileExists(atPath: entry.path) {
+            entry = trashURL.appendingPathComponent("\(notebook.id.uuidString) \(deletedAt.formatted(Self.versionStamp))", isDirectory: true)
+        }
+        try fileManager.createDirectory(at: entry, withIntermediateDirectories: true)
+        if fileManager.fileExists(atPath: source.path) {
+            try fileManager.moveItem(at: source, to: entry.appendingPathComponent("Notebook", isDirectory: true))
+        }
+        try encoder.encode(DeletedNotebook(notebook: notebook, deletedAt: deletedAt, entry: entry.lastPathComponent))
+            .write(to: entry.appendingPathComponent("deleted.json"), options: .atomic)
+        knownDirectories = knownDirectories.filter { !$0.path.hasPrefix(source.path) }
+        newestVersionDates = newestVersionDates.filter { !$0.key.path.hasPrefix(source.path) }
+        logger.info("Moved notebook \(notebook.id.uuidString, privacy: .public) to Recently Deleted as \(entry.lastPathComponent, privacy: .public)")
+    }
+
+    // Newest first. An entry that doesn't read is left on disk and skipped.
+    func trash() -> [DeletedNotebook] {
+        guard let names = try? fileManager.contentsOfDirectory(atPath: trashURL.path) else { return [] }
+        var found: [DeletedNotebook] = []
+        for name in names {
+            let url = trashURL.appendingPathComponent(name, isDirectory: true).appendingPathComponent("deleted.json")
+            do {
+                var deleted = try decoder.decode(DeletedNotebook.self, from: Data(contentsOf: url))
+                deleted.entry = name
+                found.append(deleted)
+            } catch {
+                logger.error("Recently Deleted entry \(name, privacy: .public) doesn't read: \(String(reflecting: error), privacy: .public)")
+            }
+        }
+        return found.sorted { $0.deletedAt > $1.deletedAt }
+    }
+
+    // Puts the notebook's files back. Files sync wrote for it since are kept over the deleted copy's.
+    func restoreFromTrash(_ deleted: DeletedNotebook) throws -> Notebook {
+        let entry = trashURL.appendingPathComponent(deleted.entry, isDirectory: true)
+        let saved = entry.appendingPathComponent("Notebook", isDirectory: true)
+        let target = rootURL.appendingPathComponent("Notebooks", isDirectory: true).appendingPathComponent(deleted.notebook.id.uuidString, isDirectory: true)
+        if fileManager.fileExists(atPath: saved.path) {
+            if fileManager.fileExists(atPath: target.path) {
+                let kept = try mergeMissing(from: saved, into: target)
+                logger.notice("Notebook \(deleted.notebook.id.uuidString, privacy: .public) had files written since it was deleted; \(kept) of the deleted copy's were kept beside them")
+            } else {
+                try fileManager.createDirectory(at: target.deletingLastPathComponent(), withIntermediateDirectories: true)
+                try fileManager.moveItem(at: saved, to: target)
+            }
+        }
+        try fileManager.removeItem(at: entry)
+        forgetFolders()
+        logger.info("Restored notebook \(deleted.notebook.id.uuidString, privacy: .public) from Recently Deleted")
+        return deleted.notebook
+    }
+
+    private func mergeMissing(from source: URL, into target: URL) throws -> Int {
+        var moved = 0
+        try fileManager.createDirectory(at: target, withIntermediateDirectories: true)
+        for name in try fileManager.contentsOfDirectory(atPath: source.path) {
+            let from = source.appendingPathComponent(name), to = target.appendingPathComponent(name)
+            var isDirectory: ObjCBool = false
+            if fileManager.fileExists(atPath: to.path, isDirectory: &isDirectory) {
+                if isDirectory.boolValue { moved += try mergeMissing(from: from, into: to) }
+            } else {
+                try fileManager.moveItem(at: from, to: to)
+                moved += 1
+            }
+        }
+        return moved
+    }
+
+    // Removes entries deleted before `cutoff`; returns how many went.
+    @discardableResult
+    func purgeTrash(deletedBefore cutoff: Date) -> Int {
+        var removed = 0
+        for deleted in trash() where deleted.deletedAt < cutoff {
+            do {
+                try fileManager.removeItem(at: trashURL.appendingPathComponent(deleted.entry, isDirectory: true))
+                removed += 1
+                logger.info("Cleared notebook \(deleted.notebook.id.uuidString, privacy: .public) from Recently Deleted (deleted \(deleted.deletedAt.formatted(.iso8601), privacy: .public))")
+            } catch {
+                logger.error("Couldn't clear Recently Deleted entry \(deleted.entry, privacy: .public): \(String(reflecting: error), privacy: .public)")
+            }
+        }
+        return removed
+    }
+
     private func prepareRoot() throws {
         try ensureDirectory(rootURL)
     }
@@ -270,6 +362,11 @@ actor NoteRepository {
             throw RepositoryError.unsupportedLibraryVersion(snapshot.version)
         }
         return snapshot
+    }
+
+    // Where a notebook's files are, without making the folder: sync asks about notebooks deleted here too.
+    func notebookFilesURL(id: UUID) -> URL {
+        rootURL.appendingPathComponent("Notebooks", isDirectory: true).appendingPathComponent(id.uuidString, isDirectory: true)
     }
 
     private func notebookDirectory(id: UUID) throws -> URL {

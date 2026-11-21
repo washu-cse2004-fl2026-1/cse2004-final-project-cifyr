@@ -34,7 +34,7 @@ struct NotebookSwitcherView: View {
     private let logger = Logger(subsystem: "com.cadenwarren.etch", category: "notebook-switcher")
 
     private var groups: [BinderIndex.Group] {
-        index.groups(for: store.library, current: currentNotebookID, place: place, query: query)
+        index.groups(for: store.library, current: currentNotebookID, place: place, query: query, deleted: store.recentlyDeleted)
     }
 
     var body: some View {
@@ -103,7 +103,7 @@ struct NotebookSwitcherView: View {
             }
             Button("Cancel", role: .cancel) { notebookToDelete = nil }
         } message: {
-            Text("Its pages and ink are removed from Etch. This can't be undone in the app.")
+            Text("It stays in Recently Deleted for 30 days, then it's gone for good.")
         }
         .confirmationDialog(
             "Delete the section \(folderToDelete?.name ?? "")?",
@@ -282,6 +282,20 @@ struct NotebookSwitcherView: View {
                 sheet = .newNotebook(folderInView, name: name)
             }
             .accessibilityIdentifier("switcher-new-notebook")
+        case .recentlyDeleted(let count):
+            rowButton(row, title: BinderIndex.deletedTitle, detail: count == 1 ? "1 notebook" : "\(count) notebooks",
+                      icon: .trash, isCurrent: false, isHighlighted: isHighlighted, chevron: true) {
+                stepIntoDeleted()
+            }
+            .accessibilityIdentifier("switcher-recently-deleted")
+        case .deleted(let deleted):
+            let days = deleted.daysLeft()
+            rowButton(row, title: deleted.notebook.name, detail: days == 1 ? "1 day left" : "\(days) days left",
+                      icon: .trash, isCurrent: false, isHighlighted: isHighlighted) {
+                restore(deleted)
+            }
+            .accessibilityIdentifier("switcher-deleted-notebook")
+            .accessibilityLabel("Restore \(deleted.notebook.name), \(days) days left")
         }
     }
 
@@ -449,6 +463,21 @@ struct NotebookSwitcherView: View {
         withAnimation(reduceMotion ? nil : .snappy(duration: 0.18)) { place = .folder(folderID) }
     }
 
+    private func stepIntoDeleted() {
+        logger.debug("Stepping into Recently Deleted (\(store.recentlyDeleted.count) notebooks)")
+        query = ""
+        withAnimation(reduceMotion ? nil : .snappy(duration: 0.18)) { place = .deleted }
+    }
+
+    // Brought back and opened, so it's plain where it went.
+    private func restore(_ deleted: DeletedNotebook) {
+        logger.info("Restoring \(deleted.notebook.id.uuidString, privacy: .public) from the switcher")
+        Task {
+            guard let id = await store.restoreDeletedNotebook(deleted) else { return }
+            onSwitch(id)
+        }
+    }
+
     private func color(_ folder: NotebookFolder, with inkKey: String?) {
         logger.info("Coloring section \(folder.id.uuidString, privacy: .public) \(inkKey ?? "none", privacy: .public) from the switcher")
         Task { await store.setFolderInk(id: folder.id, inkKey: inkKey) }
@@ -472,6 +501,8 @@ struct NotebookSwitcherView: View {
         case .folder(let id, _, _): step(into: id)
         case .newNotebook(let folderID): sheet = .newNotebook(folderID, name: "")
         case .newNamed(let name): sheet = .newNotebook(folderInView, name: name)
+        case .recentlyDeleted: stepIntoDeleted()
+        case .deleted(let deleted): restore(deleted)
         }
     }
 
@@ -511,7 +542,7 @@ struct NotebookSwitcherView: View {
         switch row {
         case .notebook: true
         case .folder(let id, _, _): id != nil
-        case .quickNotes, .newNotebook, .newNamed: false
+        case .quickNotes, .newNotebook, .newNamed, .recentlyDeleted, .deleted: false
         }
     }
 

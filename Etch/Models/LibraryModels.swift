@@ -284,3 +284,18 @@ extension NotePage {
         )
     }
 }
+
+// A notebook in Recently Deleted: what it was, and when it went. `entry` is its folder there.
+struct DeletedNotebook: Codable, Equatable, Identifiable, Sendable {
+    static let keptFor: TimeInterval = 30 * 24 * 60 * 60
+
+    var notebook: Notebook
+    var deletedAt: Date
+    var entry: String
+
+    var id: String { entry }
+
+    func daysLeft(now: Date = .now) -> Int {
+        max(0, Int((deletedAt.addingTimeInterval(Self.keptFor).timeIntervalSince(now) / 86_400).rounded(.up)))
+    }
+}

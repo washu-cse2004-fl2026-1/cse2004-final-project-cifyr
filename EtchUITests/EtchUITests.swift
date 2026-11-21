@@ -1575,6 +1575,17 @@ final class EtchUITests: XCTestCase {
         openIndex(in: app)
         XCTAssertEqual(app.buttons.matching(identifier: "switcher-notebook").count, 0)
         XCTAssertEqual(app.buttons.matching(identifier: "switcher-folder").count, 0)
+
+        // It waits in Recently Deleted, and a tap brings it back and opens it.
+        let deleted = app.buttons["switcher-recently-deleted"]
+        XCTAssertTrue(deleted.waitForExistence(timeout: 3), "the index offers what was deleted")
+        deleted.tap()
+        let gone = app.buttons["switcher-deleted-notebook"]
+        XCTAssertTrue(gone.waitForExistence(timeout: 3))
+        XCTAssertEqual(gone.label, "Restore Lab Notes, 30 days left")
+        gone.tap()
+        XCTAssertTrue(index.waitForNonExistence(timeout: 5))
+        XCTAssertTrue(waitForLabel(binderTitle("Lab Notes"), of: title, timeout: 5), "restoring opens it")
     }
 
     // The index's footer opens every setting on one paper page, in the binder's own pencil controls.

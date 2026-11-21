@@ -31,12 +31,10 @@ struct AppStoreSyncLocal: SyncLocal {
         try await store.syncSnapshot(flushingInk: flushingInk)
     }
 
-    // NoteRepository keeps a notebook's files as Notebooks/<id>/Drawings and Notebooks/<id>/Assets; the asset URL
-    // is its public way to that folder.
+    // NoteRepository keeps a notebook's files as Notebooks/<id>/Drawings and Notebooks/<id>/Assets. Asking doesn't
+    // make the folder, so a notebook in Recently Deleted isn't given an empty one back.
     private func notebookDirectory(_ notebookID: UUID) async throws -> URL {
-        try await repository.assetURL(notebookID: notebookID, filename: "sync")
-            .deletingLastPathComponent()
-            .deletingLastPathComponent()
+        await repository.notebookFilesURL(id: notebookID)
     }
 
     private func assetsDirectory(_ notebookID: UUID) async throws -> URL {
@@ -44,7 +42,7 @@ struct AppStoreSyncLocal: SyncLocal {
     }
 
     func drawingStamp(notebookID: UUID, pageID: UUID) async -> FileStamp? {
-        guard let directory = try? await notebookDirectory(notebookID) else { return nil }
+        let directory = await repository.notebookFilesURL(id: notebookID)
         return FileStamp(url: directory.appendingPathComponent("Drawings/\(pageID.uuidString).drawing"))
     }
 

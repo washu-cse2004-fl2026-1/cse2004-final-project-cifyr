@@ -22,6 +22,8 @@ struct BinderIndexTests {
             case .folder(_, let title, let count): "\(title) (\(count))"
             case .newNotebook: "+"
             case .newNamed(let name): "+\(name)"
+            case .recentlyDeleted(let count): "deleted (\(count))"
+            case .deleted(let deleted): "deleted \(deleted.notebook.name)"
             }
         }
     }

@@ -64,6 +64,8 @@ final class AppStore: ObservableObject {
     // Set when library.json and its backup both failed to decode. Saving the empty library then would overwrite
     // both, so library saves stop, and no notebook opens (its ink would be recorded nowhere), until a retry reads it.
     @Published private(set) var libraryLoadFailed = false
+    // Notebooks deleted in the last 30 days, newest first; the switcher offers them back.
+    @Published private(set) var recentlyDeleted: [DeletedNotebook] = []
     // The open editor's settle-and-flush, run first by a suspend save so ink a gesture holds is written too.
     private var suspendPreparation: (owner: UUID, run: @MainActor () async -> Void)?
     private(set) var suspendTaskID: UIBackgroundTaskIdentifier = .invalid
@@ -140,6 +142,7 @@ final class AppStore: ObservableObject {
             }
             if startHere == nil, makesStartHere { await refreshStartHereIfOutdated() }
             logger.info("Library ready with \(self.library.notebooks.count) notebooks")
+            await clearOldDeletedNotebooks()
             if let handwriting { startHandwritingBackfill(handwriting) }
             #if DEBUG
             await seedPerformanceNotebookIfRequested()
@@ -287,13 +290,65 @@ final class AppStore: ObservableObject {
             unsavedDrawings[key] = nil
         }
         unrecordedSaves[id] = nil
+        let doomed = library.notebooks.first { $0.id == id }
         library.notebooks.removeAll { $0.id == id }
         UserDefaults.standard.removeObject(forKey: Self.lastPageKeyPrefix + id.uuidString)
         UserDefaults.standard.removeObject(forKey: Self.lastViewportKeyPrefix + id.uuidString)
         await persistLibrary(operation: "delete notebook \(id.uuidString)")
+        if let doomed { await setAside([doomed]) }
         if selectedNotebookID == id {
             logger.info("Deleted the open notebook \(id.uuidString, privacy: .public); going back to Quick Notes")
             await openQuickNote()
+        }
+    }
+
+    // Deleted notebooks keep their files in Recently Deleted for 30 days. A failure leaves them where they were.
+    private func setAside(_ notebooks: [Notebook]) async {
+        for notebook in notebooks {
+            do {
+                try await repository.moveToTrash(notebook)
+            } catch {
+                logger.error("Couldn't move notebook \(notebook.id.uuidString, privacy: .public) to Recently Deleted; its files stay in place: \(String(reflecting: error), privacy: .public)")
+            }
+        }
+        await refreshRecentlyDeleted()
+    }
+
+    private func refreshRecentlyDeleted() async {
+        let present = Set(library.notebooks.map(\.id))
+        // One brought back by sync is in the binder already; offering it again would make a second copy.
+        recentlyDeleted = await repository.trash().filter { !present.contains($0.notebook.id) }
+    }
+
+    func clearOldDeletedNotebooks(now: Date = .now) async {
+        let cleared = await repository.purgeTrash(deletedBefore: now.addingTimeInterval(-DeletedNotebook.keptFor))
+        if cleared > 0 { logger.info("Cleared \(cleared) notebooks deleted more than 30 days ago") }
+        await refreshRecentlyDeleted()
+    }
+
+    @discardableResult
+    func restoreDeletedNotebook(_ deleted: DeletedNotebook) async -> UUID? {
+        guard !libraryLoadFailed else { return nil }
+        guard !library.notebooks.contains(where: { $0.id == deleted.notebook.id }) else {
+            logger.notice("Notebook \(deleted.notebook.id.uuidString, privacy: .public) is in the binder already; not restoring a second copy")
+            await refreshRecentlyDeleted()
+            return nil
+        }
+        do {
+            var notebook = try await repository.restoreFromTrash(deleted)
+            // A folder deleted meanwhile leaves it loose rather than pointing at nothing.
+            if let folderID = notebook.folderID, !library.folders.contains(where: { $0.id == folderID }) { notebook.folderID = nil }
+            notebook.isQuickNote = false
+            notebook.updatedAt = .now
+            library.notebooks.append(notebook)
+            logger.info("Restored notebook \(notebook.id.uuidString, privacy: .public) \(notebook.name, privacy: .public) from Recently Deleted")
+            await persistLibrary(operation: "restore notebook \(notebook.id.uuidString)")
+            await refreshRecentlyDeleted()
+            return notebook.id
+        } catch {
+            report("Could not restore \(deleted.notebook.name)", error)
+            await refreshRecentlyDeleted()
+            return nil
         }
     }
 
@@ -1412,6 +1467,8 @@ final class AppStore: ObservableObject {
                 editorGeneration &+= 1
             }
         }
+        // After leaving the open one, so its last ink is saved before its folder moves.
+        if !removed.isEmpty { await setAside(removed.compactMap { before[$0] }) }
         return skipped
     }
 
