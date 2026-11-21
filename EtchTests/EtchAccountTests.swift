@@ -8,6 +8,8 @@ final class FakeSignInServices: URLProtocol {
     nonisolated(unsafe) static var requests: [URLRequest] = []
     nonisolated(unsafe) static var googleReply: (Int, String) = (200, "")
     nonisolated(unsafe) static var serverReply: (Int, String) = (200, #"{"token":"etch-session","userID":"google.42"}"#)
+    // How long the server takes to answer, so a test can act while a request is out.
+    nonisolated(unsafe) static var serverDelay: TimeInterval = 0
 
     override class func canInit(with request: URLRequest) -> Bool {
         ["oauth2.googleapis.com", "sync.etch.test"].contains(request.url?.host)
@@ -27,10 +29,14 @@ final class FakeSignInServices: URLProtocol {
         }
         Self.requests.append(request)
         let (status, body) = request.url?.host == "oauth2.googleapis.com" ? Self.googleReply : Self.serverReply
-        client?.urlProtocol(self, didReceive: HTTPURLResponse(url: request.url!, statusCode: status, httpVersion: nil, headerFields: nil)!,
-                            cacheStoragePolicy: .notAllowed)
-        client?.urlProtocol(self, didLoad: Data(body.utf8))
-        client?.urlProtocolDidFinishLoading(self)
+        let delay = request.url?.host == "sync.etch.test" ? Self.serverDelay : 0
+        let reply = { [self] in
+            client?.urlProtocol(self, didReceive: HTTPURLResponse(url: request.url!, statusCode: status, httpVersion: nil, headerFields: nil)!,
+                                cacheStoragePolicy: .notAllowed)
+            client?.urlProtocol(self, didLoad: Data(body.utf8))
+            client?.urlProtocolDidFinishLoading(self)
+        }
+        if delay > 0 { DispatchQueue.global().asyncAfter(deadline: .now() + delay, execute: reply) } else { reply() }
     }
 }
 
@@ -148,6 +154,24 @@ struct EtchAccountTests {
         FakeSignInServices.requests = []
         await account.renewIfNeeded(urlSession: session)
         #expect(FakeSignInServices.requests.isEmpty, "a fresh session isn't renewed again")
+    }
+
+    // Found in review: a renewal that came back after Sign Out saved the old token again and turned sync back on.
+    @Test func aRenewalThatLandsAfterSignOutIsDropped() async throws {
+        let store = MathKeyStore(service: "com.cadenwarren.etch.account-tests.\(UUID().uuidString)")
+        defer { try? store.delete() }
+        let account = EtchAccount(config: config, store: store)
+        try account.save(EtchSession(token: Self.token(expiringIn: 10), userID: "google.42", email: "w@gmail.com"))
+        FakeSignInServices.serverReply = (200, #"{"token":"\#(Self.token(expiringIn: 60))","userID":"google.42"}"#)
+        FakeSignInServices.serverDelay = 0.3
+        defer { FakeSignInServices.serverDelay = 0 }
+        let urlSession = session
+        let renewing = Task { await account.renewIfNeeded(urlSession: urlSession) }
+        try await Task.sleep(for: .milliseconds(100))
+        account.signOut()
+        await renewing.value
+        #expect(account.session == nil)
+        #expect(EtchAccount.currentToken(store) == nil, "the old token isn't saved back")
     }
 
     @Test func anExpiredSessionAsksToSignInAgain() async throws {

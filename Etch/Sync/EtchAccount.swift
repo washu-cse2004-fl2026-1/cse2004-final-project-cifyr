@@ -264,6 +264,11 @@ final class EtchAccount: NSObject, ObservableObject, ASWebAuthenticationPresenta
                 logger.error("Renewing the session got HTTP \(status); trying again next sync")
                 return
             }
+            // Signed out, or into another account, while the request was out: the renewal is for a session that's gone.
+            guard self.session?.token == session.token else {
+                logger.notice("The session changed while it was being renewed; dropping the renewal")
+                return
+            }
             try save(EtchSession(token: renewed.token, userID: renewed.userID, email: session.email))
             logger.info("Renewed the Etch session")
         } catch {
@@ -282,9 +287,16 @@ final class EtchAccount: NSObject, ObservableObject, ASWebAuthenticationPresenta
         do {
             try store.delete()
         } catch {
+            // Left in the keychain, the next launch would load it and turn sync back on; said rather than hidden.
             logger.error("Couldn't remove the saved session: \(error.localizedDescription, privacy: .public)")
+            problem = "Signed out here, but the saved sign-in couldn't be removed; sign out again after a restart."
+            session = nil
+            needsSignIn = false
+            onChange(nil)
+            return
         }
         session = nil
+        needsSignIn = false
         problem = nil
         onChange(nil)
         logger.info("Signed out of Etch")
