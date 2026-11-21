@@ -107,8 +107,18 @@ export async function writeFile(env: FilesEnv, user: string, path: string, body:
       ? await env.FILES.put(key, body, { onlyIf: { etagMatches: current.etag } })
       : await env.FILES.put(key, body);
     if (written) {
-      await meter(env).record({ bytes: written.size - (current?.size ?? 0) + keptBytes, classA: extraA, classB: extraB });
-      await clock(env, user).bump();
+      // The file is written; a failure to count it or announce it mustn't turn into an error the device retries,
+      // or its retry (with the old If-Match) keeps its own write as a conflict.
+      try {
+        await meter(env).record({ bytes: written.size - (current?.size ?? 0) + keptBytes, classA: extraA, classB: extraB });
+      } catch (err) {
+        console.error("Couldn't count a write; the hourly recount will", { user, path, err });
+      }
+      try {
+        await clock(env, user).bump();
+      } catch (err) {
+        console.error("Couldn't move the library version after a write; other devices see it at their next listing", { user, path, err });
+      }
       console.log("Wrote file", { user, path, size: written.size, conflicted, attempt });
       return { etag: written.httpEtag, size: written.size, modified: written.uploaded.toISOString(), conflicted };
     }
