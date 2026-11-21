@@ -27,6 +27,41 @@ struct MathRegionTests {
         #expect(region.strokes.count == written.all.count, "the = is part of what the reader sees")
     }
 
+    // Found in review: on ruled paper the descenders of the line above hang within half a line of the problem's tops,
+    // and "pay by" was read in with "12+30=".
+    @Test func theLineAboveOnRuledPaperStaysOut() throws {
+        let written = line("12+30=", at: CGPoint(x: 100, y: 300))
+        let top = bounds(written.all).minY
+        var notes = records(InkGestureSynthesizer.handwriting("pay by", origin: CGPoint(x: 100, y: 240), style: style))
+        let lift = bounds(notes).maxY - (top - 10)
+        notes = records(InkGestureSynthesizer.handwriting("pay by", origin: CGPoint(x: 100, y: 240 - lift), style: style))
+        #expect(abs(top - bounds(notes).maxY - 10) < 1, "the descenders end 10 pt over the digits")
+        let region = try #require(MathRegion.region(leftOf: bounds(written.equals), equalsStrokes: written.equals, in: notes + written.all))
+        #expect(Set(region.problem.map(\.id)) == Set(written.all.dropLast(2).map(\.id)))
+    }
+
+    // The same with the problem's own tall letters reaching up toward the line above.
+    @Test func aTallLetterInTheProblemDoesntReachIntoTheLineAbove() throws {
+        let written = line("dy+12=", at: CGPoint(x: 100, y: 300))
+        let top = bounds(written.all).minY
+        var notes = records(InkGestureSynthesizer.handwriting("gray", origin: CGPoint(x: 100, y: 240), style: style))
+        let lift = bounds(notes).maxY - (top - 8)
+        notes = records(InkGestureSynthesizer.handwriting("gray", origin: CGPoint(x: 100, y: 240 - lift), style: style))
+        let region = try #require(MathRegion.region(leftOf: bounds(written.equals), equalsStrokes: written.equals, in: notes + written.all))
+        #expect(Set(region.problem.map(\.id)).isDisjoint(with: notes.map(\.id)))
+    }
+
+    // Three matrix rows, the middle one on the "=" line, with no brackets drawn.
+    @Test func threeMatrixRowsAreOneProblem() throws {
+        let rows = ["1 2 3", "4 5 6", "7 8 9"].enumerated().flatMap { index, text in
+            records(InkGestureSynthesizer.handwriting(text, origin: CGPoint(x: 100, y: 250 + CGFloat(index) * 50), style: style))
+        }
+        let equalsLine = line("=", at: CGPoint(x: bounds(rows).maxX + 20, y: 300))
+        let region = try #require(MathRegion.region(leftOf: bounds(equalsLine.equals), equalsStrokes: equalsLine.equals,
+                                                    in: rows + equalsLine.all))
+        #expect(Set(region.problem.map(\.id)) == Set(rows.map(\.id)))
+    }
+
     // An integral sign stands well above and below the line; its limits sit at its top and bottom.
     @Test func anIntegralSignPullsInItsLimits() throws {
         let integrand = line("x+1=", at: CGPoint(x: 180, y: 300))

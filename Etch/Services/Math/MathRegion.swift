@@ -69,6 +69,7 @@ enum MathRegion {
         guard let seed = onLine.max(by: { $0.bounds.maxX < $1.bounds.maxX }), equals.minX - seed.bounds.maxX <= gapLimit else {
             return []
         }
+        let bodies = rowBodies(pool, line: line)
         var taken = [seed]
         pool.removeAll { $0.id == seed.id }
         var extent = seed.bounds
@@ -78,6 +79,7 @@ enum MathRegion {
             let bars = taken.map(\.bounds).filter { isFractionBar($0, line: line) }
             let signs = taken.map(\.bounds).filter { $0.height >= line * 1.6 }
             for stroke in pool where isNear(stroke.bounds, extent, gap: gapLimit, line: line)
+                && (!isStacked(stroke.bounds, extent) || stacksOn(stroke, taken, bodies: bodies, gap: gapLimit, line: line))
                 || isOverOrUnder(stroke.bounds, bars, line: line) || isLimit(stroke.bounds, of: signs, line: line)
                 || opensRow(stroke.bounds, extent, line: line) {
                 taken.append(stroke)
@@ -87,6 +89,42 @@ enum MathRegion {
             pool.removeAll { stroke in taken.contains { $0.id == stroke.id } }
         }
         return taken.sorted { $0.bounds.minX < $1.bounds.minX }
+    }
+
+    // Where each stroke's row stands: the median top and bottom of the strokes sharing its height band. A "p" or "y"
+    // hanging from the line above then sits on that line's baseline, as it reads, not just over the problem.
+    static func rowBodies(_ strokes: [InkGestureStrokeRecord], line: CGFloat) -> [UUID: CGRect] {
+        var bodies: [UUID: CGRect] = [:]
+        for stroke in strokes {
+            let b = stroke.bounds
+            let mates = strokes.filter { other in
+                other.bounds.minY <= b.maxY && other.bounds.maxY >= b.minY
+                    && max(other.bounds.minX - b.maxX, b.minX - other.bounds.maxX) <= line * 6
+            }
+            let tops = mates.map(\.bounds.minY).sorted(), bottoms = mates.map(\.bounds.maxY).sorted()
+            let top = tops[tops.count / 2], bottom = bottoms[bottoms.count / 2]
+            bodies[stroke.id] = CGRect(x: b.minX, y: min(top, bottom), width: b.width, height: max(1, abs(bottom - top)))
+        }
+        return bodies
+    }
+
+    // Wholly above or below what's taken: joining it adds a row.
+    private static func isStacked(_ bounds: CGRect, _ extent: CGRect) -> Bool {
+        bounds.maxY < extent.minY || bounds.minY > extent.maxY
+    }
+
+    // A row joins only when its body, not a descender or ascender, stands within half a line of a taken stroke's body
+    // in the same columns. On ruled paper the line above's "p" and "y" hang that close and pulled it in; matrix rows
+    // and stacked work stand that close all along.
+    private static func stacksOn(_ stroke: InkGestureStrokeRecord, _ taken: [InkGestureStrokeRecord], bodies: [UUID: CGRect],
+                                 gap: CGFloat, line: CGFloat) -> Bool {
+        let body = bodies[stroke.id] ?? stroke.bounds
+        return taken.contains { other in
+            let theirs = bodies[other.id] ?? other.bounds
+            let horizontalGap = max(0, max(theirs.minX - body.maxX, body.minX - theirs.maxX))
+            let verticalGap = max(0, max(theirs.minY - body.maxY, body.minY - theirs.maxY))
+            return horizontalGap <= gap * 0.5 && verticalGap <= line * 0.5
+        }
     }
 
     // The marks on the "=" row itself, from the "=" leftwards until a wide gap: centred within half a line of it.
