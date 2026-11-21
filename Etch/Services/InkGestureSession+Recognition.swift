@@ -5,7 +5,7 @@ extension InkGestureSession {
     func processSingleInteraction(_ commit: NotebookStrokeCommit, records: [InkGestureStrokeRecord]) {
         if records.count == 1, let record = records.first, tools.tool != .eraser {
             let content = strokeRecords(in: commit.before, near: record.bounds)
-            let evaluation = InkGestureEnclosureRecognizer.evaluate(enclosure: [record], content: content)
+            let evaluation = InkGestureEnclosureRecognizer.evaluate(enclosure: [record], content: content, scale: gestureScale)
             traceEnclosure(evaluation, pageID: commit.pageID, strokeCount: 1)
             if let match = evaluation.match {
                 proposeEnclosure(
@@ -148,7 +148,7 @@ extension InkGestureSession {
                 return false
             }
             let content = strokeRecords(in: previous.before, near: records.reduce(CGRect.null) { $0.union($1.bounds) })
-            let evaluation = InkGestureEnclosureRecognizer.evaluate(enclosure: records, content: content)
+            let evaluation = InkGestureEnclosureRecognizer.evaluate(enclosure: records, content: content, scale: gestureScale)
             traceEnclosure(evaluation, pageID: current.pageID, strokeCount: 2)
             guard let match = evaluation.match else { return false }
             proposeEnclosure(

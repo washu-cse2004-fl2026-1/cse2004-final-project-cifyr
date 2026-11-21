@@ -286,12 +286,17 @@ enum InkGestureEnclosureRecognizer {
     }
 
     // Multi-stroke loops are joined end-to-start in drawing order, flipping a stroke when that closes the seam better.
+    // `scale` is the session's gestureScale: zoomed in, the size floors shrink with the page, so at 4x a loop around a
+    // word 25 page points tall (100 on screen) isn't "too small". Zoomed out they stay as tuned.
     static func evaluate(
         enclosure strokes: [InkGestureStrokeRecord],
         content: [InkGestureStrokeRecord],
         minimumDimension: CGFloat = 30,
-        minimumContainedSampleRatio: CGFloat = 0.58
+        minimumContainedSampleRatio: CGFloat = 0.58,
+        scale: CGFloat = 1
     ) -> InkGestureEnclosureEvaluation {
+        let scale = scale.isFinite ? max(scale, 1) : 1
+        let minimumDimension = minimumDimension / scale
         var evaluation = InkGestureEnclosureEvaluation()
         let ordered = strokes.sorted { $0.beganAt < $1.beganAt }
         var joined: [CGPoint] = []
@@ -326,7 +331,7 @@ enum InkGestureEnclosureRecognizer {
 
         // Gap is checked before wrap-around so a half loop reports "loop open" and can wait for its second stroke.
         let gap = closureGap(points)
-        let permittedGap = permittedClosureGap(for: bounds)
+        let permittedGap = permittedClosureGap(for: bounds, floor: 22 / scale)
         evaluation.closureGap = gap
         evaluation.permittedGap = permittedGap
         guard gap <= permittedGap else {
@@ -368,11 +373,11 @@ enum InkGestureEnclosureRecognizer {
     }
 
     // Tolerance grows with the loop: a big loop around a paragraph can stay open by much more than a loop around one word.
-    static func permittedClosureGap(for bounds: CGRect) -> CGFloat {
+    static func permittedClosureGap(for bounds: CGRect, floor: CGFloat = 22) -> CGFloat {
         let a = bounds.width / 2, b = bounds.height / 2
         // Ramanujan's ellipse perimeter.
         let perimeter = CGFloat.pi * (3 * (a + b) - ((3 * a + b) * (a + 3 * b)).squareRoot())
-        return max(22, min(bounds.width, bounds.height) * 0.62, perimeter * 0.17)
+        return max(floor, min(bounds.width, bounds.height) * 0.62, perimeter * 0.17)
     }
 
     // How far the loop is from closing. An end that overshoots or crosses back over the start counts as closed.

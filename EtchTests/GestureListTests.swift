@@ -827,6 +827,28 @@ struct CheckboxTests {
         #expect(harness.session.selection == nil, "nothing is selected")
     }
 
+    // Found in review: the loop's size floor was 30 page points at any zoom, so zoomed in to 4x a loop around a small
+    // word (about 100 points across on screen) was "too small".
+    @Test func aLoopAroundASmallWordZoomedInSelectsIt() async throws {
+        for (scale, selects) in [(CGFloat(4), true), (1, false)] {
+            let harness = GestureHarness(recognizer: DelayedRecognizer(text: "ok", delay: .milliseconds(5)))
+            harness.session.environment.gestureScale = { scale }
+            let word = InkGestureSynthesizer.handwriting("ok", origin: CGPoint(x: 200, y: 300), style: .init(xHeight: 3))
+            harness.pencil(word)
+            harness.session.flushDeferred()
+            // A tight loop, 26 by 16 page points: drawn at 4x it was 104 by 64 on screen.
+            let center = CGPoint(x: InkGestureSynthesizer.bounds(of: word).midX, y: InkGestureSynthesizer.bounds(of: word).midY)
+            let loop = (0...40).map { step -> CGPoint in
+                let angle = CGFloat(step) / 40 * 2 * .pi * 1.05
+                return CGPoint(x: center.x + 13 * cos(angle), y: center.y + 8 * sin(angle))
+            }
+            #expect(InkGestureSynthesizer.bounds(of: word).width < 22, "the word fits inside")
+            harness.pencil([InkGestureSynthesizer.polyline(loop, start: Date().addingTimeInterval(2), pointsPerSecond: 200)])
+            await harness.waitForRecognition()
+            #expect((harness.session.proposal != nil) == selects, "at \(scale)x")
+        }
+    }
+
     @Test func aTickBesideTheBoxIsWriting() async throws {
         let harness = GestureHarness()
         harness.session.environment.gestureScale = { 2.48 }
