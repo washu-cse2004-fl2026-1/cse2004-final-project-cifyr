@@ -134,7 +134,7 @@ struct ClaudeMathReaderTests {
         #expect(captured.request.value(forHTTPHeaderField: "x-api-key") == Self.key)
         #expect(captured.request.value(forHTTPHeaderField: "anthropic-version") == "2026-10-21")
         #expect(captured.request.value(forHTTPHeaderField: "anthropic-beta") == "server-side-fallback-2026-07-01")
-        #expect(captured.request.timeoutInterval == 60)
+        #expect(captured.request.timeoutInterval == 100)
 
         let body = try Self.capturedJSON()
         let raw = String(decoding: captured.body, as: UTF8.self)

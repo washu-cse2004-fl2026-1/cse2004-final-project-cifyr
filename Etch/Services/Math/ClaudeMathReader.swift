@@ -122,7 +122,8 @@ struct ClaudeMathReader: Sendable {
         session: URLSession = .shared,
         keyProvider: @escaping KeyProvider = { try MathKeyStore().load() },
         endpoint: URL = ClaudeMathReader.endpoint,
-        timeout: TimeInterval = 60,
+        // High effort thinks before it answers, in one reply: 60 s cut long ones off as a "connection" failure.
+        timeout: TimeInterval = 100,
         maxRetries: Int = 2,
         longestRetryWait: TimeInterval = 30,
         sleep: @escaping Sleeper = { try await Task.sleep(for: $0) }

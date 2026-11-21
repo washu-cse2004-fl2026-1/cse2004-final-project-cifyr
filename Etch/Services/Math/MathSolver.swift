@@ -734,6 +734,7 @@ enum MathSolver {
         switch error {
         case .missingKey, .badKey: "Math: API key rejected"
         case .billing: "Math: check Anthropic billing"
+        case .network(let code, _) where code == URLError.timedOut.rawValue: "Claude didn't answer in time; try again"
         case .network: "Math needs a connection"
         case .rateLimited, .overloaded, .server: "Claude is busy; try again"
         default: "Couldn't read that math"

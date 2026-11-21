@@ -70,6 +70,8 @@ struct GeminiMathReaderTests {
         let daily = Data(#"{"error":{"code":429,"message":"Quota exceeded for quota metric 'GenerateRequestsPerDayPerProjectPerModel-FreeTier'","status":"RESOURCE_EXHAUSTED"}}"#.utf8)
         #expect(MathSolver.status(for: GeminiMathReader.httpError(status: 429, body: daily)) == "Gemini's free limit is used up for today")
         #expect(MathSolver.status(for: GeminiMathError.network(code: URLError.timedOut.rawValue, message: "timed out")) == "Gemini didn't answer in time; try again")
+        #expect(MathSolver.status(for: ClaudeMathError.network(code: URLError.timedOut.rawValue, message: "timed out")) == "Claude didn't answer in time; try again",
+                "a slow answer isn't a missing connection")
         #expect(MathSolver.status(for: GeminiMathError.network(code: URLError.notConnectedToInternet.rawValue, message: "offline")) == "Math needs a connection")
 
         let other = GeminiMathReader.httpError(status: 400, body: Data(#"{"error":{"code":400,"message":"Invalid JSON payload","status":"INVALID_ARGUMENT"}}"#.utf8))
