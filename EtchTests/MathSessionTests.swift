@@ -53,7 +53,8 @@ struct MathSessionTests {
     }
 
     private func waitUntil(_ condition: () -> Bool) async {
-        for _ in 0..<200 where !condition() { try? await Task.sleep(for: .milliseconds(20)) }
+        // Up to 8 s: a loaded machine (UI tests running alongside) once took past 4 s to show a failure.
+        for _ in 0..<400 where !condition() { try? await Task.sleep(for: .milliseconds(20)) }
     }
 
     private func stage(_ harness: GestureHarness) -> MathStage? { harness.session.proposal?.mathStage }
