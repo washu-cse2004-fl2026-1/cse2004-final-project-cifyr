@@ -1,4 +1,4 @@
-import { AuthError, issueSession, providers, sessionUser, verifyIdentityToken, type AuthEnv } from "./auth";
+import { AuthError, issueSession, providers, sessionIdentity, verifyIdentityToken, type AuthEnv, type Identity } from "./auth";
 import {
   conflictVersions,
   deleteTombstone,
@@ -9,9 +9,24 @@ import {
   resolveConflicts,
   writeFile,
   listAll,
+  fileExists,
   type FilesEnv,
 } from "./files";
-import { budgets, meter } from "./meter";
+import { budgets, liveBudget, meter } from "./meter";
+import {
+  checkEmail,
+  checkNotebookID,
+  checkOwner,
+  checkRole,
+  inbox,
+  room,
+  ShareError,
+  sharedPath,
+  type Role,
+  type SharingEnv,
+} from "./sharing";
+
+export { NotebookRoom, ShareInbox } from "./sharing";
 
 export { UsageMeter } from "./meter";
 export { LibraryClock } from "./clock";
@@ -28,7 +43,17 @@ import { clock } from "./clock";
 //   DELETE /v1/files/tombstones/... -> 204 (nothing else is ever deleted)
 //   GET    /v1/conflicts/<path>     -> {versions: [...]}; ?version=<id> -> that version's bytes
 //   DELETE /v1/conflicts/<path>     -> {resolved: n}; ?versions=<id>,<id> -> only those
-export type Env = AuthEnv & FilesEnv & { WEB_ORIGINS?: string };
+// Sharing (sharing.ts), by verified email:
+//   GET    /v1/shares/<notebook>                    -> {members: [{email, role}]}   one of your own notebooks
+//   PUT    /v1/shares/<notebook>                    {email, role, name} -> {members}
+//   DELETE /v1/shares/<notebook>?email=<address>    -> {members}
+//   GET    /v1/shared                               -> {notebooks: [{owner, ownerEmail, notebookID, name, role}]}
+//   GET    /v1/shared/versions                      -> {versions: {"<owner>": n}}: what to sync, in one request
+//   DELETE /v1/shared/<owner>/<notebook>            -> 204: leave a notebook shared with you
+//   GET    /v1/shared/<owner>/<notebook>/files      -> that notebook's files, and its tombstone if deleted
+//   GET|PUT /v1/shared/<owner>/<notebook>/files/<path>, GET|DELETE .../conflicts/<path>: as /v1/files (PUT: edit only)
+//   GET    /v1/live/<owner>/<notebook>              WebSocket: live writing (owner, editors and viewers)
+export type Env = AuthEnv & FilesEnv & SharingEnv & { WEB_ORIGINS?: string };
 
 function json(body: unknown, status = 200, headers: HeadersInit = {}): Response {
   return new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json", ...headers } });
@@ -57,21 +82,24 @@ async function route(request: Request, env: Env): Promise<Response> {
     const provider = providers[signIn[1] as "apple" | "google"];
     const body = (await request.json().catch(() => ({}))) as { identityToken?: unknown };
     if (typeof body.identityToken !== "string") throw new AuthError(`Send {identityToken} from ${provider.title}`, 400);
-    const userID = await verifyIdentityToken(provider, body.identityToken, env);
-    console.log("Signed in", { provider: provider.name, userID });
-    return json({ token: await issueSession(userID, env), userID });
+    const identity = await verifyIdentityToken(provider, body.identityToken, env);
+    console.log("Signed in", { provider: provider.name, userID: identity.userID, hasEmail: identity.email !== undefined });
+    return json({ token: await issueSession(identity.userID, env, undefined, identity.email), userID: identity.userID, email: identity.email ?? null });
   }
 
-  const user = await sessionUser(request, env);
+  const identity = await sessionIdentity(request, env);
+  const user = identity.userID;
   if (path === "/v1/account" && request.method === "GET") return json({ userID: user });
   // A session still valid is traded for a fresh one, so a device that syncs now and then never has to sign in again.
   if (path === "/v1/auth/renew" && request.method === "POST") {
     console.log("Renewed a session", { userID: user });
-    return json({ token: await issueSession(user, env), userID: user });
+    return json({ token: await issueSession(user, env, undefined, identity.email), userID: user, email: identity.email ?? null });
   }
   // Polled every few seconds by open devices; costs no R2 operations.
   if (path === "/v1/version" && request.method === "GET") return json({ version: await clock(env, user).current() });
-  if (path === "/v1/usage" && request.method === "GET") return json({ usage: await meter(env).current(), budgets });
+  if (path === "/v1/usage" && request.method === "GET") {
+    return json({ usage: await meter(env).current(), live: (await meter(env).spendLive(0)).usage, budgets: { ...budgets, live: liveBudget } });
+  }
 
   if (path === "/v1/files" && request.method === "GET") return json({ files: await listFiles(env, user) });
   if (path.startsWith("/v1/files/")) {
@@ -98,7 +126,116 @@ async function route(request: Request, env: Env): Promise<Response> {
       return json({ resolved: await resolveConflicts(env, user, file, only === null ? undefined : only.split(",").filter(Boolean)) });
     }
   }
+  const sharing = await routeSharing(request, env, identity, path, url);
+  if (sharing) return sharing;
   return json({ error: `No route for ${request.method} ${url.pathname}` }, 404);
+}
+
+function needEmail(identity: Identity): string {
+  if (!identity.email) throw new ShareError("Sign in to Etch again so it knows your email; sharing goes by it", 403);
+  return identity.email;
+}
+
+// What the signed-in person may do in a notebook: its owner, or the role it was shared with them in.
+async function access(env: Env, identity: Identity, owner: string, notebookID: string): Promise<Role | "owner"> {
+  if (identity.userID === owner) return "owner";
+  const role = await room(env, owner, notebookID).roleOf(identity.email);
+  if (!role) throw new ShareError("This notebook isn't shared with you", 403);
+  return role;
+}
+
+async function routeSharing(request: Request, env: Env, identity: Identity, path: string, url: URL): Promise<Response | null> {
+  const user = identity.userID;
+  const own = /^\/v1\/shares\/([^/]+)$/.exec(path);
+  if (own) {
+    const notebookID = checkNotebookID(own[1]);
+    const notebookRoom = room(env, user, notebookID);
+    if (request.method === "GET") return json({ members: (await notebookRoom.listing()).members });
+    if (request.method === "PUT") {
+      const body = (await request.json().catch(() => ({}))) as { email?: unknown; role?: unknown; name?: unknown };
+      const email = checkEmail(body.email), role = checkRole(body.role);
+      if (email === identity.email) throw new ShareError("That's your own address; the notebook is already yours", 400);
+      const name = typeof body.name === "string" && body.name.trim() ? body.name.trim().slice(0, 200) : "Shared notebook";
+      const info = { owner: user, ownerEmail: identity.email, notebookID, name };
+      const members = await notebookRoom.share(info, email, role);
+      await inbox(env, email).add({ ...info, role, sharedAt: new Date().toISOString() });
+      return json({ members });
+    }
+    if (request.method === "DELETE") {
+      const email = checkEmail(url.searchParams.get("email"));
+      const { members } = await notebookRoom.unshare(email);
+      await inbox(env, email).remove(user, notebookID);
+      return json({ members });
+    }
+  }
+
+  if (path === "/v1/shared" && request.method === "GET") return json({ notebooks: await inbox(env, needEmail(identity)).list() });
+  if (path === "/v1/shared/versions" && request.method === "GET") {
+    const owners = [...new Set((await inbox(env, needEmail(identity)).list()).map((entry) => entry.owner))];
+    const versions: Record<string, number> = {};
+    await Promise.all(owners.map(async (owner) => { versions[owner] = await clock(env, owner).current(); }));
+    return json({ versions });
+  }
+
+  const shared = /^\/v1\/shared\/([^/]+)\/([^/]+)(?:\/(files|conflicts)(?:\/(.+))?)?$/.exec(path);
+  if (shared) {
+    const owner = checkOwner(shared[1]), notebookID = checkNotebookID(shared[2]);
+    const [, , , kind, file] = shared;
+    if (!kind && request.method === "DELETE") {
+      const email = needEmail(identity);
+      await room(env, owner, notebookID).unshare(email);
+      await inbox(env, email).remove(owner, notebookID);
+      console.log("Left a shared notebook", { user, owner, notebookID });
+      return new Response(null, { status: 204 });
+    }
+    const role = await access(env, identity, owner, notebookID);
+    if (kind === "files" && !file && request.method === "GET") {
+      const files = await listFiles(env, owner, `notebooks/${notebookID}/`);
+      const tombstone = await fileExists(env, owner, `tombstones/notebook-${notebookID}.json`);
+      return json({ files: tombstone ? [...files, tombstone] : files });
+    }
+    if (kind === "files" && file) {
+      if (request.method === "GET") {
+        const object = await readFile(env, owner, sharedPath(notebookID, file, false));
+        return new Response(object.body, { headers: { etag: object.httpEtag, "content-length": String(object.size) } });
+      }
+      if (request.method === "PUT") {
+        if (role === "view") throw new ShareError("This notebook is shared with you to view, not to edit", 403);
+        const target = sharedPath(notebookID, file, true);
+        return json(await writeFile(env, owner, target, await request.arrayBuffer(), request.headers.get("if-match")));
+      }
+    }
+    if (kind === "conflicts" && file) {
+      const target = sharedPath(notebookID, file, request.method !== "GET");
+      const version = url.searchParams.get("version");
+      if (request.method === "GET" && version) return new Response((await readConflict(env, owner, target, version)).body);
+      if (request.method === "GET") return json({ versions: await conflictVersions(env, owner, target) });
+      if (request.method === "DELETE") {
+        if (role === "view") throw new ShareError("This notebook is shared with you to view, not to edit", 403);
+        const only = url.searchParams.get("versions");
+        return json({ resolved: await resolveConflicts(env, owner, target, only === null ? undefined : only.split(",").filter(Boolean)) });
+      }
+    }
+  }
+
+  const live = /^\/v1\/live\/([^/]+)\/([^/]+)$/.exec(path);
+  if (live && request.method === "GET") {
+    const owner = checkOwner(live[1]), notebookID = checkNotebookID(live[2]);
+    if (request.headers.get("upgrade")?.toLowerCase() !== "websocket") throw new ShareError("Live writing needs a WebSocket", 426);
+    const role = await access(env, identity, owner, notebookID);
+    const notebookRoom = room(env, owner, notebookID);
+    // An owner alone in an unshared notebook has nobody to write with; saying so costs less than an idle socket.
+    if (role === "owner" && (await notebookRoom.listing()).members.length === 0) throw new ShareError("This notebook isn't shared yet", 404);
+    const today = await meter(env).spendLive(0);
+    if (!today.allowed) throw new ShareError(today.reason ?? "Live writing is paused for today", 429);
+    const headers = new Headers(request.headers);
+    headers.set("x-etch-user", user);
+    headers.set("x-etch-role", role);
+    if (identity.email) headers.set("x-etch-email", identity.email);
+    else headers.delete("x-etch-email");
+    return notebookRoom.fetch(new Request(request.url, { headers }));
+  }
+  return null;
 }
 
 // The bucket's real size, hourly: the running total drifts with deletes and failed writes, and this corrects it.
@@ -122,7 +259,7 @@ export default {
       for (const [name, value] of Object.entries(cors)) response.headers.set(name, value);
       return response;
     } catch (error) {
-      if (error instanceof AuthError || error instanceof FilesError) {
+      if (error instanceof AuthError || error instanceof FilesError || error instanceof ShareError) {
         console.log("Refused", { method: request.method, path: new URL(request.url).pathname, status: error.status, reason: error.message });
         return json({ error: error.message }, error.status, cors);
       }

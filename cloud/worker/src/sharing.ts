@@ -1,0 +1,321 @@
+import { DurableObject } from "cloudflare:workers";
+import { meter, type MeterEnv } from "./meter";
+
+// Shared notebooks. A notebook stays in its owner's library; its room (one Durable Object per owner and notebook)
+// keeps who it's shared with and relays live writing between whoever has it open. Each invited address has an inbox
+// listing what's been shared with it, so a share reaches someone who signs in for the first time later.
+//
+// Staying free: the room stores nothing per stroke (the ink is saved by each device's sync, as any page is), it only
+// passes messages on. Outgoing WebSocket messages are free and incoming ones are billed 20 to 1; sockets are accepted
+// with the hibernation API, so an open notebook nobody writes in costs nothing. Incoming messages are counted against
+// the meter's daily live budget in batches, and past it the room pauses live writing for the day.
+
+export type Role = "edit" | "view";
+export const roles: Role[] = ["edit", "view"];
+
+export interface RoomInfo {
+  owner: string;
+  ownerEmail?: string;
+  notebookID: string;
+  name: string;
+}
+
+export interface Member {
+  email: string;
+  role: Role;
+  addedAt: string;
+}
+
+export interface SharedNotebook extends RoomInfo {
+  role: Role;
+  sharedAt: string;
+}
+
+export interface Peer {
+  id: string;
+  name: string;
+  color: string;
+  role: Role | "owner";
+  email?: string;
+  page?: string;
+}
+
+// The ink people's live writing shows in, picked by their account so it stays the same every session.
+const peerColors = ["#2F6FDE", "#D2462F", "#1E9E6A", "#9A4FD0", "#D98A12", "#0F9AB0", "#C23B86", "#5A7A1A"];
+
+export function colorFor(user: string): string {
+  let hash = 0;
+  for (const char of user) hash = (hash * 31 + char.charCodeAt(0)) >>> 0;
+  return peerColors[hash % peerColors.length];
+}
+
+export function displayName(email: string | undefined, fallback: string): string {
+  const local = email?.split("@")[0];
+  return local && local.length > 0 ? local : fallback;
+}
+
+export class ShareError extends Error {
+  constructor(message: string, readonly status: number) {
+    super(message);
+  }
+}
+
+// Kinds a client may send; anything else is dropped. Viewers may only say where they are.
+const inkKinds = new Set(["pts", "end", "add", "remove", "saved"]);
+const viewerKinds = new Set(["page", "ping"]);
+// A stroke's portable ink runs to tens of KB; a batch of answer strokes stays under this.
+export const maxMessageBytes = 512 * 1024;
+// Per socket: a hand writing streams about 10 messages a second; a burst over this is dropped, not relayed.
+const burst = 40;
+const refillPerSecond = 20;
+// Messages counted against the daily budget at a time: one meter request per this many.
+const reportEvery = 100;
+
+interface Attachment extends Peer {
+  user: string;
+}
+
+export class NotebookRoom extends DurableObject<MeterEnv> {
+  private buckets = new Map<WebSocket, { tokens: number; at: number }>();
+  private unreported = 0;
+  private paused: string | null = null;
+
+  private async info(): Promise<RoomInfo | undefined> {
+    return this.ctx.storage.get<RoomInfo>("info");
+  }
+
+  private async memberMap(): Promise<Record<string, Member>> {
+    return (await this.ctx.storage.get<Record<string, Member>>("members")) ?? {};
+  }
+
+  async share(info: RoomInfo, email: string, role: Role): Promise<Member[]> {
+    const members = await this.memberMap();
+    members[email] = { email, role, addedAt: members[email]?.addedAt ?? new Date().toISOString() };
+    await this.ctx.storage.put({ info, members });
+    // Someone open in the notebook whose role changed: it applies now.
+    for (const socket of this.ctx.getWebSockets()) {
+      const peer = socket.deserializeAttachment() as Attachment | null;
+      if (peer?.email === email && peer.role !== role) {
+        socket.serializeAttachment({ ...peer, role });
+        socket.send(JSON.stringify({ t: "role", role }));
+      }
+    }
+    console.log("Shared a notebook", { owner: info.owner, notebook: info.notebookID, role, members: Object.keys(members).length });
+    return Object.values(members);
+  }
+
+  async unshare(email: string): Promise<{ members: Member[]; info?: RoomInfo }> {
+    const members = await this.memberMap();
+    delete members[email];
+    await this.ctx.storage.put("members", members);
+    for (const socket of this.ctx.getWebSockets()) {
+      const peer = socket.deserializeAttachment() as Attachment | null;
+      if (peer?.email === email && peer.role !== "owner") socket.close(4003, "No longer shared with you");
+    }
+    console.log("Stopped sharing a notebook", { members: Object.keys(members).length });
+    return { members: Object.values(members), info: await this.info() };
+  }
+
+  async listing(): Promise<{ info?: RoomInfo; members: Member[] }> {
+    return { info: await this.info(), members: Object.values(await this.memberMap()) };
+  }
+
+  async roleOf(email: string | undefined): Promise<Role | null> {
+    if (!email) return null;
+    return (await this.memberMap())[email]?.role ?? null;
+  }
+
+  async rename(name: string): Promise<void> {
+    const info = await this.info();
+    if (info && info.name !== name) await this.ctx.storage.put("info", { ...info, name });
+  }
+
+  // The live socket. The worker has checked the session and the role and says who's connecting in headers.
+  async fetch(request: Request): Promise<Response> {
+    if (request.headers.get("upgrade")?.toLowerCase() !== "websocket") return new Response("Expected a WebSocket", { status: 426 });
+    const user = request.headers.get("x-etch-user") ?? "";
+    const role = (request.headers.get("x-etch-role") ?? "view") as Peer["role"];
+    const email = request.headers.get("x-etch-email") ?? undefined;
+    const peer: Attachment = {
+      id: crypto.randomUUID(),
+      user,
+      email,
+      role,
+      name: displayName(email, role === "owner" ? "Owner" : "Guest"),
+      color: colorFor(user),
+    };
+    const pair = new WebSocketPair();
+    const [client, server] = [pair[0], pair[1]];
+    this.ctx.acceptWebSocket(server);
+    server.serializeAttachment(peer);
+    const others = this.peers().filter((other) => other.id !== peer.id);
+    server.send(JSON.stringify({ t: "welcome", you: this.public(peer), peers: others }));
+    if (this.paused) server.send(JSON.stringify({ t: "paused", reason: this.paused }));
+    this.broadcast({ t: "join", peer: this.public(peer) }, server);
+    console.log("Joined a live notebook", { user, role, peers: others.length + 1 });
+    return new Response(null, { status: 101, webSocket: client });
+  }
+
+  private public(peer: Attachment): Peer {
+    return { id: peer.id, name: peer.name, color: peer.color, role: peer.role, email: peer.email, page: peer.page };
+  }
+
+  private peers(): Peer[] {
+    return this.ctx.getWebSockets()
+      .map((socket) => socket.deserializeAttachment() as Attachment | null)
+      .filter((peer): peer is Attachment => peer !== null)
+      .map((peer) => this.public(peer));
+  }
+
+  private broadcast(message: unknown, except?: WebSocket): void {
+    const text = JSON.stringify(message);
+    for (const socket of this.ctx.getWebSockets()) {
+      if (socket === except) continue;
+      try {
+        socket.send(text);
+      } catch (err) {
+        console.error("Couldn't pass a live message on", { err: String(err) });
+      }
+    }
+  }
+
+  private admitted(socket: WebSocket): boolean {
+    const now = Date.now();
+    const bucket = this.buckets.get(socket) ?? { tokens: burst, at: now };
+    bucket.tokens = Math.min(burst, bucket.tokens + ((now - bucket.at) / 1000) * refillPerSecond);
+    bucket.at = now;
+    this.buckets.set(socket, bucket);
+    if (bucket.tokens < 1) return false;
+    bucket.tokens -= 1;
+    return true;
+  }
+
+  async webSocketMessage(socket: WebSocket, data: string | ArrayBuffer): Promise<void> {
+    const peer = socket.deserializeAttachment() as Attachment | null;
+    if (!peer) return;
+    this.unreported++;
+    if (this.unreported >= reportEvery) await this.report();
+    if (this.paused) return;
+    const size = typeof data === "string" ? data.length : data.byteLength;
+    if (size > maxMessageBytes) {
+      socket.send(JSON.stringify({ t: "error", reason: `A live message of ${size} bytes is over ${maxMessageBytes}; it goes by sync instead` }));
+      return;
+    }
+    if (!this.admitted(socket)) return;
+    let message: { t?: unknown; page?: unknown };
+    try {
+      message = JSON.parse(typeof data === "string" ? data : new TextDecoder().decode(data));
+    } catch {
+      socket.send(JSON.stringify({ t: "error", reason: "Live messages are JSON" }));
+      return;
+    }
+    const kind = typeof message.t === "string" ? message.t : "";
+    if (kind === "ping") {
+      socket.send(JSON.stringify({ t: "pong" }));
+      return;
+    }
+    if (kind === "page" && typeof message.page === "string") {
+      socket.serializeAttachment({ ...peer, page: message.page });
+    }
+    const canWrite = peer.role === "owner" || peer.role === "edit";
+    if (!viewerKinds.has(kind) && !(inkKinds.has(kind) && canWrite)) return;
+    this.broadcast({ ...message, from: peer.id }, socket);
+  }
+
+  async webSocketClose(socket: WebSocket, code: number): Promise<void> {
+    const peer = socket.deserializeAttachment() as Attachment | null;
+    this.buckets.delete(socket);
+    if (peer) this.broadcast({ t: "leave", id: peer.id }, socket);
+    if (this.unreported > 0) await this.report();
+    try {
+      socket.close(code === 1005 ? 1000 : code, "Closed");
+    } catch {
+      // Already closed by the other end.
+    }
+  }
+
+  async webSocketError(socket: WebSocket, error: unknown): Promise<void> {
+    console.error("A live socket failed", { error: String(error) });
+    await this.webSocketClose(socket, 1011);
+  }
+
+  private async report(): Promise<void> {
+    const count = this.unreported;
+    this.unreported = 0;
+    try {
+      const answer = await meter(this.env).spendLive(count);
+      if (!answer.allowed && !this.paused) {
+        this.paused = answer.reason ?? "Live writing is paused for today";
+        console.log("Paused live writing to stay free", { usage: answer.usage });
+        this.broadcast({ t: "paused", reason: this.paused });
+      }
+    } catch (err) {
+      // Uncounted messages are a few dozen at most; live goes on.
+      console.error("Couldn't count live messages", { count, err: String(err) });
+    }
+  }
+}
+
+// What's been shared with one email address, newest first.
+export class ShareInbox extends DurableObject {
+  private async entries(): Promise<Record<string, SharedNotebook>> {
+    return (await this.ctx.storage.get<Record<string, SharedNotebook>>("shared")) ?? {};
+  }
+
+  async add(entry: SharedNotebook): Promise<void> {
+    const entries = await this.entries();
+    const key = `${entry.owner}/${entry.notebookID}`;
+    entries[key] = { ...entry, sharedAt: entries[key]?.sharedAt ?? entry.sharedAt };
+    await this.ctx.storage.put("shared", entries);
+  }
+
+  async remove(owner: string, notebookID: string): Promise<void> {
+    const entries = await this.entries();
+    delete entries[`${owner}/${notebookID}`];
+    await this.ctx.storage.put("shared", entries);
+  }
+
+  async list(): Promise<SharedNotebook[]> {
+    return Object.values(await this.entries()).sort((a, b) => b.sharedAt.localeCompare(a.sharedAt));
+  }
+}
+
+export interface SharingEnv extends MeterEnv {
+  ROOMS: DurableObjectNamespace<NotebookRoom>;
+  INBOXES: DurableObjectNamespace<ShareInbox>;
+}
+
+export const room = (env: SharingEnv, owner: string, notebookID: string) => env.ROOMS.get(env.ROOMS.idFromName(`${owner}/${notebookID}`));
+export const inbox = (env: SharingEnv, email: string) => env.INBOXES.get(env.INBOXES.idFromName(email));
+
+const uuid = /^[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}$/;
+const ownerPattern = /^(apple|google)\.[A-Za-z0-9._-]{1,128}$/;
+const emailPattern = /^[^\s@]{1,64}@[^\s@]{1,255}\.[^\s@]{2,}$/;
+
+export function checkNotebookID(id: string): string {
+  if (!uuid.test(id)) throw new ShareError(`Not a notebook ID: ${JSON.stringify(id.slice(0, 80))}`, 400);
+  return id.toUpperCase();
+}
+
+export function checkOwner(owner: string): string {
+  if (!ownerPattern.test(owner)) throw new ShareError(`Not an account: ${JSON.stringify(owner.slice(0, 80))}`, 400);
+  return owner;
+}
+
+export function checkEmail(email: unknown): string {
+  if (typeof email !== "string" || !emailPattern.test(email.trim())) throw new ShareError(`Not an email address: ${JSON.stringify(String(email).slice(0, 80))}`, 400);
+  return email.trim().toLowerCase();
+}
+
+export function checkRole(role: unknown): Role {
+  if (role !== "edit" && role !== "view") throw new ShareError(`A share is "edit" or "view", not ${JSON.stringify(role)}`, 400);
+  return role;
+}
+
+// A shared notebook's files: its own folder for reading and writing, and its tombstone (read only) so a delete reaches
+// the people it was shared with.
+export function sharedPath(notebookID: string, path: string, writing: boolean): string {
+  if (path.startsWith(`notebooks/${notebookID}/`)) return path;
+  if (!writing && path === `tombstones/notebook-${notebookID}.json`) return path;
+  throw new ShareError(`${path} isn't part of shared notebook ${notebookID}`, 403);
+}

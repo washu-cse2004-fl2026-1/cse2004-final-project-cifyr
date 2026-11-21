@@ -97,10 +97,18 @@ interface IdentityClaims {
   aud?: string;
   sub?: string;
   exp?: number;
+  email?: string;
+  email_verified?: boolean | string;
+}
+
+export interface Identity {
+  userID: string;
+  // Lowercased, and only when the provider says it checked the address: shares are addressed by it.
+  email?: string;
 }
 
 // The writer's stable ID with a provider, once its signature and claims check out: "google.<sub>", "apple.<sub>".
-export async function verifyIdentityToken(provider: Provider, token: string, env: AuthEnv, now = Date.now() / 1000): Promise<string> {
+export async function verifyIdentityToken(provider: Provider, token: string, env: AuthEnv, now = Date.now() / 1000): Promise<Identity> {
   const what = `The ${provider.title} token`;
   const parts = token.split(".");
   if (parts.length !== 3) throw new AuthError(`${what} isn't a JWT`);
@@ -117,7 +125,9 @@ export async function verifyIdentityToken(provider: Provider, token: string, env
   if (!claims.aud || !provider.audiences(env).includes(claims.aud)) throw new AuthError(`${what} is for ${claims.aud}, not this app`);
   if (!claims.exp || claims.exp < now) throw new AuthError(`${what} has expired`);
   if (!claims.sub || !/^[A-Za-z0-9._-]{1,128}$/.test(claims.sub)) throw new AuthError(`${what} has no usable subject`);
-  return `${provider.name}.${claims.sub}`;
+  const verified = claims.email_verified === true || claims.email_verified === "true";
+  const email = verified && typeof claims.email === "string" && claims.email.includes("@") ? claims.email.toLowerCase() : undefined;
+  return { userID: `${provider.name}.${claims.sub}`, email };
 }
 
 export const verifyAppleToken = (token: string, env: AuthEnv, now?: number) => verifyIdentityToken(providers.apple, token, env, now);
@@ -127,15 +137,20 @@ async function hmacKey(secret: string): Promise<CryptoKey> {
   return crypto.subtle.importKey("raw", new TextEncoder().encode(secret), { name: "HMAC", hash: "SHA-256" }, false, ["sign", "verify"]);
 }
 
-export async function issueSession(userID: string, env: AuthEnv, now = Math.floor(Date.now() / 1000)): Promise<string> {
+export async function issueSession(userID: string, env: AuthEnv, now = Math.floor(Date.now() / 1000), email?: string): Promise<string> {
   const header = base64urlEncode(JSON.stringify({ alg: "HS256", typ: "JWT" }));
-  const claims = base64urlEncode(JSON.stringify({ sub: userID, iat: now, exp: now + sessionLifetimeSeconds }));
+  const claims = base64urlEncode(JSON.stringify({ sub: userID, iat: now, exp: now + sessionLifetimeSeconds, ...(email ? { email } : {}) }));
   const signature = await crypto.subtle.sign("HMAC", await hmacKey(env.SESSION_SECRET), new TextEncoder().encode(`${header}.${claims}`));
   return `${header}.${claims}.${base64urlEncode(new Uint8Array(signature))}`;
 }
 
 // The user a request's `Authorization: Bearer` session token belongs to.
 export async function sessionUser(request: Request, env: AuthEnv, now = Date.now() / 1000): Promise<string> {
+  return (await sessionIdentity(request, env, now)).userID;
+}
+
+// Sessions from before sharing carry no email; signing in again adds it.
+export async function sessionIdentity(request: Request, env: AuthEnv, now = Date.now() / 1000): Promise<Identity> {
   const header = request.headers.get("authorization") ?? "";
   const match = /^Bearer (.+)$/.exec(header);
   if (!match) throw new AuthError("Sign in first: no session token was sent");
@@ -144,8 +159,8 @@ export async function sessionUser(request: Request, env: AuthEnv, now = Date.now
   const valid = await crypto.subtle.verify("HMAC", await hmacKey(env.SESSION_SECRET), base64urlDecode(parts[2]),
     new TextEncoder().encode(`${parts[0]}.${parts[1]}`));
   if (!valid) throw new AuthError("The session token's signature doesn't match");
-  const claims = decodeJSON<{ sub?: string; exp?: number }>(parts[1], "claims");
+  const claims = decodeJSON<{ sub?: string; exp?: number; email?: string }>(parts[1], "claims");
   if (!claims.exp || claims.exp < now) throw new AuthError("The session has expired; sign in again");
   if (!claims.sub) throw new AuthError("The session token names no user");
-  return claims.sub;
+  return { userID: claims.sub, email: typeof claims.email === "string" ? claims.email : undefined };
 }

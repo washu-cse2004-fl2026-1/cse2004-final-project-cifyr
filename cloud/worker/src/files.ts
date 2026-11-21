@@ -58,10 +58,14 @@ export async function listAll(bucket: R2Bucket, prefix: string): Promise<R2Objec
   return objects;
 }
 
-export async function listFiles(env: FilesEnv, user: string): Promise<FileEntry[]> {
+// `within`: only files under this library path, for a notebook shared from someone else's library.
+export async function listFiles(env: FilesEnv, user: string, within = ""): Promise<FileEntry[]> {
   const prefix = `users/${user}/files/`;
   await admit(env, { classA: 2 });
-  const [files, conflicts] = await Promise.all([listAll(env.FILES, prefix), listAll(env.FILES, `users/${user}/conflicts/`)]);
+  const [files, conflicts] = await Promise.all([
+    listAll(env.FILES, prefix + within),
+    listAll(env.FILES, `users/${user}/conflicts/${within}`),
+  ]);
   const extra = (files.calls ?? 1) + (conflicts.calls ?? 1) - 2;
   if (extra > 0) await meter(env).record({ bytes: 0, classA: extra });
   const conflicted = new Set(conflicts.map((object) => object.key.slice(`users/${user}/conflicts/`.length).replace(/\/[^/]+$/, "")));
@@ -69,6 +73,12 @@ export async function listFiles(env: FilesEnv, user: string): Promise<FileEntry[
     const path = object.key.slice(prefix.length);
     return { path, size: object.size, modified: object.uploaded.toISOString(), etag: object.httpEtag, conflicts: conflicted.has(path) };
   });
+}
+
+export async function fileExists(env: FilesEnv, user: string, path: string): Promise<FileEntry | null> {
+  await admit(env, { classB: 1 });
+  const object = await env.FILES.head(filesKey(user, checkPath(path)));
+  return object ? { path, size: object.size, modified: object.uploaded.toISOString(), etag: object.httpEtag, conflicts: false } : null;
 }
 
 export async function readFile(env: FilesEnv, user: string, path: string): Promise<R2ObjectBody> {

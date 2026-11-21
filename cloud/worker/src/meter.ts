@@ -14,6 +14,18 @@ export const budgets = {
   classB: 9_000_000,
 };
 
+// Workers Free, per UTC day: 100,000 Durable Object requests, with incoming WebSocket messages billed 20 to 1 and
+// outgoing ones free. Live rooms may use half of that (1,000,000 incoming messages = 50,000 requests); sync, polling and
+// the meter itself keep the rest. Past it, live writing pauses until midnight UTC and sync carries the ink.
+export const liveBudget = { messagesPerDay: 1_000_000 };
+
+export interface LiveUsage {
+  day: string;
+  messages: number;
+}
+
+const dayOf = (date: Date) => date.toISOString().slice(0, 10);
+
 export interface Usage {
   month: string;
   storedBytes: number;
@@ -81,6 +93,22 @@ export class UsageMeter extends DurableObject {
     if (Math.abs(storedBytes - usage.storedBytes) > 1024 ** 2) console.log("Storage total corrected", { was: usage.storedBytes, now: storedBytes });
     await this.ctx.storage.put("usage", next);
     return next;
+  }
+
+  private async live(now: Date): Promise<LiveUsage> {
+    const stored = await this.ctx.storage.get<LiveUsage>("live");
+    return stored && stored.day === dayOf(now) ? stored : { day: dayOf(now), messages: 0 };
+  }
+
+  // Live rooms report the messages they took in, a batch at a time; the answer says whether live may go on today.
+  async spendLive(messages: number, nowMs = Date.now()): Promise<{ allowed: boolean; reason?: string; usage: LiveUsage }> {
+    const usage = await this.live(new Date(nowMs));
+    const next = { ...usage, messages: usage.messages + Math.max(0, messages) };
+    if (messages > 0) await this.ctx.storage.put("live", next);
+    if (next.messages >= liveBudget.messagesPerDay) {
+      return { allowed: false, reason: "Live writing has used today's free share; it comes back at midnight UTC. Your ink still saves and syncs.", usage: next };
+    }
+    return { allowed: true, usage: next };
   }
 
   async current(nowMs = Date.now()): Promise<Usage> {
