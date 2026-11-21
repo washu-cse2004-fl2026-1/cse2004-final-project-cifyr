@@ -110,7 +110,8 @@ struct HandwritingProfile: Codable, Equatable, Sendable {
         static func blend(_ measure: Measure?, _ sample: Double, weight: Double = 1) -> Measure {
             guard var measure else { return Measure(value: sample, weight: min(weight, memory)) }
             measure.weight = min(measure.weight + weight, memory)
-            measure.value += (sample - measure.value) * weight / measure.weight
+            // A sample heavier than the memory replaces the value; past it the step would overshoot the sample.
+            measure.value += (sample - measure.value) * min(weight / measure.weight, 1)
             return measure
         }
     }

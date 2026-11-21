@@ -312,6 +312,9 @@ private struct Parser {
     let tokens: [Token]
     var index = 0
     var depth = 0
+    // Bars opened and not yet closed outside any bracket: inside one, a "|" after a factor closes it; outside, it
+    // opens an absolute value multiplied in ("2|x|", "x|x|").
+    var openBars = 0
 
     init(tokens: [Token]) {
         self.tokens = tokens
@@ -363,6 +366,9 @@ private struct Parser {
                 // "2 3" or "(x+1)2" is more likely a misread than a product.
                 throw .ambiguous("a number directly after another factor", at: current.position)
             case .identifier, .open:
+                let right = try parsePower()
+                left = .binary(.multiply, left, right)
+            case .bar where openBars == 0:
                 let right = try parsePower()
                 left = .binary(.multiply, left, right)
             default:
@@ -422,12 +428,14 @@ private struct Parser {
             return .variable(name)
         case .open(let opening):
             advance()
-            let inner = try parseSum()
+            let inner = try bracketed { parser throws(MathExpressionError) in try parser.parseSum() }
             try close(opening, openedAt: token.position)
             return inner
         case .bar:
             advance()
+            openBars += 1
             let inner = try parseSum()
+            openBars -= 1
             guard case .bar = current.kind else {
                 throw .mismatchedParenthesis("\"|\" is never closed", at: token.position)
             }
@@ -449,6 +457,9 @@ private struct Parser {
         guard case .open(let opening) = current.kind else { throw .calculusArguments(usage, at: token.position) }
         let openedAt = current.position
         advance()
+        let saved = openBars
+        openBars = 0
+        defer { openBars = saved }
         let body = try parseSum()
         try comma(usage, token)
         guard case .identifier(let name) = current.kind, MathExpression.Function.named(name) == nil,
@@ -495,10 +506,18 @@ private struct Parser {
         }
         let openedAt = current.position
         advance()
-        let argument = try parseSum()
+        let argument = try bracketed { parser throws(MathExpressionError) in try parser.parseSum() }
         try close(opening, openedAt: openedAt)
         let call = MathExpression.Node.function(function, argument)
         return exponent.map { .binary(.power, call, $0) } ?? call
+    }
+
+    private mutating func bracketed(_ parse: (inout Parser) throws(MathExpressionError) -> MathExpression.Node)
+        throws(MathExpressionError) -> MathExpression.Node {
+        let saved = openBars
+        openBars = 0
+        defer { openBars = saved }
+        return try parse(&self)
     }
 
     private mutating func close(_ opening: Character, openedAt: Int) throws(MathExpressionError) {

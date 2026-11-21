@@ -135,6 +135,15 @@ struct HandwritingProfileTests {
 
     // On the writer's pages, Vision filed m's and humps under "n", and dropping the oldest sample let each stray push
     // out a real n. A full list now drops the sample least like the rest, and never a certain one while a read one is left.
+    // Found in review: a line with more letter gaps than the memory moved the measure past its sample, below zero.
+    @Test func aHeavySampleNeverOvershootsIt() {
+        let settled = HandwritingProfile.Measure(value: 0.28, weight: HandwritingProfile.Measure.memory)
+        let heavy = HandwritingProfile.Measure.blend(settled, 0.02, weight: 60)
+        #expect(abs(heavy.value - 0.02) < 1e-12)
+        let light = HandwritingProfile.Measure.blend(settled, 0.02, weight: 3)
+        #expect(light.value > 0.02 && light.value < 0.28)
+    }
+
     @Test func aFullListDropsTheStrayNotTheOldest() {
         func arch(_ lean: CGFloat) -> [[CGPoint]] {
             [[CGPoint(x: 0, y: 0), CGPoint(x: 0, y: 0.9), CGPoint(x: 0.3 + lean, y: 1.05), CGPoint(x: 0.6, y: 0.9), CGPoint(x: 0.6, y: 0)]]
@@ -544,5 +553,18 @@ struct HandwritingObserverCapTests {
             await observer.add(Array(repeating: stroke, count: HandwritingObserver.batchLimit - 10), pageID: page, store: store)
         }
         #expect(await observer.pendingCount(page) == HandwritingObserver.batchLimit)
+    }
+    // Found in review: one pause counter for every page, so writing on page B within the pause left page A's batch
+    // waiting until A was written on again, erased strokes and all.
+    @Test func writingOnAnotherPageDoesntHoldThisOnesBatch() async throws {
+        let observer = HandwritingObserver(idle: .milliseconds(200))
+        let store = HandwritingStore(url: nil, observeIdle: .seconds(60))
+        let (a, b) = (UUID(), UUID())
+        let stroke = HandwritingInk(points: [CGPoint(x: 0, y: 0), CGPoint(x: 4, y: 10)], times: [0, 0.1], start: Date())
+        await observer.add([stroke], pageID: a, store: store)
+        await observer.add([stroke], pageID: b, store: store)
+        try await Task.sleep(for: .seconds(1))
+        #expect(await observer.pendingCount(a) == 0)
+        #expect(await observer.pendingCount(b) == 0)
     }
 }

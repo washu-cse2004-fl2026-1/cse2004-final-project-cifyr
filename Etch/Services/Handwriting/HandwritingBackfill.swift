@@ -82,13 +82,19 @@ actor HandwritingBackfill {
         return report
     }
 
-    // The page in bands a few lines tall, each read as lines of known text.
+    // The page in bands a few lines tall, each read as lines of known text. Ink Etch wrote is left out: Vision reads
+    // it easily, and learning it would teach the hand its own letters.
     static func lines(on drawing: PKDrawing, transcribe: Transcriber = { HandwritingSegmenter.transcribe($0) }) -> [HandwritingLine] {
         var found: [HandwritingLine] = []
-        let bounds = drawing.bounds
+        let written = drawing.strokes.filter { !InkGestureSynthesizer.isSynthesized($0) }
+        if written.count < drawing.strokes.count {
+            backfillLog.debug("Leaving out \(drawing.strokes.count - written.count) strokes Etch wrote")
+        }
+        let bounds = written.reduce(CGRect.null) { $0.union($1.renderBounds) }
+        guard !bounds.isNull else { return [] }
         var top = bounds.minY
         while top < bounds.maxY {
-            let band = drawing.strokes.filter { $0.renderBounds.midY >= top && $0.renderBounds.midY < top + bandHeight }
+            let band = written.filter { $0.renderBounds.midY >= top && $0.renderBounds.midY < top + bandHeight }
             top += bandHeight
             guard band.count >= 3, band.count <= bandStrokeLimit else { continue }
             found += transcribe(band.map(HandwritingInk.init))

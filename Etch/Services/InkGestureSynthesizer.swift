@@ -231,6 +231,21 @@ enum InkGestureSynthesizer {
         )
     }
 
+    // Ink Etch wrote (answers, dictation, guides) rather than the writer: every point upright with no azimuth, and time
+    // exactly proportional to distance. A finger stroke is upright too but never moves at one speed throughout.
+    static func isSynthesized(_ stroke: PKStroke) -> Bool {
+        let points = Array(stroke.path)
+        guard points.count >= 2, let last = points.last, last.timeOffset > 0 else { return false }
+        // PencilKit stores the angles a little rounded: an azimuth of 0 reads back as about -5e-5.
+        guard points.allSatisfy({ abs($0.azimuth) < 1e-3 && abs($0.altitude - .pi / 2) < 1e-3 }) else { return false }
+        var travelled: [CGFloat] = [0]
+        for (a, b) in zip(points, points.dropFirst()) { travelled.append(travelled.last! + a.location.distance(to: b.location)) }
+        guard let total = travelled.last, total > 0 else { return false }
+        return zip(points, travelled).allSatisfy { point, distance in
+            abs(point.timeOffset - last.timeOffset * TimeInterval(distance / total)) <= 1e-3 * last.timeOffset + 1e-4
+        }
+    }
+
     static func bounds(of strokes: [PKStroke]) -> CGRect {
         strokes.reduce(CGRect.null) { $0.union($1.renderBounds) }
     }

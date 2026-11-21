@@ -27,6 +27,8 @@ struct HandwritingHoldoutProbe {
             guard let drawing = try? PKDrawing(data: Data(contentsOf: file)), !drawing.strokes.isEmpty else { return nil }
             return HandwritingBackfill.lines(on: drawing)
         }
+        let strokes = files.compactMap { try? PKDrawing(data: Data(contentsOf: $0)) }.flatMap(\.strokes)
+        print("PROBE-SYNTHESIZED \(strokes.filter(InkGestureSynthesizer.isSynthesized).count) of \(strokes.count) real strokes look written by Etch")
         let heldOut = pages.enumerated().filter { $0.offset % 4 == 3 }.flatMap(\.element)
         let training = pages.enumerated().filter { $0.offset % 4 != 3 }.flatMap(\.element)
         print("PROBE-HOLDOUT \(files.count) pages: \(training.count) lines to learn from, \(heldOut.count) held out")

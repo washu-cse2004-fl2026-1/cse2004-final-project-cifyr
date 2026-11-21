@@ -138,7 +138,8 @@ actor HandwritingObserver {
 
     private let idle: Duration
     private var pending: [UUID: [HandwritingInk]] = [:]
-    private var generation = 0
+    // Per page: writing on another page mustn't keep this one's batch from being read.
+    private var generations: [UUID: Int] = [:]
 
     init(idle: Duration) { self.idle = idle }
 
@@ -148,8 +149,8 @@ actor HandwritingObserver {
         var batch = pending[pageID, default: []] + inks
         if batch.count > Self.batchLimit { batch.removeFirst(batch.count - Self.batchLimit) }
         pending[pageID] = batch
-        generation += 1
-        let mine = generation
+        let mine = generations[pageID, default: 0] + 1
+        generations[pageID] = mine
         Task {
             try? await Task.sleep(for: idle)
             await flush(pageID: pageID, generation: mine, store: store)
@@ -159,7 +160,7 @@ actor HandwritingObserver {
     func pendingCount(_ pageID: UUID) -> Int { pending[pageID]?.count ?? 0 }
 
     private func flush(pageID: UUID, generation mine: Int, store: HandwritingStore) async {
-        guard mine == generation, let inks = pending.removeValue(forKey: pageID) else { return }
+        guard mine == generations[pageID], let inks = pending.removeValue(forKey: pageID) else { return }
         let batch = Self.writing(in: inks)
         guard batch.count >= 3 else { return }
         let lines = await Task.detached(priority: .background) { HandwritingSegmenter.transcribe(batch) }.value
