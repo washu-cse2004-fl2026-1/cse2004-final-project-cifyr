@@ -95,6 +95,19 @@ struct LearnerStoreTests {
         #expect(store.profile.skills.count == 1, "an unreadable file is ignored")
     }
 
+    // Found in review: a learner file that didn't decode loaded as empty and the next change wrote over it.
+    @Test func anUnreadableFileIsSetAsideNotWrittenOver() throws {
+        let folder = directory()
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        try Data("{ damaged".utf8).write(to: folder.appendingPathComponent("self.json"))
+        let store = LearnerStore(directory: folder)
+        store.saw(["factoring"])
+        let names = try FileManager.default.contentsOfDirectory(atPath: folder.path)
+        let aside = try #require(names.first { $0.hasPrefix("self.unreadable-") }, "\(names)")
+        #expect(try Data(contentsOf: folder.appendingPathComponent(aside)) == Data("{ damaged".utf8))
+        #expect(LearnerStore(directory: folder).profile.skills["factoring"]?.seen == 1, "the fresh profile saves as usual")
+    }
+
     @Test func theSameProfileIsTheSameBytes() {
         let store = LearnerStore(directory: nil)
         store.saw(["factoring"])

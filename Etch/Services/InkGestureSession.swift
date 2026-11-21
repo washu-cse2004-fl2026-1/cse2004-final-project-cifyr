@@ -283,8 +283,18 @@ final class InkGestureSession: ObservableObject {
 
     // `penHold` is how long the Pencil rested still before lifting, as measured from the touch itself.
     func strokeCommitted(pageID: UUID, before: PKDrawing, after: PKDrawing, penHold: TimeInterval = 0) {
-        // Writing takes over from speaking; what was already heard stays on the page.
-        if isDictating { stopDictation(reason: nil) }
+        var (before, after) = (before, after)
+        // Writing takes over from speaking; what was already heard stays on the page. Stopping writes the phrase still
+        // being said, which this commit's drawings then carry, or undoing the stroke would take the phrase with it.
+        if isDictating {
+            stopDictation(reason: nil)
+            let known = Set(after.strokes.map(\.id))
+            let phrase = environment.drawing(pageID).strokes.filter { !known.contains($0.id) }
+            if !phrase.isEmpty {
+                before = PKDrawing(strokes: before.strokes + phrase)
+                after = PKDrawing(strokes: after.strokes + phrase)
+            }
+        }
         guard !history.isReplaying else { return }
         #if DEBUG
         let commitStarted = ContinuousClock.now

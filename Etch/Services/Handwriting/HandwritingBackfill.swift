@@ -45,7 +45,13 @@ actor HandwritingBackfill {
         self.read = read
         self.transcribe = transcribe
         self.pause = pause
-        done = Self.loadDone(from: doneURL)
+        var read = Self.loadDone(from: doneURL)
+        if store.startedFresh, !read.isEmpty {
+            backfillLog.notice("The learned hand started fresh; reading the \(read.count) pages read for the old one again")
+            read = []
+            Self.save(read, to: doneURL)
+        }
+        done = read
     }
 
     var pagesDone: Set<UUID> { done }
@@ -102,13 +108,15 @@ actor HandwritingBackfill {
         return found
     }
 
-    private func saveDone() {
+    private func saveDone() { Self.save(done, to: doneURL) }
+
+    private static func save(_ done: Set<UUID>, to doneURL: URL?) {
         guard let doneURL else { return }
         do {
             try FileManager.default.createDirectory(at: doneURL.deletingLastPathComponent(), withIntermediateDirectories: true)
             try JSONEncoder().encode(done.map(\.uuidString).sorted()).write(to: doneURL, options: .atomic)
         } catch {
-            backfillLog.error("Couldn't save the \(self.done.count) pages read at \(doneURL.path, privacy: .public): \(String(reflecting: error), privacy: .public)")
+            backfillLog.error("Couldn't save the \(done.count) pages read at \(doneURL.path, privacy: .public): \(String(reflecting: error), privacy: .public)")
         }
     }
 

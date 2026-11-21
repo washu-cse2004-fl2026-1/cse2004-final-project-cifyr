@@ -919,6 +919,28 @@ struct InkMenuGestureTests {
         #expect(!harness.drawing.strokes.isEmpty, "the last phrase is written")
     }
 
+    // Found in review: the pen stroke that stopped dictation was committed from the page as it was before the last
+    // phrase was written, so undoing the stroke (or a scratch-out it made) took the phrase with it.
+    @Test func thePhraseAPenStrokeCutsOffSurvivesTheStroke() async throws {
+        let harness = GestureHarness()
+        let listener = FakeDictation()
+        harness.session.environment.makeDictation = { listener }
+        harness.session.environment.pageBounds = { _ in CGRect(x: 0, y: 0, width: 1536, height: 2048) }
+        harness.session.startDictation(pageID: harness.pageID, at: CGRect(x: 100, y: 100, width: 50, height: 20), xHeight: 14,
+                                       ink: PKInk(.pen, color: .black), width: 3)
+        for _ in 0..<40 where listener.onEvent == nil { try? await Task.sleep(for: .milliseconds(10)) }
+        listener.speaking = "buy milk"
+        let line = InkGestureSynthesizer.line(from: CGPoint(x: 300, y: 700), to: CGPoint(x: 310, y: 760))
+        harness.pencil([line])
+        harness.session.flushDeferred()
+        let phrase = harness.drawing.strokes.filter { $0.id != line.id }
+        #expect(!phrase.isEmpty, "the phrase is written")
+        #expect(harness.drawing.strokes.contains { $0.id == line.id })
+        harness.history.undo()
+        #expect(!harness.drawing.strokes.contains { $0.id == line.id }, "undo takes back the stroke")
+        #expect(Set(harness.drawing.strokes.map(\.id)) == Set(phrase.map(\.id)), "and leaves the phrase")
+    }
+
     @Test func dictationWithoutAListenerSaysSo() async throws {
         let harness = GestureHarness()
         var status: [String] = []

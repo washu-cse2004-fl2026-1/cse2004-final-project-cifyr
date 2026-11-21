@@ -24,12 +24,22 @@ final class HandwritingStore: Sendable {
     private let saving = Mutex(())
     private let observer: HandwritingObserver
 
+    // A saved hand was set aside at launch (an older version, or unreadable): pages already read for it are read again.
+    let startedFresh: Bool
+    // The file was there but couldn't be read (still locked before the first unlock, say): saving would replace it.
+    private let readFailed: Bool
+
     // A nil `url` keeps the profile in memory only (tests, previews).
     init(url: URL?, observeIdle: Duration = .seconds(4)) {
         self.url = url
-        state = Mutex(Self.load(from: url))
+        let loaded = Self.load(from: url)
+        state = Mutex(loaded.profile)
+        startedFresh = loaded.outcome == .setAside
+        readFailed = loaded.outcome == .readFailed
         observer = HandwritingObserver(idle: observeIdle)
     }
+
+    enum LoadOutcome { case loaded, none, setAside, readFailed }
 
     var profile: HandwritingProfile { state.withLock { $0 } }
     var hand: HandwritingHand? { HandwritingHand(profile) }
@@ -71,6 +81,10 @@ final class HandwritingStore: Sendable {
 
     private func save() {
         guard let url else { return }
+        guard !readFailed else {
+            storeLog.error("Not saving the learned hand: the one at \(url.path, privacy: .public) couldn't be read at launch, and this would replace it")
+            return
+        }
         saving.withLock { _ in
             let profile = self.profile
             do {
@@ -84,37 +98,37 @@ final class HandwritingStore: Sendable {
         }
     }
 
-    private static func load(from url: URL?) -> HandwritingProfile {
-        guard let url else { return HandwritingProfile() }
+    private static func load(from url: URL?) -> (profile: HandwritingProfile, outcome: LoadOutcome) {
+        guard let url else { return (HandwritingProfile(), .none) }
         let data: Data
         do {
             let size = try url.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0
             guard size <= maximumFileBytes else {
                 storeLog.error("Learned hand at \(url.path, privacy: .public) is \(size) bytes, over the \(maximumFileBytes) cap; starting fresh")
                 setAside(url, reason: "oversized")
-                return HandwritingProfile()
+                return (HandwritingProfile(), .setAside)
             }
             data = try Data(contentsOf: url)
         } catch let error as CocoaError where error.code == .fileReadNoSuchFile || error.code == .fileNoSuchFile {
             storeLog.info("No learned hand yet at \(url.path, privacy: .public)")
-            return HandwritingProfile()
+            return (HandwritingProfile(), .none)
         } catch {
-            storeLog.error("Couldn't read the learned hand at \(url.path, privacy: .public): \(String(reflecting: error), privacy: .public)")
-            return HandwritingProfile()
+            storeLog.error("Couldn't read the learned hand at \(url.path, privacy: .public); leaving it as it is: \(String(reflecting: error), privacy: .public)")
+            return (HandwritingProfile(), .readFailed)
         }
         do {
             let profile = try JSONDecoder().decode(HandwritingProfile.self, from: data)
             guard profile.version == HandwritingProfile.currentVersion else {
                 storeLog.notice("Learned hand is version \(profile.version), this build reads \(HandwritingProfile.currentVersion); starting fresh")
                 setAside(url, reason: "v\(profile.version)")
-                return HandwritingProfile()
+                return (HandwritingProfile(), .setAside)
             }
             storeLog.info("Loaded the learned hand: \(profile.sampleCount) samples of \(profile.glyphs.count) characters from \(profile.linesLearned) lines")
-            return profile
+            return (profile, .loaded)
         } catch {
             storeLog.error("Couldn't decode the learned hand at \(url.path, privacy: .public): \(String(reflecting: error), privacy: .public)")
             setAside(url, reason: "unreadable")
-            return HandwritingProfile()
+            return (HandwritingProfile(), .setAside)
         }
     }
 

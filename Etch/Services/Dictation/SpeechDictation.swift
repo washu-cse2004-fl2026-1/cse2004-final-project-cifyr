@@ -58,6 +58,8 @@ final class SpeechDictation: DictationListening {
     // A stop asked for while the permission prompt is up: the start finishes by stopping instead of opening the mic.
     private var stopRequested = false
     private var phraseStarted = ContinuousClock.now
+    // A call or Siri takes the microphone and stops the engine without telling it; listening ends then.
+    private var interruption: NSObjectProtocol?
     // Injectable so a test can hold the permission prompt open.
     var authorize: @MainActor () async -> Bool = { await SpeechDictation.authorized() }
 
@@ -94,10 +96,28 @@ final class SpeechDictation: DictationListening {
             try engine.start()
         } catch {
             speechLog.error("Couldn't start the microphone: \(String(reflecting: error), privacy: .public)")
+            // Undone so other apps' audio isn't left ducked by a session that never listened.
+            engine.stop()
+            engine.inputNode.removeTap(onBus: 0)
+            do {
+                try AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+            } catch {
+                speechLog.error("Couldn't release the audio session after a failed start: \(String(reflecting: error), privacy: .public)")
+            }
+            self.onEvent = nil
             onEvent(.stopped(reason: "Couldn't start the microphone"))
             return
         }
         listening = true
+        interruption = NotificationCenter.default.addObserver(forName: AVAudioSession.interruptionNotification, object: nil,
+                                                              queue: .main) { [weak self] note in
+            let raw = note.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt
+            guard raw.flatMap(AVAudioSession.InterruptionType.init) == .began else { return }
+            MainActor.assumeIsolated {
+                speechLog.notice("The microphone was taken by another app or a call")
+                self?.stop(reason: "Dictation stopped: the microphone was needed elsewhere")
+            }
+        }
         speechLog.info("Listening (on device: \(recognizer.supportsOnDeviceRecognition, privacy: .public))")
         beginPhrase()
     }
@@ -111,6 +131,8 @@ final class SpeechDictation: DictationListening {
             return
         }
         listening = false
+        if let interruption { NotificationCenter.default.removeObserver(interruption) }
+        interruption = nil
         finishPhrase()
         engine.stop()
         engine.inputNode.removeTap(onBus: 0)

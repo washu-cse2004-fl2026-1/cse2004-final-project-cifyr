@@ -157,6 +157,7 @@ final class LearnerStore: Sendable {
             let size = try url.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0
             guard size <= maximumFileBytes * 8 else {
                 learnerLog.error("\(url.path, privacy: .public) is \(size) bytes; starting fresh")
+                setAside(url)
                 return nil
             }
             return try decoder.decode(type, from: Data(contentsOf: url))
@@ -164,8 +165,19 @@ final class LearnerStore: Sendable {
             learnerLog.info("No learner file yet at \(url.path, privacy: .public)")
             return nil
         } catch {
-            learnerLog.error("Couldn't read \(url.path, privacy: .public): \(String(reflecting: error), privacy: .public)")
+            // Moved aside rather than left to be written over by the fresh start; what synced is on the server anyway.
+            learnerLog.error("Couldn't read \(url.path, privacy: .public); starting fresh: \(String(reflecting: error), privacy: .public)")
+            setAside(url)
             return nil
+        }
+    }
+
+    private static func setAside(_ url: URL) {
+        let destination = url.deletingPathExtension().appendingPathExtension("unreadable-\(Int(Date().timeIntervalSince1970)).json")
+        do {
+            try FileManager.default.moveItem(at: url, to: destination)
+        } catch {
+            learnerLog.error("Couldn't move \(url.path, privacy: .public) aside: \(String(reflecting: error), privacy: .public)")
         }
     }
 }

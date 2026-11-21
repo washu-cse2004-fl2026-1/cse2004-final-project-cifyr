@@ -85,6 +85,53 @@ struct HandwritingBackfillTests {
         #expect(rest.pagesRead == 2 && rest.pagesSkipped == 2)
     }
 
+    // Found in review: when an old hand was set aside (a version bump), its done list stayed, so the new hand never
+    // read the pages it was learned from.
+    @Test func pagesAreReadAgainForAHandThatStartedFresh() async throws {
+        let folder = FileManager.default.temporaryDirectory.appending(path: "etch-fresh-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let profileURL = folder.appending(path: "profile.json")
+        let url = folder.appending(path: "backfilled.json")
+        let all = pages(2)
+        _ = await HandwritingBackfill(store: HandwritingStore(url: nil), doneURL: url, pause: .zero, read: { _ in Self.page },
+                                      transcribe: Self.transcribe).run(pages: all)
+
+        var old = HandwritingProfile()
+        old.version = HandwritingProfile.currentVersion - 1
+        try JSONEncoder().encode(old).write(to: profileURL)
+        let fresh = HandwritingStore(url: profileURL)
+        #expect(fresh.startedFresh)
+        let again = await HandwritingBackfill(store: fresh, doneURL: url, pause: .zero, read: { _ in Self.page },
+                                              transcribe: Self.transcribe).run(pages: all)
+        #expect(again.pagesRead == 2)
+
+        let reopened = HandwritingStore(url: profileURL)
+        #expect(!reopened.startedFresh)
+        let third = await HandwritingBackfill(store: reopened, doneURL: url, pause: .zero, read: { _ in Self.page },
+                                              transcribe: Self.transcribe).run(pages: all)
+        #expect(third.pagesRead == 0, "read once for the new hand, then done")
+    }
+
+    // Found in review: a hand file that couldn't be read at launch (still locked, say) loaded as empty and the next save
+    // replaced it.
+    @Test func aHandThatCouldntBeReadIsntSavedOver() throws {
+        let folder = FileManager.default.temporaryDirectory.appending(path: "etch-locked-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let url = folder.appending(path: "profile.json")
+        var learned = HandwritingProfile()
+        learned.linesLearned = 12
+        let saved = try JSONEncoder().encode(learned)
+        try saved.write(to: url)
+        try FileManager.default.setAttributes([.posixPermissions: 0o000], ofItemAtPath: url.path)
+        defer { try? FileManager.default.setAttributes([.posixPermissions: 0o644], ofItemAtPath: url.path) }
+        let store = HandwritingStore(url: url)
+        #expect(!store.startedFresh)
+        #expect(store.profile.linesLearned == 0, "it couldn't be read")
+        store.reset()
+        try FileManager.default.setAttributes([.posixPermissions: 0o644], ofItemAtPath: url.path)
+        #expect(try Data(contentsOf: url) == saved)
+    }
+
     @Test func aTallPageIsReadInBands() {
         let strokes = Self.written("hello", at: CGPoint(x: 60, y: 120)) + Self.written("hello", at: CGPoint(x: 60, y: 900))
         let bands = HandwritingBackfill.lines(on: PKDrawing(strokes: strokes), transcribe: Self.transcribe)
