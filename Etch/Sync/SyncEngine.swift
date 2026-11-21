@@ -1,4 +1,5 @@
 import Foundation
+import PencilKit
 
 struct SyncReport: Equatable, Sendable {
     var pushed = 0
@@ -29,9 +30,12 @@ actor SyncEngine {
     private let clock: @Sendable () -> Date
     private let learner: (any LearnerSyncing)?
     private let logger = SyncLog.logger
+    // The engine for notebooks shared with this account: every page there merges stroke by stroke.
+    private let mergesAllInk: Bool
 
     init(local: any SyncLocal, remote: any SyncRemote, stateStore: SyncStateStore, deviceName: String,
-         learner: (any LearnerSyncing)? = nil, clock: @escaping @Sendable () -> Date = { .now }) {
+         learner: (any LearnerSyncing)? = nil, mergesAllInk: Bool = false, clock: @escaping @Sendable () -> Date = { .now }) {
+        self.mergesAllInk = mergesAllInk
         self.local = local
         self.remote = remote
         self.stateStore = stateStore
@@ -78,6 +82,11 @@ actor SyncEngine {
         var resolvePaths: [String] = []
         var conflictPushes: [UUID] = []
         var foldedSetAside = false
+        // Shared notebooks: pages merged stroke by stroke, the set-aside writes to fold into each, and each page's
+        // strokes at the last sync.
+        var mergesInk = false
+        var versionMerges: [UUID: [Data]] = [:]
+        var baseStrokes: [UUID: [String: String]] = [:]
         var failed = false
     }
 
@@ -409,6 +418,7 @@ actor SyncEngine {
             for pageID in pageIDs {
                 let key = SyncState.drawingKey(id, pageID)
                 let drawingBase = state.drawings[key]
+                if let strokes = drawingBase?.strokes { plan.baseStrokes[pageID] = strokes }
                 var hashes = DrawingHashes(base: drawingBase?.hash)
                 // A notebook deleted here keeps its files on disk: their stamp is read so a pull may replace them, but
                 // their ink isn't this side's, or it would come back over newer ink as a conflict.
@@ -492,14 +502,22 @@ actor SyncEngine {
                 report.conflicts.append("notebook \(id.uuidString) deleted here, edited elsewhere: restored")
             }
 
-            var merge = SyncMerge.mergeNotebook(base: base, local: plan.local, remote: plan.remoteDocument, drawings: plan.hashes, now: clock())
-            if plan.frozen, !plan.conflictVersions.isEmpty || merge.drawingActions.values.contains(where: { $0 == .pull || $0 == .conflict }) {
+            plan.mergesInk = mergesAllInk || plan.local?.isShared == true || plan.local?.sharedFrom != nil || plan.remoteDocument?.notebook.isShared == true
+            var merge = SyncMerge.mergeNotebook(base: base, local: plan.local, remote: plan.remoteDocument, drawings: plan.hashes, now: clock(),
+                                                mergesInk: plan.mergesInk)
+            if plan.frozen, !plan.conflictVersions.isEmpty || merge.drawingActions.values.contains(where: { $0 == .pull || $0 == .conflict || $0 == .merge }) {
                 logger.info("Open notebook \(id.uuidString, privacy: .public) has cloud ink to bring in; holding it until a safe point")
                 report.heldOpenNotebook = id
                 return nil
             }
-            // Writes iCloud kept aside go on pages of their own, after the page they were for.
-            for (pageID, versions) in plan.conflictVersions {
+            // Writes iCloud kept aside go on pages of their own, after the page they were for; on a shared page they
+            // merge into it.
+            for (pageID, versions) in plan.conflictVersions where plan.mergesInk {
+                plan.versionMerges[pageID] = versions
+                merge.drawingActions[pageID] = .merge
+                merge.conflicts.append("page \(pageID.uuidString) had \(versions.count) simultaneous writes; merging their strokes")
+            }
+            for (pageID, versions) in plan.conflictVersions where !plan.mergesInk {
                 // This iPad's ink counts as kept only if the page isn't about to be pulled over: a version that is
                 // this iPad's own write, set aside by the server, would otherwise be deleted with nothing left of it.
                 let keepsLocal = merge.drawingActions[pageID] != .pull
@@ -640,14 +658,19 @@ actor SyncEngine {
             switch merge.drawingActions[page.id] ?? .none {
             case .none:
                 if let hash = hashes.local, hashes.remote == hash {
-                    bases[key] = SyncState.Drawing(hash: hash, local: plan.localStamps[page.id], remote: plan.remoteStamps[page.id])
+                    var strokes = hashes.base == hash ? plan.baseStrokes[page.id] : nil
+                    if plan.mergesInk, strokes == nil, let data = try? await local.readDrawing(notebookID: id, pageID: page.id) {
+                        strokes = InkMerge.fingerprints(of: data)
+                    }
+                    bases[key] = SyncState.Drawing(hash: hash, local: plan.localStamps[page.id], remote: plan.remoteStamps[page.id], strokes: strokes)
                 }
             case .push:
                 // Stamped before reading: if the page is saved again mid-push, the next round sees a newer stamp.
                 let stamp = await local.drawingStamp(notebookID: id, pageID: page.id)
                 guard let data = try await local.readDrawing(notebookID: id, pageID: page.id) else { continue }
                 let remoteStamp = try await remote.write(data, to: SyncPaths.drawing(id, page.id))
-                bases[key] = SyncState.Drawing(hash: SyncHash.of(data), local: stamp, remote: remoteStamp)
+                bases[key] = SyncState.Drawing(hash: SyncHash.of(data), local: stamp, remote: remoteStamp,
+                                               strokes: plan.mergesInk ? InkMerge.fingerprints(of: data) : nil)
                 report.pushed += 1
                 logger.info("Uploaded page \(page.id.uuidString, privacy: .public) of notebook \(id.uuidString, privacy: .public) (\(data.count) bytes)")
             case .pull:
@@ -660,11 +683,14 @@ actor SyncEngine {
                 }
                 guard let stamp = try await local.writeDrawing(data, notebookID: id, pageID: page.id) else { continue }
                 let hash = SyncHash.of(data)
-                bases[key] = SyncState.Drawing(hash: hash, local: stamp, remote: plan.remoteStamps[page.id])
+                bases[key] = SyncState.Drawing(hash: hash, local: stamp, remote: plan.remoteStamps[page.id],
+                                               strokes: plan.mergesInk ? InkMerge.fingerprints(of: data) : nil)
                 pulled.append((id, page.id, hash, stamp))
                 touched.insert(id)
                 report.pulled += 1
                 logger.info("Downloaded page \(page.id.uuidString, privacy: .public) of notebook \(id.uuidString, privacy: .public) (\(data.count) bytes)")
+            case .merge:
+                try await mergeInk(&plan, pageID: page.id, bases: &bases, pulled: &pulled, touched: &touched, report: &report)
             case .conflict:
                 guard let copyID = merge.conflictCopies[page.id] else { continue }
                 let data = try await remote.read(SyncPaths.drawing(id, page.id))
@@ -678,6 +704,41 @@ actor SyncEngine {
             try await placeCopy(copy.data, notebookID: id, copyID: copy.copyID, bases: &bases, pulled: &pulled)
             touched.insert(id)
         }
+    }
+
+    // Both people's strokes on a shared page, written here and to the server. A save here since the plan read the page
+    // leaves it for the next round, which reads it again.
+    private func mergeInk(_ plan: inout NotebookPlan, pageID: UUID, bases: inout [String: SyncState.Drawing],
+                          pulled: inout [(notebookID: UUID, pageID: UUID, hash: String, stamp: FileStamp)],
+                          touched: inout Set<UUID>, report: inout SyncReport) async throws {
+        let id = plan.id
+        let path = SyncPaths.drawing(id, pageID)
+        let stamp = await local.drawingStamp(notebookID: id, pageID: pageID)
+        let mine = try await local.readDrawing(notebookID: id, pageID: pageID).map { try PKDrawing(data: $0) } ?? PKDrawing()
+        let theirs = plan.hashes[pageID]?.remote == nil ? PKDrawing() : try PKDrawing(data: await remote.read(path))
+        let base = plan.baseStrokes[pageID]
+        var merged = InkMerge.merge(base: base, local: mine, remote: theirs)
+        for version in plan.versionMerges[pageID] ?? [] {
+            guard let other = try? PKDrawing(data: version) else {
+                logger.error("A set-aside write of page \(pageID.uuidString, privacy: .public) doesn't read as ink; skipping it")
+                continue
+            }
+            merged = InkMerge.merge(base: base, local: merged, remote: other)
+        }
+        let data = merged.dataRepresentation()
+        guard await local.drawingStamp(notebookID: id, pageID: pageID) == stamp else {
+            logger.notice("Shared page \(pageID.uuidString, privacy: .public) was saved here while merging; merging it next round")
+            return
+        }
+        guard let written = try await local.writeDrawing(data, notebookID: id, pageID: pageID) else { return }
+        let remoteStamp = try await remote.write(data, to: path)
+        let hash = SyncHash.of(data)
+        bases[SyncState.drawingKey(id, pageID)] = SyncState.Drawing(hash: hash, local: written, remote: remoteStamp, strokes: InkMerge.fingerprints(of: merged))
+        pulled.append((id, pageID, hash, written))
+        touched.insert(id)
+        report.pushed += 1
+        report.pulled += 1
+        logger.info("Merged shared page \(pageID.uuidString, privacy: .public) of notebook \(id.uuidString, privacy: .public): \(mine.strokes.count) + \(theirs.strokes.count) strokes -> \(merged.strokes.count)")
     }
 
     private func placeCopy(_ data: Data, notebookID: UUID, copyID: UUID, bases: inout [String: SyncState.Drawing], pulled: inout [(notebookID: UUID, pageID: UUID, hash: String, stamp: FileStamp)]) async throws {

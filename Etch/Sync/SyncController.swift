@@ -100,6 +100,8 @@ final class SyncController: ObservableObject {
     private let watchesICloud: Bool
     private let libraries: AccountLibraries?
     private let carriedFiles: [URL]
+    // Notebooks shared with this account; nil in tests and builds without a server.
+    let shared: SharedSync?
     private let logger = SyncLog.logger
     private var libraryLoaded = false
     private var running: Task<Void, Never>?
@@ -119,7 +121,8 @@ final class SyncController: ObservableObject {
     init(engine: SyncEngine?, defaults: UserDefaults = .standard, periodicInterval: Duration = .seconds(20), watchesICloud: Bool = false,
          account: EtchAccount? = nil, libraryVersion: (@Sendable () async throws -> Int)? = nil,
          fullRoundInterval: TimeInterval = 10 * 60, editDelay: Duration = .seconds(8),
-         libraries: AccountLibraries? = nil, carriedFiles: [URL] = []) {
+         libraries: AccountLibraries? = nil, carriedFiles: [URL] = [], shared: SharedSync? = nil) {
+        self.shared = shared
         self.engine = engine
         self.account = account
         self.libraries = libraries
@@ -171,23 +174,35 @@ final class SyncController: ObservableObject {
             SyncLog.logger.error("No EtchSyncURL in Info.plist; sync is off")
             return SyncController(engine: nil)
         }
-        let stateURL = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-            .appendingPathComponent("EtchSync/state.json")
+        let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+        let stateURL = support.appendingPathComponent("EtchSync/state.json")
+        let sharedStateURL = support.appendingPathComponent("EtchSync/shared-state.json")
         let remote = WorkerSyncRemote(baseURL: url) { EtchAccount.currentToken() }
+        let appLocal = AppStoreSyncLocal(store: store, repository: repository)
         let engine = SyncEngine(
-            local: AppStoreSyncLocal(store: store, repository: repository),
+            local: ScopedSyncLocal(base: appLocal, sharedOnly: false),
             remote: remote,
             stateStore: SyncStateStore(url: stateURL),
             deviceName: UIDevice.current.name,
             learner: LearnerStore.shared
         )
+        let cache = SharedInboxCache()
+        let sharedEngine = SyncEngine(
+            local: ScopedSyncLocal(base: appLocal, sharedOnly: true, origins: { await cache.origins }),
+            remote: WorkerSyncRemote(baseURL: url, scope: .shared({ await cache.entries })) { EtchAccount.currentToken() },
+            stateStore: SyncStateStore(url: sharedStateURL),
+            deviceName: UIDevice.current.name,
+            mergesAllInk: true
+        )
+        let shared = SharedSync(client: remote, engine: sharedEngine, cache: cache,
+                                reconcile: { await store.reconcileShared($0) }, hasSharedNotebooks: { store.hasSharedNotebooks })
         let libraries = AccountLibraries(
             owner: { await store.libraryOwner() },
             claim: { await store.claimLibrary(for: $0) },
-            switchTo: { try await store.switchAccountLibrary(to: $0, carrying: [stateURL]) }
+            switchTo: { try await store.switchAccountLibrary(to: $0, carrying: [stateURL, sharedStateURL]) }
         )
         let controller = SyncController(engine: engine, account: EtchAccount(), libraryVersion: { try await remote.libraryVersion() },
-                                        libraries: libraries, carriedFiles: [stateURL])
+                                        libraries: libraries, carriedFiles: [stateURL, sharedStateURL], shared: shared)
         store.onLocalChange = { [weak controller] in controller?.localChanged() }
         return controller
     }
@@ -261,6 +276,7 @@ final class SyncController: ObservableObject {
                 var report = try await round.value
                 // Edited while it ran: once more picks those up.
                 if !report.skippedWhileEditing.isEmpty { report = try await engine.run(safePoint: true) }
+                if let shared, let sharedReport = await shared.run(safePoint: true) { report.failures += sharedReport.failures }
                 lastSyncedAt = report.finishedAt
                 defaults.set(report.finishedAt, forKey: Self.lastSyncedKey)
                 guard report.failures.isEmpty, report.waitingForDownload.isEmpty, report.skippedWhileEditing.isEmpty else {
@@ -379,7 +395,13 @@ final class SyncController: ObservableObject {
         status = .syncing
         logger.info("Sync round for \(reason, privacy: .public), safe point \(safePoint)")
         do {
-            let report = try await engine.run(safePoint: safePoint)
+            var report = try await engine.run(safePoint: safePoint)
+            if let shared, let sharedReport = await shared.run(safePoint: safePoint) {
+                report.conflicts += sharedReport.conflicts
+                report.failures += sharedReport.failures.map { "shared: \($0)" }
+                report.skippedWhileEditing.formUnion(sharedReport.skippedWhileEditing)
+                if report.heldOpenNotebook == nil { report.heldOpenNotebook = sharedReport.heldOpenNotebook }
+            }
             // Also after a failure: a lasting one (a full bucket, an unreadable notebook) would otherwise start a round
             // at every poll. Edits and the periodic full round still retry it.
             syncedVersion = startVersion
@@ -433,6 +455,11 @@ final class SyncController: ObservableObject {
         guard isEnabled, running == nil else { return }
         if lastRoundStarted.map({ Date.now.timeIntervalSince($0) >= fullRoundInterval }) ?? true {
             requestSync("full round due", safePoint: false)
+            return
+        }
+        if let shared, await shared.versionMoved() {
+            logger.info("A library a shared notebook lives in moved; syncing")
+            requestSync("shared notebook changed elsewhere", safePoint: false)
             return
         }
         guard let libraryVersion else { return }

@@ -12,10 +12,12 @@ final class FakeEtchServer: URLProtocol {
     nonisolated(unsafe) static var conflicts: [String: [Data]] = [:]
     nonisolated(unsafe) static var requests: [URLRequest] = []
     nonisolated(unsafe) static var token = "session-token"
+    // Notebooks shared with the signed-in account; their files sit in `files` under "@<owner>/".
+    nonisolated(unsafe) static var inbox: [[String: String]] = []
     private static let lock = NSLock()
 
     static func reset() {
-        lock.withLock { files = [:]; conflicts = [:]; requests = [] }
+        lock.withLock { files = [:]; conflicts = [:]; requests = []; inbox = [] }
     }
 
     override class func canInit(with request: URLRequest) -> Bool { request.url?.host == "sync.etch.test" }
@@ -89,6 +91,31 @@ final class FakeEtchServer: URLProtocol {
                 return reply(200, versions[index])
             }
             return json(["versions": versions.indices.map(String.init)])
+        }
+        if route == "/v1/shared" { return json(["notebooks": Self.inbox]) }
+        if route.hasPrefix("/v1/shared/") {
+            let rest = route.dropFirst("/v1/shared/".count).split(separator: "/", maxSplits: 3).map(String.init)
+            guard rest.count >= 3, Self.inbox.contains(where: { $0["owner"] == rest[0] && $0["notebookID"] == rest[1] }) else {
+                return json(["error": "This notebook isn't shared with you"], 403)
+            }
+            let prefix = "@\(rest[0])/"
+            if rest.count == 3 {
+                return json(["files": Self.files.filter { $0.key.hasPrefix(prefix + "notebooks/\(rest[1])/") }.sorted { $0.key < $1.key }.map { key, file in
+                    ["path": String(key.dropFirst(prefix.count)), "size": file.data.count, "modified": stamp.string(from: file.modified),
+                     "etag": file.etag, "conflicts": false] as [String: Any]
+                }])
+            }
+            let key = prefix + rest[3]
+            if method == "GET" {
+                guard let file = Self.files[key] else { return json(["error": "No file"], 404) }
+                return reply(200, file.data, headers: ["etag": file.etag])
+            }
+            if method == "PUT" {
+                guard Self.inbox.first(where: { $0["notebookID"] == rest[1] })?["role"] == "edit" else { return json(["error": "view only"], 403) }
+                let file = Stored(data: request.httpBody ?? Data(), etag: "\"\(UUID().uuidString)\"", modified: Date())
+                Self.files[key] = file
+                return json(["etag": file.etag, "size": file.data.count, "modified": stamp.string(from: file.modified), "conflicted": false])
+            }
         }
         json(["error": "No route"], 404)
     }
@@ -243,6 +270,51 @@ struct WorkerSyncLiveTests {
             var inks = Set<Data?>()
             for page in pages { inks.insert(await device.local.drawing(notebook.id, page.id)) }
             #expect(inks == [Data("ink:A".utf8), Data("ink:B".utf8)], "both edits kept on \(device.local)")
+        }
+    }
+}
+
+// Notebooks shared with this account sync from their owners' libraries, with the same library paths as one's own.
+@Suite(.serialized)
+struct SharedRemoteTests {
+    private let notebook = UUID()
+    private let owner = "google.owner"
+
+    private func remote(role: String = "edit") -> (shared: WorkerSyncRemote, own: WorkerSyncRemote) {
+        FakeEtchServer.reset()
+        FakeEtchServer.inbox = [["owner": owner, "ownerEmail": "o@x.com", "notebookID": notebook.uuidString, "name": "Physics", "role": role]]
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [FakeEtchServer.self]
+        let session = URLSession(configuration: configuration)
+        let own = WorkerSyncRemote(baseURL: URL(string: "https://sync.etch.test")!, session: session) { FakeEtchServer.token }
+        let entries = [SharedNotebookEntry(owner: owner, ownerEmail: "o@x.com", notebookID: notebook, name: "Physics", role: role == "edit" ? .edit : .view)]
+        let shared = WorkerSyncRemote(baseURL: URL(string: "https://sync.etch.test")!, session: session,
+                                      scope: .shared({ entries })) { FakeEtchServer.token }
+        return (shared, own)
+    }
+
+    @Test func aSharedNotebooksFilesReadAndWriteInItsOwnersLibrary() async throws {
+        let (shared, own) = remote()
+        let page = "notebooks/\(notebook.uuidString)/drawings/\(UUID().uuidString).drawing"
+        FakeEtchServer.files["@\(owner)/\(page)"] = .init(data: Data("ink".utf8), etag: "\"1\"", modified: Date())
+        FakeEtchServer.files["@\(owner)/folders/F.json"] = .init(data: Data("{}".utf8), etag: "\"2\"", modified: Date())
+
+        let listed = try await shared.listFiles()
+        #expect(Array(listed.keys) == [page], "only the shared notebook, under its library path")
+        #expect(try await shared.read(page) == Data("ink".utf8))
+        _ = try await shared.write(Data("more".utf8), to: page)
+        #expect(FakeEtchServer.files["@\(owner)/\(page)"]?.data == Data("more".utf8))
+        #expect(FakeEtchServer.files[page] == nil, "nothing landed in this account's own library")
+
+        await #expect(throws: WorkerSyncRemote.Failure.self) { try await shared.write(Data(), to: "folders/F.json") }
+        #expect(try await own.sharedWithMe().map(\.notebookID) == [notebook])
+    }
+
+    @Test func aViewerCantWrite() async throws {
+        let (shared, _) = remote(role: "view")
+        _ = try await shared.listFiles()
+        await #expect(throws: WorkerSyncRemote.Failure.self) {
+            try await shared.write(Data(), to: "notebooks/\(notebook.uuidString)/drawings/X.drawing")
         }
     }
 }

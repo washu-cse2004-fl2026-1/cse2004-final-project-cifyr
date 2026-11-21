@@ -62,6 +62,11 @@ struct Notebook: Identifiable, Codable, Equatable, Sendable {
     let createdAt: Date
     var updatedAt: Date
     var lastOpenedAt: Date?
+    // Shared with other accounts by its owner: synced, so the owner's other iPads and the people it's shared with merge
+    // its pages stroke by stroke instead of making conflicted copies.
+    var isShared = false
+    // Set on this iPad only, for a notebook someone else shared here; never uploaded.
+    var sharedFrom: SharedOrigin?
 
     // Notebooks saved before the spine color was dropped still carry a "cover" key; it isn't a key here, so it's skipped.
     private enum CodingKeys: String, CodingKey {
@@ -76,6 +81,8 @@ struct Notebook: Identifiable, Codable, Equatable, Sendable {
         case createdAt
         case updatedAt
         case lastOpenedAt
+        case isShared
+        case sharedFrom
     }
 
     init(
@@ -117,7 +124,23 @@ struct Notebook: Identifiable, Codable, Equatable, Sendable {
         createdAt = try container.decode(Date.self, forKey: .createdAt)
         updatedAt = try container.decode(Date.self, forKey: .updatedAt)
         lastOpenedAt = try container.decodeIfPresent(Date.self, forKey: .lastOpenedAt)
+        isShared = try container.decodeIfPresent(Bool.self, forKey: .isShared) ?? false
+        sharedFrom = try container.decodeIfPresent(SharedOrigin.self, forKey: .sharedFrom)
     }
+
+    var canEdit: Bool { sharedFrom?.role != .view }
+}
+
+enum ShareRole: String, Codable, Sendable, CaseIterable {
+    case edit
+    case view
+}
+
+// Whose library a notebook shared with this account lives in, and what this account may do in it.
+struct SharedOrigin: Codable, Equatable, Hashable, Sendable {
+    var owner: String
+    var ownerEmail: String?
+    var role: ShareRole
 }
 
 struct NotePage: Identifiable, Codable, Equatable, Sendable {

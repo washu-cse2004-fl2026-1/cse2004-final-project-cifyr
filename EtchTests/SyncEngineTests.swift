@@ -1092,3 +1092,146 @@ struct AppStoreSyncTests {
         #expect(condition())
     }
 }
+
+// Shared notebooks: two people write on one page at once, so their ink merges stroke by stroke instead of becoming
+// a conflicted copy, and a stroke one of them erased stays erased.
+struct SharedInkMergeTests {
+    private func strokes(_ text: String, x: CGFloat) -> [PKStroke] {
+        InkGestureSynthesizer.handwriting(text, origin: CGPoint(x: x, y: 200))
+    }
+
+    private func data(_ strokes: [PKStroke]) -> Data { PKDrawing(strokes: strokes).dataRepresentation() }
+
+    private func ids(_ data: Data?) throws -> Set<UUID> {
+        Set(try PKDrawing(data: #require(data)).strokes.map(\.id))
+    }
+
+    @Test func bothSidesStrokesAreKeptAndAnEraseGoesThrough() async throws {
+        let remote = MemoryRemote()
+        var notebook = Notebook.make(name: "Lab", now: day)
+        notebook.isShared = true
+        let page = notebook.pages[0].id
+        let first = strokes("ab", x: 100)
+        let a = SyncDevice("A", remote, LibrarySnapshot(notebooks: [notebook]))
+        await a.local.draw(data(first), notebookID: notebook.id, pageID: page)
+        try await a.sync()
+        let b = SyncDevice("B", remote)
+        try await b.sync()
+
+        let fromA = strokes("cd", x: 300), fromB = strokes("ef", x: 500)
+        // A adds "cd"; B adds "ef" and erases A's first stroke.
+        await a.local.draw(data(first + fromA), notebookID: notebook.id, pageID: page)
+        await b.local.draw(data(Array(first.dropFirst()) + fromB), notebookID: notebook.id, pageID: page)
+        try await a.sync()
+        let report = try await b.sync()
+        try await a.sync()
+
+        let expected = Set((Array(first.dropFirst()) + fromA + fromB).map(\.id))
+        for device in [a, b] {
+            #expect(await device.notebook(notebook.id)?.pages.count == 1, "no conflicted copy")
+            #expect(try ids(await device.local.drawing(notebook.id, page)) == expected)
+        }
+        #expect(try ids(await remote.data(SyncPaths.drawing(notebook.id, page))) == expected)
+        #expect(!report.conflicts.contains { $0.contains("conflicted") })
+    }
+
+    @Test func anUnsharedPageStillKeepsBothAsACopy() async throws {
+        let remote = MemoryRemote()
+        let notebook = Notebook.make(name: "Mine", now: day)
+        let page = notebook.pages[0].id
+        let a = SyncDevice("A", remote, LibrarySnapshot(notebooks: [notebook]))
+        await a.local.draw(data(strokes("ab", x: 100)), notebookID: notebook.id, pageID: page)
+        try await a.sync()
+        let b = SyncDevice("B", remote)
+        try await b.sync()
+        await a.local.draw(data(strokes("cd", x: 100)), notebookID: notebook.id, pageID: page)
+        await b.local.draw(data(strokes("ef", x: 100)), notebookID: notebook.id, pageID: page)
+        try await a.sync()
+        try await b.sync()
+        #expect(await b.notebook(notebook.id)?.pages.count == 2)
+    }
+
+    @Test func aSetAsideWriteOfASharedPageMergesIn() async throws {
+        let remote = MemoryRemote()
+        var notebook = Notebook.make(name: "Lab", now: day)
+        notebook.isShared = true
+        let page = notebook.pages[0].id
+        let mine = strokes("ab", x: 100), lost = strokes("xy", x: 400)
+        let a = SyncDevice("A", remote, LibrarySnapshot(notebooks: [notebook]))
+        await a.local.draw(data(mine), notebookID: notebook.id, pageID: page)
+        try await a.sync()
+        await remote.setConflictVersions([data(mine + lost)], for: SyncPaths.drawing(notebook.id, page))
+
+        try await a.sync()
+        #expect(await a.notebook(notebook.id)?.pages.count == 1)
+        #expect(try ids(await a.local.drawing(notebook.id, page)) == Set((mine + lost).map(\.id)))
+    }
+
+    @Test func mergeRules() {
+        let all = strokes("abcd", x: 100)
+        let base = InkMerge.fingerprints(of: PKDrawing(strokes: all))
+        let local = PKDrawing(strokes: Array(all.dropLast()))
+        let remote = PKDrawing(strokes: Array(all.dropFirst()) + strokes("z", x: 600))
+        let merged = InkMerge.merge(base: base, local: local, remote: remote)
+        #expect(merged.strokes.map(\.id) == Array(all.dropFirst().dropLast()).map(\.id) + remote.strokes.suffix(from: all.count - 1).map(\.id))
+        #expect(InkMerge.merge(base: nil, local: local, remote: remote).strokes.count == all.count + remote.strokes.count - (all.count - 1),
+                "without a base nothing counts as erased")
+    }
+
+    @Test func undoOnASharedPageKeepsTheOtherPersonsInk() {
+        let before = PKDrawing(strokes: strokes("ab", x: 100))
+        let mine = strokes("c", x: 300)
+        let after = PKDrawing(strokes: before.strokes + mine)
+        let theirs = strokes("z", x: 500)
+        let current = PKDrawing(strokes: after.strokes + theirs)
+        let undone = InkMerge.replay(to: before, from: after, onto: current)
+        #expect(undone.strokes.map(\.id) == (before.strokes + theirs).map(\.id))
+        let redone = InkMerge.replay(to: after, from: before, onto: undone)
+        #expect(Set(redone.strokes.map(\.id)) == Set(current.strokes.map(\.id)))
+        #expect(InkMerge.replay(to: before, from: after, onto: after).strokes.map(\.id) == before.strokes.map(\.id))
+    }
+}
+
+// The account's own engine and the shared one each see only their notebooks.
+struct ScopedSyncTests {
+    private let origin = SharedOrigin(owner: "google.owner", ownerEmail: "o@x.com", role: .edit)
+
+    @Test func theAccountsOwnSyncNeverUploadsANotebookSharedFromSomeoneElse() async throws {
+        let remote = MemoryRemote()
+        let mine = Notebook.make(name: "Mine", now: day)
+        var theirs = Notebook.make(name: "Theirs", now: day)
+        theirs.sharedFrom = origin
+        let local = MemoryLocal(LibrarySnapshot(notebooks: [mine, theirs]))
+        let engine = SyncEngine(local: ScopedSyncLocal(base: local, sharedOnly: false), remote: remote,
+                                stateStore: SyncStateStore(url: FileManager.default.temporaryDirectory.appendingPathComponent("scoped-\(UUID().uuidString)/s.json")),
+                                deviceName: "A")
+        try await engine.run(safePoint: true)
+        #expect(await remote.data(SyncPaths.notebook(mine.id)) != nil)
+        #expect(await remote.data(SyncPaths.notebook(theirs.id)) == nil)
+        #expect(await local.library.notebooks.count == 2, "the shared one stays on this iPad")
+    }
+
+    @Test func theSharedSyncAddsWhatsSharedMarkedAsSuch() async throws {
+        let ownerRemote = MemoryRemote()
+        var shared = Notebook.make(name: "Physics", now: day)
+        shared.isShared = true
+        let unlisted = Notebook.make(name: "Not shared", now: day)
+        let owner = SyncDevice("Owner", ownerRemote, LibrarySnapshot(notebooks: [shared, unlisted]))
+        try await owner.sync()
+
+        let mine = Notebook.make(name: "Mine", now: day)
+        let local = MemoryLocal(LibrarySnapshot(notebooks: [mine]))
+        let origins = [shared.id: origin]
+        let engine = SyncEngine(local: ScopedSyncLocal(base: local, sharedOnly: true, origins: { origins }), remote: ownerRemote,
+                                stateStore: SyncStateStore(url: FileManager.default.temporaryDirectory.appendingPathComponent("scoped-\(UUID().uuidString)/s.json")),
+                                deviceName: "B", mergesAllInk: true)
+        try await engine.run(safePoint: true)
+        let library = await local.library
+        #expect(library.notebooks.first { $0.id == shared.id }?.sharedFrom == origin)
+        #expect(!library.notebooks.contains { $0.id == unlisted.id }, "only what the inbox lists")
+        #expect(library.notebooks.contains { $0.id == mine.id }, "this account's own notebooks are left alone")
+        #expect(await ownerRemote.data(SyncPaths.notebook(mine.id)) == nil, "and never sent to the owner")
+        let uploaded = try SyncCoding.decoder().decode(RemoteNotebookDocument.self, from: #require(await ownerRemote.data(SyncPaths.notebook(shared.id))))
+        #expect(uploaded.notebook.sharedFrom == nil)
+    }
+}

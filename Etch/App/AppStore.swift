@@ -448,6 +448,57 @@ final class AppStore: ObservableObject {
         logger.notice("Opened account \(owner.userID, privacy: .private)'s library: \(self.library.notebooks.count) notebooks")
     }
 
+    // MARK: Sharing
+
+    var hasSharedNotebooks: Bool { library.notebooks.contains { $0.sharedFrom != nil } }
+
+    // The inbox as the server lists it: a notebook no longer shared here goes to Recently Deleted (its ink stays on this
+    // iPad for 30 days), and one whose role changed takes the new role.
+    func reconcileShared(_ entries: [SharedNotebookEntry]) async {
+        guard isLoaded, !libraryLoadFailed else { return }
+        let origins = Dictionary(entries.map { ($0.notebookID, $0.origin) }, uniquingKeysWith: { first, _ in first })
+        var gone: [Notebook] = []
+        var changed = false
+        for index in library.notebooks.indices.reversed() {
+            guard let from = library.notebooks[index].sharedFrom else { continue }
+            guard let origin = origins[library.notebooks[index].id], origin.owner == from.owner else {
+                gone.append(library.notebooks.remove(at: index))
+                changed = true
+                continue
+            }
+            if origin != from {
+                logger.info("Shared notebook \(self.library.notebooks[index].id.uuidString, privacy: .public) is now \(origin.role.rawValue, privacy: .public) here")
+                library.notebooks[index].sharedFrom = origin
+                changed = true
+            }
+        }
+        guard changed else { return }
+        await persistLibrary(operation: "update shared notebooks")
+        if !gone.isEmpty {
+            logger.notice("\(gone.count) notebooks are no longer shared with this account; setting them aside")
+            if let open = selectedNotebookID, gone.contains(where: { $0.id == open }) { await openQuickNote() }
+            await setAside(gone)
+        }
+    }
+
+    // The owner shared a notebook or stopped sharing it with its last person: synced, so every device merges its ink.
+    func setNotebookShared(_ id: UUID, _ shared: Bool) async {
+        guard let index = library.notebooks.firstIndex(where: { $0.id == id }), library.notebooks[index].isShared != shared else { return }
+        library.notebooks[index].isShared = shared
+        library.notebooks[index].updatedAt = .now
+        logger.info("Notebook \(id.uuidString, privacy: .public) is \(shared ? "shared" : "no longer shared", privacy: .public)")
+        await persistLibrary(operation: "mark notebook \(id.uuidString) shared")
+    }
+
+    // Left from this side: off this iPad, kept 30 days in Recently Deleted like any delete.
+    func removeSharedNotebook(_ id: UUID) async {
+        guard let notebook = library.notebooks.first(where: { $0.id == id }), notebook.sharedFrom != nil else { return }
+        library.notebooks.removeAll { $0.id == id }
+        await persistLibrary(operation: "leave shared notebook \(id.uuidString)")
+        if selectedNotebookID == id { await openQuickNote() }
+        await setAside([notebook])
+    }
+
     func libraryOwner() async -> NoteRepository.Owner? {
         await repository.owner()
     }

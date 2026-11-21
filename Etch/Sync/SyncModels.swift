@@ -165,6 +165,8 @@ struct SyncState: Codable, Equatable, Sendable {
         var hash: String
         var local: FileStamp?
         var remote: FileStamp?
+        // Shared pages only: each stroke's id and fingerprint as synced, so a merge knows what either side erased.
+        var strokes: [String: String]? = nil
     }
 
     var version = 1

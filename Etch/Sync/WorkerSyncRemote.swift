@@ -25,7 +25,17 @@ actor WorkerSyncRemote: SyncRemote {
 
     private static let logger = Logger(subsystem: "com.cadenwarren.etch", category: "sync-worker")
 
+    // Whose files this remote syncs: the signed-in account's own library, or the notebooks shared with it, each read
+    // and written in its owner's library (one engine syncs all of them; notebook IDs don't collide).
+    enum Scope: Sendable {
+        case own
+        case shared(@Sendable () async -> [SharedNotebookEntry])
+    }
+
     private let baseURL: URL
+    private let scope: Scope
+    // Shared scope: which library each notebook lives in, from the last listing.
+    private var owners: [UUID: String] = [:]
     private let token: @Sendable () -> String?
     private let session: URLSession
     // The version of each file this iPad last listed, read or wrote: sent as If-Match, so the server keeps any newer
@@ -35,8 +45,9 @@ actor WorkerSyncRemote: SyncRemote {
     // waits for the next round.
     private var readVersions: [String: [String]] = [:]
 
-    init(baseURL: URL, session: URLSession = .shared, token: @escaping @Sendable () -> String?) {
+    init(baseURL: URL, session: URLSession = .shared, scope: Scope = .own, token: @escaping @Sendable () -> String?) {
         self.baseURL = baseURL
+        self.scope = scope
         self.session = session
         self.token = token
     }
@@ -78,13 +89,23 @@ actor WorkerSyncRemote: SyncRemote {
     }
 
     func listFiles() async throws -> [String: RemoteFile] {
-        let data = try await send("GET", "v1/files", path: "the file list").data
-        let listing: Listing
-        do {
-            listing = try JSONDecoder().decode(Listing.self, from: data)
-        } catch {
-            throw Failure.unreadable(path: "the file list", reason: String(describing: error))
+        var entries: [Listing.Entry] = []
+        switch scope {
+        case .own:
+            entries = try await listing("v1/files")
+        case .shared(let notebooks):
+            owners = [:]
+            for notebook in await notebooks() {
+                owners[notebook.notebookID] = notebook.owner
+                do {
+                    entries += try await listing("v1/shared/\(notebook.owner)/\(notebook.notebookID.uuidString)/files")
+                } catch Failure.refused(_, 403, let message) {
+                    // Unshared between the inbox and this listing: left out, and the next round's inbox drops it.
+                    Self.logger.notice("Shared notebook \(notebook.notebookID.uuidString, privacy: .public) refused its listing: \(message, privacy: .public)")
+                }
+            }
         }
+        let listing = Listing(files: entries)
         let dates = ISO8601DateFormatter()
         dates.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
         var files: [String: RemoteFile] = [:]
@@ -95,8 +116,32 @@ actor WorkerSyncRemote: SyncRemote {
                                            isDownloaded: true, hasConflictVersions: entry.conflicts)
         }
         Self.logger.info("Listed \(files.count) files on Etch's server, \(listing.files.filter(\.conflicts).count) with conflict versions")
-        await repairMirrors(in: files)
+        if case .own = scope { await repairMirrors(in: files) }
         return files
+    }
+
+    private func listing(_ route: String) async throws -> [Listing.Entry] {
+        let data = try await send("GET", route, path: "the file list").data
+        do {
+            return try JSONDecoder().decode(Listing.self, from: data).files
+        } catch {
+            throw Failure.unreadable(path: "the file list", reason: String(describing: error))
+        }
+    }
+
+    // The API route for a library path: the account's own files, or the shared notebook's in its owner's library.
+    private func route(_ kind: String, _ path: String) throws -> String {
+        guard case .shared = scope else { return "v1/\(kind)/\(path)" }
+        let parts = path.split(separator: "/")
+        let notebook: UUID? = switch (parts.first, parts.count) {
+        case ("notebooks", 3...): UUID(uuidString: String(parts[1]))
+        case ("tombstones", 2): UUID(uuidString: String(parts[1].dropFirst("notebook-".count).dropLast(".json".count)))
+        default: nil
+        }
+        guard let notebook, let owner = owners[notebook] else {
+            throw Failure.refused(path: path, status: 403, message: "not part of a notebook shared with this account")
+        }
+        return "v1/shared/\(owner)/\(notebook.uuidString)/\(kind)/\(path)"
     }
 
     // Pages whose portable ink is missing or older than their ink, from a mirror write that failed or a page synced
@@ -118,7 +163,7 @@ actor WorkerSyncRemote: SyncRemote {
         for path in stale.prefix(Self.mirrorRepairsPerRound) {
             guard let inkPath = Self.inkPath(forDrawing: path) else { continue }
             do {
-                let (data, _) = try await send("GET", "v1/files/\(path)", path: path)
+                let (data, _) = try await send("GET", try route("files", path), path: path)
                 await mirrorInk(data, to: inkPath)
             } catch {
                 Self.logger.error("Couldn't read \(path, privacy: .public) to mirror it again: \(String(describing: error), privacy: .public)")
@@ -127,7 +172,7 @@ actor WorkerSyncRemote: SyncRemote {
     }
 
     func read(_ path: String) async throws -> Data {
-        let (data, response) = try await send("GET", "v1/files/\(path)", path: path)
+        let (data, response) = try await send("GET", try route("files", path), path: path)
         if let etag = response.value(forHTTPHeaderField: "etag") { etags[path] = etag }
         return data
     }
@@ -142,7 +187,7 @@ actor WorkerSyncRemote: SyncRemote {
     func write(_ data: Data, to path: String) async throws -> FileStamp? {
         var headers: [String: String] = [:]
         if let etag = etags[path] { headers["if-match"] = etag }
-        let reply = try await send("PUT", "v1/files/\(path)", path: path, body: data, headers: headers).data
+        let reply = try await send("PUT", try route("files", path), path: path, body: data, headers: headers).data
         guard let written = try? JSONDecoder().decode(Written.self, from: reply) else {
             throw Failure.unreadable(path: path, reason: "the write's reply: \(String(decoding: reply.prefix(300), as: UTF8.self))")
         }
@@ -158,14 +203,14 @@ actor WorkerSyncRemote: SyncRemote {
     private func mirrorInk(_ drawingData: Data, to path: String) async {
         do {
             let ink = try PortableInk.data(for: PKDrawing(data: drawingData))
-            _ = try await send("PUT", "v1/files/\(path)", path: path, body: ink)
+            _ = try await send("PUT", try route("files", path), path: path, body: ink)
         } catch {
             Self.logger.error("Couldn't mirror \(path, privacy: .public) as portable ink: \(String(describing: error), privacy: .public)")
         }
     }
 
     func removeTombstone(_ path: String) async throws {
-        _ = try await send("DELETE", "v1/files/\(path)", path: path)
+        _ = try await send("DELETE", try route("files", path), path: path)
         etags[path] = nil
     }
 
@@ -175,14 +220,14 @@ actor WorkerSyncRemote: SyncRemote {
     private struct Versions: Decodable { let versions: [String] }
 
     func conflictVersions(of path: String) async throws -> [Data] {
-        let data = try await send("GET", "v1/conflicts/\(path)", path: path).data
+        let data = try await send("GET", try route("conflicts", path), path: path).data
         guard let versions = try? JSONDecoder().decode(Versions.self, from: data) else {
             throw Failure.unreadable(path: path, reason: "its conflict list")
         }
         readVersions[path] = versions.versions
         var bodies: [Data] = []
         for version in versions.versions {
-            bodies.append(try await send("GET", "v1/conflicts/\(path)", path: path, query: [URLQueryItem(name: "version", value: version)]).data)
+            bodies.append(try await send("GET", try route("conflicts", path), path: path, query: [URLQueryItem(name: "version", value: version)]).data)
         }
         Self.logger.info("Read \(bodies.count) conflict versions of \(path, privacy: .public)")
         return bodies
@@ -193,8 +238,60 @@ actor WorkerSyncRemote: SyncRemote {
             Self.logger.notice("Not resolving conflicts of \(path, privacy: .public): this iPad hasn't read them")
             return
         }
-        _ = try await send("DELETE", "v1/conflicts/\(path)", path: path,
+        _ = try await send("DELETE", try route("conflicts", path), path: path,
                            query: [URLQueryItem(name: "versions", value: versions.joined(separator: ","))])
+    }
+
+    // MARK: Sharing
+
+    struct Member: Codable, Equatable, Sendable {
+        let email: String
+        let role: ShareRole
+    }
+
+    private struct Members: Decodable { let members: [Member] }
+
+    func members(of notebookID: UUID) async throws -> [Member] {
+        try decode(Members.self, from: await send("GET", "v1/shares/\(notebookID.uuidString)", path: "who it's shared with").data, what: "the member list").members
+    }
+
+    func share(_ notebookID: UUID, name: String, with email: String, role: ShareRole) async throws -> [Member] {
+        let body = try JSONEncoder().encode(["email": email, "role": role.rawValue, "name": name])
+        Self.logger.info("Sharing notebook \(notebookID.uuidString, privacy: .public) to \(role.rawValue, privacy: .public)")
+        return try decode(Members.self, from: await send("PUT", "v1/shares/\(notebookID.uuidString)", path: "the share", body: body,
+                                                         headers: ["content-type": "application/json"]).data, what: "the member list").members
+    }
+
+    func unshare(_ notebookID: UUID, from email: String) async throws -> [Member] {
+        Self.logger.info("Unsharing notebook \(notebookID.uuidString, privacy: .public)")
+        return try decode(Members.self, from: await send("DELETE", "v1/shares/\(notebookID.uuidString)", path: "the share",
+                                                         query: [URLQueryItem(name: "email", value: email)]).data, what: "the member list").members
+    }
+
+    private struct Inbox: Decodable { let notebooks: [SharedNotebookEntry] }
+
+    func sharedWithMe() async throws -> [SharedNotebookEntry] {
+        try decode(Inbox.self, from: await send("GET", "v1/shared", path: "notebooks shared with you").data, what: "the shared list").notebooks
+    }
+
+    // One number for every library a shared notebook lives in: it changes whenever any of them does.
+    func sharedVersion() async throws -> Int {
+        struct Versions: Decodable { let versions: [String: Int] }
+        let versions = try decode(Versions.self, from: await send("GET", "v1/shared/versions", path: "shared versions").data, what: "shared versions").versions
+        return versions.sorted { $0.key < $1.key }.reduce(17) { $0 &* 31 &+ $1.key.hashValue &* 7 &+ $1.value }
+    }
+
+    func leave(owner: String, notebookID: UUID) async throws {
+        Self.logger.info("Leaving shared notebook \(notebookID.uuidString, privacy: .public)")
+        _ = try await send("DELETE", "v1/shared/\(owner)/\(notebookID.uuidString)", path: "leaving the notebook")
+    }
+
+    private func decode<T: Decodable>(_ type: T.Type, from data: Data, what: String) throws -> T {
+        do {
+            return try JSONDecoder().decode(type, from: data)
+        } catch {
+            throw Failure.unreadable(path: what, reason: String(describing: error))
+        }
     }
 
     private func send(_ method: String, _ route: String, path: String, body: Data? = nil, headers: [String: String] = [:],
@@ -229,4 +326,15 @@ actor WorkerSyncRemote: SyncRemote {
             throw Failure.refused(path: path, status: http.statusCode, message: message)
         }
     }
+}
+
+// A notebook someone shared with the signed-in account, as the server's inbox lists it.
+struct SharedNotebookEntry: Codable, Equatable, Hashable, Sendable {
+    let owner: String
+    let ownerEmail: String?
+    let notebookID: UUID
+    let name: String
+    let role: ShareRole
+
+    var origin: SharedOrigin { SharedOrigin(owner: owner, ownerEmail: ownerEmail, role: role) }
 }

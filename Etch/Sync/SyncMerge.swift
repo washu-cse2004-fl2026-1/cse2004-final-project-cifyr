@@ -14,6 +14,8 @@ enum DrawingAction: Equatable, Sendable {
     case pull
     // Both sides changed: local ink stays on the page, remote ink goes to a new "conflicted copy" page beside it.
     case conflict
+    // Both sides changed a shared page: the two are merged stroke by stroke (InkMerge) and written to both.
+    case merge
 }
 
 struct NotebookMerge: Sendable {
@@ -53,6 +55,7 @@ enum SyncMerge {
     static func comparable(_ notebook: Notebook) -> Notebook {
         var copy = notebook
         copy.lastOpenedAt = nil
+        copy.sharedFrom = nil
         copy.updatedAt = .distantPast
         copy.pages = notebook.pages.sorted { $0.order < $1.order }.map(comparable)
         return copy
@@ -70,6 +73,7 @@ enum SyncMerge {
     static func uploadable(_ notebook: Notebook) -> Notebook {
         var copy = notebook
         copy.lastOpenedAt = nil
+        copy.sharedFrom = nil
         return copy
     }
 
@@ -80,19 +84,21 @@ enum SyncMerge {
         local: Notebook?,
         remote: RemoteNotebookDocument?,
         drawings: [UUID: DrawingHashes],
-        now: Date = .now
+        now: Date = .now,
+        mergesInk: Bool = false
     ) -> NotebookMerge {
+        let mergesInk = mergesInk || local?.isShared == true || local?.sharedFrom != nil || remote?.notebook.isShared == true
         switch (local, remote) {
         case (nil, nil):
             preconditionFailure("mergeNotebook needs a local or a remote notebook")
         case (nil, let remote?):
             var notebook = remote.notebook
             notebook.lastOpenedAt = nil
-            return finish(notebook, deletedIDs: remote.deletedIDs, drawings: drawings, remotePages: remote.notebook.pages, conflicts: [], removed: [], now: now)
+            return finish(notebook, deletedIDs: remote.deletedIDs, drawings: drawings, remotePages: remote.notebook.pages, conflicts: [], removed: [], now: now, mergesInk: mergesInk)
         case (let local?, nil):
-            return finish(local, deletedIDs: base?.deletedIDs ?? [:], drawings: drawings, remotePages: [], conflicts: [], removed: [], now: now)
+            return finish(local, deletedIDs: base?.deletedIDs ?? [:], drawings: drawings, remotePages: [], conflicts: [], removed: [], now: now, mergesInk: mergesInk)
         case (let local?, let remote?):
-            return mergeBoth(base: base, local: local, remote: remote, drawings: drawings, now: now)
+            return mergeBoth(base: base, local: local, remote: remote, drawings: drawings, now: now, mergesInk: mergesInk)
         }
     }
 
@@ -135,7 +141,8 @@ enum SyncMerge {
         local: Notebook,
         remote document: RemoteNotebookDocument,
         drawings: [UUID: DrawingHashes],
-        now: Date
+        now: Date,
+        mergesInk: Bool
     ) -> NotebookMerge {
         let remote = document.notebook
         let old = base?.notebook
@@ -147,6 +154,7 @@ enum SyncMerge {
         merged.layoutMode = pick("layout", base: old.map(\.layoutMode), local: local.layoutMode, remote: remote.layoutMode, conflicts: &conflicts)
         merged.sourcePDFFile = pick("source PDF", base: old.map(\.sourcePDFFile), local: local.sourcePDFFile, remote: remote.sourcePDFFile, conflicts: &conflicts)
         merged.isQuickNote = pick("quick note", base: old.map(\.isQuickNote), local: local.isQuickNote, remote: remote.isQuickNote, conflicts: &conflicts)
+        merged.isShared = pick("shared", base: old.map(\.isShared), local: local.isShared, remote: remote.isShared, conflicts: &conflicts)
         merged.updatedAt = max(local.updatedAt, remote.updatedAt)
         merged.lastOpenedAt = local.lastOpenedAt
 
@@ -191,7 +199,7 @@ enum SyncMerge {
         for id in newlyDeleted where deletedIDs[id] == nil { deletedIDs[id] = now }
         for id in resurrected { deletedIDs[id] = nil }
         return finish(merged, deletedIDs: deletedIDs, drawings: drawings, remotePages: remote.pages,
-                      conflicts: conflicts, removed: pages.droppedLocal, now: now)
+                      conflicts: conflicts, removed: pages.droppedLocal, now: now, mergesInk: mergesInk)
     }
 
     private static func mergePage(
@@ -243,7 +251,8 @@ enum SyncMerge {
         remotePages: [NotePage],
         conflicts: [String],
         removed: [UUID],
-        now: Date
+        now: Date,
+        mergesInk: Bool = false
     ) -> NotebookMerge {
         var merged = notebook
         var conflicts = conflicts
@@ -252,7 +261,8 @@ enum SyncMerge {
         let remoteByID = Dictionary(remotePages.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         var pages: [NotePage] = []
         for page in sortedPages(notebook) {
-            let action = drawingAction(drawings[page.id] ?? DrawingHashes())
+            var action = drawingAction(drawings[page.id] ?? DrawingHashes())
+            if action == .conflict, mergesInk { action = .merge }
             actions[page.id] = action
             pages.append(page)
             guard action == .conflict else { continue }
@@ -459,6 +469,7 @@ enum SyncMerge {
             }
             if var after {
                 after.lastOpenedAt = now?.lastOpenedAt ?? after.lastOpenedAt
+                after.sharedFrom = now?.sharedFrom ?? after.sharedFrom
                 if let index = result.notebooks.firstIndex(where: { $0.id == id }) {
                     result.notebooks[index] = after
                 } else {
