@@ -745,6 +745,89 @@ struct SyncEngineTests {
         #expect(await a.local.drawing(notebook.id, pages[1].id) == ink("lost race"))
         #expect(await remote.conflictVersionsByPath[path] == nil, "marked resolved once copied")
     }
+
+    // Two iPads wrote notebook.json at once: the server kept one and set the other aside. The rename, new page and
+    // reorder in the set-aside write used to be dropped.
+    @Test func aSetAsideNotebookWriteKeepsItsRenameAndNewPage() async throws {
+        let remote = MemoryRemote()
+        let notebook = twoPageNotebook("Algebra")
+        let a = SyncDevice("A", remote, LibrarySnapshot(notebooks: [notebook]))
+        try await a.sync()
+
+        let path = SyncPaths.notebook(notebook.id)
+        var theirs = try SyncCoding.decoder().decode(RemoteNotebookDocument.self, from: #require(await remote.data(path)))
+        theirs.notebook.name = "Algebra II"
+        theirs.notebook.pages.reverse()
+        let added = NotePage.make(order: 2, now: day)
+        theirs.notebook.pages.append(added)
+        for index in theirs.notebook.pages.indices { theirs.notebook.pages[index].order = index }
+        await remote.setConflictVersions([try SyncCoding.encoder().encode(theirs)], for: path)
+
+        try await a.sync()
+        let merged = try #require(await a.notebook(notebook.id))
+        #expect(merged.name == "Algebra II")
+        #expect(merged.pages.map(\.id) == [notebook.pages[1].id, notebook.pages[0].id, added.id])
+        let uploaded = try SyncCoding.decoder().decode(RemoteNotebookDocument.self, from: #require(await remote.data(path)))
+        #expect(uploaded.notebook.name == "Algebra II", "the merge goes back up")
+        #expect(uploaded.notebook.pages.count == 3)
+        #expect(await remote.conflictVersionsByPath[path] == nil)
+    }
+
+    @Test func pagesReorderedOnOneIPadStayReorderedOnTheOther() async throws {
+        let remote = MemoryRemote()
+        let notebook = twoPageNotebook("Order")
+        let a = SyncDevice("A", remote, LibrarySnapshot(notebooks: [notebook]))
+        try await a.sync()
+        let b = SyncDevice("B", remote)
+        try await b.sync()
+        await b.local.edit { library in
+            library.notebooks[0].pages[0].order = 1
+            library.notebooks[0].pages[1].order = 0
+        }
+        try await b.sync()
+        try await a.sync()
+        try await b.sync()
+
+        let expected = [notebook.pages[1].id, notebook.pages[0].id]
+        for device in [a, b] {
+            let pages = try #require(await device.notebook(notebook.id)?.pages).sorted { $0.order < $1.order }
+            #expect(pages.map(\.id) == expected)
+        }
+    }
+
+    @Test func aSetAsideWriteNeverUndoesTheCurrentOnesChange() async throws {
+        let remote = MemoryRemote()
+        let notebook = twoPageNotebook("Algebra")
+        let a = SyncDevice("A", remote, LibrarySnapshot(notebooks: [notebook]))
+        try await a.sync()
+        let path = SyncPaths.notebook(notebook.id)
+        let base = try SyncCoding.decoder().decode(RemoteNotebookDocument.self, from: #require(await remote.data(path)))
+
+        var current = base
+        current.notebook.name = "Current"
+        var aside = base
+        aside.notebook.name = "Aside"
+        aside.notebook.pages.removeLast()
+        let folded = SyncMerge.foldSetAside(aside, into: current, base: base)
+        #expect(folded.document.notebook.name == "Current", "both renamed: the current write stays")
+        #expect(folded.document.notebook.pages.count == 2, "a page missing from the set-aside write isn't deleted")
+        #expect(folded.conflicts.count == 1)
+    }
+
+    @Test func aSetAsideFolderRenameIsKept() async throws {
+        let remote = MemoryRemote()
+        let folder = NotebookFolder(id: UUID(), name: "School", parentID: nil, createdAt: day)
+        let a = SyncDevice("A", remote, LibrarySnapshot(folders: [folder]))
+        try await a.sync()
+        var renamed = folder
+        renamed.name = "College"
+        await remote.setConflictVersions([try SyncCoding.encoder().encode(renamed)], for: SyncPaths.folder(folder.id))
+
+        try await a.sync()
+        #expect(await a.local.library.folders.first?.name == "College")
+        let uploaded = try SyncCoding.decoder().decode(NotebookFolder.self, from: #require(await remote.data(SyncPaths.folder(folder.id))))
+        #expect(uploaded.name == "College")
+    }
 }
 
 extension Sequence {

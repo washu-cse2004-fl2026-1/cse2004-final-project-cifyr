@@ -96,6 +96,40 @@ enum SyncMerge {
         }
     }
 
+    // A write the server set aside because another device wrote over it. Its changes since the base go into the
+    // current write; where both changed a field, the current one stays. Nothing is removed for being absent from it,
+    // since it may predate pages added since: deletions come only from its recorded deletes.
+    static func foldSetAside(_ version: RemoteNotebookDocument, into current: RemoteNotebookDocument, base: RemoteNotebookDocument?) -> (document: RemoteNotebookDocument, conflicts: [String]) {
+        let old = base?.notebook
+        let theirs = version.notebook
+        var conflicts: [String] = []
+        var document = current
+        document.deletedIDs.merge(version.deletedIDs) { max($0, $1) }
+        var notebook = current.notebook
+        notebook.name = pick("name", base: old.map(\.name), local: notebook.name, remote: theirs.name, conflicts: &conflicts)
+        notebook.folderID = pick("folder", base: old.map(\.folderID), local: notebook.folderID, remote: theirs.folderID, conflicts: &conflicts)
+        notebook.layoutMode = pick("layout", base: old.map(\.layoutMode), local: notebook.layoutMode, remote: theirs.layoutMode, conflicts: &conflicts)
+        notebook.updatedAt = max(notebook.updatedAt, theirs.updatedAt)
+        let tombstones = Set(document.deletedIDs.keys)
+        var newlyDeleted: Set<UUID> = []
+        var resurrected: Set<UUID> = []
+        let pages = mergeKeyed(
+            base: old.map { sortedPages($0) },
+            local: sortedPages(notebook),
+            remote: sortedPages(theirs),
+            tombstones: tombstones,
+            localUnchanged: { _ in false },
+            remoteUnchanged: { _ in false },
+            mergeBoth: { before, mine, other in
+                mergePage(base: before, local: mine, remote: other, tombstones: tombstones,
+                          newlyDeleted: &newlyDeleted, resurrected: &resurrected, conflicts: &conflicts)
+            }
+        )
+        notebook.pages = numbered(pages.items)
+        document.notebook = notebook
+        return (document, conflicts.map { "set-aside write: \($0)" })
+    }
+
     private static func mergeBoth(
         base: RemoteNotebookDocument?,
         local: Notebook,
@@ -150,7 +184,8 @@ enum SyncMerge {
         }
         newlyDeleted.formUnion(pages.newlyDeleted)
         resurrected.formUnion(pages.resurrected)
-        merged.pages = pages.items
+        // Each page still carries this side's position; finish() sorts by it, which undid a reorder from elsewhere.
+        merged.pages = numbered(pages.items)
 
         var deletedIDs = document.deletedIDs.merging(base?.deletedIDs ?? [:]) { first, _ in first }
         for id in newlyDeleted where deletedIDs[id] == nil { deletedIDs[id] = now }
@@ -257,6 +292,14 @@ enum SyncMerge {
         let stem = isCopy ? String(title.dropLast(conflictSuffix.count)) : title
         guard stem.hasPrefix("Page "), Int(stem.dropFirst(5)) != nil else { return title }
         return "Page \(index + 1)" + (isCopy ? conflictSuffix : "")
+    }
+
+    private static func numbered(_ pages: [NotePage]) -> [NotePage] {
+        pages.enumerated().map { index, page in
+            var page = page
+            page.order = index
+            return page
+        }
     }
 
     private static func sortedPages(_ notebook: Notebook) -> [NotePage] {

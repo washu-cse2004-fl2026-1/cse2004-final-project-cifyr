@@ -54,6 +54,8 @@ actor SyncEngine {
         var removeTombstone = false
         var forgetBase = false
         var resolveConflicts = false
+        // The server's copy is a merge of simultaneous writes, so it goes up again even when nothing changed here.
+        var folded = false
     }
 
     private struct NotebookPlan {
@@ -75,6 +77,7 @@ actor SyncEngine {
         var assetsToPull: [String] = []
         var resolvePaths: [String] = []
         var conflictPushes: [UUID] = []
+        var foldedSetAside = false
         var failed = false
     }
 
@@ -288,9 +291,16 @@ actor SyncEngine {
                 do {
                     plan.remote = try SyncCoding.decoder().decode(NotebookFolder.self, from: await remote.read(path))
                     if file.hasConflictVersions {
-                        // Read so the server resolves just these; a folder's name and place go to the current write.
+                        // A rename or move in a set-aside write is kept unless the current write changed it too.
                         let versions = try await remote.conflictVersions(of: path)
-                        logger.notice("Folder \(id.uuidString, privacy: .public) had \(versions.count) simultaneous writes; keeping the current one")
+                        var conflicts: [String] = []
+                        for data in versions {
+                            guard let other = try? SyncCoding.decoder().decode(NotebookFolder.self, from: data), let current = plan.remote else { continue }
+                            plan.remote = SyncMerge.mergeFolder(base: base, local: current, remote: other, conflicts: &conflicts)
+                            plan.folded = true
+                        }
+                        report.conflicts += conflicts.map { "folder \(id.uuidString) set-aside write: \($0)" }
+                        logger.notice("Folder \(id.uuidString, privacy: .public) had \(versions.count) simultaneous writes; folded them into the current one")
                         plan.resolveConflicts = true
                     }
                 } catch {
@@ -323,7 +333,7 @@ actor SyncEngine {
                     var conflicts: [String] = []
                     plan.merged = SyncMerge.mergeFolder(base: base, local: mine, remote: theirs, conflicts: &conflicts)
                     report.conflicts += conflicts.map { "folder \(id.uuidString) \($0)" }
-                    plan.upload = plan.merged != theirs
+                    plan.upload = plan.merged != theirs || plan.folded
                 case let (mine?, nil):
                     plan.merged = mine
                     plan.upload = true
@@ -367,14 +377,20 @@ actor SyncEngine {
                     throw SyncError.unreadableRemote(path: documentPath, underlying: error)
                 }
                 if file.hasConflictVersions {
-                    // A write set aside may hold a page deletion the current one lacks; without it, the page would
-                    // come back on the device that deleted it.
+                    // A write set aside may hold a rename, a reorder, a new page or a page deletion the current one
+                    // lacks; without folding it in, the other device's change would be undone.
                     let decoder = SyncCoding.decoder()
                     for version in try await remote.conflictVersions(of: documentPath) {
-                        guard let other = try? decoder.decode(RemoteNotebookDocument.self, from: version) else { continue }
-                        plan.remoteDocument?.deletedIDs.merge(other.deletedIDs) { max($0, $1) }
+                        guard let other = try? decoder.decode(RemoteNotebookDocument.self, from: version), let current = plan.remoteDocument else {
+                            logger.error("Notebook \(id.uuidString, privacy: .public) has a set-aside write that doesn't read; skipping it")
+                            continue
+                        }
+                        let folded = SyncMerge.foldSetAside(other, into: current, base: base)
+                        plan.remoteDocument = folded.document
+                        plan.foldedSetAside = true
+                        report.conflicts += folded.conflicts.map { "notebook \(id.uuidString) \($0)" }
                     }
-                    logger.notice("Notebook \(id.uuidString, privacy: .public) metadata had simultaneous writes; merging over the current one with their deletions")
+                    logger.notice("Notebook \(id.uuidString, privacy: .public) metadata had simultaneous writes; folded them into the current one")
                     plan.resolvePaths.append(documentPath)
                 }
             }
@@ -730,7 +746,7 @@ actor SyncEngine {
         let id = plan.id
         if let merge = plan.merge {
             let document = RemoteNotebookDocument(notebook: SyncMerge.uploadable(merge.notebook), deletedIDs: merge.deletedIDs, savedBy: deviceName)
-            if plan.remoteDocument?.notebook != document.notebook || plan.remoteDocument?.deletedIDs != document.deletedIDs {
+            if plan.foldedSetAside || plan.remoteDocument?.notebook != document.notebook || plan.remoteDocument?.deletedIDs != document.deletedIDs {
                 _ = try await remote.write(try SyncCoding.encoder().encode(document), to: SyncPaths.notebook(id))
                 report.pushed += 1
                 logger.info("Uploaded notebook \(id.uuidString, privacy: .public) with \(document.notebook.pages.count) pages and \(document.deletedIDs.count) delete records")
