@@ -609,6 +609,9 @@ struct AppStoreTests {
         #expect(targetPages.map(\.id).contains(pageID), "the picture page is in the notebook it was imported into")
         #expect(targetPages.last?.order == targetPages.count - 1)
         #expect(store.library.notebooks.first { $0.id == bystander }?.pages.count == 1, "no other notebook gains it")
+        let page = try #require(targetPages.first { $0.id == pageID })
+        #expect(page.size.height < page.size.width, "a landscape picture gets a landscape page, not a stretched portrait one")
+        #expect(abs(page.size.height / page.size.width - 0.75) < 0.01)
     }
 
     @Test func importsMultipagePDFAndExportsEveryPage() async throws {

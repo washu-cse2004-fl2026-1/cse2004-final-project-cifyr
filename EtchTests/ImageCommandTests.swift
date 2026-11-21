@@ -1,3 +1,4 @@
+import ImageIO
 import PencilKit
 import Testing
 import UIKit
@@ -109,6 +110,25 @@ struct ImageCommandTests {
         let png = try #require(clear.pngData())
         #expect(PickedImage.prepare(png)?.fileExtension == "png", "see-through pictures stay png")
         #expect(PickedImage.prepare(Data("not a picture".utf8)) == nil)
+    }
+
+    // A camera photo held upright is stored sideways with an orientation tag; it must come out standing.
+    @Test func aTaggedPhotoIsTurnedUpright() throws {
+        let wide = UIGraphicsImageRenderer(size: CGSize(width: 400, height: 300), format: {
+            let format = UIGraphicsImageRendererFormat()
+            format.scale = 1
+            format.opaque = true
+            return format
+        }()).image { context in
+            UIColor.blue.setFill()
+            context.fill(CGRect(x: 0, y: 0, width: 400, height: 300))
+        }
+        let data = NSMutableData()
+        let destination = try #require(CGImageDestinationCreateWithData(data, "public.jpeg" as CFString, 1, nil))
+        CGImageDestinationAddImage(destination, try #require(wide.cgImage), [kCGImagePropertyOrientation: 6] as CFDictionary)
+        #expect(CGImageDestinationFinalize(destination))
+        let prepared = try #require(PickedImage.prepare(data as Data))
+        #expect(prepared.pixelSize == CGSize(width: 300, height: 400), "turned a quarter as its tag says")
     }
 
     @Test func aPlacedPhotoStartsAtTheWordAndStaysOnThePage() {

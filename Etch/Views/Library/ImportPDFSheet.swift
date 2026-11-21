@@ -39,10 +39,12 @@ struct ImportPDFSheet: View {
             .sorted { $0.path.localizedStandardCompare($1.path) == .orderedAscending }
     }
 
-    // The open notebook first, then the rest by when they were last opened or written in.
+    // The open notebook first, then the rest by when they were last opened or written in. Not endless canvases: they
+    // show one sheet, so added pages would never be seen.
     private var notebooks: [Notebook] {
-        let open = store.library.notebooks.filter { $0.id == store.selectedNotebookID }
-        let rest = store.library.notebooks.filter { $0.id != store.selectedNotebookID }.sorted(by: NotebookSwitcherGrouping.isMoreRecent)
+        let paged = store.library.notebooks.filter { $0.layoutMode != .canvas }
+        let open = paged.filter { $0.id == store.selectedNotebookID }
+        let rest = paged.filter { $0.id != store.selectedNotebookID }.sorted(by: NotebookSwitcherGrouping.isMoreRecent)
         return open + rest
     }
 

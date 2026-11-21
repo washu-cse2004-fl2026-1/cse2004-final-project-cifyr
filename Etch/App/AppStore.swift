@@ -1155,6 +1155,8 @@ final class AppStore: ObservableObject {
             if ownsFile { removeHandedOverFile(url) }
             return
         }
+        // A second PDF shared while the first waits replaces it; the first's handed-over copy is ours to remove.
+        if let waiting = pendingImport, waiting.ownsFile, waiting.url != url { removeHandedOverFile(waiting.url) }
         pendingImport = PendingPDFImport(
             url: url,
             name: url.deletingPathExtension().lastPathComponent,
@@ -1188,17 +1190,18 @@ final class AppStore: ObservableObject {
     @discardableResult
     func finishPendingImport(name: String, folderID: UUID?, newFolderName: String? = nil) async -> UUID? {
         guard let pending = pendingImport else { return nil }
-        pendingImport = nil
-        defer { if pending.ownsFile { removeHandedOverFile(pending.url) } }
         var target = folderID
         if let newFolderName, !newFolderName.trimmingCharacters(in: .whitespaces).isEmpty {
             target = await createFolder(name: newFolderName)
         }
+        // Still waiting, with its file, so the writer can pick again: the folder may have gone by sync meanwhile.
         guard let target, library.folders.contains(where: { $0.id == target }) else {
             logger.error("PDF import of \(pending.url.lastPathComponent, privacy: .public) had no folder to go in")
             presentedError = AppError(title: "Choose a folder", message: "Pick or create a folder for \(pending.name).")
             return nil
         }
+        if pendingImport == pending { pendingImport = nil }
+        defer { if pending.ownsFile { removeHandedOverFile(pending.url) } }
         UserDefaults.standard.set(target.uuidString, forKey: Self.lastImportFolderKey)
         guard let id = await importPDF(from: pending.url, name: name, folderID: target) else { return nil }
         await openNotebook(id: id)
@@ -1209,13 +1212,13 @@ final class AppStore: ObservableObject {
     @discardableResult
     func finishPendingImport(appendingTo notebookID: UUID) async -> UUID? {
         guard let pending = pendingImport else { return nil }
-        pendingImport = nil
-        defer { if pending.ownsFile { removeHandedOverFile(pending.url) } }
-        guard library.notebooks.contains(where: { $0.id == notebookID }) else {
-            logger.error("PDF import of \(pending.url.lastPathComponent, privacy: .public) chose notebook \(notebookID.uuidString, privacy: .public), which no longer exists")
-            presentedError = AppError(title: "Notebook is gone", message: "Pick another notebook for \(pending.name).")
+        guard let notebook = library.notebooks.first(where: { $0.id == notebookID }), notebook.layoutMode != .canvas else {
+            logger.error("PDF import of \(pending.url.lastPathComponent, privacy: .public) chose notebook \(notebookID.uuidString, privacy: .public), which is gone or an endless canvas")
+            presentedError = AppError(title: "Pick another notebook", message: "\(pending.name) can't go in that notebook.")
             return nil
         }
+        pendingImport = nil
+        defer { if pending.ownsFile { removeHandedOverFile(pending.url) } }
         // Ink still waiting is written first, so the notebook's pages on disk are whole before more are added.
         await saveUnsavedDrawings(reason: "adding \(pending.url.lastPathComponent) to \(notebookID.uuidString)")
         guard let first = await insertPDFPages(from: pending.url, into: notebookID).first else { return nil }
@@ -1288,19 +1291,32 @@ final class AppStore: ObservableObject {
         }
     }
 
+    // Prepared like a placed photo (upright, at most 2400 px, JPEG unless it has see-through parts) on a page shaped
+    // like it: copied whole, a landscape photo was stretched onto a portrait page and decoded at full size per render.
     func importImage(from url: URL, into notebookID: UUID) async -> UUID? {
         guard library.notebooks.contains(where: { $0.id == notebookID }) else { return nil }
         do {
-            let filename = try await repository.importAsset(from: url, notebookID: notebookID)
+            let didAccess = url.startAccessingSecurityScopedResource()
+            defer { if didAccess { url.stopAccessingSecurityScopedResource() } }
+            let data = try Data(contentsOf: url)
+            guard let prepared = await Task.detached(priority: .userInitiated, operation: { PickedImage.prepare(data) }).value else {
+                report("Could not import \(url.lastPathComponent)", CocoaError(.fileReadCorruptFile))
+                return nil
+            }
+            let filename = try await repository.saveAsset(prepared.data, fileExtension: prepared.fileExtension, notebookID: notebookID)
             // Looked up after the copy: notebooks before this one can be deleted meanwhile.
             guard let notebookIndex = library.notebooks.firstIndex(where: { $0.id == notebookID }) else {
                 logger.error("Notebook \(notebookID.uuidString, privacy: .public) went away while \(url.lastPathComponent, privacy: .public) was copied")
                 return nil
             }
+            let width = PageSize.portrait.width
+            let ratio = min(max(prepared.pixelSize.height / max(prepared.pixelSize.width, 1), 1.0 / 3), 3)
             let page = NotePage.make(
                 order: library.notebooks[notebookIndex].pages.count,
+                size: PageSize(width: width, height: (width * ratio).rounded()),
                 backgroundAsset: PageBackgroundAsset(kind: .image, filename: filename, pageIndex: nil)
             )
+            logger.info("Image page \(page.id.uuidString, privacy: .public) from \(url.lastPathComponent, privacy: .public): \(Int(prepared.pixelSize.width))x\(Int(prepared.pixelSize.height))")
             library.notebooks[notebookIndex].pages.append(page)
             library.notebooks[notebookIndex].updatedAt = .now
             await persistLibrary(operation: "import image \(url.lastPathComponent)")

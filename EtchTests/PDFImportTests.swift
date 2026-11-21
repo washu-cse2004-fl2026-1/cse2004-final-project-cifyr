@@ -80,6 +80,35 @@ struct PDFImportTests {
         #expect(store.presentedError?.title == "Choose a folder")
     }
 
+    // Found in review: a refused choice cleared the import and deleted its file, so the writer had to share it again.
+    @Test func aRefusedChoiceKeepsTheImportWaiting() async throws {
+        let store = await makeStore()
+        let url = try handedOverPDF(pages: 1)
+        store.preparePDFImport(url, ownsFile: true)
+        #expect(await store.finishPendingImport(name: "Loose", folderID: UUID()) == nil, "a folder gone by sync")
+        #expect(store.pendingImport != nil, "the sheet stays to pick again")
+        #expect(FileManager.default.fileExists(atPath: url.path))
+        let canvas = try #require(await store.createNotebook(name: "Board", layoutMode: .canvas))
+        #expect(await store.finishPendingImport(appendingTo: canvas) == nil, "a canvas shows one sheet; added pages would be unseen")
+        #expect(store.library.notebooks.first { $0.id == canvas }?.pages.count == 1)
+        #expect(store.pendingImport != nil)
+        let folder = try #require(await store.createFolder(name: "Biology"))
+        #expect(await store.finishPendingImport(name: "Cells", folderID: folder) != nil)
+        #expect(!FileManager.default.fileExists(atPath: url.path))
+    }
+
+    // Found in review: sharing a second PDF while the first waited left the first's Inbox copy behind for good.
+    @Test func aSecondSharedPDFRemovesTheFirstsCopy() async throws {
+        let store = await makeStore()
+        let first = try handedOverPDF(pages: 1)
+        let second = try handedOverPDF(pages: 2)
+        store.preparePDFImport(first, ownsFile: true)
+        store.preparePDFImport(second, ownsFile: true)
+        #expect(store.pendingImport?.pageCount == 2)
+        #expect(!FileManager.default.fileExists(atPath: first.path))
+        #expect(FileManager.default.fileExists(atPath: second.path))
+    }
+
     @Test func cancellingRemovesTheCopyAndImportsNothing() async throws {
         let store = await makeStore()
         let url = try handedOverPDF(pages: 2)

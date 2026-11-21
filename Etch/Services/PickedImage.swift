@@ -1,3 +1,4 @@
+import ImageIO
 import OSLog
 import UIKit
 
@@ -17,25 +18,26 @@ enum PickedImage {
 
     // Nil when the data isn't a picture UIKit can read.
     nonisolated static func prepare(_ data: Data) -> Prepared? {
-        guard let image = UIImage(data: data), image.size.width >= 1, image.size.height >= 1 else {
+        // ImageIO shrinks while it decodes, and turns the picture upright: a 48 MP photo decoded whole first took
+        // about 190 MB, enough for the system to end the app on a 3 GB iPad.
+        let options: [CFString: Any] = [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceCreateThumbnailWithTransform: true,
+            kCGImageSourceThumbnailMaxPixelSize: longestSide,
+            kCGImageSourceShouldCacheImmediately: true,
+        ]
+        guard let source = CGImageSourceCreateWithData(data as CFData, nil),
+              let image = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary),
+              image.width >= 1, image.height >= 1 else {
             logger.error("Picked image of \(data.count) bytes could not be decoded")
             return nil
         }
-        let longest = max(image.size.width, image.size.height) * image.scale
-        let factor = min(1, longestSide / longest)
-        let size = CGSize(width: (image.size.width * image.scale * factor).rounded(),
-                          height: (image.size.height * image.scale * factor).rounded())
-        let hasAlpha = switch image.cgImage?.alphaInfo {
+        let size = CGSize(width: image.width, height: image.height)
+        let hasAlpha = switch image.alphaInfo {
         case .first, .last, .premultipliedFirst, .premultipliedLast: true
         default: false
         }
-        let format = UIGraphicsImageRendererFormat()
-        format.scale = 1
-        format.opaque = !hasAlpha
-        // Drawing applies the photo's orientation, so what's stored is upright for every reader.
-        let upright = UIGraphicsImageRenderer(size: size, format: format).image { _ in
-            image.draw(in: CGRect(origin: .zero, size: size))
-        }
+        let upright = UIImage(cgImage: image)
         let encoded = hasAlpha ? upright.pngData() : upright.jpegData(compressionQuality: 0.86)
         guard let encoded else {
             logger.error("Picked image \(Int(size.width))x\(Int(size.height)) could not be encoded")
