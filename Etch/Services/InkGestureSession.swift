@@ -209,6 +209,9 @@ final class InkGestureSession: ObservableObject {
     // Worked steps written lately, watched to learn whether the writer keeps or erases them (reviewLearnerWork).
     var learnerWatch: [LearnerWatchEntry] = []
     var remoteMathPause: Duration = .milliseconds(450)
+    // The longest "Working it out…" lasts: a first read, rereads and second looks each wait on the reader, and a slow
+    // local model could otherwise keep it going for many minutes.
+    var mathSolveDeadline: Duration = .seconds(120)
     var drag: SelectionDrag?
     var handleDrag: HandleDrag?
     var shapeEditExpiry: Task<Void, Never>?

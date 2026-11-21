@@ -394,16 +394,36 @@ extension InkGestureSession {
         let strokes = drawing.strokes.filter { ids.contains($0.id) }
         let trace = trace
         let pageID = job.pageID
-        let result = await MathSolver.solve(
-            strokes: strokes,
-            region: region,
-            reader: reader,
-            secondLook: environment.mathSecondLook(),
-            transcribe: { [recognizer] strokes in
-                await recognizer.recognizedText(drawing: PKDrawing(strokes: strokes), strokeIDs: Set(strokes.map(\.id)))
-            },
-            note: { event, fields in trace.log(event, pageID: pageID, fields: fields) }
-        )
+        let secondLook = environment.mathSecondLook()
+        let recognizer = recognizer
+        let deadline = mathSolveDeadline
+        let solved: MathSolver.Result? = await withTaskGroup(of: MathSolver.Result?.self) { group in
+            group.addTask {
+                await MathSolver.solve(
+                    strokes: strokes,
+                    region: region,
+                    reader: reader,
+                    secondLook: secondLook,
+                    transcribe: { strokes in
+                        await recognizer.recognizedText(drawing: PKDrawing(strokes: strokes), strokeIDs: Set(strokes.map(\.id)))
+                    },
+                    note: { event, fields in trace.log(event, pageID: pageID, fields: fields) }
+                )
+            }
+            group.addTask {
+                try? await Task.sleep(for: deadline)
+                return nil
+            }
+            let first = await group.next() ?? nil
+            group.cancelAll()
+            return first
+        }
+        guard let result = solved else {
+            guard !Task.isCancelled else { return .noAnswer(status: nil) }
+            logger.error("Working out the math took over \(deadline, privacy: .public); stopped it")
+            trace.log("math", pageID: pageID, fields: ["outcome": "deadline"])
+            return .noAnswer(status: "That took too long to work out")
+        }
         switch result {
         case .answer(let lines, let reading):
             let hand = environment.handwriting?.hand

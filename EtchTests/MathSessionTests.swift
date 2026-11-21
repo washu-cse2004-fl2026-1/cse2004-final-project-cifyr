@@ -136,6 +136,22 @@ struct MathSessionTests {
                 "and aren't saved back either")
     }
 
+    // Found in review: rereads and second looks each wait on the reader, with nothing bounding the whole; a stuck
+    // local model kept "Working it out…" up for minutes.
+    @Test func aSolveThatOutlastsItsDeadlineSaysSo() async throws {
+        let calls = Calls()
+        let harness = harness(recognized: "ab", calls: calls) { _ in
+            Self.reading(kind: .derivative, expression: "x^2", display: ["2x"], answerExpression: "2*x")
+        }
+        // A reader that never answers.
+        harness.session.environment.mathReader = { { _, _ in try await Task.sleep(for: .seconds(60)); throw CancellationError() } }
+        harness.session.mathSolveDeadline = .milliseconds(300)
+        harness.pencil(InkGestureSynthesizer.handwriting("x2=", origin: CGPoint(x: 100, y: 300)))
+        await ask(harness)
+        await waitUntil { failure(harness) != nil }
+        #expect(failure(harness) == "That took too long to work out")
+    }
+
     @Test func theWritersOwnOllamaIsReadAheadSoTheTapShowsTheAnswerAtOnce() async {
         let calls = Calls()
         let harness = harness(recognized: "ab", calls: calls, prefetch: true) { _ in
