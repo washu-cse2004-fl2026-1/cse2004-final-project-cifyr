@@ -84,16 +84,16 @@ struct MathWorkLayout: Equatable, Sendable {
     // "= x*e^x - \\int e^x dx", "= x*e^x - int(e^x, x)", "= 3x = 15", "= lim_{x to 0} frac{cos(x)}{1}", "= [x^3]_0^2".
     static func handwritten(_ raw: String) -> String {
         var text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        for (latex, plain) in [("\\int", "∫"), ("\\cdot", "*"), ("\\times", "×"), ("\\left", ""), ("\\right", ""), ("\\,", " ")] {
+        for (latex, plain) in [("\\int", "∫"), ("\\cdot", "*"), ("\\times", "×"), ("\\left", ""), ("\\right", ""), ("\\,", " "),
+                               ("\\;", " "), ("\\infty", "∞"), ("\\sqrt", "sqrt")] {
             text = text.replacingOccurrences(of: latex, with: plain)
         }
         text = text.replacingOccurrences(of: #"\\to\b"#, with: "→", options: .regularExpression)
         text = text.replacingOccurrences(of: #"\\([A-Za-z]+)"#, with: "$1", options: .regularExpression)
-        // frac{a}{b}, innermost first so a fraction inside a fraction comes out too.
-        while let range = text.range(of: #"d?frac\{([^{}]*)\}\{([^{}]*)\}"#, options: .regularExpression) {
-            let match = String(text[range])
-            text.replaceSubrange(range, with: match.replacingOccurrences(of: #"d?frac\{([^{}]*)\}\{([^{}]*)\}"#, with: "($1)/($2)", options: .regularExpression))
-        }
+        // frac{a}{b} and sqrt{a} by matching braces, last first so one inside another comes out too; a power's braces
+        // inside ("frac{e^{2x}}{2}") kept a pattern without nesting from matching at all.
+        text = braced(text, command: "frac", arguments: 2) { "(\($0[0]))/(\($0[1]))" }
+        text = braced(text, command: "sqrt", arguments: 1) { "sqrt(\($0[0]))" }
         text = text.replacingOccurrences(of: #"lim_\{?\s*([A-Za-z])\s*(?:to|->|→)\s*([^}\s]+)\s*\}?"#, with: "lim $1→$2", options: .regularExpression)
         text = text.replacingOccurrences(of: #"\]_\{?([^}^\s]+)\}?\^\{?([^}\s]+)\}?"#, with: "] from $1 to $2", options: .regularExpression)
         text = text.replacingOccurrences(of: #"_\{([^{}]*)\}"#, with: "$1", options: .regularExpression)
@@ -113,6 +113,38 @@ struct MathWorkLayout: Equatable, Sendable {
             text = String(text.dropFirst()).trimmingCharacters(in: .whitespaces)
         }
         return text
+    }
+
+    // Each `command{a}{b}` (and "dfrac"), innermost and last first, as `build` writes it.
+    private static func braced(_ text: String, command: String, arguments: Int, _ build: ([String]) -> String) -> String {
+        var characters = Array(text)
+        let name = Array(command + "{")
+        var searchEnd = characters.count
+        while let start = (0..<max(0, searchEnd - name.count + 1)).reversed().first(where: {
+            Array(characters[$0..<($0 + name.count)]) == name
+        }) {
+            var index = start + name.count - 1
+            var parts: [String] = []
+            for _ in 0..<arguments {
+                guard index < characters.count, characters[index] == "{" else { break }
+                var depth = 0, close: Int?
+                for position in index..<characters.count {
+                    if characters[position] == "{" { depth += 1 }
+                    if characters[position] == "}" { depth -= 1; if depth == 0 { close = position; break } }
+                }
+                guard let close else { break }
+                parts.append(String(characters[(index + 1)..<close]))
+                index = close + 1
+            }
+            guard parts.count == arguments else {
+                searchEnd = start
+                continue
+            }
+            let from = start > 0 && characters[start - 1] == "d" ? start - 1 : start
+            characters.replaceSubrange(from..<index, with: Array(build(parts)))
+            searchEnd = characters.count
+        }
+        return String(characters)
     }
 
     // Replaces each `name(a, b, ...)` not part of a longer name with what `replace` makes of its top-level arguments.

@@ -317,6 +317,10 @@ struct OllamaMathReaderTests {
     @Test func bareFunctionArgumentsGetParentheses() {
         #expect(MathLatex.calculatorSyntax("(sin theta)^2 + (cos theta)^2") == "(sin(theta))^2 + (cos(theta))^2")
         #expect(MathLatex.calculatorSyntax("sin(x) + ln x") == "sin(x) + ln(x)")
+        // Found in review: the power was left outside, so sin x^2 read as sin(x)^2 and a right answer was refused.
+        #expect(MathLatex.calculatorSyntax("sin x^2") == "sin(x^2)")
+        #expect(MathLatex.calculatorSyntax("ln x^2 + 1") == "ln(x^2) + 1")
+        #expect(MathLatex.calculatorSyntax("cos x^(2) + 1") == "cos(x^(2)) + 1")
     }
 
     @Test func aCutOffReplyIsTruncated() async {

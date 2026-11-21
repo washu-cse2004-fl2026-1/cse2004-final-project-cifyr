@@ -152,6 +152,25 @@ struct MathSessionTests {
         #expect(failure(harness) == "That took too long to work out")
     }
 
+    // Found in review: an "=" written near the sheet's right edge got its answer placed past the edge.
+    @Test func anAnswerThatWouldPassTheEdgeGoesUnderTheProblem() async throws {
+        let calls = Calls()
+        let harness = harness(recognized: "ab", calls: calls) { _ in
+            Self.reading(kind: .indefiniteIntegral, expression: "x^2", display: ["x^3/3 + C"], answerExpression: "x^3/3")
+        }
+        let written = InkGestureSynthesizer.handwriting("x2=", origin: CGPoint(x: 100, y: 300))
+        let page = CGRect(x: 0, y: 0, width: InkGestureSynthesizer.bounds(of: written).maxX + 30, height: 2048)
+        harness.session.environment.pageBounds = { _ in page }
+        harness.pencil(written)
+        await ask(harness)
+        await waitUntil { readyLines(harness) != nil }
+        await harness.tapProposal()
+        let answer = PKDrawing(strokes: Array(harness.drawing.strokes.dropFirst(written.count))).bounds
+        #expect(!answer.isNull)
+        #expect(answer.maxX <= page.maxX, "on the sheet: \(answer) in \(page)")
+        #expect(answer.minY > InkGestureSynthesizer.bounds(of: written).maxY - 4, "under the problem")
+    }
+
     @Test func theWritersOwnOllamaIsReadAheadSoTheTapShowsTheAnswerAtOnce() async {
         let calls = Calls()
         let harness = harness(recognized: "ab", calls: calls, prefetch: true) { _ in

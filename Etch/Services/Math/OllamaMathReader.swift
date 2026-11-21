@@ -369,7 +369,8 @@ struct OllamaMathReader: Sendable {
         }
         guard bounds.count >= 2 else { return nil }
         var differentials: [String] = []
-        let trailing = try! NSRegularExpression(pattern: #"(?:\\,|\;|\\!|\s)*d([a-z])\s*$"#)
+        // LaTeX's thin, medium and negative spaces before each differential (\, \; \!), not a bare ";".
+        let trailing = try! NSRegularExpression(pattern: #"(?:\\[,;:!]|\s)*d([a-z])\s*$"#)
         while differentials.count < bounds.count,
               let match = trailing.firstMatch(in: rest, range: NSRange(rest.startIndex..., in: rest)),
               let name = Range(match.range(at: 1), in: rest), let whole = Range(match.range, in: rest) {

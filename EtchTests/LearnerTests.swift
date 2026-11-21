@@ -197,6 +197,12 @@ struct MathWorkLayoutTests {
         ("= [x^3]_{0}^{2}", "= [x^3] from 0 to 2"),
         ("= ∫ cos(u)   du", "= ∫ cos(u) du"),
         ("x_1 + x_{2}", "x1 + x2"),
+        // Found in review: nested braces, \sqrt and \infty were written as literal letters.
+        ("= \\frac{e^{2x}}{2} + C", "= (e^{2x})/(2) + C"),
+        ("= \\sqrt{x^2+1}", "= sqrt(x^2+1)"),
+        ("= \\frac{\\sqrt{x}}{2}", "= (sqrt(x))/(2)"),
+        ("= \\lim_{x\\to\\infty} \\frac{1}{x}", "= lim x→∞ (1)/(x)"),
+        ("= \\dfrac{1}{\\frac{1}{x}}", "= (1)/((1)/(x))"),
     ])
     func stepsAreWrittenAsOnPaper(raw: String, written: String) {
         #expect(MathWorkLayout.handwritten(raw) == written)

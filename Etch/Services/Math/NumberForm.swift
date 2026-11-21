@@ -113,7 +113,8 @@ enum NumberForm: String, Sendable {
             let text = NSDecimalNumber(decimal: exact).stringValue
             if text.count <= 14 { return text }
         }
-        let places = min(30, max(0, 5 - Int(Foundation.log10(abs(x)).rounded(.down))))
+        // At least one place: 2000000/3 cut to six figures read as the whole number 666667.
+        let places = min(30, max(1, 5 - Int(Foundation.log10(abs(x)).rounded(.down))))
         var text = String(format: "%.\(places)f", x)
         if text.contains(".") {
             while text.hasSuffix("0") { text.removeLast() }

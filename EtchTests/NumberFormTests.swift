@@ -14,6 +14,7 @@ struct NumberFormTests {
         ("1053/140todecimal", "7.52143"),
         ("3/8 as a decimal =", "0.375"),
         ("1/3 in decimals", "0.333333"),
+        ("2000000/3 to decimal", "666666.7"),
         ("0.75 to fraction", "3/4"),
         ("0.75 as a fraction", "3/4"),
         ("3/8 to percent", "37.5%"),
@@ -114,6 +115,7 @@ struct MathListFunctionsTests {
         ("mean(2, 4, 9)", 5), ("average(1, 2)", 1.5), ("median(3, 1, 2)", 2), ("median(4, 1, 3, 2)", 2.5),
         ("min(3, -1, 2)", -1), ("max(3, -1, 2)", 3), ("floor(3.7)", 3), ("ceil(3.2)", 4), ("round(3.14159, 2)", 3.14),
         ("10C3", 120), ("5P2", 20), ("C(8, 2)", 28), ("nCr(52, 5)", 2598960), ("P(5, 2)", 20), ("gcd(12, 18) =", 6),
+        ("round(1.005, 2)", 1.01), ("round(2.675, 2)", 2.68), ("round(-1.005, 2)", -1.01), ("round(1234.5, 0)", 1235),
     ])
     func worksOut(text: String, expected: Double) {
         #expect(MathListFunctions.value(of: text) == expected, "\(text)")

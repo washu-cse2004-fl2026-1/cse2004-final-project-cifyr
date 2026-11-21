@@ -39,13 +39,22 @@ enum MathListFunctions {
         case ("ceil", 1), ("ceiling", 1): numbers[0].rounded(.up)
         case ("round", 1): numbers[0].rounded()
         case ("round", 2) where numbers[1] == numbers[1].rounded() && (0...12).contains(numbers[1]):
-            (numbers[0] * pow(10, numbers[1])).rounded() / pow(10, numbers[1])
+            decimalRound(numbers[0], places: Int(numbers[1]))
         case ("c", 2), ("ncr", 2), ("choose", 2), ("binom", 2), ("binomial", 2): whole.flatMap { counting($0[0], $0[1], choose: true) }
         case ("p", 2), ("npr", 2): whole.flatMap { counting($0[0], $0[1], choose: false) }
         default: nil
         }
         if let result { listLog.info("\(written, privacy: .public) is \(result)") }
         return result
+    }
+
+    // On the number as written, not its binary value: 1.005 is stored as 1.00499..., and scaling it rounded down to 1.
+    static func decimalRound(_ value: Double, places: Int) -> Double? {
+        guard value.isFinite, var exact = Decimal(string: "\(value)", locale: Locale(identifier: "en_US_POSIX")) else { return nil }
+        var rounded = Decimal()
+        NSDecimalRound(&rounded, &exact, places, .plain)
+        // Through the text: NSDecimalNumber's own doubleValue can land an ulp off (3.14 came back 3.1400000000000001).
+        return Double(rounded.description)
     }
 
     private static func median(_ numbers: [Double]) -> Double {

@@ -43,10 +43,11 @@ enum MathLatex {
         return out
     }
 
-    // "sin theta", "cos x": a function name followed by a bare name or number takes it as its argument.
+    // "sin theta", "cos x": a function name followed by a bare name or number takes it as its argument, with any power
+    // on it: "sin x^2" is sin(x^2) and "ln x^2" is ln(x^2), not the function's square.
     private static func functionArguments(_ text: String) -> String {
-        text.replacingOccurrences(of: #"\b(sin|cos|tan|sec|csc|cot|ln|log|exp)\s+([A-Za-z0-9.]+|θ)"#, with: "$1($2)",
-                                  options: .regularExpression)
+        text.replacingOccurrences(of: #"\b(sin|cos|tan|sec|csc|cot|ln|log|exp)\s+((?:[A-Za-z0-9.]+|θ)(?:\^(?:\{[^{}]*\}|\([^()]*\)|-?[A-Za-z0-9.]+))?)"#,
+                                  with: "$1($2)", options: .regularExpression)
     }
 
     // Replaces \name{a}{b} (braced arguments, nested braces allowed) innermost-first until none are left.

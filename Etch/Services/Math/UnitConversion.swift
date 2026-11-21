@@ -95,6 +95,10 @@ struct UnitConversion: Equatable, Sendable {
         (["kib"], Unit(symbol: "KiB", si: "(1024)", temperature: nil, family: "data")),
         (["mib"], Unit(symbol: "MiB", si: "(1048576)", temperature: nil, family: "data")),
         (["gib"], Unit(symbol: "GiB", si: "(1073741824)", temperature: nil, family: "data")),
+        (["bit", "bits"], Unit(symbol: "bits", si: "(0.125)", temperature: nil, family: "data")),
+        (["kilobit", "kilobits", "kbit"], Unit(symbol: "Kb", si: "(125)", temperature: nil, family: "data")),
+        (["megabit", "megabits", "mbit"], Unit(symbol: "Mb", si: "(125000)", temperature: nil, family: "data")),
+        (["gigabit", "gigabits", "gbit"], Unit(symbol: "Gb", si: "(125000000)", temperature: nil, family: "data")),
         (["°c", "c", "celsius", "degrees c", "degrees celsius", "deg c"], Unit(symbol: "°C", si: nil, temperature: .celsius)),
         (["°f", "f", "fahrenheit", "degrees f", "degrees fahrenheit", "deg f"], Unit(symbol: "°F", si: nil, temperature: .fahrenheit)),
         (["k", "kelvin", "kelvins"], Unit(symbol: "K", si: nil, temperature: .kelvin)),
@@ -177,7 +181,16 @@ struct UnitConversion: Equatable, Sendable {
 
     // A single name, a square or cube ("m^2", "ft²", "sq ft", "cubic inches"), or a compound written with "/" or
     // "per" ("miles per hour", "m/s", "m/s^2").
+    // Where case is the meaning: "Mb" is megabits (a byte is "B"), and a food "Calorie" is a kilocalorie. Lowercase
+    // "mb" and "cal" keep their everyday reading, megabytes and small calories.
+    private static let caseSensitive: [String: String] = [
+        "Kb": "kilobits", "Mb": "megabits", "Gb": "gigabits",
+        "Cal": "kcal", "Calorie": "kcal", "Calories": "kcal",
+    ]
+
     private static func unit(_ text: String) -> Unit? {
+        let trimmed = text.trimmingCharacters(in: .whitespaces)
+        if let meant = caseSensitive[trimmed] { return lookup[meant] }
         let name = text.lowercased().replacingOccurrences(of: #"\s+"#, with: " ", options: .regularExpression)
             .trimmingCharacters(in: .whitespaces)
         if let known = lookup[name] { return known }

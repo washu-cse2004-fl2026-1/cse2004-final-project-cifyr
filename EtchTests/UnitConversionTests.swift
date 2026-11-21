@@ -45,6 +45,11 @@ struct UnitConversionTests {
         ("2 square meters to sq ft", "21.53", "ft^2"),
         ("1 mL to cm^3", "1", "cm^3"),
         ("1 cubic inch to mL", "16.39", "mL"),
+        // Found in review: case was folded away, so megabits read as megabytes and a food Calorie as a small one.
+        ("100 Mb to MB", "12.5", "MB"),
+        ("1 GB to Mb", "8000", "Mb"),
+        ("250 Cal to kJ", "1046", "kJ"),
+        ("250 cal to J", "1046", "J"),
     ])
     func collegeConversions(text: String, result: String, unit: String) throws {
         let conversion = try #require(UnitConversion.parse(text), "\(text) didn't read as a conversion")

@@ -342,6 +342,8 @@ struct OllamaLatexRepairTests {
 
     @Test func doubleAndTripleIntegralsFromLatex() {
         #expect(OllamaMathReader.nestedIntegral(#"\int_0^1\int_0^2 xy\,dy\,dx"#) == "int(int(x*y, y, 0, 2), x, 0, 1)")
+        // Found in review: a bare ";" was matched instead of "\;", so medium spaces left a stray backslash.
+        #expect(OllamaMathReader.nestedIntegral(#"\int_0^1\int_0^2 xy\;dy\;dx"#) == "int(int(x*y, y, 0, 2), x, 0, 1)")
         #expect(OllamaMathReader.nestedIntegral(#"\int_{0}^{2}\int_{0}^{1} x^2 y \, dx \, dy ="#) == "int(int(x^2 y, x, 0, 1), y, 0, 2)")
         #expect(OllamaMathReader.nestedIntegral(#"\int_0^1\int_0^1\int_0^1 xyz\,dz\,dy\,dx"#)
             == "int(int(int(x*y*z, z, 0, 1), y, 0, 1), x, 0, 1)")
