@@ -297,9 +297,10 @@ final class NotebookPageSurfaceView: UIView, UIPencilInteractionDelegate {
             paperView.layer.borderWidth = showsPageChrome ? 1 : 0
         }
 
-        if canvasView.isUserInteractionEnabled != isLoaded {
-            Logger(subsystem: "com.cadenwarren.etch", category: "canvas").debug("Page \(self.pageID.uuidString, privacy: .public) \(isLoaded ? "loaded; takes ink" : "still loading; takes no ink", privacy: .public)")
-            canvasView.isUserInteractionEnabled = isLoaded
+        let takesInk = isLoaded && !configuration.readOnly
+        if canvasView.isUserInteractionEnabled != takesInk {
+            Logger(subsystem: "com.cadenwarren.etch", category: "canvas").debug("Page \(self.pageID.uuidString, privacy: .public) \(takesInk ? "takes ink" : isLoaded ? "is view only; takes no ink" : "still loading; takes no ink", privacy: .public)")
+            canvasView.isUserInteractionEnabled = takesInk
         }
         if appliedDrawing != drawing {
             Logger(subsystem: "com.cadenwarren.etch", category: "canvas").debug("Page update sets \(drawing.strokes.count) strokes; canvas had \(self.canvasView.drawing.strokes.count), ink shifted \(self.inkShift)")

@@ -94,6 +94,7 @@ struct PagedNotebookCanvasView: UIViewRepresentable {
     var selectionContains: (CGPoint) -> Bool = { _ in false }
     var onSelectionDrag: (CGPoint, SelectionDragPhase) -> Void = { _, _ in }
     var onSelectionPinch: (SelectionPinch, SelectionDragPhase) -> Void = { _, _ in }
+    var onLivePoints: ((UUID, [CGPoint], Bool) -> Void)?
 
     func makeUIView(context: Context) -> PagedNotebookCanvasContainerView {
         let view = PagedNotebookCanvasContainerView()
@@ -114,6 +115,7 @@ struct PagedNotebookCanvasView: UIViewRepresentable {
         view.selectionContains = selectionContains
         view.onSelectionDrag = onSelectionDrag
         view.onSelectionPinch = onSelectionPinch
+        view.onLivePoints = onLivePoints
         view.onViewportChanged = { [weak controller] in controller?.viewport.changed() }
         view.update(pages: pages, mode: mode, configuration: configuration)
         controller.containerView = view
@@ -138,6 +140,7 @@ struct PagedNotebookCanvasView: UIViewRepresentable {
         view.selectionContains = selectionContains
         view.onSelectionDrag = onSelectionDrag
         view.onSelectionPinch = onSelectionPinch
+        view.onLivePoints = onLivePoints
         view.update(pages: pages, mode: mode, configuration: configuration)
         controller.containerView = view
     }

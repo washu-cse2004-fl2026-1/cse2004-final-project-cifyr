@@ -44,6 +44,7 @@ enum BinderIndex {
 
     static let looseTitle = "Loose sheets"
     static let deletedTitle = "Recently deleted"
+    static let sharedTitle = "Shared with you"
 
     static func groups(for library: LibrarySnapshot, current: UUID?, place: Place, query: String, deleted: [DeletedNotebook] = []) -> [Group] {
         groups(for: library, current: current, place: place, query: query, keys: nil, deleted: deleted)
@@ -89,6 +90,11 @@ enum BinderIndex {
         if !recent.isEmpty {
             groups.append(Group(title: "Recent", rows: recent.map { .notebook($0) }))
         }
+        // Someone else's notebooks have no section here; they're all in one place.
+        let shared = shelf(library).filter { $0.sharedFrom != nil }
+        if !shared.isEmpty {
+            groups.append(Group(title: sharedTitle, rows: shared.map { .notebook($0) }))
+        }
         var sections: [Row] = library.folders
             .filter { $0.parentID == nil || !folderExists($0.parentID, in: library) }
             .sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
@@ -110,7 +116,7 @@ enum BinderIndex {
             .filter { $0.parentID == folderID }
             .sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
             .map { .folder(id: $0.id, title: $0.name, count: count(in: $0.id, of: library)) }
-        let notebooks: [Row] = shelf(library).filter { $0.folderID == folderID }.map { .notebook($0) }
+        let notebooks: [Row] = shelf(library).filter { $0.folderID == folderID && $0.sharedFrom == nil }.map { .notebook($0) }
         return [Group(title: "In this section", rows: subfolders + notebooks + [.newNotebook(folderID: folderID)])]
     }
 
@@ -221,7 +227,7 @@ enum BinderIndex {
 
     // A notebook whose folder is gone counts as loose rather than vanishing.
     private static func looseNotebooks(_ library: LibrarySnapshot) -> [Notebook] {
-        shelf(library).filter { !folderExists($0.folderID, in: library) }
+        shelf(library).filter { $0.sharedFrom == nil && !folderExists($0.folderID, in: library) }
     }
 
     private static func folderExists(_ id: UUID?, in library: LibrarySnapshot) -> Bool {
@@ -230,7 +236,7 @@ enum BinderIndex {
     }
 
     private static func count(in folderID: UUID, of library: LibrarySnapshot) -> Int {
-        library.notebooks.filter { !$0.isQuickNote && $0.folderID == folderID }.count
+        library.notebooks.filter { !$0.isQuickNote && $0.sharedFrom == nil && $0.folderID == folderID }.count
     }
 
     // Rows that can be chosen with the arrow keys, in reading order.

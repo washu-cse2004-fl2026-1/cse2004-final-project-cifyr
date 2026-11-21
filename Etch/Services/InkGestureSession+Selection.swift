@@ -384,10 +384,10 @@ extension InkGestureSession {
         let imagesChanged = imagesBefore != imagesAfter
         guard inkChanged || imagesChanged else { return nil }
         return history.record(name: name) { [weak self] in
-            if inkChanged { self?.environment.applyDrawing(before, pageID) }
+            if inkChanged { self?.replay(to: before, from: after, on: pageID) }
             if imagesChanged { self?.environment.setImages(imagesBefore, pageID, true) }
         } redo: { [weak self] in
-            if inkChanged { self?.environment.applyDrawing(after, pageID) }
+            if inkChanged { self?.replay(to: after, from: before, on: pageID) }
             if imagesChanged { self?.environment.setImages(imagesAfter, pageID, true) }
         }
     }

@@ -302,6 +302,9 @@ private struct SyncAccountRows: View {
                                isEnabled: !account.isSigningIn) { account.signIn() }
                 .accessibilityIdentifier("sync-sign-in")
         }
+        if let shared = sync.shared, account.session != nil {
+            SharedSyncNote(shared: shared)
+        }
         if let problem = sync.accountProblem {
             GraphiteFormNote(text: problem, isProblem: true)
                 .accessibilityIdentifier("sync-account-problem")
@@ -309,6 +312,21 @@ private struct SyncAccountRows: View {
         if let problem = account.problem {
             GraphiteFormNote(text: problem, isProblem: true)
                 .accessibilityIdentifier("sync-problem")
+        }
+    }
+}
+
+// Why notebooks shared with this account aren't syncing, when they aren't.
+private struct SharedSyncNote: View {
+    @ObservedObject var shared: SharedSync
+
+    var body: some View {
+        if let problem = shared.problem {
+            GraphiteFormNote(text: "Shared notebooks: \(problem)", isProblem: true)
+                .accessibilityIdentifier("sync-shared-problem")
+        } else if !shared.entries.isEmpty {
+            GraphiteFormNote(text: shared.entries.count == 1 ? "1 notebook is shared with you." : "\(shared.entries.count) notebooks are shared with you.")
+                .accessibilityIdentifier("sync-shared-count")
         }
     }
 }

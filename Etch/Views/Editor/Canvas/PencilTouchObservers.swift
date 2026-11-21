@@ -20,6 +20,8 @@ final class PencilTouchObserver: UIGestureRecognizer {
     var onHoldMoved: (CGPoint) -> Bool = { _ in false }
     // Reported a few times a second while the tip moves, so a scratch-out can show what it erases before the lift.
     var onDrawing: ([CGPoint]) -> Void = { _ in }
+    // Every point as the tip moves, and an empty call with true at the lift: live writing streams these.
+    var onPoints: ([CGPoint], _ ended: Bool) -> Void = { _, _ in }
     // Asked where the tip lands: true takes the whole touch for a drag (a shape's handle), so it never writes or holds.
     var claimsTouch: (CGPoint) -> Bool = { _ in false }
     var onClaimedMove: (CGPoint) -> Void = { _ in }
@@ -57,6 +59,7 @@ final class PencilTouchObserver: UIGestureRecognizer {
         holdTask = nil
         onTouchBegan()
         claimed = claimsTouch(lastLocation)
+        if !claimed { onPoints([lastLocation], false) }
     }
 
     override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent) {
@@ -67,7 +70,9 @@ final class PencilTouchObserver: UIGestureRecognizer {
             onClaimedMove(location)
             return
         }
-        points += (event.coalescedTouches(for: touch) ?? [touch]).map { $0.location(in: view) }
+        let fresh = (event.coalescedTouches(for: touch) ?? [touch]).map { $0.location(in: view) }
+        points += fresh
+        onPoints(fresh, false)
         travel += hypot(location.x - lastLocation.x, location.y - lastLocation.y)
         lastLocation = location
         if !holdFired, travel >= 60, touch.timestamp - lastDrawingReport >= 0.12 {
@@ -107,6 +112,7 @@ final class PencilTouchObserver: UIGestureRecognizer {
             claimed = false
             onClaimedEnd(false)
         }
+        onPoints([], true)
         if let touch = touches.first {
             onTouchEnded(Touch(
                 location: lastLocation,
@@ -126,6 +132,7 @@ final class PencilTouchObserver: UIGestureRecognizer {
             claimed = false
             onClaimedEnd(true)
         }
+        onPoints([], true)
         if let touch = touches.first {
             onTouchEnded(Touch(location: lastLocation, duration: touch.timestamp - startedAt, travel: travel, endedAt: touch.timestamp, restingTime: 0))
         }

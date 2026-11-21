@@ -73,6 +73,10 @@ final class PagedNotebookCanvasContainerView: UIView {
     var onViewportChanged: () -> Void = {}
     var onEdgeSwipe: () -> Void = {}
     var onPencilActivity: (Bool) -> Void = { _ in }
+    // Live writing: the page a stroke is on and its points in page points as the tip moves; true at the lift. Nil
+    // when the notebook isn't shared, so nothing is converted for nobody.
+    var onLivePoints: ((UUID, [CGPoint], Bool) -> Void)?
+    var livePointsPage: UUID?
     // A scroll or zoom this view started with animation is still moving the page.
     var animatesScroll = false
     // Whether a point in this view's points is on the selection the overlay draws.
@@ -207,6 +211,7 @@ final class PagedNotebookCanvasContainerView: UIView {
         pencilTouches.onTouchEnded = { [weak self] touch in self?.pencilTouchEnded(touch) }
         pencilTouches.onHold = { [weak self] points in self?.pencilHeld(points) }
         pencilTouches.onDrawing = { [weak self] points in self?.pencilDrawing(points) }
+        pencilTouches.onPoints = { [weak self] points, ended in self?.livePoints(points, ended: ended) }
         pencilTouches.onHoldReleased = { [weak self] in self?.clearHoldPreview() }
         pencilTouches.onHoldMoved = { [weak self] location in self?.moveLiveShape(to: location) ?? false }
         pencilTouches.claimsTouch = { [weak self] location in self?.pencilGrabsShapeHandle(at: location) ?? false }
@@ -358,6 +363,22 @@ final class PagedNotebookCanvasContainerView: UIView {
     func viewPaths(for pagePaths: [[CGPoint]], on pageID: UUID) -> [[CGPoint]] {
         guard let surface = pageViews[pageID] else { return [] }
         return pagePaths.map { path in path.map { convert($0, from: surface) } }
+    }
+
+    private func livePoints(_ points: [CGPoint], ended: Bool) {
+        guard let onLivePoints else { return }
+        if ended {
+            if let page = livePointsPage { onLivePoints(page, [], true) }
+            livePointsPage = nil
+            return
+        }
+        guard configuration.kind == .pen || configuration.kind == .highlighter, let first = points.first else { return }
+        if livePointsPage == nil {
+            livePointsPage = pageViews.values.first { $0.bounds.contains($0.convert(first, from: self)) }?.pageID
+        }
+        guard let page = livePointsPage else { return }
+        let converted = points.compactMap { pagePoint(for: $0, on: page) }
+        if !converted.isEmpty { onLivePoints(page, converted, false) }
     }
 
     func pagePoint(for viewPoint: CGPoint, on pageID: UUID) -> CGPoint? {

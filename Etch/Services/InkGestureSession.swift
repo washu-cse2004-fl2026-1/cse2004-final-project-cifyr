@@ -8,6 +8,9 @@ final class InkGestureSession: ObservableObject {
     struct Environment {
         var drawing: (UUID) -> PKDrawing = { _ in PKDrawing() }
         var applyDrawing: (PKDrawing, UUID) -> Void = { _, _ in }
+        // Undo and redo: back to `target` from `source`. A shared page puts back only that step's change, keeping
+        // strokes the others wrote since; nil applies the target whole.
+        var replayDrawing: ((PKDrawing, PKDrawing, UUID) -> Void)?
         var paper: (UUID) -> PaperStyle = { _ in .blank }
         var setPaper: (PaperStyle, UUID) -> Void = { _, _ in }
         var addPage: () -> Void = {}
@@ -866,10 +869,10 @@ final class InkGestureSession: ObservableObject {
         let inkChanged = !before.hasSameStrokes(as: after)
         history.record(name: name) { [weak self] in
             apply(true)
-            if inkChanged { self?.environment.applyDrawing(before, pageID) }
+            if inkChanged { self?.replay(to: before, from: after, on: pageID) }
         } redo: { [weak self] in
             apply(false)
-            if inkChanged { self?.environment.applyDrawing(after, pageID) }
+            if inkChanged { self?.replay(to: after, from: before, on: pageID) }
         }
     }
 
@@ -880,9 +883,17 @@ final class InkGestureSession: ObservableObject {
         guard (changed && usesStrokeCaches) || !before.hasSameStrokes(as: after) else { return nil }
         defer { reviewLearnerWork() }
         return history.record(name: name) { [weak self] in
-            self?.environment.applyDrawing(before, pageID)
+            self?.replay(to: before, from: after, on: pageID)
         } redo: { [weak self] in
-            self?.environment.applyDrawing(after, pageID)
+            self?.replay(to: after, from: before, on: pageID)
+        }
+    }
+
+    func replay(to target: PKDrawing, from source: PKDrawing, on pageID: UUID) {
+        if let replayDrawing = environment.replayDrawing {
+            replayDrawing(target, source, pageID)
+        } else {
+            environment.applyDrawing(target, pageID)
         }
     }
 

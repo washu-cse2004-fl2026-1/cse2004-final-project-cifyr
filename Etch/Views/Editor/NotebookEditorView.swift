@@ -14,6 +14,9 @@ struct NotebookEditorView: View {
     @StateObject private var history: EditorHistoryController
     @StateObject private var tools: InkToolState
     @StateObject private var session: InkGestureSession
+    // Writing together in a shared notebook; inactive for everything else.
+    @StateObject private var liveWriting = LiveWriting()
+    @State private var sharingNotebook: Notebook?
     // Each page's ink. A reference, so ink the canvas drew (and already shows) doesn't re-render the whole editor on
     // every stroke; changes the canvas must be handed bump `drawingsRevision` instead.
     @State private var drawings = PageDrawings()
@@ -95,8 +98,14 @@ struct NotebookEditorView: View {
                 onRequestNextPage: requestNextPage,
                 onActivePageChanged: setActivePage,
                 onPencilAction: handlePencilAction,
-                onFingerTap: { pageID, point in Task { await session.fingerTap(pageID: pageID, point: point) } },
-                onEraserTap: { time, began, location, page in session.eraserTap(at: time, began: began, location: location, page: page) },
+                onFingerTap: { pageID, point in
+                    guard !isReadOnly else { return }
+                    Task { await session.fingerTap(pageID: pageID, point: point) }
+                },
+                onEraserTap: { time, began, location, page in
+                    guard !isReadOnly else { return }
+                    session.eraserTap(at: time, began: began, location: location, page: page)
+                },
                 history: CanvasHistoryActions(
                     undo: { session.undo() },
                     redo: { session.redo() },
@@ -107,7 +116,10 @@ struct NotebookEditorView: View {
                 onPencilActivity: pencilActivity,
                 selectionContains: selectionContains(_:),
                 onSelectionDrag: dragSelection,
-                onSelectionPinch: pinchSelection
+                onSelectionPinch: pinchSelection,
+                onLivePoints: liveWriting.isActive && liveWriting.canWrite ? { page, points, ended in
+                    liveWriting.points(page: page, points: points, ended: ended, color: tools.color, width: tools.penWidth)
+                } : nil
             )
             .ignoresSafeArea()
             .accessibilityIdentifier(
@@ -127,6 +139,17 @@ struct NotebookEditorView: View {
             gestureOverlay
             .environment(\.colorScheme, .light)
             .ignoresSafeArea()
+
+            if let live = liveWriting.live {
+                LiveInkOverlay(live: live, viewport: canvasController.viewport, controller: canvasController)
+                    .ignoresSafeArea()
+            }
+            livePresence
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
+                .padding(.top, 6)
+                .padding(.trailing, 64)
+                .environment(\.colorScheme, .light)
+                .zIndex(1)
             // Paper is always light, so chrome that floats on it stays light too. Above the index's wash, so the
             // pens and undo stay in reach while it's open.
             minimalChrome
@@ -326,7 +349,16 @@ struct NotebookEditorView: View {
         }
         // Leaving the foreground is handled by the store's suspend save, which runs this editor's settle and flush
         // inside its background time (configureSession).
+        .sheet(item: $sharingNotebook) { notebook in
+            if let api = SyncController.current?.shared?.api {
+                ShareNotebookSheet(notebook: notebook, api: api) { anyone in
+                    await store.setNotebookShared(notebook.id, anyone)
+                    if anyone { startLiveWriting() } else { liveWriting.stop() }
+                }
+            }
+        }
         .onDisappear {
+            liveWriting.stop()
             settleGestures()
             let editorID = editorID
             Task {
@@ -379,8 +411,47 @@ struct NotebookEditorView: View {
             kind: tools.tool,
             color: tools.color,
             width: tools.penWidth,
-            fingerDrawing: Self.fingerDrawsForUITests
+            fingerDrawing: Self.fingerDrawsForUITests,
+            readOnly: isReadOnly
         )
+    }
+
+    // Shared with this account to view: the page takes no ink.
+    private var isReadOnly: Bool {
+        liveWriting.isActive ? !liveWriting.canWrite : notebook?.canEdit == false
+    }
+
+    // Who's here and the share button: shown for a shared notebook, and for one's own when signed in to sync.
+    @ViewBuilder
+    private var livePresence: some View {
+        if let live = liveWriting.live {
+            LivePresenceBar(live: live, role: liveWriting.role, onShare: liveWriting.role == nil ? { sharingNotebook = notebook } : nil)
+        } else if canShare {
+            Button { sharingNotebook = notebook } label: {
+                GraphiteIcon(.share, size: 22, ink: .graphiteSoft, seed: "editor-share")
+                    .frame(width: 44, height: 44)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Share notebook")
+            .accessibilityIdentifier("editor-share")
+        }
+    }
+
+    private var canShare: Bool {
+        guard let notebook, notebook.sharedFrom == nil, !notebook.isQuickNote else { return false }
+        return SyncController.current?.account?.session != nil && SyncController.current?.shared != nil
+    }
+
+    private func startLiveWriting() {
+        guard let notebook else { return }
+        let account = SyncController.current?.account
+        liveWriting.start(notebook: notebook, baseURL: account?.config?.syncURL, userID: account?.session?.userID)
+        guard liveWriting.isActive else { return }
+        for pageID in drawings.loaded {
+            if let drawing = drawings[pageID] { liveWriting.seen(drawing, pageID: pageID) }
+        }
+        if let page = activePageID { liveWriting.pageShown(page) }
     }
 
     // The simulator has no Pencil, so UI tests draw real PencilKit strokes with a finger instead.
@@ -595,6 +666,7 @@ struct NotebookEditorView: View {
     }
 
     private func pencilActivity(_ down: Bool) {
+        if !down { liveWriting.applyQueued() }
         // Writing straight away after a switch shouldn't wait for the ink to finish crossing the page.
         if down, inkblot.isActive {
             logger.debug("Pencil down during the inkblot; finishing it now")
@@ -704,11 +776,28 @@ struct NotebookEditorView: View {
             pickImage: { pageID, area in pickImage(pageID: pageID, area: area) },
             openPageEditor: { openPageEditor() }
         )
-        canvasController.viewport.isWatched = { [weak session] in
+        canvasController.viewport.isWatched = { [weak session, weak liveWriting] in
+            if let live = liveWriting?.live, !live.drawingNow.isEmpty || !live.recent.isEmpty { return true }
             guard let session else { return false }
             return session.proposal != nil || session.selection != nil || session.pendingSelection != nil || session.menu != nil
                 || session.isDictating || session.shapeEdit.target != nil
         }
+        session.environment.replayDrawing = { [liveWriting] target, source, pageID in
+            guard liveWriting.isActive else { return applyDrawing(target, to: pageID) }
+            applyDrawing(InkMerge.replay(to: target, from: source, onto: drawings[pageID] ?? PKDrawing()), to: pageID)
+        }
+        liveWriting.isBusy = { [weak session, canvasController] in
+            if PencilActivity.isDown || canvasController.hasInkInFlight { return true }
+            // Gesture windows ("||", a tap to confirm) close within about half a second of the lift.
+            if ProcessInfo.processInfo.systemUptime - PencilActivity.lastLiftAt < 0.6 { return true }
+            guard let session else { return false }
+            return session.proposal != nil || session.selection != nil || session.pendingSelection != nil || session.menu != nil
+                || session.isDictating || session.shapeEdit.target != nil
+        }
+        liveWriting.drawing = { [drawings] pageID in drawings.isLoaded(pageID) ? (drawings[pageID] ?? PKDrawing()) : nil }
+        liveWriting.apply = { drawing, pageID in applyDrawing(drawing, to: pageID) }
+        liveWriting.roleChanged = { role in logger.notice("This notebook is now shared here to \(role.rawValue, privacy: .public)") }
+        startLiveWriting()
         // Captures only references: the store outlives this view and must not keep it alive.
         store.setSuspendPreparation(owner: editorID) { [session, drawings, unsavedPages, handedInk, store, notebookID, canvasController, viewportGate] in
             Self.rememberViewport(canvasController, gate: viewportGate, store: store, notebookID: notebookID)
@@ -1097,6 +1186,7 @@ struct NotebookEditorView: View {
     // The canvas already shows this drawing, so no render is asked for.
     private func drawingChanged(pageID: UUID, drawing: PKDrawing) {
         drawings[pageID] = drawing
+        liveWriting.publish(drawing, pageID: pageID)
         unsavedPages.ids.insert(pageID)
         countStrokes(drawing, on: pageID)
         scheduleSave(drawing, for: pageID)
@@ -1125,6 +1215,7 @@ struct NotebookEditorView: View {
 
     private func applyDrawing(_ drawing: PKDrawing, to pageID: UUID) {
         drawings[pageID] = drawing
+        liveWriting.publish(drawing, pageID: pageID)
         drawingsRevision &+= 1
         unsavedPages.ids.insert(pageID)
         countStrokes(drawing, on: pageID)
@@ -1135,6 +1226,7 @@ struct NotebookEditorView: View {
     private func setActivePage(_ pageID: UUID) {
         guard activePage.id != pageID else { return }
         activePage.id = pageID
+        liveWriting.pageShown(pageID)
         logger.debug("Page on screen is now \(pageID.uuidString, privacy: .public)")
         let notebookID = notebookID
         activePage.remember { [store, canvasController, viewportGate] in
@@ -1281,6 +1373,7 @@ struct NotebookEditorView: View {
                 // Unreadable ink leaves the page unloaded, taking no ink, so nothing overwrites its file.
                 if let stored = await store.readDrawing(notebookID: notebookID, pageID: page.id) {
                     if let loaded = drawings.finishLoading(page.id, stored: stored) {
+                        liveWriting.seen(stored, pageID: page.id)
                         needsRender = true
                         countStrokes(loaded.drawing, on: page.id)
                         if loaded.keptLive > 0 {

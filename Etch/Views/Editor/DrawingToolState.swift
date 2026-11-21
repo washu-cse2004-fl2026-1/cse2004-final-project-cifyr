@@ -48,6 +48,8 @@ struct DrawingToolConfiguration: Equatable {
     var color: UIColor
     var width: CGFloat
     var fingerDrawing: Bool
+    // A notebook shared to view: the canvas takes no ink.
+    var readOnly = false
 }
 
 @MainActor

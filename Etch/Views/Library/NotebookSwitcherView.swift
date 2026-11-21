@@ -26,6 +26,7 @@ struct NotebookSwitcherView: View {
     @State private var sheet: SwitcherSheet?
     @State private var importingPDF = false
     @State private var notebookToDelete: Notebook?
+    @State private var notebookToLeave: Notebook?
     @State private var folderToDelete: NotebookFolder?
     @State private var listHeight: CGFloat = 0
     @FocusState private var searchFocused: Bool
@@ -104,6 +105,20 @@ struct NotebookSwitcherView: View {
             Button("Cancel", role: .cancel) { notebookToDelete = nil }
         } message: {
             Text("It stays in Recently Deleted for 30 days, then it's gone for good.")
+        }
+        .confirmationDialog(
+            "Leave \(notebookToLeave?.name ?? "notebook")?",
+            isPresented: Binding(get: { notebookToLeave != nil }, set: { if !$0 { notebookToLeave = nil } }),
+            titleVisibility: .visible
+        ) {
+            Button("Leave Notebook", role: .destructive) {
+                guard let leaving = notebookToLeave else { return }
+                notebookToLeave = nil
+                leave(leaving)
+            }
+            Button("Cancel", role: .cancel) { notebookToLeave = nil }
+        } message: {
+            Text("It stays in \(notebookToLeave?.sharedFrom?.ownerEmail ?? "its owner")'s binder. Your copy waits in Recently Deleted for 30 days.")
         }
         .confirmationDialog(
             "Delete the section \(folderToDelete?.name ?? "")?",
@@ -355,7 +370,29 @@ struct NotebookSwitcherView: View {
 
     @ViewBuilder
     private func notebookMenu(_ notebook: Notebook) -> some View {
+        if let from = notebook.sharedFrom {
+            sharedNotebookMenu(notebook, from: from)
+        } else {
+            ownNotebookMenu(notebook)
+        }
+    }
+
+    // Someone else's notebook: it lives in their binder, so it can be left but not filed or deleted here.
+    @ViewBuilder
+    private func sharedNotebookMenu(_ notebook: Notebook, from: SharedOrigin) -> some View {
+        if from.role == .edit {
+            Button { sheet = .rename(notebook) } label: { Label("Rename", systemImage: "pencil") }
+        }
+        Button { sheet = .export(notebook) } label: { Label("Export", systemImage: "square.and.arrow.up") }
+        Button(role: .destructive) { notebookToLeave = notebook } label: { Label("Leave", systemImage: "person.crop.circle.badge.minus") }
+    }
+
+    @ViewBuilder
+    private func ownNotebookMenu(_ notebook: Notebook) -> some View {
         Button { sheet = .rename(notebook) } label: { Label("Rename", systemImage: "pencil") }
+        if !notebook.isQuickNote, SyncController.current?.shared != nil, SyncController.current?.account?.session != nil {
+            Button { sheet = .share(notebook) } label: { Label("Share…", systemImage: "person.2") }
+        }
         Menu {
             Button { move(notebook, to: nil) } label: {
                 Label(BinderIndex.looseTitle, systemImage: notebook.folderID == nil ? "checkmark" : "doc")
@@ -428,6 +465,10 @@ struct NotebookSwitcherView: View {
             // Page-sized, like turning to another page of the binder rather than a small card over it.
             SettingsNotebookView(onAddImagePage: onAddImagePage)
                 .presentationSizing(.page)
+        case .share(let notebook):
+            if let api = SyncController.current?.shared?.api {
+                ShareNotebookSheet(notebook: notebook, api: api) { anyone in await store.setNotebookShared(notebook.id, anyone) }
+            }
         case .export(let notebook):
             NotebookExportSheet(
                 notebook: notebook,
@@ -478,6 +519,20 @@ struct NotebookSwitcherView: View {
         }
     }
 
+    private func leave(_ notebook: Notebook) {
+        guard let from = notebook.sharedFrom else { return }
+        logger.info("Leaving shared notebook \(notebook.id.uuidString, privacy: .public) from the switcher")
+        Task {
+            do {
+                try await SyncController.current?.shared?.api.leave(owner: from.owner, notebookID: notebook.id)
+                await store.removeSharedNotebook(notebook.id)
+            } catch {
+                logger.error("Leaving shared notebook \(notebook.id.uuidString, privacy: .public) failed: \(String(reflecting: error), privacy: .public)")
+                store.presentedError = AppError(title: "Couldn't leave \(notebook.name)", message: error.localizedDescription)
+            }
+        }
+    }
+
     private func color(_ folder: NotebookFolder, with inkKey: String?) {
         logger.info("Coloring section \(folder.id.uuidString, privacy: .public) \(inkKey ?? "none", privacy: .public) from the switcher")
         Task { await store.setFolderInk(id: folder.id, inkKey: inkKey) }
@@ -525,6 +580,12 @@ struct NotebookSwitcherView: View {
 
     private func detail(for notebook: Notebook) -> String {
         var parts: [String] = []
+        if let from = notebook.sharedFrom {
+            parts.append("from \(from.ownerEmail?.split(separator: "@").first.map(String.init) ?? "a friend")")
+            if from.role == .view { parts.append("view") }
+            return parts.joined(separator: " · ")
+        }
+        if notebook.isShared { parts.append("shared") }
         if place == .front || !query.isEmpty, let folderID = notebook.folderID,
            store.library.folders.contains(where: { $0.id == folderID }) {
             parts.append(store.library.folderPath(folderID))
@@ -558,6 +619,7 @@ private enum SwitcherSheet: Identifiable {
     case rename(Notebook)
     case renameFolder(NotebookFolder)
     case export(Notebook)
+    case share(Notebook)
     case settings
 
     var id: String {
@@ -567,6 +629,7 @@ private enum SwitcherSheet: Identifiable {
         case .rename(let notebook): "rename-\(notebook.id.uuidString)"
         case .renameFolder(let folder): "rename-folder-\(folder.id.uuidString)"
         case .export(let notebook): "export-\(notebook.id.uuidString)"
+        case .share(let notebook): "share-\(notebook.id.uuidString)"
         case .settings: "settings"
         }
     }
