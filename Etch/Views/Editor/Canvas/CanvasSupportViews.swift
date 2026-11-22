@@ -55,32 +55,43 @@ final class CanvasFlight: NSObject {
 
 @MainActor
 final class PageCreationPullIndicatorView: UIView {
-    private let progressView = UIProgressView(progressViewStyle: .bar)
-    private let label = UILabel()
+    // Built on the first pull, not with every editor: the label and bar were a measurable part of opening a notebook.
+    private var progressView: UIProgressView?
+    private var label: UILabel?
 
     override init(frame: CGRect) {
         super.init(frame: frame)
+        alpha = 0
+        isUserInteractionEnabled = false
+        isAccessibilityElement = true
+        accessibilityLabel = "Pull to add a page"
+    }
+
+    private func build() -> (UILabel, UIProgressView) {
+        if let label, let progressView { return (label, progressView) }
         backgroundColor = UIColor(EtchTheme.elevatedPanel).withAlphaComponent(0.96)
         layer.cornerRadius = 18
         layer.cornerCurve = .continuous
         layer.borderWidth = 1
         layer.borderColor = UIColor(EtchTheme.line).cgColor
-        alpha = 0
-        isUserInteractionEnabled = false
-        isAccessibilityElement = true
-        accessibilityLabel = "Pull to add a page"
 
+        let label = UILabel()
         label.font = .preferredFont(forTextStyle: .subheadline)
         label.textAlignment = .center
         label.textColor = UIColor(EtchTheme.ink)
         label.text = "Pull to add a page"
         addSubview(label)
 
+        let progressView = UIProgressView(progressViewStyle: .bar)
         progressView.trackTintColor = UIColor(EtchTheme.line).withAlphaComponent(0.45)
         progressView.progressTintColor = UIColor(EtchTheme.accent)
         progressView.layer.cornerRadius = 2
         progressView.clipsToBounds = true
         addSubview(progressView)
+        self.label = label
+        self.progressView = progressView
+        setNeedsLayout()
+        return (label, progressView)
     }
 
     @available(*, unavailable)
@@ -88,8 +99,8 @@ final class PageCreationPullIndicatorView: UIView {
 
     override func layoutSubviews() {
         super.layoutSubviews()
-        label.frame = CGRect(x: 12, y: 6, width: bounds.width - 24, height: 27)
-        progressView.frame = CGRect(x: 20, y: 36, width: bounds.width - 40, height: 4)
+        label?.frame = CGRect(x: 12, y: 6, width: bounds.width - 24, height: 27)
+        progressView?.frame = CGRect(x: 20, y: 36, width: bounds.width - 40, height: 4)
     }
 
     private var shown: (progress: CGFloat, armed: Bool)?
@@ -97,7 +108,10 @@ final class PageCreationPullIndicatorView: UIView {
     // Called on every scroll frame; it animates, so it only does anything when what it shows changes.
     func update(progress: CGFloat, armed: Bool) {
         if let shown, shown.progress == progress, shown.armed == armed { return }
+        // Nothing pulled yet: nothing to build or show.
+        if shown == nil, progress == 0 { return }
         shown = (progress, armed)
+        let (label, progressView) = build()
         progressView.setProgress(Float(progress), animated: true)
         label.text = armed ? "Release to add a page" : "Pull to add a page"
         accessibilityValue = armed ? "Ready" : "\(Int(progress * 100)) percent"

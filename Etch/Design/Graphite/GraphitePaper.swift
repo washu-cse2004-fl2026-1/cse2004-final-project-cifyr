@@ -22,6 +22,15 @@ enum GraphitePaper {
 
     static var grainTile: CGImage? { cached.image }
 
+    // Builds the paper and ink textures off the main thread at launch; the first page used to build them while it
+    // opened (about 100 ms in a debug build).
+    static func warmUp() {
+        Task.detached(priority: .userInitiated) {
+            _ = grainTile
+            _ = GraphiteTexture.tile(for: .graphite)
+        }
+    }
+
     /// A UIKit colour of `base` with the tooth baked in, for backgrounds that don't scale (the desk around pages).
     static func toothedColor(_ base: UIColor, grain: Double = defaultGrain) -> UIColor {
         guard let tile = grainTile else { return base }

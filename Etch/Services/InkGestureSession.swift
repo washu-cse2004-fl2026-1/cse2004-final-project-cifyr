@@ -173,7 +173,8 @@ final class InkGestureSession: ObservableObject {
     // the first lifted, and the 420 ms bar window dropped them. Nothing shows meanwhile, so the wait costs nothing.
     var barPairWindow: Duration = .milliseconds(700)
     // A long level line in open space offers the menu this soon; a circle drawn over it afterwards still makes a dial.
-    var menuLineWindow: Duration = .milliseconds(280)
+    // Short, since the writer waits on it, and the next stroke withdraws a mistaken offer.
+    var menuLineWindow: Duration = .milliseconds(180)
     var recognitionWait: Duration = .milliseconds(1_500)
     // Room to draw the second half of a circle-and-line control; measured pairs on the iPad were up to 1 s apart.
     var controlPairWindow: Duration = .milliseconds(1_300)
@@ -203,6 +204,13 @@ final class InkGestureSession: ObservableObject {
     // A long line drawn near writing doesn't show a proposal, but a finger tap on it soon after still opens the menu.
     private var recentLine: (pageID: UUID, strokeID: UUID, start: CGPoint, end: CGPoint, time: TimeInterval, entry: UUID?)?
     var strokeSerial: UInt64 = 0
+    struct WritingRun {
+        var pageID: UUID?
+        var strokeIDs: [UUID] = []
+        var lastAt: TimeInterval = -.infinity
+    }
+    var writingRun = WritingRun()
+    var readAheadTask: Task<Void, Never>?
     // The "=" being offered and the work behind it; the offer itself waits for the writer to pause.
     var mathJob: MathJob?
     var mathOfferTask: Task<Void, Never>?
@@ -211,7 +219,8 @@ final class InkGestureSession: ObservableObject {
     var handwritingLesson: (proposalID: UUID, lesson: MathLesson)?
     // Worked steps written lately, watched to learn whether the writer keeps or erases them (reviewLearnerWork).
     var learnerWatch: [LearnerWatchEntry] = []
-    var remoteMathPause: Duration = .milliseconds(450)
+    // How long the "=" waits for a pause before offering to solve; writing on withdraws the offer, so it's kept short.
+    var remoteMathPause: Duration = .milliseconds(300)
     // The longest "Working it out…" lasts: a first read, rereads and second looks each wait on the reader, and a slow
     // local model could otherwise keep it going for many minutes.
     var mathSolveDeadline: Duration = .seconds(120)
@@ -311,6 +320,7 @@ final class InkGestureSession: ObservableObject {
         #endif
         var commit = NotebookStrokeCommit(pageID: pageID, before: before, after: after)
         guard !commit.addedStrokes.isEmpty || !commit.removedStrokeIDs.isEmpty else { return }
+        noteWritingRun(commit)
         reviewLearnerWork()
         // A tap on a line opens the menu only while that line is the last thing written.
         recentLine = nil
@@ -857,6 +867,43 @@ final class InkGestureSession: ObservableObject {
         self.milestone = InkGestureMilestoneEvent(milestone: milestone)
     }
 
+    // MARK: Reading ahead
+
+    // Strokes written in one go on one page; a pause of over a second starts a new run.
+    static let writingRunGap: TimeInterval = 1.2
+    static let readAheadPause: Duration = .milliseconds(220)
+    static let readAheadStrokeLimit = 12
+
+    func noteWritingRun(_ commit: NotebookStrokeCommit) {
+        let now = environment.now()
+        if writingRun.pageID != commit.pageID || now - writingRun.lastAt > Self.writingRunGap { writingRun = WritingRun(pageID: commit.pageID) }
+        writingRun.lastAt = now
+        let removed = Set(commit.removedStrokeIDs)
+        writingRun.strokeIDs.removeAll { removed.contains($0) }
+        writingRun.strokeIDs += commit.addedStrokes.map(\.id)
+        readAheadTask?.cancel()
+        let run = writingRun
+        guard (1...Self.readAheadStrokeLimit).contains(run.strokeIDs.count) else { return }
+        let recognizer = recognizer
+        readAheadTask = Task { [weak self] in
+            try? await Task.sleep(for: Self.readAheadPause)
+            guard let self, !Task.isCancelled else { return }
+            // The last stroke was a gesture: the run ends with it, so the next words read on their own.
+            if self.proposal != nil || self.selection != nil {
+                self.writingRun = WritingRun()
+                return
+            }
+            guard !self.environment.isInkInFlight(), self.writingRun.strokeIDs == run.strokeIDs else { return }
+            guard let pageID = run.pageID else { return }
+            let drawing = self.environment.drawing(pageID)
+            let ids = Set(run.strokeIDs)
+            guard drawing.strokes.contains(where: { ids.contains($0.id) }) else { return }
+            await recognizer.readAhead(drawing: drawing, strokeIDs: ids, vocabulary: InkGestureSemanticParser.searchVocabulary) {
+                InkGestureSemanticParser.parse($0) != nil
+            }
+        }
+    }
+
     func recordStateChange(
         name: String,
         pageID: UUID,
@@ -960,8 +1007,9 @@ final class InkGestureSession: ObservableObject {
             // A proposal takes its marks off the page; doing that under a stroke still being drawn, or one lifted but
             // not yet landed, can drop the stroke. That stroke's commit settles this one instead, or the flush runs
             // once nothing is in flight.
+            // Checked often: every check's wait is added to the gesture's.
             while !Task.isCancelled, self?.environment.isInkInFlight() == true {
-                try? await Task.sleep(for: .milliseconds(100))
+                try? await Task.sleep(for: .milliseconds(25))
             }
             guard !Task.isCancelled, let self, self.deferred?.id == interaction.id else { return }
             self.flushDeferred()

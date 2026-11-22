@@ -7,6 +7,7 @@ struct EtchApp: App {
     @Environment(\.scenePhase) private var scenePhase
 
     init() {
+        GraphitePaper.warmUp()
         let rootURL = ProcessInfo.processInfo.environment["ETCH_UI_TEST_ROOT"].map {
             FileManager.default.temporaryDirectory.appendingPathComponent($0, isDirectory: true)
         }

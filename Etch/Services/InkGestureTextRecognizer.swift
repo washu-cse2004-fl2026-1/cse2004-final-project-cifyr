@@ -11,9 +11,13 @@ protocol InkGestureTextRecognizing: Sendable {
         vocabulary: [String],
         accepts: @Sendable (String) -> Bool
     ) async -> [String]
+    // Reads strokes just written, while the writer pauses, so a loop drawn around exactly them is read at once.
+    func readAhead(drawing: PKDrawing, strokeIDs: Set<UUID>, vocabulary: [String], accepts: @Sendable (String) -> Bool) async
 }
 
 extension InkGestureTextRecognizing {
+    func readAhead(drawing: PKDrawing, strokeIDs: Set<UUID>, vocabulary: [String], accepts: @Sendable (String) -> Bool) async {}
+
     func readings(
         drawing: PKDrawing,
         strokeIDs: Set<UUID>,
@@ -79,6 +83,27 @@ actor InkGestureTextRecognizer: InkGestureTextRecognizing {
         if waiting.isEmpty { reading = false } else { waiting.removeFirst().resume() }
     }
 
+    // Readings of strokes read ahead, by what the strokes are; a few, since only the latest words get looped.
+    private var readAheads: [(key: String, readings: [String])] = []
+    static let readAheadLimit = 4
+
+    static func readAheadKey(_ strokes: [PKStroke]) -> String {
+        strokes.map { "\($0.id.uuidString):\(InkMerge.fingerprint($0))" }.sorted().joined(separator: ";")
+    }
+
+    func readAhead(drawing: PKDrawing, strokeIDs: Set<UUID>, vocabulary: [String], accepts: @Sendable (String) -> Bool) async {
+        let key = Self.readAheadKey(selected(drawing, strokeIDs))
+        guard !key.isEmpty, !readAheads.contains(where: { $0.key == key }) else { return }
+        await takeTurn()
+        defer { endTurn() }
+        guard !Task.isCancelled else { return }
+        let found = await search(drawing: drawing, strokeIDs: strokeIDs, vocabulary: vocabulary, accepts: accepts)
+        guard !Task.isCancelled else { return }
+        readAheads.append((key, found))
+        if readAheads.count > Self.readAheadLimit { readAheads.removeFirst(readAheads.count - Self.readAheadLimit) }
+        logger.debug("Read ahead \(strokeIDs.count) strokes as \(found, privacy: .public)")
+    }
+
     // PencilKit's search looks through its other readings, so a scrawled "teal" read as "tea" is still found.
     func readings(
         drawing: PKDrawing,
@@ -88,6 +113,24 @@ actor InkGestureTextRecognizer: InkGestureTextRecognizing {
     ) async -> [String] {
         await takeTurn()
         defer { endTurn() }
+        let key = Self.readAheadKey(selected(drawing, strokeIDs))
+        if let early = readAheads.first(where: { $0.key == key }) {
+            logger.info("Loop read from the reading taken while the writer paused: \(early.readings, privacy: .public)")
+            return early.readings
+        }
+        return await search(drawing: drawing, strokeIDs: strokeIDs, vocabulary: vocabulary, accepts: accepts)
+    }
+
+    // How many times PencilKit was asked to read; tests check a read-ahead saves one.
+    private(set) var searchCount = 0
+
+    private func search(
+        drawing: PKDrawing,
+        strokeIDs: Set<UUID>,
+        vocabulary: [String],
+        accepts: @Sendable (String) -> Bool
+    ) async -> [String] {
+        searchCount += 1
         let centerline = Self.centerline(of: selected(drawing, strokeIDs))
         #if DEBUG
         let started = ContinuousClock.now

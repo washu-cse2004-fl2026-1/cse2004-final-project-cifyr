@@ -1633,3 +1633,55 @@ final class FakeDictation: DictationListening {
     }
     func send(_ event: DictationEvent) { onEvent?(event) }
 }
+
+// A loop around a word used to wait while PencilKit read it. The words are usually written just before, so they're
+// read while the writer pauses and a loop around exactly them takes that reading at once.
+@MainActor
+struct ReadAheadTests {
+    actor CountingRecognizer: InkGestureTextRecognizing {
+        private(set) var readAheads: [Set<UUID>] = []
+        func recognizedText(drawing: PKDrawing, strokeIDs: Set<UUID>) async -> String? { "red" }
+        func readAhead(drawing: PKDrawing, strokeIDs: Set<UUID>, vocabulary: [String], accepts: @Sendable (String) -> Bool) async {
+            readAheads.append(strokeIDs)
+        }
+    }
+
+    @Test func aLoopAroundWordsJustReadTakesThatReading() async {
+        let recognizer = InkGestureTextRecognizer(searchBudget: .seconds(5))
+        let word = InkGestureSynthesizer.handwriting("red", origin: CGPoint(x: 120, y: 200))
+        let other = InkGestureSynthesizer.handwriting("blue", origin: CGPoint(x: 120, y: 400))
+        let drawing = PKDrawing(strokes: word + other)
+        let ids = Set(word.map(\.id))
+        let accepts: @Sendable (String) -> Bool = { InkGestureSemanticParser.parse($0) != nil }
+        await recognizer.readAhead(drawing: drawing, strokeIDs: ids, vocabulary: InkGestureSemanticParser.searchVocabulary, accepts: accepts)
+        #expect(await recognizer.searchCount == 1)
+        let looped = await recognizer.readings(drawing: drawing, strokeIDs: ids, vocabulary: InkGestureSemanticParser.searchVocabulary, accepts: accepts)
+        #expect(await recognizer.searchCount == 1, "taken from the read-ahead")
+        #expect(InkGestureSemanticParser.choose(from: looped) == "red")
+        _ = await recognizer.readings(drawing: drawing, strokeIDs: Set(other.map(\.id)), vocabulary: InkGestureSemanticParser.searchVocabulary, accepts: accepts)
+        #expect(await recognizer.searchCount == 2, "other strokes are read as usual")
+    }
+
+    @Test func aPauseAfterWritingReadsTheWordsAndAGestureEndsTheRun() async throws {
+        let recognizer = CountingRecognizer()
+        let harness = GestureHarness(recognizer: recognizer)
+        let word = InkGestureSynthesizer.handwriting("red", origin: CGPoint(x: 120, y: 200))
+        harness.pencil(word)
+        for _ in 0..<40 where await recognizer.readAheads.isEmpty { try await Task.sleep(for: .milliseconds(25)) }
+        #expect(await recognizer.readAheads == [Set(word.map(\.id))])
+
+        harness.session.flushDeferred()
+        harness.pencil([InkGestureSynthesizer.loop(around: InkGestureSynthesizer.bounds(of: word))])
+        try await Task.sleep(for: .milliseconds(400))
+        #expect(await recognizer.readAheads.count == 1, "the loop isn't read as writing")
+        #expect(harness.session.writingRun.strokeIDs.isEmpty, "the next words start a run of their own")
+    }
+
+    @Test func aLongRunIsntReadAhead() async throws {
+        let recognizer = CountingRecognizer()
+        let harness = GestureHarness(recognizer: recognizer)
+        harness.pencil(InkGestureSynthesizer.handwriting("a long line of notes here", origin: CGPoint(x: 120, y: 200)))
+        try await Task.sleep(for: .milliseconds(400))
+        #expect(await recognizer.readAheads.isEmpty, "notes aren't read on every pause")
+    }
+}
