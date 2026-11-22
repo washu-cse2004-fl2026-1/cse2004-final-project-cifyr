@@ -438,7 +438,8 @@ enum InkShapeRecognizer {
     // Without a hold only an unmistakable scratch erases: dense, or a quick wiggle (`quick`, see isQuickWiggle). A held
     // zigzag needs less. How close a pass must come to ink is the hand's precision, so zoomed in the ink is measured at
     // the tuned zoom too: at 4.69x on the iPad, reaches in page points took the letters beside a small scratched-out one.
-    static func scratchOut(_ points: [CGPoint], hand: [CGPoint], held: Bool, quick: Bool = false, content: [InkGestureStrokeRecord]) -> Set<UUID> {
+    static func scratchOut(_ points: [CGPoint], hand: [CGPoint], held: Bool, quick: Bool = false, zigzag: Bool = false,
+                           content: [InkGestureStrokeRecord]) -> Set<UUID> {
         let scale = points.pathLength > 0 ? hand.pathLength / points.pathLength : 1
         let zoomedIn = scale > 1.001
         let scribble = zoomedIn ? hand : points
@@ -450,8 +451,9 @@ enum InkShapeRecognizer {
             let covered = loopedOut(by: scribble, content: ink)
             if !covered.isEmpty { return covered }
         }
-        guard isDenseScribble(hand) || (held && isScribble(hand)) || (quick && isScribble(hand)) else { return [] }
-        return scratchedOut(by: scribble, content: ink, minimumCrossings: held ? 2 : 3)
+        // `quick`: the caller found a quick wiggle or zigzag, which is all the shape it needs.
+        guard isDenseScribble(hand) || (held && isScribble(hand)) || quick else { return [] }
+        return scratchedOut(by: scribble, content: ink, minimumCrossings: held ? 2 : 3, crossingIsEnough: zigzag)
     }
 
     // Asked for on the iPad: a fast wiggle of about half a second erases without the hold. Six or more passes back and
@@ -464,11 +466,28 @@ enum InkShapeRecognizer {
         return Double(passes) / duration >= 9
     }
 
+    // Asked for on the iPad: a quick "W" over ink erases it, like the wiggle but with as few as four passes. The tries
+    // measured there took 0.4 to 0.47 s, reversed three times and ran about twice as long as they were wide. Letters
+    // written beside ink don't cross it three times, which scratchOut still asks of a quick scratch.
+    static func isQuickZigzag(_ points: [CGPoint], duration: TimeInterval) -> Bool {
+        guard points.count >= 8, duration > 0, duration <= 0.8 else { return false }
+        let bounds = points.bounds
+        let alongX = reversals(points, along: \.x), alongY = reversals(points, along: \.y)
+        let turns = max(alongX, alongY)
+        let amplitude = alongY >= alongX ? bounds.height : bounds.width
+        guard turns >= 3, amplitude >= 24, pathLength(points) >= max(bounds.width, bounds.height) * 1.5,
+              Double(turns + 1) / duration >= 6 else { return false }
+        return abs(InkGestureEnclosureRecognizer.sweep(points)) < 300
+    }
+
     // Handwriting scribbles too: a cursive "mum" reverses a dozen times and is several times longer than it is wide.
     // So a scratch-out must lie over ink that mostly fills it; a word written beside a dot or the end of another word
     // erases nothing. Writing beside ink crosses it once at most (a joining stroke, a t-bar), so a scratch must cross
     // what it covers at least `minimumCrossings` times.
-    static func scratchedOut(by scribble: [CGPoint], content: [InkGestureStrokeRecord], minimumCrossings: Int = 2) -> Set<UUID> {
+    // `crossingIsEnough`: a quick W crossing the ink and reaching past it on both sides crosses it out, even when most
+    // of the W is clear of it (a tall W over a thin line, as drawn on the iPad).
+    static func scratchedOut(by scribble: [CGPoint], content: [InkGestureStrokeRecord], minimumCrossings: Int = 2,
+                             crossingIsEnough: Bool = false) -> Set<UUID> {
         let covered = coveredInk(by: scribble, content: content)
         guard !covered.isEmpty else { return [] }
         let contacts = covered.reduce(0) { $0 + contacts(of: scribble, with: $1.points) }
@@ -477,7 +496,8 @@ enum InkShapeRecognizer {
         let coveredBounds = covered.reduce(CGRect.null) { $0.union($1.bounds) }
         let overlap = coveredBounds.intersection(area)
         let fills = !overlap.isNull && overlap.width * overlap.height >= area.width * area.height * 0.4
-        guard fills || runsAcross(covered, bounds: coveredBounds, scribble: scribble) else { return [] }
+        guard fills || runsAcross(covered, bounds: coveredBounds, scribble: scribble)
+              || (crossingIsEnough && spans(area, across: coveredBounds)) else { return [] }
         return Set(covered.map(\.id))
     }
 
@@ -580,6 +600,13 @@ enum InkShapeRecognizer {
 
     // A line or small letter fills little of the scribble's box: it's scratched out when the scribble keeps running
     // over it and past both sides of its narrow direction, which writing resting on a short line never does.
+    // Reaches past the ink on both sides of its narrow dimension.
+    private static func spans(_ area: CGRect, across bounds: CGRect) -> Bool {
+        bounds.width <= bounds.height
+            ? area.minX <= bounds.minX - 4 && area.maxX >= bounds.maxX + 4
+            : area.minY <= bounds.minY - 4 && area.maxY >= bounds.maxY + 4
+    }
+
     private static func runsAcross(_ covered: [InkGestureStrokeRecord], bounds: CGRect, scribble: [CGPoint]) -> Bool {
         guard !scribble.isEmpty else { return false }
         let reaches = covered.map { $0.bounds.insetBy(dx: -14, dy: -14) }

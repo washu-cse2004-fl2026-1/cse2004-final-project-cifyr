@@ -149,6 +149,7 @@
 		953EBA93C30E8340A6FE3FB5 /* LibraryModels.swift in Sources */ = {isa = PBXBuildFile; fileRef = A13AFE306978698C5585409A /* LibraryModels.swift */; };
 		961E09471FE5DA913C1785BB /* InkGestureOverlay.swift in Sources */ = {isa = PBXBuildFile; fileRef = 74C044650994358A95175484 /* InkGestureOverlay.swift */; };
 		9629DF0FBE4FAB6E144B7400 /* LiveWriting.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0B5A7BF8E4AA8CD270633C8B /* LiveWriting.swift */; };
+		97671F50FD0DF37FBBCCCC23 /* ipad-loop-after-word.json in Resources */ = {isa = PBXBuildFile; fileRef = 3A9BFCB4DB8E4ECCCCE4D736 /* ipad-loop-after-word.json */; };
 		983D03BA7FBD10C31ECDC81D /* InkShapeRecognizer.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5CB9A4418D30C212BD41BB73 /* InkShapeRecognizer.swift */; };
 		98EB17EAF5EEC65A264A4C9B /* NoteRepository.swift in Sources */ = {isa = PBXBuildFile; fileRef = 56B9A6471706F3AE4608F607 /* NoteRepository.swift */; };
 		998EC6A15149EB630BC71749 /* CanvasSystemMenuTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = EBC92329E66F6BB631953F39 /* CanvasSystemMenuTests.swift */; };
@@ -215,6 +216,7 @@
 		D54931E7770E410F2155199A /* InkMerge.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2867541A5824411B6952C6D9 /* InkMerge.swift */; };
 		D64C43F17B4BD751CCAB4111 /* NotebookExportSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = D4BDF498AF7BD8D9C2C9E74B /* NotebookExportSheet.swift */; };
 		D7118FC6F28D9F14A482CB9E /* HandwritingHand.swift in Sources */ = {isa = PBXBuildFile; fileRef = BD319F950727CBA64BEB4CCC /* HandwritingHand.swift */; };
+		D7CBCF135AA6DBE77F5487C6 /* ipad-w-scratch.json in Resources */ = {isa = PBXBuildFile; fileRef = 4B165499695AA9D5E7B07827 /* ipad-w-scratch.json */; };
 		D8A522488AFDB36CFA028BB7 /* ipad-attempt-18.drawing in Resources */ = {isa = PBXBuildFile; fileRef = 4B0EADBA85A995D9B858D768 /* ipad-attempt-18.drawing */; };
 		DA0D2D45431FB8EF779245F6 /* NewNotebookFormTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4ACACA58FF19FFFED4C865CB /* NewNotebookFormTests.swift */; };
 		DA208C6C50D8F4D1DD1DD40A /* ipad-attempt-20.drawing in Resources */ = {isa = PBXBuildFile; fileRef = C3704F001A7D58924D0F6F18 /* ipad-attempt-20.drawing */; };
@@ -313,6 +315,7 @@
 		37E5A0A2B34C4F374C28FDE7 /* PracticeSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PracticeSheet.swift; sourceTree = "<group>"; };
 		396870D315CAA69C4EA27E83 /* EtchAccount.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EtchAccount.swift; sourceTree = "<group>"; };
 		399C3D7487AE090B959589E4 /* GestureTourTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GestureTourTests.swift; sourceTree = "<group>"; };
+		3A9BFCB4DB8E4ECCCCE4D736 /* ipad-loop-after-word.json */ = {isa = PBXFileReference; lastKnownFileType = text.json; path = "ipad-loop-after-word.json"; sourceTree = "<group>"; };
 		3B0770290C23EC36448EF47B /* PagedNotebookCanvasContainerView+Gestures.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "PagedNotebookCanvasContainerView+Gestures.swift"; sourceTree = "<group>"; };
 		3CA0DC6379DB7847C5C4BA9D /* SelectionRestyleTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SelectionRestyleTests.swift; sourceTree = "<group>"; };
 		3E7A39E1709DBE2DAB6572A1 /* NumberForm.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NumberForm.swift; sourceTree = "<group>"; };
@@ -327,6 +330,7 @@
 		4AAB2C4A0B63A713607B922A /* SyncTimingTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SyncTimingTests.swift; sourceTree = "<group>"; };
 		4ACACA58FF19FFFED4C865CB /* NewNotebookFormTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NewNotebookFormTests.swift; sourceTree = "<group>"; };
 		4B0EADBA85A995D9B858D768 /* ipad-attempt-18.drawing */ = {isa = PBXFileReference; path = "ipad-attempt-18.drawing"; sourceTree = "<group>"; };
+		4B165499695AA9D5E7B07827 /* ipad-w-scratch.json */ = {isa = PBXFileReference; lastKnownFileType = text.json; path = "ipad-w-scratch.json"; sourceTree = "<group>"; };
 		4B42F780AC99341476B3EA82 /* mathwriting-sample.json */ = {isa = PBXFileReference; lastKnownFileType = text.json; path = "mathwriting-sample.json"; sourceTree = "<group>"; };
 		4BD1AC5920CF9FD54EA12B06 /* HandwritingBlendTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HandwritingBlendTests.swift; sourceTree = "<group>"; };
 		4DD60411E0B57CDBF5C5958C /* SyncMerge.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SyncMerge.swift; sourceTree = "<group>"; };
@@ -590,9 +594,11 @@
 				28DF1BDA2BE5F348C2A8A29D /* ipad-attempt-24.drawing */,
 				8FA13530ABD27D84E3CE22F7 /* ipad-attempts.json */,
 				B6F98F2E796D1C0D53B9B538 /* ipad-integral-limits.drawing */,
+				3A9BFCB4DB8E4ECCCCE4D736 /* ipad-loop-after-word.json */,
 				FD8CBA451B2195EBF11A8A5E /* ipad-raised-two.drawing */,
 				67385F5E571A5FB58D3C02EF /* ipad-trace-scratch-outs.json */,
 				F2C8D23CC9587306129BB0D1 /* ipad-two-under-a-bar.drawing */,
+				4B165499695AA9D5E7B07827 /* ipad-w-scratch.json */,
 				4B42F780AC99341476B3EA82 /* mathwriting-sample.json */,
 			);
 			path = Fixtures;
@@ -1097,9 +1103,11 @@
 				ABD8F0BE3FE0847FF13EE6B8 /* ipad-attempt-24.drawing in Resources */,
 				B565E417F1DCE4E37D0C2CEF /* ipad-attempts.json in Resources */,
 				0134BBF73663E3C26E6EDB0F /* ipad-integral-limits.drawing in Resources */,
+				97671F50FD0DF37FBBCCCC23 /* ipad-loop-after-word.json in Resources */,
 				07756CC652F125C0353CABCB /* ipad-raised-two.drawing in Resources */,
 				05B0F282CF699CD2D468B489 /* ipad-trace-scratch-outs.json in Resources */,
 				BF86048BE2E2E83FDA94DABA /* ipad-two-under-a-bar.drawing in Resources */,
+				D7CBCF135AA6DBE77F5487C6 /* ipad-w-scratch.json in Resources */,
 				86616CACED0BFF6453BD6171 /* mathwriting-sample.json in Resources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;

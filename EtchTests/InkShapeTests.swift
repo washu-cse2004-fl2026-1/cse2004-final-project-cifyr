@@ -128,14 +128,26 @@ struct HeldStrokeSessionTests {
         #expect(harness.drawing.strokes.count == kept + InkGestureSynthesizer.handwriting("note", origin: .zero).count)
     }
 
-    // A quick few-pass zigzag is shading until the Pencil rests.
-    @Test func scribbleWithoutAHoldIsShading() async throws {
+    // Asked for on the iPad (2026-11-22): a quick few-pass zigzag (a "W") over a word erases it with no hold. It used to
+    // be kept as shading until the Pencil rested; shading inside a drawn outline still stays (below).
+    @Test func aQuickZigzagOverAWordErasesIt() async throws {
+        let harness = GestureHarness()
+        harness.pencil(InkGestureSynthesizer.handwriting("note", origin: CGPoint(x: 100, y: 600)))
+        harness.session.flushDeferred()
+        let zigzag = (0...5).map { CGPoint(x: 96 + CGFloat($0) * 18, y: $0 % 2 == 0 ? 560 : 610) }
+        harness.pencil([InkGestureSynthesizer.polyline(zigzag)])
+        harness.session.flushDeferred()
+        #expect(harness.drawing.strokes.isEmpty)
+    }
+
+    // The same zigzag drawn slowly is shading.
+    @Test func aSlowZigzagOverAWordIsShading() async throws {
         let harness = GestureHarness()
         harness.pencil(InkGestureSynthesizer.handwriting("note", origin: CGPoint(x: 100, y: 600)))
         harness.session.flushDeferred()
         let before = harness.drawing.strokes.count
         let zigzag = (0...5).map { CGPoint(x: 96 + CGFloat($0) * 18, y: $0 % 2 == 0 ? 560 : 610) }
-        harness.pencil([InkGestureSynthesizer.polyline(zigzag)])
+        harness.pencil([InkGestureSynthesizer.polyline(zigzag, pointsPerSecond: 150)])
         harness.session.flushDeferred()
         #expect(harness.drawing.strokes.count == before + 1)
     }
@@ -839,5 +851,127 @@ struct InkShapeFollowTests {
         guard case .polygon(let corners) = try #require(InkShapeRecognizer.shape(for: points)) else { Issue.record("not a polygon"); return }
         let bounds = corners.bounds
         #expect(abs(bounds.width - bounds.height) < 0.001, "\(bounds)")
+    }
+}
+
+// Asked for on the iPad: a quick "W" scribbled over ink erases it. These are the writer's own tries from the iPad's
+// gesture trace (2026-11-22): W's over a line drawn for the menu, W's over blank paper, and "12+7=" written by hand.
+@MainActor
+struct QuickWScratchTests {
+    struct Fixture: Decodable {
+        struct Stroke: Decodable {
+            let id: String
+            let role: String
+            let duration: Double
+            let zoom: Double
+            let points: [[Double]]
+        }
+        let strokes: [Stroke]
+    }
+
+    private func fixture() throws -> [Fixture.Stroke] {
+        let url = try #require(Bundle(for: ShapeFixtureMarker.self).url(forResource: "ipad-w-scratch", withExtension: "json"))
+        return try JSONDecoder().decode(Fixture.self, from: Data(contentsOf: url)).strokes
+    }
+
+    // Drawn at the speed it was on the iPad, so its duration matches.
+    private func stroke(_ traced: Fixture.Stroke) -> PKStroke {
+        let points = traced.points.map { CGPoint(x: $0[0], y: $0[1]) }
+        let length = zip(points, points.dropFirst()).reduce(0) { $0 + $1.0.distance(to: $1.1) }
+        return InkGestureSynthesizer.polyline(points, pointsPerSecond: max(1, length / traced.duration))
+    }
+
+    private func harness(zoom: Double) -> GestureHarness {
+        let harness = GestureHarness()
+        harness.session.environment.gestureScale = { InkGestureSession.gestureScale(forZoom: zoom) }
+        return harness
+    }
+
+    @Test func aQuickWOverInkErasesIt() throws {
+        let strokes = try fixture()
+        let line = try #require(strokes.first { $0.role == "line" })
+        let tries = strokes.filter { $0.role == "w-over-line" }
+        #expect(tries.count == 3)
+        for attempt in tries {
+            let harness = harness(zoom: attempt.zoom)
+            let ink = stroke(line)
+            harness.drawing = PKDrawing(strokes: [ink])
+            harness.pencil([stroke(attempt)])
+            #expect(!harness.drawing.strokes.contains { $0.id == ink.id }, "the W at \(attempt.id.prefix(8)) erases the line")
+            #expect(harness.drawing.strokes.isEmpty, "and goes itself")
+        }
+    }
+
+    @Test func aWOverBlankPaperStaysInk() throws {
+        for attempt in try fixture().filter({ $0.role == "w-over-paper" }) {
+            let harness = harness(zoom: attempt.zoom)
+            harness.pencil([stroke(attempt)])
+            harness.session.flushDeferred()
+            #expect(harness.drawing.strokes.count == 1, "nothing under it to erase: \(attempt.id.prefix(8))")
+        }
+    }
+
+    @Test func writingBesideAWordErasesNothing() throws {
+        let sum = try fixture().filter { $0.role == "sum" }
+        let harness = harness(zoom: sum[0].zoom)
+        harness.drawing = PKDrawing(strokes: sum.map(stroke))
+        // "www" and "mum" written fast right after the sum, touching its last stroke.
+        for word in ["www", "mum"] {
+            let written = InkGestureSynthesizer.handwriting(word, origin: CGPoint(x: 990, y: 560), style: .init(xHeight: 18))
+            let before = harness.drawing.strokes.count
+            harness.pencil(written)
+            harness.session.flushDeferred()
+            #expect(harness.drawing.strokes.count == before + written.count, "\(word) stays writing")
+        }
+        #expect(harness.drawing.strokes.count >= sum.count, "the sum is untouched")
+    }
+
+    @Test func aQuickWAcrossWrittenWordsErasesThem() throws {
+        let sum = try fixture().filter { $0.role == "sum" }
+        let harness = harness(zoom: sum[0].zoom)
+        let ink = sum.map(stroke)
+        harness.drawing = PKDrawing(strokes: ink)
+        let box = InkGestureSynthesizer.bounds(of: ink)
+        let (top, bottom) = (box.minY - 8, box.maxY + 8)
+        let corners = stride(from: 0, through: 4, by: 1).map { index in
+            CGPoint(x: box.minX - 6 + (box.width + 12) * CGFloat(index) / 4, y: index.isMultiple(of: 2) ? top : bottom)
+        }
+        let path = InkGestureSynthesizer.polyline(corners)
+        let length = zip(corners, corners.dropFirst()).reduce(0) { $0 + $1.0.distance(to: $1.1) }
+        harness.pencil([InkGestureSynthesizer.polyline(corners, pointsPerSecond: length / 0.45)])
+        _ = path
+        #expect(harness.drawing.strokes.isEmpty, "the sum and the W are gone; \(harness.drawing.strokes.count) left")
+    }
+
+    @Test func theRuleNeedsAFewQuickPasses() {
+        let w = [CGPoint(x: 0, y: 0), CGPoint(x: 30, y: 60), CGPoint(x: 60, y: 0), CGPoint(x: 90, y: 60), CGPoint(x: 120, y: 0)]
+        let v = [CGPoint(x: 0, y: 0), CGPoint(x: 30, y: 60), CGPoint(x: 60, y: 0)]
+        func dense(_ points: [CGPoint]) -> [CGPoint] { InkGestureSynthesizer.polyline(points).path.map(\.location) }
+        #expect(InkShapeRecognizer.isQuickZigzag(dense(w), duration: 0.45))
+        #expect(!InkShapeRecognizer.isQuickZigzag(dense(w), duration: 1.4), "a slow W is a letter")
+        #expect(!InkShapeRecognizer.isQuickZigzag(dense(v), duration: 0.3), "a V turns once")
+    }
+}
+
+// From the iPad (2026-11-22): "red" written as "r" then "ed", then a loop around it. The "ed" was taken as the loop's
+// first half, so the loop held only the "r" and read "R"; the writer had to loop again.
+@MainActor
+struct LoopAfterWordTests {
+    @Test func theWordJustWrittenIsInsideTheLoopNotPartOfIt() async throws {
+        let url = try #require(Bundle(for: ShapeFixtureMarker.self).url(forResource: "ipad-loop-after-word", withExtension: "json"))
+        let traced = try JSONDecoder().decode(QuickWScratchTests.Fixture.self, from: Data(contentsOf: url)).strokes
+        let harness = GestureHarness()
+        harness.session.environment.gestureScale = { InkGestureSession.gestureScale(forZoom: traced[0].zoom) }
+        var written: [UUID] = []
+        for stroke in traced {
+            let points = stroke.points.map { CGPoint(x: $0[0], y: $0[1]) }
+            let length = zip(points, points.dropFirst()).reduce(0) { $0 + $1.0.distance(to: $1.1) }
+            let ink = InkGestureSynthesizer.polyline(points, pointsPerSecond: max(1, length / stroke.duration))
+            if stroke.role != "loop" { written.append(ink.id) }
+            harness.pencil([ink])
+        }
+        await harness.waitForRecognition()
+        let proposal = try #require(harness.session.proposal)
+        #expect(proposal.selectedStrokeIDs == Set(written), "both the r and the ed are circled")
     }
 }

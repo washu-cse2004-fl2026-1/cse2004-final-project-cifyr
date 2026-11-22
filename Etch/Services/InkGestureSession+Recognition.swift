@@ -147,6 +147,13 @@ extension InkGestureSession {
                 logger.debug("A straight line after an open arc is a diagram, not the loop's second half")
                 return false
             }
+            // Seen on the iPad: "ed" written just before a loop around "red" was taken as the loop's first half, so the
+            // loop held only the "r". An open stroke the next one wraps around is what's being circled.
+            let wrapped = previous.record.points.filter { currentRecord.points.encloses($0) }.count
+            if !previous.record.points.isEmpty, CGFloat(wrapped) >= CGFloat(previous.record.points.count) * 0.6 {
+                logger.debug("The open stroke sits inside the loop drawn after it; it's writing being circled, not the loop's first half")
+                return false
+            }
             let content = strokeRecords(in: previous.before, near: records.reduce(CGRect.null) { $0.union($1.bounds) })
             let evaluation = InkGestureEnclosureRecognizer.evaluate(enclosure: records, content: content, scale: gestureScale)
             traceEnclosure(evaluation, pageID: current.pageID, strokeCount: 2)

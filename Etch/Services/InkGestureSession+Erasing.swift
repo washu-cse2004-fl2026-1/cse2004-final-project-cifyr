@@ -8,12 +8,15 @@ extension InkGestureSession {
         let hand = handScaled(points)
         let loops = InkShapeRecognizer.isLoopScratch(hand)
         let duration = stroke.path.last?.timeOffset ?? 0
-        let quick = !held && InkShapeRecognizer.isQuickWiggle(hand, duration: duration)
+        let wiggle = !held && InkShapeRecognizer.isQuickWiggle(hand, duration: duration)
+        let zigzag = !held && !wiggle && InkShapeRecognizer.isQuickZigzag(hand, duration: duration)
+        let quick = wiggle || zigzag
         // Most strokes are writing; only a scratch-shaped one is worth comparing against the ink under it.
         guard loops || quick || InkShapeRecognizer.isDenseScribble(hand) || (held && InkShapeRecognizer.isScribble(hand)) else { return false }
-        let covered = InkShapeRecognizer.scratchOut(points, hand: hand, held: held, quick: quick, content: scratchRecords(in: commit.before, near: points.bounds))
+        let covered = InkShapeRecognizer.scratchOut(points, hand: hand, held: held, quick: quick, zigzag: zigzag,
+                                                    content: scratchRecords(in: commit.before, near: points.bounds))
         guard !covered.isEmpty else {
-            logger.debug("\(reason, privacy: .public) (\(loops ? "loops" : quick ? "quick wiggle" : "zigzag", privacy: .public), held: \(held), \(Int(duration * 1000)) ms) at \(Self.describe(stroke.renderBounds), privacy: .public) doesn't cross out the ink under it; keeping it as ink")
+            logger.debug("\(reason, privacy: .public) (\(loops ? "loops" : wiggle ? "quick wiggle" : zigzag ? "quick W" : "zigzag", privacy: .public), held: \(held), \(Int(duration * 1000)) ms) at \(Self.describe(stroke.renderBounds), privacy: .public) doesn't cross out the ink under it; keeping it as ink")
             return false
         }
         var erasing = covered
@@ -27,9 +30,9 @@ extension InkGestureSession {
         environment.dissolveInk(commit.before.strokes.filter { erasing.contains($0.id) }, commit.pageID)
         environment.applyDrawing(cleaned, commit.pageID)
         recordDrawingChange(pageID: commit.pageID, before: commit.before, after: cleaned, name: "Scratch out")
-        logger.info("\(reason, privacy: .public) (\(loops ? "loops" : quick ? "quick wiggle" : "zigzag", privacy: .public), held: \(held), \(Int(duration * 1000)) ms) erased \(covered.count) strokes")
+        logger.info("\(reason, privacy: .public) (\(loops ? "loops" : wiggle ? "quick wiggle" : zigzag ? "quick W" : "zigzag", privacy: .public), held: \(held), \(Int(duration * 1000)) ms) erased \(covered.count) strokes")
         trace.log("scratch-out", pageID: commit.pageID, fields: [
-            "erased": "\(covered.count)", "reason": reason, "shape": loops ? "loops" : quick ? "wiggle" : "zigzag", "held": held ? "1" : "0"
+            "erased": "\(covered.count)", "reason": reason, "shape": loops ? "loops" : wiggle ? "wiggle" : zigzag ? "w" : "zigzag", "held": held ? "1" : "0"
         ])
         environment.feedback()
         environment.showStatus("Erased")
