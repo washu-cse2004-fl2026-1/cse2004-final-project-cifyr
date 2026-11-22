@@ -7,28 +7,22 @@ enum InkblotCorner: Int, Sendable {
     case topRight = 0, topLeft, bottomLeft, bottomRight
 }
 
-/// Where a point of the screen sits during the sweep, ignoring antialiasing and the shader's breathing band width.
+/// Where a point of the screen sits during the sweep, ignoring the shader's mottling.
 enum InkblotRegion: Equatable {
-    case revealed, ink, old
+    case revealed, washing, old
 }
 
 /// The pure timing and threshold maths behind the shader; the shader receives these values as uniforms.
 enum InkblotMath {
-    // Quick: it plays on every switch, and at 0.42 s the sweep itself still read as waiting to get to the page.
-    static let defaultDuration: TimeInterval = 0.21
+    // Quick, since it plays on every switch, but long enough for the ink to be seen lifting rather than cut away.
+    static let defaultDuration: TimeInterval = 0.24
     // Reduce Motion gets a plain fade instead of the sweep, a little shorter still.
     static let reducedMotionDuration: TimeInterval = 0.12
-    /// Largest displacement of the field by noise, in diagonal units. The shader tapers it to zero at both corners,
+    /// Largest displacement of the wet edge by noise, in diagonal units. The shader tapers it to zero at both corners,
     /// so the warped field stays within 0...1.
-    static let warp: Double = 0.09
-    static let band: Double = 0.062
-    /// The shader's per-lobe band never exceeds this multiple of `band`.
-    static let maxBandFactor: Double = 1.25
-    static let islandReach: Double = 0.05
-    /// The shader's leading-edge bulge pushes ink up to this far ahead of the band (0.7 x warp).
-    static let bulgeReach: Double = warp * 0.7
-    /// Torn ink streaks reach this fraction of the widest band behind the front.
-    static let trailReach: Double = 0.4
+    static let warp: Double = 0.05
+    /// Width of the wash, where the old page's ink is lifting, in diagonal units.
+    static let band: Double = 0.2
     private static let margin: Double = 0.02
 
     /// Quick start (the ink appears at once), soft landing: cubic-bezier(0.2, 0, 0.35, 1), solved for x by Newton steps.
@@ -50,35 +44,32 @@ enum InkblotMath {
         return bezier(u, y1, y2)
     }
 
-    /// The blot widens as it leaves the corner and thins over the last stretch, so the ink lifts off instead of
-    /// piling into the far corner.
+    /// The wash widens as it leaves the corner and narrows a little over the last stretch, so the far corner clears
+    /// as briskly as the near one.
     static func band(at progress: Double) -> Double {
         let p = min(max(progress, 0), 1)
-        return band * (0.6 + 0.4 * smoothstep(0, 0.25, p)) * (1 - 0.7 * smoothstep(0.65, 1, p))
+        return band * (0.75 + 0.25 * smoothstep(0, 0.3, p)) * (1 - 0.3 * smoothstep(0.7, 1, p))
     }
 
-    static func inkOpacity(at progress: Double) -> Double {
-        1 - smoothstep(0.7, 0.92, min(max(progress, 0), 1))
+    /// The tide line at the wash's edge fades over the last stretch, so nothing lingers in the far corner.
+    static func tideOpacity(at progress: Double) -> Double {
+        1 - smoothstep(0.75, 0.95, min(max(progress, 0), 1))
     }
 
-    /// Trailing edge of the solid band (torn streaks reach a little behind it). At 0 the whole band and its flecks sit before the corner; at 1 the front has
-    /// passed the far corner even where the noise pushes the field furthest.
+    /// Back edge of the wash: behind it the page is clear. At 0 the whole wash sits before the corner; at 1 it has
+    /// passed the far corner even where the noise holds the field back furthest.
     static func front(at progress: Double) -> Double {
-        let start = -(band(at: 0) * maxBandFactor + islandReach + bulgeReach + margin)
-        let end = 1 + band(at: 1) * maxBandFactor * trailReach + margin
+        let start = -(band(at: 0) + warp + margin)
+        let end = 1 + warp + margin
         return start + (end - start) * eased(progress)
     }
 
-    /// Where the front waits while the swap runs: ink already pooled in the corner, but nothing behind it can be
-    /// revealed yet (with the blot held solid, the shader draws ink from the corner to the leading edge).
-    static let holdFront: Double = 0.02
+    /// Where the wash waits while the swap runs: its wet edge already into the corner, lifting the ink there, but no
+    /// part of the page clear yet (the shader also holds the old sheet opaque while it waits).
+    static let holdFront: Double = -0.09
 
-    /// Seconds over which a held, solid blot opens from the corner outward once the swap is done; about a fifth of the
-    /// sweep, as it was at the slower duration.
+    /// Seconds over which a held wash lets the old sheet go once the swap is done.
     static let solidRelease: TimeInterval = 0.04
-
-    /// Field value up to which the held blot is solid: the whole band as it sits at the hold.
-    static var solidReach: Double { holdFront + band(at: holdProgress) * maxBandFactor }
 
     /// Progress at which `front` reaches `holdFront`, found by bisection (front only moves forward).
     static let holdProgress: Double = {
@@ -90,8 +81,7 @@ enum InkblotMath {
         return low
     }()
 
-    /// Where a reveal starts: the band is just touching the corner, so ink shows on the first frame instead of
-    /// spending the opening frames crossing the off-screen margin that guarantees nothing shows at progress 0.
+    /// Where a reveal starts: the wet edge is just touching the corner, so the ink starts lifting on the first frame.
     static let entryProgress: Double = {
         var low = 0.0, high = 1.0
         for _ in 0..<40 {
@@ -103,8 +93,8 @@ enum InkblotMath {
 
     static func region(forField field: Double, progress: Double) -> InkblotRegion {
         let front = front(at: progress)
-        if field < front - band(at: progress) * maxBandFactor * trailReach { return .revealed }
-        if field < front + band(at: progress) * maxBandFactor + islandReach + bulgeReach { return .ink }
+        if field < front { return .revealed }
+        if field < front + band(at: progress) { return .washing }
         return .old
     }
 
@@ -121,7 +111,7 @@ struct InkblotOverlay: View {
     var style: InkblotTransitionController.Style = .inkblot
     var seed: Float = 0
     var corner: InkblotCorner = .topRight
-    /// 1 keeps the corner blot solid ink (nothing behind it shows through); used while the swap is still running.
+    /// 1 keeps the old sheet opaque under the wash (nothing behind it shows through); used while the swap is still running.
     var solidity: Double = 0
 
     var body: some View {
@@ -141,16 +131,14 @@ struct InkblotOverlay: View {
                         .float(InkblotMath.front(at: progress)),
                         .float(InkblotMath.band(at: progress)),
                         .float(InkblotMath.warp),
-                        .float(InkblotMath.islandReach),
-                        .float(InkblotMath.trailReach),
                         .float(progress),
                         .float(seed),
                         .float(corner),
-                        .float(InkblotMath.inkOpacity(at: progress)),
-                        .float(solidity),
-                        .float(InkblotMath.solidReach)
+                        .float(InkblotMath.tideOpacity(at: progress)),
+                        .float(solidity)
                     ),
-                    maxSampleOffset: .zero
+                    // Lifting ink drifts up to 5 pt along the sweep and spreads 1.5 pt across it.
+                    maxSampleOffset: CGSize(width: 8, height: 8)
                 )
             }
         }

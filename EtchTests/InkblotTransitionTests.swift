@@ -43,7 +43,7 @@ struct InkblotTransitionTests {
         #expect(fields.allSatisfy { InkblotMath.region(forField: $0, progress: 0) == .old })
         #expect(fields.allSatisfy { InkblotMath.region(forField: $0, progress: 1) == .revealed })
         let midway = fields.map { InkblotMath.region(forField: $0, progress: 0.5) }
-        #expect(midway.contains(.revealed) && midway.contains(.ink) && midway.contains(.old))
+        #expect(midway.contains(.revealed) && midway.contains(.washing) && midway.contains(.old))
     }
 
     @Test func frontOnlyMovesForwardAndInkFadesOutByTheEnd() {
@@ -53,9 +53,9 @@ struct InkblotTransitionTests {
             #expect(front >= previous - 1e-12)
             previous = front
         }
-        #expect(InkblotMath.inkOpacity(at: 0) == 1)
-        #expect(InkblotMath.inkOpacity(at: 1) == 0)
-        #expect(InkblotMath.band(at: 1) < InkblotMath.band(at: 0.5), "band thins at the end")
+        #expect(InkblotMath.tideOpacity(at: 0) == 1)
+        #expect(InkblotMath.tideOpacity(at: 1) == 0)
+        #expect(InkblotMath.band(at: 1) < InkblotMath.band(at: 0.5), "the wash narrows at the end")
     }
 
     @Test func theHoldPoolsInkWithoutRevealingAnything() {
@@ -63,14 +63,14 @@ struct InkblotTransitionTests {
         #expect(hold > 0 && hold < 0.3)
         #expect(abs(InkblotMath.front(at: hold) - InkblotMath.holdFront) < 1e-6)
         let regions = stride(from: 0.0, through: 1.0, by: 0.005).map { InkblotMath.region(forField: $0, progress: hold) }
-        #expect(!regions.contains(.revealed), "the live page under the ink is still the old one")
-        #expect(regions.first == .ink, "ink is already visible at the corner")
+        #expect(!regions.contains(.revealed), "the live page under the wash is still the old one")
+        #expect(regions.first == .washing, "the ink in the corner is already lifting")
     }
 
     @Test func revealStartsWithInkAtTheCorner() {
         let entry = InkblotMath.entryProgress
         #expect(entry > 0 && entry < InkblotMath.holdProgress)
-        #expect(InkblotMath.region(forField: 0, progress: entry) == .ink)
+        #expect(InkblotMath.region(forField: 0, progress: entry) == .washing)
         #expect(InkblotMath.region(forField: 0.2, progress: entry) == .old)
     }
 

@@ -2,10 +2,12 @@
 #include <SwiftUI/SwiftUI_Metal.h>
 using namespace metal;
 
-// Inkblot notebook switch. The layer is the old notebook's snapshot. A field measures distance from the origin corner
-// along the screen diagonal (0 at the corner, 1 at the far one), bent by domain-warped noise. Behind the front the
-// layer is cleared so the new notebook shows through; a band of graphite ink rides ahead of it; the old page lies ahead.
-// Thresholds (front, band, warp, islandReach) come from InkblotMath in Swift so tests and shader agree.
+// Notebook switch as ink clearing off the page. The layer is the old notebook's snapshot. A field measures distance
+// from the origin corner along the screen diagonal (0 at the corner, 1 at the far one), bent by slow noise. A wet wash
+// runs ahead of the front: in it the old page's ink lightens toward the paper and drifts a little, unevenly like
+// watercolor lifting, with a faint tide line at its edge; behind it the old sheet is gone and the new notebook shows.
+// Nothing is darker than the page's own ink. Thresholds (front, band, warp) come from InkblotMath in Swift so tests and
+// shader agree.
 
 namespace inkblotnoise {
 
@@ -54,122 +56,59 @@ float2 cornerUV(float2 uv, float corner) {
 }
 
 [[ stitchable ]] half4 inkblot(float2 position, SwiftUI::Layer layer, float2 size, float front, float band,
-                               float warp, float islandReach, float trailReach, float progress, float seed,
-                               float corner, float inkOpacity, float solid, float solidReach) {
+                               float warp, float progress, float seed, float corner, float tide, float solid) {
     using namespace inkblotnoise;
     float2 uv = position / max(size, float2(1.0));
     float2 c = cornerUV(uv, corner);
     float2 wh2 = size * size;
-    // Isolines run perpendicular to the true diagonal, so the front heads straight for the opposite corner.
+    // Isolines run perpendicular to the true diagonal, so the wash heads straight for the opposite corner.
     float d = (c.x * wh2.x + c.y * wh2.y) / max(wh2.x + wh2.y, 1.0);
 
-    // Cheap early-outs keep the noise off pixels the front is nowhere near. localBand below never exceeds
-    // 1.25 x band (InkblotMath.maxBandFactor) and ink streaks trail at most trailReach x that behind the front.
-    // The warp tapers to nothing at both corners, so the field stays within 0...1 and the sweep has no dead time
-    // waiting for noise to clear the corner.
-    float maxBand = band * 1.25;
-    // The held corner blot (field below solidReach) must not be cut off by this early-out while it fades.
-    bool heldCorner = solid > 0.0 && d < solidReach + warp;
-    if (d < front - warp - maxBand * trailReach - 0.01 && !heldCorner) return half4(0.0);
-    half4 old = layer.sample(position);
-    // Ahead, the leading-edge bulge adds up to 0.7 x warp on top of the 1 x warp wobble.
-    if (d > front + maxBand + warp * 1.7 + islandReach + 0.02) return old;
-    // Short taper: long enough to keep the field near 0...1, short enough that the blot held in the corner
-    // still has a wavy edge rather than a straight cut.
+    // Ahead of the wash the old page is untouched; well behind it (once the swap is done) it's gone.
+    if (d > front + band + warp + 0.01) return layer.sample(position);
+    if (d < front - warp - 0.01 && solid <= 0.0) return half4(0.0);
+    // The wobble tapers to nothing at both corners, so the field stays within 0...1 and the sweep has no dead time.
     float taper = smoothstep(0.0, 0.06, d) * smoothstep(1.0, 0.94, d);
 
     float minDim = max(min(size.x, size.y), 1.0);
     float2 q = position / minDim;
-    // Basis along / across the sweep; noise slightly longer along the sweep makes fingers that reach forward.
     float2 sweep = normalize(float2(corner < 0.5 || corner > 2.5 ? -size.x : size.x,
                                     corner < 1.5 ? size.y : -size.y) + 0.0001);
     float2 acrossDir = float2(-sweep.y, sweep.x);
-    float along = dot(q, sweep);
-    float across = dot(q, acrossDir);
     float t = progress;
 
-    // Domain warp: a slow vector field bends lobes, fingers and veins together so everything flows one way and
-    // the fingers curl instead of pointing.
-    float2 w = float2(fbm(q * 1.5 + float2(0.0, t * 0.4), seed, 3),
-                      fbm(q * 1.5 + float2(5.2, 1.3 - t * 0.35), seed + 9.0, 3));
-    // Ink spreading through wet paper: only low octaves shape the outline, so its curvature stays smooth at full
-    // zoom (finer octaves are what read as torn paper).
-    float lobes = fbm(q * 1.9 + w * 1.6 + t * 0.3, seed + 21.0, 3);
-    float fingers = fbm(float2(along * 1.8, across * 4.5) + w * 2.5 + float2(-t * 0.6, 0.0), seed + 33.0, 2);
-    float field = d + warp * taper * (lobes + fingers * 0.6);
-    // Rounded fingers on the leading edge only: medium-scale, two octaves, so they bulge rather than point.
-    float bulge = fbm(q * 4.0 + w * 2.0 - sweep * t * 0.4, seed + 37.0, 2) + 0.3;
-    float leadField = field - warp * taper * 0.7 * bulge;
+    // A slow, broad meander: the wet edge wanders like water across paper, with no fingers reaching ahead.
+    float2 w = float2(fbm(q * 1.2 + float2(0.0, t * 0.2), seed, 2),
+                      fbm(q * 1.2 + float2(5.2, 1.3 - t * 0.2), seed + 9.0, 2));
+    float field = d + warp * taper * 1.4 * fbm(q * 1.6 + w * 1.2, seed + 21.0, 3);
+    // Below 0 the page is clear, 0...1 is the wash, past 1 the old page.
+    float s = (field - front) / max(band, 0.0001);
+    if (s >= 1.0) return layer.sample(position);
 
-    // The band breathes: thicker in some lobes, thinner in others (at most 1.19 x band).
-    float localBand = band * (0.7 + 0.65 * (fbm(q * 1.2 + w, seed + 47.0, 2) + 0.35));
-    float localLead = front + localBand;
-    // Screen-space derivatives give a one-pixel edge: crisp like wet ink, never a blur.
-    float leadG = leadField - localLead;
-    float aheadOfLead = saturate(leadG / max(fwidth(leadG), 1e-5) + 0.5);
+    // How far the wash has worked on this spot: none at the wet edge, all of it at the back, mottled like watercolor.
+    float mottle = fbm(q * 5.0 + w * 2.0, seed + 33.0, 3);
+    // A power keeps it pinned at both ends, so the wash meets the untouched page and the cleared one without a seam.
+    float lift = pow(saturate(1.0 - s), exp2(mottle * 1.2));
+    // Lifting ink is carried a few points along the sweep and softens across it.
+    float2 drift = sweep * lift * 5.0;
+    float2 spread = acrossDir * lift * 1.5;
+    half4 old = (layer.sample(position - drift) * 2.0h + layer.sample(position - drift + spread)
+                 + layer.sample(position - drift - spread)) * 0.25h;
 
-    // Marbling: a twice domain-warped fbm whose level sets curl like ink on water, a little finer along the sweep
-    // so its contours (the veins) run along the band. Toward the trailing side the threshold rises, so rounded
-    // pale openings appear and the last of the ink lingers as soft tendrils.
-    float2 w2 = float2(fbm(q * 3.0 + w * 2.0 + t * 0.3, seed + 101.0, 3),
-                       fbm(q * 3.0 + w * 2.0 + float2(3.1, -t * 0.25), seed + 113.0, 3));
-    float marble = 0.5 + 1.9 * fbm(float2(along * 7.0, across * 5.0) + w2 * 1.8, seed + 61.0, 3);
-    float s = (field - front) / max(localBand, 0.0001);
-    // A linear ramp across the whole band, so openings appear deep inside it and not only along one coastline.
-    float keep = saturate((s + trailReach) / (1.0 + trailReach));
-    float threshold = mix(1.02, 0.1, keep);
-    float g = marble - threshold;
-    float gw = max(fwidth(g), 0.0005);
-    // While the notebook swap is still running underneath (solid = 1), the corner blot is solid ink so no stale
-    // page shows through. As solid falls to 0 its clearing edge runs out from the corner along the field, so the
-    // blot opens the same way the sweep moves instead of fading.
-    float clearFrom = mix(solidReach + 0.03, -0.05, solid * solid);
-    float heldOuter = solidReach - field;
-    float heldInner = field - clearFrom;
-    float held = solid > 0.0
-        ? saturate(heldOuter / max(fwidth(heldOuter), 1e-5) + 0.5) * saturate(heldInner / max(fwidth(heldInner), 1e-5) + 0.5)
-        : 0.0;
-    float body = max(saturate(g / gw + 0.5), held) * (1.0 - aheadOfLead);
+    // Ink fades toward the paper's tone; the paper itself barely changes, so it reads as ink leaving, not a shade.
+    float3 paper = float3(0.973, 0.976, 0.976);
+    float3 rgb = mix(float3(old.rgb), paper, smoothstep(0.0, 0.75, lift) * 0.92);
+    // A cool, faint wetness over the wash.
+    float wet = (1.0 - smoothstep(0.6, 1.0, s)) * smoothstep(-0.2, 0.3, s);
+    rgb = mix(rgb, float3(0.86, 0.885, 0.9), wet * 0.10);
+    // The tide line: a soft, faint rim where the water reaches, darker on its outer side like a drying edge; strong
+    // enough to see the wash move, never a crease.
+    float rim = s - 0.9 - mottle * 0.04;
+    float tideLine = smoothstep(-0.12, 0.0, rim) * (1.0 - smoothstep(0.0, 0.05, rim)) * tide;
+    rgb = mix(rgb, float3(0.70, 0.72, 0.74), tideLine * 0.16);
 
-    float thinning = 1.0 - smoothstep(threshold, threshold + 0.16, marble);
-    // Pale veins: a marble contour a little inside the ink, so they follow the same curls as the openings.
-    float vein = 1.0 - smoothstep(0.004, 0.016, abs(marble - (threshold + 0.3)));
-    float paleVein = vein * 0.6 * smoothstep(-0.1, 0.3, s) * smoothstep(1.0, 0.75, s) * (1.0 - aheadOfLead);
-
-    // Graphite laid with the side of a pencil: grey, not black, with per-pixel grain, a directional tooth that
-    // runs a little off the sweep like hatching, and paper specks the graphite skipped.
-    // Hashed per device pixel (positions are points at 2x), so the grain doesn't read as 2 px blocks.
-    float grain = hash1(floor(position * 2.0), seed) - 0.5;
-    float2 hatchDir = normalize(sweep + acrossDir * 0.45);
-    float2 hp = float2(dot(position, hatchDir), dot(position, float2(-hatchDir.y, hatchDir.x)));
-    float tooth = gnoise(hp * float2(0.09, 0.55), seed + 91.0);
-    float skip = smoothstep(0.93, 0.99, hash1(floor(position * 1.5), seed + 7.0));
-    float density = fbm(q * 4.0 + w * 2.5, seed + 71.0, 3);
-    float3 deep = float3(0.227);       // #3A3A3A
-    float3 mid = float3(0.361);        // #5C5C5C
-    float3 ink = mix(deep, mid, clamp(0.25 + density * 1.6 + thinning * 0.4, 0.0, 1.0));
-    ink += grain * 0.14 + tooth * 0.09;
-    ink = mix(ink, float3(0.80, 0.81, 0.83), skip * 0.35);
-    float3 pale = float3(0.74, 0.75, 0.765);
-    ink = mix(ink, pale, paleVein * 0.85);
-    float inkAlpha = 1.0 - paleVein * 0.35;
-
-    // Islands: a few round or oval flecks just ahead of the band, from thresholded low-octave noise.
-    // Kept free of the edge's antialiasing so fwidth below doesn't blur the seam where a fleck meets the band.
-    float islandZone = smoothstep(localLead + islandReach, localLead + islandReach * 0.2, leadField);
-    // Islands shrink with distance from the band rather than fading, so each fleck stays solid ink.
-    float blob = fbm(float2(along * 11.0, across * 13.0) + w * 1.5, seed + 83.0, 2);
-    float islandG = blob - 0.12 - 0.45 * (1.0 - islandZone);
-    float island = saturate(islandG / max(fwidth(islandG), 1e-5) + 0.5) * step(0.001, islandZone);
-
-    float inkCover = saturate((body * inkAlpha + aheadOfLead * island) * inkOpacity);
-    float oldCover = aheadOfLead * (1.0 - island * inkOpacity);
-
-    // Ink bleeding into wet paper: a faint grey tint on the old page right at the edge.
-    float halo = exp(-max(leadField - localLead, 0.0) / 0.004) * aheadOfLead * 0.03 * inkOpacity;
-    half3 oldRGB = old.rgb * half(1.0 - halo);
-
-    half3 rgb = oldRGB * half(oldCover) + half3(ink) * half(inkCover);
-    half alpha = old.a * half(oldCover) + half(inkCover);
-    return half4(rgb, alpha);
+    // Once the ink is off, the old sheet goes and the new notebook's page shows. While the swap is still running
+    // (solid), nothing behind may show, so the wash only lightens.
+    float alpha = max(1.0 - smoothstep(0.55, 0.95, lift), solid);
+    return half4(half3(rgb) * half(alpha), half(alpha));
 }
