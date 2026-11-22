@@ -229,3 +229,48 @@ final class PalmTouchObserver: UIGestureRecognizer {
         if !stillDown { state = .failed }
     }
 }
+
+// Finger ink on the iPhone, watched like the Pencil's for live writing: one finger's points as it moves, and the end
+// when it lifts or a second finger turns the touch into a scroll.
+@MainActor
+final class FingerPointObserver: UIGestureRecognizer {
+    var onPoints: ([CGPoint], _ ended: Bool) -> Void = { _, _ in }
+    private var tracking: UITouch?
+
+    init() {
+        super.init(target: nil, action: nil)
+        allowedTouchTypes = [NSNumber(value: UITouch.TouchType.direct.rawValue)]
+        cancelsTouchesInView = false
+        delaysTouchesBegan = false
+        delaysTouchesEnded = false
+    }
+
+    override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent) {
+        guard tracking == nil, (event.allTouches?.count ?? touches.count) == 1, let touch = touches.first else {
+            finish()
+            return
+        }
+        tracking = touch
+        onPoints([touch.location(in: view)], false)
+    }
+
+    override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent) {
+        guard let tracking, touches.contains(tracking) else { return }
+        onPoints((event.coalescedTouches(for: tracking) ?? [tracking]).map { $0.location(in: view) }, false)
+    }
+
+    override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent) { finish() }
+
+    override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent) { finish() }
+
+    private func finish() {
+        if tracking != nil { onPoints([], true) }
+        tracking = nil
+        state = .failed
+    }
+
+    override func reset() {
+        super.reset()
+        tracking = nil
+    }
+}

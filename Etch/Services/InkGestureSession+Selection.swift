@@ -328,6 +328,7 @@ extension InkGestureSession {
         let placed = !moved ? drag.originals : drag.originals.map {
             drag.reshapes && !ShapeFill.isFill($0) ? Self.reshaped($0, by: drag.transform) : Self.copy($0, transformedBy: drag.transform)
         }
+        if moved { followTypedBlocks(on: drag.pageID, from: drag.originals.map(\.id), to: placed.map(\.id)) }
         let current = environment.drawing(drag.pageID)
         if !placed.isEmpty { environment.applyDrawing(PKDrawing(strokes: current.strokes + placed), drag.pageID) }
         let imagesBefore = environment.images(drag.pageID)

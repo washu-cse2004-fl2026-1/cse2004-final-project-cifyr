@@ -65,7 +65,9 @@ struct NotebookSwitcherView: View {
             .padding(.horizontal, -8)
             footer
         }
-        .frame(width: 500)
+        // The iPhone's index spans its screen.
+        .frame(width: EtchDevice.isPhone ? nil : 500)
+        .frame(maxWidth: EtchDevice.isPhone ? .infinity : nil)
         .padding(.top, 6)
         .modifier(SwitcherSheetStyle())
         .accessibilityElement(children: .contain)
@@ -212,8 +214,8 @@ struct NotebookSwitcherView: View {
 
     private var footer: some View {
         HStack(spacing: 4) {
-            footerButton("import pdf", icon: .importPage, id: "switcher-import-pdf") { importingPDF = true }
-            footerButton("new section", icon: .newFolder, id: "switcher-new-folder") { sheet = .newFolder }
+            footerButton(EtchDevice.isPhone ? "pdf" : "import pdf", icon: .importPage, id: "switcher-import-pdf") { importingPDF = true }
+            footerButton(EtchDevice.isPhone ? "section" : "new section", icon: .newFolder, id: "switcher-new-folder") { sheet = .newFolder }
             footerButton("settings", icon: .settings, id: "switcher-settings") { sheet = .settings }
             Spacer(minLength: 0)
             if GCKeyboard.coalesced != nil {

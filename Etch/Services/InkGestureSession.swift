@@ -137,6 +137,11 @@ final class InkGestureSession: ObservableObject {
     @Published var typing: TypingRequest?
     var dictationListener: DictationListening?
     var dictationInk: (ink: PKInk, width: CGFloat)?
+    // The iPhone: finger ink is only ink (no glyphs read), and a tap on writing picks up its line to drag.
+    var plainInk = false
+    var selectsWritingOnTap = false
+    // Text typed on this page while it's open, as written, so a tap on any of it picks up the whole block.
+    var typedBlocks: [UUID: [Set<UUID>]] = [:]
 
     @Published var proposal: InkGestureActiveProposal? {
         didSet { refreshPendingSelection() }
@@ -320,7 +325,7 @@ final class InkGestureSession: ObservableObject {
         #endif
         var commit = NotebookStrokeCommit(pageID: pageID, before: before, after: after)
         guard !commit.addedStrokes.isEmpty || !commit.removedStrokeIDs.isEmpty else { return }
-        noteWritingRun(commit)
+        if !plainInk { noteWritingRun(commit) }
         reviewLearnerWork()
         // A tap on a line opens the menu only while that line is the last thing written.
         recentLine = nil
@@ -376,6 +381,15 @@ final class InkGestureSession: ObservableObject {
             endSelection()
         }
         if menu != nil { closeMenu() }
+        if plainInk {
+            logger.debug("Plain ink on page \(pageID.uuidString, privacy: .public): +\(commit.addedStrokes.count) -\(commit.removedStrokeIDs.count), no gestures read")
+            if commit.addedStrokes.isEmpty {
+                recordErasure(commit)
+            } else {
+                recordDrawingChange(pageID: pageID, before: commit.before, after: commit.after, name: "Write", changed: true)
+            }
+            return
+        }
 
         if let deferred {
             deferredFlushTask?.cancel()
@@ -598,6 +612,7 @@ final class InkGestureSession: ObservableObject {
         guard let current = proposal else {
             if let pageID, uncheck(at: point, pageID: pageID, padding: padding) { return }
             if openMenuFromRecentLine(pageID: pageID, point: point, padding: padding) { return }
+            if selectsWritingOnTap, let pageID, selectWriting(at: point, pageID: pageID, tolerance: padding * 0.6) { return }
             if let pageID { selectObject(at: point, pageID: pageID, tolerance: padding * 0.6) }
             return
         }

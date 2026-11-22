@@ -233,7 +233,7 @@ extension PagedNotebookCanvasContainerView: UIGestureRecognizerDelegate {
         if mine || selectionRecognizers.contains(where: { $0 === otherGestureRecognizer }) {
             let other = mine ? otherGestureRecognizer : gestureRecognizer
             return selectionRecognizers.contains { $0 === other } || fingerTapRecognizers.contains { $0 === other } ||
-                other is PencilTouchObserver || other is PalmTouchObserver
+                other is PencilTouchObserver || other is PalmTouchObserver || other is FingerPointObserver
         }
         return true
     }

@@ -122,7 +122,7 @@ struct InkGestureOverlay: View {
                     let fillable = session.fillableSelection
                     let style = session.selectionStyle
                     let isArea = session.selection?.isArea == true
-                    let width = SelectionActionBar.width(isArea: isArea, restyles: style != nil, fillable: fillable != nil, solves: !isArea && session.selectionLooksLikeMath)
+                    let width = SelectionActionBar.width(isArea: isArea, restyles: style != nil, fillable: fillable != nil, solves: !isArea && !EtchDevice.isPhone && session.selectionLooksLikeMath)
                     let position = palettePosition(for: frame, width: width)
                     SelectionActionBar(
                         isArea: isArea,
@@ -146,11 +146,11 @@ struct InkGestureOverlay: View {
                             }
                         },
                         ink: style.map { style in (style.ink, { ink in act { session.recolorSelection(to: ink) } }) },
-                        weight: style.map { _ in { step in act { session.reweightSelection(by: step) } } },
+                        weight: EtchDevice.isPhone ? nil : style.map { _ in { step in act { session.reweightSelection(by: step) } } },
                         fill: fillable.map { target in (target.ink, { ink in act { session.fillSelection(with: ink) } }) },
                         // Room above for the fan's captions, or it opens below.
                         fansDown: position.y - SelectionActionBar.height / 2 < 150,
-                        onSolve: isArea || !session.selectionLooksLikeMath ? nil : { act(session.solveSelection) }
+                        onSolve: isArea || EtchDevice.isPhone || !session.selectionLooksLikeMath ? nil : { act(session.solveSelection) }
                     )
                     .graphiteSketchIn(from: .top, seed: "selection-palette")
                     .position(position)
@@ -222,12 +222,15 @@ struct InkGestureOverlay: View {
     private func palettePosition(for frame: CGRect, width: CGFloat) -> CGPoint {
         let viewport = canvasController.viewportSize
         let half = width / 2
-        let railInset: CGFloat = 82
+        // The iPhone has no island beside the page, but a bar along its top and its bottom.
+        let railInset: CGFloat = EtchDevice.isPhone ? 12 : 82
         let minX = (writingHand == WritingHand.left.rawValue ? 16 : railInset) + half
         let maxX = viewport.width - (writingHand == WritingHand.left.rawValue ? railInset : 16) - half
         let x = min(max(frame.midX, minX), max(minX, maxX))
+        let top: CGFloat = EtchDevice.isPhone ? 130 : 72
+        let bottom: CGFloat = EtchDevice.isPhone ? 130 : 40
         let above = frame.minY - 58
-        let y = above - SelectionActionBar.height / 2 >= 72 ? above : min(frame.maxY + 58, viewport.height - 40)
+        let y = above - SelectionActionBar.height / 2 >= top ? above : min(frame.maxY + 58, viewport.height - bottom)
         return CGPoint(x: x, y: y)
     }
 

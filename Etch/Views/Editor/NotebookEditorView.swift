@@ -17,6 +17,9 @@ struct NotebookEditorView: View {
     // Writing together in a shared notebook; inactive for everything else.
     @StateObject private var liveWriting = LiveWriting()
     @State private var sharingNotebook: Notebook?
+    @State private var phoneMode: PhoneEditorMode = .read
+    @State private var phoneText = ""
+    @State private var writeOn: (ink: WriteOnInk, started: Date)?
     // Each page's ink. A reference, so ink the canvas drew (and already shows) doesn't re-render the whole editor on
     // every stroke; changes the canvas must be handed bump `drawingsRevision` instead.
     @State private var drawings = PageDrawings()
@@ -144,17 +147,30 @@ struct NotebookEditorView: View {
                 LiveInkOverlay(live: live, viewport: canvasController.viewport, controller: canvasController)
                     .ignoresSafeArea()
             }
-            livePresence
-                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
-                .padding(.top, 6)
-                .padding(.trailing, 64)
-                .environment(\.colorScheme, .light)
-                .zIndex(1)
-            // Paper is always light, so chrome that floats on it stays light too. Above the index's wash, so the
-            // pens and undo stay in reach while it's open.
-            minimalChrome
-                .environment(\.colorScheme, .light)
-                .zIndex(2)
+            if let writeOn {
+                WriteOnOverlay(writing: writeOn.ink, started: writeOn.started, viewport: canvasController.viewport, controller: canvasController)
+                    .ignoresSafeArea()
+            }
+            if EtchDevice.isPhone {
+                // Out of the way while the notebook list covers the page; a tap beside the list closes it.
+                if !showingSwitcher {
+                    phoneChrome
+                        .environment(\.colorScheme, .light)
+                        .zIndex(2)
+                }
+            } else {
+                livePresence
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
+                    .padding(.top, 6)
+                    .padding(.trailing, 64)
+                    .environment(\.colorScheme, .light)
+                    .zIndex(1)
+                // Paper is always light, so chrome that floats on it stays light too. Above the index's wash, so the
+                // pens and undo stay in reach while it's open.
+                minimalChrome
+                    .environment(\.colorScheme, .light)
+                    .zIndex(2)
+            }
 
 
             if let statusMessage {
@@ -165,8 +181,10 @@ struct NotebookEditorView: View {
                     .transition(.graphiteSketch(from: .leading, seed: "status"))
             }
 
-            binderMarks
-                .environment(\.colorScheme, .light)
+            if !EtchDevice.isPhone {
+                binderMarks
+                    .environment(\.colorScheme, .light)
+            }
 
             if showingSwitcher {
                 // The page fades back under the index rather than going dark.
@@ -194,14 +212,16 @@ struct NotebookEditorView: View {
                 .transition(.graphiteSketch(from: .top, seed: "switcher"))
             }
 
-            // Above the index, so the corner that opened it also closes it.
-            BinderDogEar(indexOpen: showingSwitcher) { setSwitcher(visible: !showingSwitcher) }
-                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
-                .environment(\.colorScheme, .light)
+            if !EtchDevice.isPhone {
+                // Above the index, so the corner that opened it also closes it.
+                BinderDogEar(indexOpen: showingSwitcher) { setSwitcher(visible: !showingSwitcher) }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
+                    .environment(\.colorScheme, .light)
 
-            // Above the notebook list, so the last tour step can be finished with the list open.
-            onboardingLayer
-                .zIndex(3)
+                // Above the notebook list, so the last tour step can be finished with the list open.
+                onboardingLayer
+                    .zIndex(3)
+            }
 
             if isExporting {
                 ProgressView("Preparing export")
@@ -411,7 +431,7 @@ struct NotebookEditorView: View {
             kind: tools.tool,
             color: tools.color,
             width: tools.penWidth,
-            fingerDrawing: Self.fingerDrawsForUITests,
+            fingerDrawing: Self.fingerDrawsForUITests || (EtchDevice.isPhone && phoneMode == .draw),
             readOnly: isReadOnly
         )
     }
@@ -419,6 +439,83 @@ struct NotebookEditorView: View {
     // Shared with this account to view: the page takes no ink.
     private var isReadOnly: Bool {
         liveWriting.isActive ? !liveWriting.canWrite : notebook?.canEdit == false
+    }
+
+    // The iPhone's chrome: the notebook's name (the way to other notebooks) and who's here along the top, and the
+    // bar for typing, drawing and undo along the bottom, above the keyboard while typing.
+    private var phoneChrome: some View {
+        VStack(spacing: 0) {
+            PhoneTopBar(title: notebook?.name ?? "", subtitle: phoneSubtitle, onNotebooks: { setSwitcher(visible: true) },
+                        presence: AnyView(livePresence))
+                .padding(.top, 4)
+            Spacer(minLength: 0)
+            Group {
+                if phoneMode == .type {
+                    PhoneComposer(text: $phoneText, onWrite: writeTypedText, onCancel: {
+                        phoneText = ""
+                        phoneMode = .read
+                    })
+                } else {
+                    PhoneBottomBar(
+                        mode: $phoneMode,
+                        tools: tools,
+                        canWrite: !isReadOnly,
+                        canUndo: history.canUndo,
+                        canRedo: history.canRedo,
+                        onUndo: { session.undo() },
+                        onRedo: { session.redo() }
+                    )
+                }
+            }
+            .padding(.horizontal, 12)
+            .padding(.bottom, 8)
+        }
+        .onChange(of: phoneMode) { old, new in
+            logger.info("Phone editor mode \(String(describing: old), privacy: .public) -> \(String(describing: new), privacy: .public)")
+            if new != .read { settleGestures() }
+        }
+        .onChange(of: isReadOnly) { _, readOnly in if readOnly { phoneMode = .read } }
+    }
+
+    private var phoneSubtitle: String? {
+        if let from = notebook?.sharedFrom {
+            let who = from.ownerEmail ?? "someone"
+            return from.role == .view ? "\(who) · view only" : "shared by \(who)"
+        }
+        return notebook?.folderID.flatMap { id in store.library.folders.contains { $0.id == id } ? store.library.folderPath(id) : nil }
+    }
+
+    // Lays the text out on the next empty line in view, draws it on, then writes it and leaves it picked up to drag.
+    private func writeTypedText() {
+        let text = phoneText
+        guard let pageID = activePageID ?? orderedPages.first?.id else {
+            logger.notice("Typed text with no page on screen; nothing written")
+            return
+        }
+        guard drawings.isLoaded(pageID) else {
+            showStatus("This page is still opening")
+            return
+        }
+        let ink = PKInk(DrawingToolConfiguration.penInk, color: tools.color)
+        guard let typed = session.layTyped(text, pageID: pageID, ink: ink, width: CGFloat(tools.penWidth)) else {
+            showStatus("Couldn't fit that on this page")
+            return
+        }
+        phoneText = ""
+        phoneMode = .read
+        let writing = WriteOnInk(typed: typed, color: tools.color, width: CGFloat(tools.penWidth))
+        guard !reduceMotion else {
+            session.placeTyped(typed)
+            showStatus("Drag it where you want it")
+            return
+        }
+        writeOn = (writing, .now)
+        Task { @MainActor in
+            try? await Task.sleep(for: .seconds(writing.duration))
+            session.placeTyped(typed)
+            if writeOn?.ink.id == writing.id { writeOn = nil }
+            showStatus("Drag it where you want it")
+        }
     }
 
     // Who's here and the share button: shown for a shared notebook, and for one's own when signed in to sync.
@@ -509,6 +606,7 @@ struct NotebookEditorView: View {
     }
 
     private var statusBottomPadding: CGFloat {
+        if EtchDevice.isPhone { return 96 }
         if store.tour != nil { return 210 }
         return hasCompletedInkGuide ? 24 : 112
     }
@@ -737,6 +835,8 @@ struct NotebookEditorView: View {
     }
 
     private func configureSession() {
+        session.plainInk = EtchDevice.isPhone
+        session.selectsWritingOnTap = EtchDevice.isPhone
         session.environment = InkGestureSession.Environment(
             drawing: { pageID in drawings[pageID] ?? PKDrawing() },
             applyDrawing: { drawing, pageID in applyDrawing(drawing, to: pageID) },

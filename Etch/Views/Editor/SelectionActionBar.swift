@@ -40,7 +40,8 @@ struct SelectionActionBar: View {
     // whole bar on screen and off the island.
     static func width(isArea: Bool, restyles: Bool, fillable: Bool, solves: Bool = false) -> CGFloat {
         let buttons: CGFloat = (isArea ? 2 : 3) + (solves ? 1 : 0)
-        let restyle: CGFloat = restyles ? 13 + CGFloat(inks.count) * 34 + 2 * 36 : 0
+        // The iPhone's bar leaves out the weights to fit across its screen.
+        let restyle: CGFloat = restyles ? 13 + CGFloat(inks.count) * 34 + (EtchDevice.isPhone ? 0 : 2 * 36) : 0
         let fills: CGFloat = fillable ? 13 + CGFloat(ShapeFill.inks.count) * 34 : 0
         return 16 + buttons * 60 + 4 + restyle + fills
     }

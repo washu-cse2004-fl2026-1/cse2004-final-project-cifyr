@@ -89,8 +89,9 @@ struct RootView: View {
         }
         .environmentObject(inkblot)
         .inkblotTransition(inkblot)
-        // The page runs to the top edge like a sheet of paper; the clock and battery would sit on the index tab.
-        .statusBarHidden(true)
+        // The page runs to the top edge like a sheet of paper; the clock and battery would sit on the index tab. The
+        // iPhone keeps them: its top bar sits below them.
+        .statusBarHidden(!EtchDevice.isPhone)
         .persistentSystemOverlays(.hidden)
         // A palm sliding off the bottom edge mid-stroke shouldn't send the app home.
         .defersSystemGestures(on: .bottom)

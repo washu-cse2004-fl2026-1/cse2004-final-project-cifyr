@@ -108,6 +108,8 @@ final class PagedNotebookCanvasContainerView: UIView {
     let edgeSwipe = UIScreenEdgePanGestureRecognizer()
     var holdPreviewTimeout: Task<Void, Never>?
     let palmTouches = PalmTouchObserver()
+    // Off unless fingers draw (the iPhone); then they stream to live writing as the Pencil's touches do.
+    let fingerPoints = FingerPointObserver()
     // Re-zooming PencilKit's canvas while a stroke is live drops ink, so a zoom change waits for the lift.
     var renderScaleWaitsForLift = false
     // The zoom ink renders at once the page is at rest; pages take it as they come near the screen.
@@ -225,6 +227,10 @@ final class PagedNotebookCanvasContainerView: UIView {
         }
         #endif
         addGestureRecognizer(pencilTouches)
+        fingerPoints.delegate = self
+        fingerPoints.onPoints = { [weak self] points, ended in self?.livePoints(points, ended: ended) }
+        fingerPoints.isEnabled = false
+        addGestureRecognizer(fingerPoints)
 
         // Between words the scroll view listens again, and a resting palm that shifts would drag or zoom the page.
         palmTouches.delegate = self
@@ -421,6 +427,7 @@ final class PagedNotebookCanvasContainerView: UIView {
 
     private func configureFingerInput() {
         let touches = configuration.fingerDrawing ? 2 : 1
+        if fingerPoints.isEnabled != configuration.fingerDrawing { fingerPoints.isEnabled = configuration.fingerDrawing }
         if scrollView.panGestureRecognizer.minimumNumberOfTouches != touches {
             scrollView.panGestureRecognizer.minimumNumberOfTouches = touches
         }
