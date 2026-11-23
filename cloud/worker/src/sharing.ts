@@ -118,6 +118,14 @@ export class NotebookRoom extends DurableObject<MeterEnv> {
     return Object.values(members);
   }
 
+  // A device saved the notebook's files: the others open in it sync now. Nothing is sent to an empty room.
+  async saved(): Promise<void> {
+    const sockets = this.ctx.getWebSockets();
+    if (sockets.length === 0) return;
+    this.broadcast({ t: "saved", from: "server" });
+    console.log("Told the room a notebook was saved", { peers: sockets.length });
+  }
+
   async unshare(email: string): Promise<{ members: Member[]; info?: RoomInfo }> {
     const members = await this.memberMap();
     delete members[email];

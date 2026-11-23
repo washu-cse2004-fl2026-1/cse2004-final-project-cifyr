@@ -74,7 +74,18 @@ function corsHeaders(request: Request, env: Env): Record<string, string> {
   };
 }
 
-async function route(request: Request, env: Env): Promise<Response> {
+// A write to a notebook's files tells whoever has it open live, so their devices fetch it now instead of at their next
+// poll: an iPad hears about the web's edits as soon as the phone's.
+function announceSaved(env: Env, ctx: ExecutionContext | undefined, owner: string, path: string): void {
+  const notebookID = /^notebooks\/([^/]+)\//.exec(path)?.[1];
+  if (!notebookID) return;
+  const poke = room(env, owner, notebookID).saved().catch((err: unknown) => {
+    console.error("Couldn't tell the room a notebook was saved", { notebook: notebookID, err: String(err) });
+  });
+  if (ctx) ctx.waitUntil(poke);
+}
+
+async function route(request: Request, env: Env, ctx?: ExecutionContext): Promise<Response> {
   const url = new URL(request.url);
   let path: string;
   try {
@@ -115,8 +126,11 @@ async function route(request: Request, env: Env): Promise<Response> {
         const object = await readFile(env, user, file);
         return new Response(object.body, { headers: { etag: object.httpEtag, "content-length": String(object.size) } });
       }
-      case "PUT":
-        return json(await writeFile(env, user, file, await request.arrayBuffer(), request.headers.get("if-match"), checkWriter(request.headers.get("x-etch-writer"))));
+      case "PUT": {
+        const written = await writeFile(env, user, file, await request.arrayBuffer(), request.headers.get("if-match"), checkWriter(request.headers.get("x-etch-writer")));
+        announceSaved(env, ctx, user, file);
+        return json(written);
+      }
       case "DELETE":
         await deleteTombstone(env, user, file);
         return new Response(null, { status: 204 });
@@ -132,7 +146,7 @@ async function route(request: Request, env: Env): Promise<Response> {
       return json({ resolved: await resolveConflicts(env, user, file, only === null ? undefined : only.split(",").filter(Boolean)) });
     }
   }
-  const sharing = await routeSharing(request, env, identity, path, url);
+  const sharing = await routeSharing(request, env, identity, path, url, ctx);
   if (sharing) return sharing;
   return json({ error: `No route for ${request.method} ${url.pathname}` }, 404);
 }
@@ -150,7 +164,7 @@ async function access(env: Env, identity: Identity, owner: string, notebookID: s
   return role;
 }
 
-async function routeSharing(request: Request, env: Env, identity: Identity, path: string, url: URL): Promise<Response | null> {
+async function routeSharing(request: Request, env: Env, identity: Identity, path: string, url: URL, ctx?: ExecutionContext): Promise<Response | null> {
   const user = identity.userID;
   const own = /^\/v1\/shares\/([^/]+)$/.exec(path);
   if (own) {
@@ -217,8 +231,10 @@ async function routeSharing(request: Request, env: Env, identity: Identity, path
       if (request.method === "PUT") {
         if (role === "view") throw new ShareError("This notebook is shared with you to view, not to edit", 403);
         const target = sharedPath(notebookID, file, true);
-        return json(await writeFile(env, owner, target, await request.arrayBuffer(), request.headers.get("if-match"),
-          checkWriter(request.headers.get("x-etch-writer")), true));
+        const written = await writeFile(env, owner, target, await request.arrayBuffer(), request.headers.get("if-match"),
+          checkWriter(request.headers.get("x-etch-writer")), true);
+        announceSaved(env, ctx, owner, target);
+        return json(written);
       }
     }
     if (kind === "conflicts" && file) {
@@ -266,11 +282,11 @@ export default {
     ctx.waitUntil(recount(env));
   },
 
-  async fetch(request: Request, env: Env): Promise<Response> {
+  async fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
     const cors = corsHeaders(request, env);
     if (request.method === "OPTIONS") return new Response(null, { status: 204, headers: cors });
     try {
-      const response = await route(request, env);
+      const response = await route(request, env, ctx);
       for (const [name, value] of Object.entries(cors)) response.headers.set(name, value);
       return response;
     } catch (error) {

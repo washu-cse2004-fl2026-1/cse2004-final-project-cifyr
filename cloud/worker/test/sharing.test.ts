@@ -221,6 +221,26 @@ describe("live writing", () => {
     for (const s of [ipad, phone]) s.ws.close(1000);
   });
 
+  it("tells the devices open in a notebook when another one saves it, whichever route it wrote through", async () => {
+    const [owner, editor] = [await person(), await person()];
+    const notebook = crypto.randomUUID().toUpperCase();
+    await share(owner, notebook, editor.email, "edit");
+    const ipad = (await connect(owner, owner, notebook)) as Socket;
+    await ipad.next("welcome");
+
+    // The web saves the owner's page: the iPad, open in it, hears so at once.
+    expect((await put(owner.token, `/v1/files/notebooks/${notebook}/drawings/P.drawing`, "ink")).status).toBe(200);
+    expect((await ipad.next("saved")).from).toBe("server");
+    // An editor's save through the shared route reaches the owner's room too.
+    expect((await put(editor.token, `/v1/shared/${owner.userID}/${notebook}/files/notebooks/${notebook}/drawings/P.drawing`, "more")).status).toBe(200);
+    await ipad.next("saved");
+    // Files outside a notebook tell nobody.
+    await put(owner.token, "/v1/files/folders/F.json", "{}");
+    await settle();
+    expect(ipad.messages.some((m) => m.t === "saved")).toBe(false);
+    ipad.ws.close(1000);
+  });
+
     it("closes a socket whose share was taken away", async () => {
     const [owner, editor, stranger] = [await person(), await person(), await person()];
     const notebook = crypto.randomUUID().toUpperCase();
