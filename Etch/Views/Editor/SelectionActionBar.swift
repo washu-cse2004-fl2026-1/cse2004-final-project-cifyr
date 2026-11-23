@@ -36,63 +36,88 @@ struct SelectionActionBar: View {
     var onEdit: (() -> Void)?
 
     static let inks = IslandInkFan.inks
-    static let height: CGFloat = 64
 
     // Captioned 60 pt buttons, the dot and weight groups after their dividers, and the padding: the overlay keeps the
     // whole bar on screen and off the island.
     static func width(isArea: Bool, restyles: Bool, fillable: Bool, solves: Bool = false, edits: Bool = false) -> CGFloat {
         let buttons: CGFloat = (isArea ? 2 : 3) + (solves ? 1 : 0) + (edits ? 1 : 0)
-        // The iPhone's bar leaves out the weights to fit across its screen.
-        let restyle: CGFloat = restyles ? 13 + CGFloat(inks.count) * 34 + (EtchDevice.isPhone ? 0 : 2 * 36) : 0
+        // The iPhone's bar leaves out the weights and puts the swatches on their own row, under the actions.
+        let restyle: CGFloat = restyles ? (EtchDevice.isPhone ? 0 : 13) + CGFloat(inks.count) * 34 + (EtchDevice.isPhone ? 0 : 2 * 36) : 0
         let fills: CGFloat = fillable ? 13 + CGFloat(ShapeFill.inks.count) * 34 : 0
+        if EtchDevice.isPhone { return 16 + max(buttons * 60 + 4, restyle + fills) }
         return 16 + buttons * 60 + 4 + restyle + fills
     }
 
+    // The iPhone is too narrow for one row: the swatches go on a second row under the actions.
+    static var height: CGFloat { EtchDevice.isPhone ? 108 : 64 }
+
     var body: some View {
-        HStack(spacing: 2) {
-            if let onEdit {
-                paletteButton("Edit text", caption: "edit", identifier: "selection-edit-text", action: onEdit) {
-                    Text("Aa")
-                        .font(.system(size: 19, weight: .medium, design: .serif))
-                        .foregroundStyle(GraphitePalette.graphite)
+        Group {
+            if EtchDevice.isPhone {
+                VStack(spacing: 0) {
+                    HStack(spacing: 2) { actions }
+                    if ink != nil || fill != nil {
+                        HStack(spacing: 2) { swatches(divided: false) }
+                            .frame(height: 40)
+                    }
                 }
-            }
-            paletteButton("Copy", caption: "copy", identifier: "selection-copy", action: onCopy) {
-                ChromeGlyph(.copy, size: 24, seed: "selection-copy")
-            }
-            SelectionFanButton(actions: isArea ? [.picture, .share] : SelectionFanAction.allCases, fansDown: fansDown, onPick: onFan)
-            if !isArea {
-                paletteButton("Delete", caption: "delete", identifier: "selection-delete", role: .destructive, action: onDelete) {
-                    GraphiteIcon(.trash, size: 24, ink: .pencilRed, seed: "selection-delete")
-                }
-            }
-            if let onSolve {
-                paletteButton("Solve", caption: "solve", identifier: "selection-solve", action: onSolve) {
-                    Text("x=")
-                        .font(.system(size: 19, weight: .medium, design: .serif).italic())
-                        .foregroundStyle(GraphitePalette.graphite)
-                }
-            }
-            if let ink {
-                divider("restyle")
-                ForEach(Self.inks, id: \.key) { color in
-                    inkDot(color, current: ink.current == color) { ink.pick(color) }
-                }
-                if let weight {
-                    weightButton(thicker: false) { weight(-1) }
-                    weightButton(thicker: true) { weight(1) }
-                }
-            }
-            if let fill {
-                divider("fill")
-                ForEach(ShapeFill.inks, id: \.key) { ink in
-                    fillDot(ink, current: fill.current == ink) { fill.pick(ink) }
+            } else {
+                HStack(spacing: 2) {
+                    actions
+                    swatches(divided: true)
                 }
             }
         }
         .padding(.horizontal, 8)
         .padding(.vertical, 3)
         .etchFloating(RoundedRectangle(cornerRadius: EtchTheme.Radius.card, style: .continuous), seed: "selection-bar")
+    }
+
+    @ViewBuilder
+    private var actions: some View {
+        if let onEdit {
+            paletteButton("Edit text", caption: "edit", identifier: "selection-edit-text", action: onEdit) {
+                Text("Aa")
+                    .font(.system(size: 19, weight: .medium, design: .serif))
+                    .foregroundStyle(GraphitePalette.graphite)
+            }
+        }
+        paletteButton("Copy", caption: "copy", identifier: "selection-copy", action: onCopy) {
+            ChromeGlyph(.copy, size: 24, seed: "selection-copy")
+        }
+        SelectionFanButton(actions: isArea ? [.picture, .share] : SelectionFanAction.allCases, fansDown: fansDown, onPick: onFan)
+        if !isArea {
+            paletteButton("Delete", caption: "delete", identifier: "selection-delete", role: .destructive, action: onDelete) {
+                GraphiteIcon(.trash, size: 24, ink: .pencilRed, seed: "selection-delete")
+            }
+        }
+        if let onSolve {
+            paletteButton("Solve", caption: "solve", identifier: "selection-solve", action: onSolve) {
+                Text("x=")
+                    .font(.system(size: 19, weight: .medium, design: .serif).italic())
+                    .foregroundStyle(GraphitePalette.graphite)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func swatches(divided: Bool) -> some View {
+        if let ink {
+            if divided { divider("restyle") }
+            ForEach(Self.inks, id: \.key) { color in
+                inkDot(color, current: ink.current == color) { ink.pick(color) }
+            }
+            if let weight {
+                weightButton(thicker: false) { weight(-1) }
+                weightButton(thicker: true) { weight(1) }
+            }
+        }
+        if let fill {
+            divider("fill")
+            ForEach(ShapeFill.inks, id: \.key) { ink in
+                fillDot(ink, current: fill.current == ink) { fill.pick(ink) }
+            }
+        }
     }
 
     private func divider(_ name: String) -> some View {

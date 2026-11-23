@@ -1,10 +1,38 @@
 import XCTest
 
-// The iPhone editor: typed text written in the hand and dragged, finger ink only in draw mode. Skipped on the iPad.
+// The iPhone editor wears the iPad's chrome (island, binder title, dog-ear) and a finger is the pen: it writes,
+// loops select, and typed text is written in the hand and dragged. Skipped on the iPad.
 final class PhoneUITests: XCTestCase {
     override func setUpWithError() throws {
         continueAfterFailure = false
         try XCTSkipUnless(UIDevice.current.userInterfaceIdiom == .phone, "iPhone only")
+    }
+
+    @MainActor
+    func testThePhoneHasTheIPadsChromeAndAFingerWrites() throws {
+        let app = launch()
+        let workspace = app.descendants(matching: .any)["notebook-pages-workspace"]
+        XCTAssertTrue(workspace.waitForExistence(timeout: 10))
+        XCTAssertTrue(waitFor(valueContaining: ", 0 strokes", of: workspace))
+        XCTAssertTrue(app.descendants(matching: .any)["tool-rail"].exists, "the island")
+        XCTAssertTrue(app.descendants(matching: .any)["binder-dog-ear"].exists, "the dog-ear")
+        XCTAssertFalse(app.buttons["phone-draw"].exists, "no draw mode to switch on")
+
+        let line = workspace.coordinate(withNormalizedOffset: CGVector(dx: 0.3, dy: 0.4))
+        line.press(forDuration: 0.05, thenDragTo: line.withOffset(CGVector(dx: 140, dy: 30)))
+        XCTAssertTrue(waitFor(valueContaining: ", 1 strokes", of: workspace), "a finger writes like the Pencil: \(workspace.value ?? "nil")")
+        keep(app, "Phone Finger Writes")
+        app.buttons["undo"].tap()
+        XCTAssertTrue(waitFor(valueContaining: ", 0 strokes", of: workspace), "the island's undo takes it back")
+    }
+
+    @MainActor
+    func testCircledInkIsSelectedOnThePhone() throws {
+        let app = launch(syntheticGesture: "hello")
+        let selection = app.descendants(matching: .any)["ink-selection"]
+        XCTAssertTrue(selection.waitForExistence(timeout: 8), "the loop is read as a selection")
+        XCTAssertTrue(app.buttons["Delete"].exists)
+        keep(app, "Phone Circled Ink")
     }
 
     @MainActor
@@ -25,6 +53,7 @@ final class PhoneUITests: XCTestCase {
         XCTAssertTrue(selection.waitForExistence(timeout: 5), "the written text comes up selected")
         let written = try XCTUnwrap(strokeCount(of: workspace))
         XCTAssertGreaterThan(written, 10, "written as strokes in the hand")
+        XCTAssertTrue(app.buttons["selection-edit-text"].exists, "typed text can be edited")
         keep(app, "Phone Typed Text Selected")
 
         let before = selection.frame
@@ -34,60 +63,18 @@ final class PhoneUITests: XCTestCase {
                       "the selection moved down: \(before) -> \(selection.frame)")
         XCTAssertEqual(strokeCount(of: workspace), written, "moving doesn't add or lose ink")
         keep(app, "Phone Typed Text Dragged")
-        let moved = selection.frame
 
         workspace.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.85)).tap()
         XCTAssertTrue(selection.waitForNonExistence(timeout: 3), "a tap on the page sets it down")
-
-        workspace.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: moved.minX + 6, dy: moved.midY)).tap()
-        // A tap near the text's first letter may land between strokes; the middle of the block is surer.
-        if !selection.waitForExistence(timeout: 2) {
-            workspace.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: moved.midX, dy: moved.midY)).tap()
-        }
-        XCTAssertTrue(selection.waitForExistence(timeout: 3), "a tap on the text picks it up again")
-        XCTAssertEqual(selection.frame.width, moved.width, accuracy: 8, "the whole typed block, not one letter")
-
-        workspace.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.85)).tap()
-        XCTAssertTrue(selection.waitForNonExistence(timeout: 3))
-        app.buttons["phone-undo"].tap()
-        app.buttons["phone-undo"].tap()
-        XCTAssertTrue(waitFor(valueContaining: ", 0 strokes", of: workspace), "undo takes back the move, then the text: \(workspace.value ?? "nil")")
+        XCTAssertEqual(strokeCount(of: workspace), written, "and leaves no dot behind")
     }
 
     @MainActor
-    func testAFingerDrawsOnlyInDrawMode() throws {
+    func testNotebooksAndSettingsOpenFromTheDogEar() throws {
         let app = launch()
         let workspace = app.descendants(matching: .any)["notebook-pages-workspace"]
         XCTAssertTrue(workspace.waitForExistence(timeout: 10))
-        XCTAssertTrue(waitFor(valueContaining: ", 0 strokes", of: workspace))
-
-        let start = workspace.coordinate(withNormalizedOffset: CGVector(dx: 0.3, dy: 0.45))
-        start.press(forDuration: 0.05, thenDragTo: start.withOffset(CGVector(dx: 120, dy: 20)))
-        sleep(1)
-        XCTAssertEqual(strokeCount(of: workspace), 0, "reading: a finger doesn't write")
-
-        app.buttons["phone-draw"].tap()
-        XCTAssertTrue(app.buttons["phone-draw-done"].waitForExistence(timeout: 3))
-        let line = workspace.coordinate(withNormalizedOffset: CGVector(dx: 0.3, dy: 0.4))
-        line.press(forDuration: 0.05, thenDragTo: line.withOffset(CGVector(dx: 140, dy: 30)))
-        XCTAssertTrue(waitFor(valueContaining: ", 1 strokes", of: workspace), "drawing: a finger writes: \(workspace.value ?? "nil")")
-        keep(app, "Phone Finger Drawing")
-
-        app.buttons["phone-eraser"].tap()
-        let across = workspace.coordinate(withNormalizedOffset: CGVector(dx: 0.45, dy: 0.32))
-        across.press(forDuration: 0.05, thenDragTo: across.withOffset(CGVector(dx: 0, dy: 120)))
-        XCTAssertTrue(waitFor(valueContaining: ", 0 strokes", of: workspace), "the eraser takes it off: \(workspace.value ?? "nil")")
-
-        app.buttons["phone-draw-done"].tap()
-        XCTAssertTrue(app.buttons["phone-type"].waitForExistence(timeout: 3), "back to reading")
-    }
-
-    @MainActor
-    func testNotebooksAndSettingsOpenFromTheTitle() throws {
-        let app = launch()
-        let workspace = app.descendants(matching: .any)["notebook-pages-workspace"]
-        XCTAssertTrue(workspace.waitForExistence(timeout: 10))
-        app.buttons["phone-notebooks"].tap()
+        app.descendants(matching: .any)["binder-dog-ear"].tap()
         let switcher = app.descendants(matching: .any)["notebook-switcher"]
         XCTAssertTrue(switcher.waitForExistence(timeout: 3))
         keep(app, "Phone Notebooks")
@@ -104,9 +91,10 @@ final class PhoneUITests: XCTestCase {
     // MARK: Helpers
 
     @MainActor
-    private func launch() -> XCUIApplication {
+    private func launch(syntheticGesture: String? = nil) -> XCUIApplication {
         XCUIDevice.shared.orientation = .portrait
         let app = XCUIApplication()
+        if let syntheticGesture { app.launchArguments += ["-EtchSyntheticGesture", syntheticGesture] }
         app.launchEnvironment["ETCH_UI_TEST_ROOT"] = "EtchUITests-\(UUID().uuidString)"
         app.launchArguments += ["-hasCompletedInkGuide", "YES", "-writingHand", "right", "-favoriteColorIndex", "0", "-inkColor", "black",
                                 "-penWidth", "3.5", "-gestureDiagnostics", "YES", "-EtchStillMotion", "YES"]

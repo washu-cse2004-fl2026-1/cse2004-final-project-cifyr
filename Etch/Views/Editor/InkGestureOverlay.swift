@@ -227,13 +227,13 @@ struct InkGestureOverlay: View {
     private func palettePosition(for frame: CGRect, width: CGFloat) -> CGPoint {
         let viewport = canvasController.viewportSize
         let half = width / 2
-        // The iPhone has no island beside the page, but a bar along its top and its bottom.
-        let railInset: CGFloat = EtchDevice.isPhone ? 12 : 82
+        // The iPhone's island is narrower room on a narrower screen.
+        let railInset: CGFloat = EtchDevice.isPhone ? 80 : 82
         let minX = (writingHand == WritingHand.left.rawValue ? 16 : railInset) + half
         let maxX = viewport.width - (writingHand == WritingHand.left.rawValue ? railInset : 16) - half
         let x = min(max(frame.midX, minX), max(minX, maxX))
-        let top: CGFloat = EtchDevice.isPhone ? 130 : 72
-        let bottom: CGFloat = EtchDevice.isPhone ? 130 : 40
+        let top: CGFloat = EtchDevice.isPhone ? 96 : 72
+        let bottom: CGFloat = EtchDevice.isPhone ? 40 : 40
         let above = frame.minY - 58
         let y = above - SelectionActionBar.height / 2 >= top ? above : min(frame.maxY + 58, viewport.height - bottom)
         return CGPoint(x: x, y: y)

@@ -153,25 +153,25 @@ struct NotebookEditorView: View {
                 WriteOnOverlay(writing: writeOn.ink, started: writeOn.started, viewport: canvasController.viewport, controller: canvasController)
                     .ignoresSafeArea()
             }
-            if EtchDevice.isPhone {
-                // Out of the way while the notebook list covers the page; a tap beside the list closes it.
-                if !showingSwitcher {
-                    phoneChrome
-                        .environment(\.colorScheme, .light)
-                        .zIndex(2)
-                }
-            } else {
-                livePresence
-                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
-                    .padding(.top, 6)
-                    .padding(.trailing, 64)
-                    .environment(\.colorScheme, .light)
-                    .zIndex(1)
-                // Paper is always light, so chrome that floats on it stays light too. Above the index's wash, so the
-                // pens and undo stay in reach while it's open.
+            // The iPhone wears the iPad's chrome: the island, the binder title and the dog-ear, with the finger as the pen.
+            livePresence
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
+                .padding(.top, 6)
+                .padding(.trailing, 64)
+                .environment(\.colorScheme, .light)
+                .zIndex(1)
+            // Paper is always light, so chrome that floats on it stays light too. Above the index's wash, so the
+            // pens and undo stay in reach while it's open.
+            // The phone's notebook list spans the screen, so the island steps aside while it's open.
+            if !(EtchDevice.isPhone && showingSwitcher) {
                 minimalChrome
                     .environment(\.colorScheme, .light)
                     .zIndex(2)
+            }
+            if EtchDevice.isPhone && phoneMode == .type {
+                phoneComposer
+                    .environment(\.colorScheme, .light)
+                    .zIndex(4)
             }
 
 
@@ -183,10 +183,8 @@ struct NotebookEditorView: View {
                     .transition(.graphiteSketch(from: .leading, seed: "status"))
             }
 
-            if !EtchDevice.isPhone {
-                binderMarks
-                    .environment(\.colorScheme, .light)
-            }
+            binderMarks
+                .environment(\.colorScheme, .light)
 
             if showingSwitcher {
                 // The page fades back under the index rather than going dark.
@@ -214,12 +212,12 @@ struct NotebookEditorView: View {
                 .transition(.graphiteSketch(from: .top, seed: "switcher"))
             }
 
-            if !EtchDevice.isPhone {
-                // Above the index, so the corner that opened it also closes it.
-                BinderDogEar(indexOpen: showingSwitcher) { setSwitcher(visible: !showingSwitcher) }
-                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
-                    .environment(\.colorScheme, .light)
+            // Above the index, so the corner that opened it also closes it.
+            BinderDogEar(indexOpen: showingSwitcher) { setSwitcher(visible: !showingSwitcher) }
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
+                .environment(\.colorScheme, .light)
 
+            if !EtchDevice.isPhone {
                 // Above the notebook list, so the last tour step can be finished with the list open.
                 onboardingLayer
                     .zIndex(3)
@@ -433,7 +431,8 @@ struct NotebookEditorView: View {
             kind: tools.tool,
             color: tools.color,
             width: tools.penWidth,
-            fingerDrawing: Self.fingerDrawsForUITests || (EtchDevice.isPhone && phoneMode == .draw),
+            // The iPhone has no Pencil: one finger writes, as the Pencil does on the iPad, and two scroll and zoom.
+            fingerDrawing: Self.fingerDrawsForUITests || EtchDevice.isPhone,
             readOnly: isReadOnly
         )
     }
@@ -445,47 +444,18 @@ struct NotebookEditorView: View {
 
     // The iPhone's chrome: the notebook's name (the way to other notebooks) and who's here along the top, and the
     // bar for typing, drawing and undo along the bottom, above the keyboard while typing.
-    private var phoneChrome: some View {
-        VStack(spacing: 0) {
-            PhoneTopBar(title: notebook?.name ?? "", subtitle: phoneSubtitle, onNotebooks: { setSwitcher(visible: true) },
-                        presence: AnyView(livePresence))
-                .padding(.top, 4)
-            Spacer(minLength: 0)
-            Group {
-                if phoneMode == .type {
-                    PhoneComposer(text: $phoneText, onWrite: writeTypedText, onCancel: {
-                        phoneText = ""
-                        editingTyped = nil
-                        phoneMode = .read
-                    })
-                } else {
-                    PhoneBottomBar(
-                        mode: $phoneMode,
-                        tools: tools,
-                        canWrite: !isReadOnly,
-                        canUndo: history.canUndo,
-                        canRedo: history.canRedo,
-                        onUndo: { session.undo() },
-                        onRedo: { session.redo() }
-                    )
-                }
-            }
-            .padding(.horizontal, 12)
-            .padding(.bottom, 8)
-        }
-        .onChange(of: phoneMode) { old, new in
-            logger.info("Phone editor mode \(String(describing: old), privacy: .public) -> \(String(describing: new), privacy: .public)")
-            if new != .read { settleGestures() }
-        }
+    // Typing on the iPhone: the composer rises over the page, and what's written lands in the learned hand.
+    private var phoneComposer: some View {
+        PhoneComposer(text: $phoneText, onWrite: writeTypedText, onCancel: {
+            phoneText = ""
+            editingTyped = nil
+            phoneMode = .read
+        })
+        .padding(.horizontal, 12)
+        .padding(.bottom, 8)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
+        .onAppear { settleGestures() }
         .onChange(of: isReadOnly) { _, readOnly in if readOnly { phoneMode = .read } }
-    }
-
-    private var phoneSubtitle: String? {
-        if let from = notebook?.sharedFrom {
-            let who = from.ownerEmail ?? "someone"
-            return from.role == .view ? "\(who) · view only" : "shared by \(who)"
-        }
-        return notebook?.folderID.flatMap { id in store.library.folders.contains { $0.id == id } ? store.library.folderPath(id) : nil }
     }
 
     // Lays the text out on the next empty line in view, draws it on, then writes it and leaves it picked up to drag.
@@ -614,7 +584,7 @@ struct NotebookEditorView: View {
     }
 
     private var statusBottomPadding: CGFloat {
-        if EtchDevice.isPhone { return 96 }
+        if EtchDevice.isPhone { return phoneMode == .type ? 150 : 24 }
         if store.tour != nil { return 210 }
         return hasCompletedInkGuide ? 24 : 112
     }
@@ -725,6 +695,21 @@ struct NotebookEditorView: View {
             .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { railToolFrame = $0 }
             .accessibilityLabel("Writing controls")
             .accessibilityValue("\(tools.tool.title), \(tools.colorName), \(inkWidthLabel(tools.penWidth)) point")
+
+            // The iPhone's one addition: typing, written in the learned hand.
+            if EtchDevice.isPhone && !isReadOnly {
+                FingerOnlyButton(action: {
+                    logger.info("Opening the composer from the island")
+                    phoneMode = .type
+                }, name: "Type") {
+                    Text("Aa")
+                        .font(.system(size: 20, weight: .medium, design: .serif))
+                        .foregroundStyle(GraphitePalette.graphite)
+                        .frame(width: 30, height: 30)
+                }
+                .accessibilityLabel("Type text")
+                .accessibilityIdentifier("phone-type")
+            }
 
             // An endless canvas is easy to get lost on; this flies back to the ink.
             if canvasMode == .canvas {
