@@ -68,6 +68,17 @@ export const maxMessageBytes = 512 * 1024;
 // Per socket: a hand writing streams about 10 messages a second; a burst over this is dropped, not relayed.
 const burst = 40;
 const refillPerSecond = 20;
+// A socket that keeps sending past the rate isn't a hand; it's closed.
+const droppedBeforeClose = 200;
+// A page or stroke key is a UUID; anything much longer is junk to relay to everyone.
+const maxIDLength = 64;
+// Each inbox and each notebook's member list stays small enough to list on every sync.
+export const maxInbox = 200;
+export const maxMembers = 50;
+// The fields each kind of message may carry on to the others; anything else a client adds is dropped.
+const relayedFields: Record<string, string[]> = {
+  page: ["page"], pts: ["page", "s", "p", "c", "w"], end: ["s"], add: ["page", "d", "k"], remove: ["page", "ids"], saved: [],
+};
 // Messages counted against the daily budget at a time: one meter request per this many.
 const reportEvery = 100;
 
@@ -76,9 +87,11 @@ interface Attachment extends Peer {
 }
 
 export class NotebookRoom extends DurableObject<MeterEnv> {
-  private buckets = new Map<WebSocket, { tokens: number; at: number }>();
+  private buckets = new Map<WebSocket, { tokens: number; at: number; dropped: number }>();
   private unreported = 0;
   private paused: string | null = null;
+  // The pause is kept in storage with its day, so a room woken from hibernation still knows it.
+  private pauseLoaded = false;
 
   private async info(): Promise<RoomInfo | undefined> {
     return this.ctx.storage.get<RoomInfo>("info");
@@ -90,6 +103,7 @@ export class NotebookRoom extends DurableObject<MeterEnv> {
 
   async share(info: RoomInfo, email: string, role: Role): Promise<Member[]> {
     const members = await this.memberMap();
+    if (!members[email] && Object.keys(members).length >= maxMembers) throw new ShareError(`A notebook is shared with at most ${maxMembers} people`, 429);
     members[email] = { email, role, addedAt: members[email]?.addedAt ?? new Date().toISOString() };
     await this.ctx.storage.put({ info, members });
     // Someone open in the notebook whose role changed: it applies now.
@@ -181,20 +195,48 @@ export class NotebookRoom extends DurableObject<MeterEnv> {
 
   private admitted(socket: WebSocket): boolean {
     const now = Date.now();
-    const bucket = this.buckets.get(socket) ?? { tokens: burst, at: now };
+    const bucket = this.buckets.get(socket) ?? { tokens: burst, at: now, dropped: 0 };
     bucket.tokens = Math.min(burst, bucket.tokens + ((now - bucket.at) / 1000) * refillPerSecond);
     bucket.at = now;
     this.buckets.set(socket, bucket);
-    if (bucket.tokens < 1) return false;
+    if (bucket.tokens < 1) {
+      bucket.dropped++;
+      if (bucket.dropped === 1) socket.send(JSON.stringify({ t: "error", reason: "Writing faster than live can carry; some ink waits for sync" }));
+      if (bucket.dropped >= droppedBeforeClose) {
+        console.log("Closed a live socket sending far past the rate", { dropped: bucket.dropped });
+        socket.close(4008, "Too many live messages");
+      }
+      return false;
+    }
     bucket.tokens -= 1;
     return true;
+  }
+
+  private async loadPause(): Promise<void> {
+    if (this.pauseLoaded) return;
+    this.pauseLoaded = true;
+    const stored = await this.ctx.storage.get<{ day: string; reason: string }>("paused");
+    if (stored?.day === new Date().toISOString().slice(0, 10)) this.paused = stored.reason;
+  }
+
+  // Only what the kind carries, with ids of a sane length; null for anything else.
+  static relayable(kind: string, message: Record<string, unknown>): Record<string, unknown> | null {
+    const fields = relayedFields[kind];
+    if (!fields) return null;
+    const out: Record<string, unknown> = { t: kind };
+    for (const field of fields) {
+      const value = message[field];
+      if (value === undefined) continue;
+      if ((field === "page" || field === "s") && (typeof value !== "string" || value.length > maxIDLength)) return null;
+      out[field] = value;
+    }
+    return out;
   }
 
   async webSocketMessage(socket: WebSocket, data: string | ArrayBuffer): Promise<void> {
     const peer = socket.deserializeAttachment() as Attachment | null;
     if (!peer) return;
-    this.unreported++;
-    if (this.unreported >= reportEvery) await this.report();
+    await this.loadPause();
     if (this.paused) return;
     const size = typeof data === "string" ? data.length : data.byteLength;
     if (size > maxMessageBytes) {
@@ -202,7 +244,7 @@ export class NotebookRoom extends DurableObject<MeterEnv> {
       return;
     }
     if (!this.admitted(socket)) return;
-    let message: { t?: unknown; page?: unknown };
+    let message: Record<string, unknown>;
     try {
       message = JSON.parse(typeof data === "string" ? data : new TextDecoder().decode(data));
     } catch {
@@ -214,12 +256,15 @@ export class NotebookRoom extends DurableObject<MeterEnv> {
       socket.send(JSON.stringify({ t: "pong" }));
       return;
     }
-    if (kind === "page" && typeof message.page === "string") {
-      socket.serializeAttachment({ ...peer, page: message.page });
-    }
     const canWrite = peer.role === "owner" || peer.role === "edit";
     if (!viewerKinds.has(kind) && !(inkKinds.has(kind) && canWrite)) return;
-    this.broadcast({ ...message, from: peer.id }, socket);
+    const relayed = NotebookRoom.relayable(kind, message);
+    if (!relayed) return;
+    if (kind === "page") socket.serializeAttachment({ ...peer, page: relayed.page as string });
+    // Only what's passed on counts against the day's budget: dropped junk costs the room nothing.
+    this.unreported++;
+    this.broadcast({ ...relayed, from: peer.id }, socket);
+    if (this.unreported >= reportEvery) await this.report();
   }
 
   async webSocketClose(socket: WebSocket, code: number): Promise<void> {
@@ -246,8 +291,11 @@ export class NotebookRoom extends DurableObject<MeterEnv> {
       const answer = await meter(this.env).spendLive(count);
       if (!answer.allowed && !this.paused) {
         this.paused = answer.reason ?? "Live writing is paused for today";
+        await this.ctx.storage.put("paused", { day: new Date().toISOString().slice(0, 10), reason: this.paused });
         console.log("Paused live writing to stay free", { usage: answer.usage });
         this.broadcast({ t: "paused", reason: this.paused });
+        // Closed, so each device reconnects (and is refused until the day turns) instead of idling on a dead room.
+        for (const socket of this.ctx.getWebSockets()) socket.close(4029, this.paused);
       }
     } catch (err) {
       // Uncounted messages are a few dozen at most; live goes on.
@@ -262,11 +310,14 @@ export class ShareInbox extends DurableObject {
     return (await this.ctx.storage.get<Record<string, SharedNotebook>>("shared")) ?? {};
   }
 
-  async add(entry: SharedNotebook): Promise<void> {
+  // False when the inbox is full: a flood of shares would make every one of the recipient's devices list them all.
+  async add(entry: SharedNotebook): Promise<boolean> {
     const entries = await this.entries();
     const key = `${entry.owner}/${entry.notebookID}`;
+    if (!entries[key] && Object.keys(entries).length >= maxInbox) return false;
     entries[key] = { ...entry, sharedAt: entries[key]?.sharedAt ?? entry.sharedAt };
     await this.ctx.storage.put("shared", entries);
+    return true;
   }
 
   async remove(owner: string, notebookID: string): Promise<void> {

@@ -76,7 +76,12 @@ function corsHeaders(request: Request, env: Env): Record<string, string> {
 
 async function route(request: Request, env: Env): Promise<Response> {
   const url = new URL(request.url);
-  const path = decodeURIComponent(url.pathname);
+  let path: string;
+  try {
+    path = decodeURIComponent(url.pathname);
+  } catch {
+    return json({ error: `Not a readable path: ${url.pathname.slice(0, 200)}` }, 400);
+  }
 
   const signIn = /^\/v1\/auth\/(apple|google)$/.exec(path);
   if (signIn && request.method === "POST") {
@@ -155,11 +160,20 @@ async function routeSharing(request: Request, env: Env, identity: Identity, path
     if (request.method === "PUT") {
       const body = (await request.json().catch(() => ({}))) as { email?: unknown; role?: unknown; name?: unknown };
       const email = checkEmail(body.email), role = checkRole(body.role);
+      // Shared from a verified address, and only a notebook that's really in this library: no shares under someone
+      // else's notebook ID, and no anonymous ones.
+      needEmail(identity);
       if (email === identity.email) throw new ShareError("That's your own address; the notebook is already yours", 400);
+      if (!(await fileExists(env, user, `notebooks/${notebookID}/notebook.json`))) {
+        throw new ShareError("This notebook hasn't synced to Etch's server yet; share it once it has", 404);
+      }
       const name = typeof body.name === "string" && body.name.trim() ? body.name.trim().slice(0, 200) : "Shared notebook";
       const info = { owner: user, ownerEmail: identity.email, notebookID, name };
       const members = await notebookRoom.share(info, email, role);
-      await inbox(env, email).add({ ...info, role, sharedAt: new Date().toISOString() });
+      if (!(await inbox(env, email).add({ ...info, role, sharedAt: new Date().toISOString() }))) {
+        await notebookRoom.unshare(email);
+        throw new ShareError("That person has too many notebooks shared with them", 429);
+      }
       return json({ members });
     }
     if (request.method === "DELETE") {
@@ -203,7 +217,8 @@ async function routeSharing(request: Request, env: Env, identity: Identity, path
       if (request.method === "PUT") {
         if (role === "view") throw new ShareError("This notebook is shared with you to view, not to edit", 403);
         const target = sharedPath(notebookID, file, true);
-        return json(await writeFile(env, owner, target, await request.arrayBuffer(), request.headers.get("if-match"), checkWriter(request.headers.get("x-etch-writer"))));
+        return json(await writeFile(env, owner, target, await request.arrayBuffer(), request.headers.get("if-match"),
+          checkWriter(request.headers.get("x-etch-writer")), true));
       }
     }
     if (kind === "conflicts" && file) {

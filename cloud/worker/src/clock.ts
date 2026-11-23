@@ -13,6 +13,18 @@ export class LibraryClock extends DurableObject {
     await this.ctx.storage.put("version", next);
     return next;
   }
+
+  // What this writer's library holds, counted from the writes since counting began, so one account can't fill the
+  // bucket everyone shares.
+  async bytes(): Promise<number> {
+    return (await this.ctx.storage.get<number>("bytes")) ?? 0;
+  }
+
+  async addBytes(delta: number): Promise<number> {
+    const next = Math.max(0, (await this.bytes()) + delta);
+    await this.ctx.storage.put("bytes", next);
+    return next;
+  }
 }
 
 export interface ClockEnv {

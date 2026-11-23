@@ -35,9 +35,16 @@ export function checkWriter(writer: string | null): string | undefined {
 }
 
 const safePath = /^[A-Za-z0-9][A-Za-z0-9._-]*(\/[A-Za-z0-9][A-Za-z0-9._-]*)*$/;
+// The folders a library is made of (SyncPaths, LearnerStore, HandwritingStore); anything else is storage nobody reads.
+const libraryRoots = new Set(["folders", "notebooks", "tombstones", "learner", "handwriting"]);
+// A long scanned PDF; one file past this is someone filling the bucket.
+export const maxFileBytes = 64 * 1024 * 1024;
+// Each account's share of the free bucket (about 9 GiB in all).
+export const accountBytes = 2 * 1024 * 1024 * 1024;
 
 export function checkPath(path: string): string {
-  if (path.length === 0 || path.length > 512 || !safePath.test(path) || path.split("/").some((part) => part === "." || part === "..")) {
+  if (path.length === 0 || path.length > 512 || !safePath.test(path) || path.split("/").some((part) => part === "." || part === "..")
+    || !libraryRoots.has(path.split("/")[0])) {
     throw new FilesError(`Not a library path: ${JSON.stringify(path.slice(0, 600))}`, 400);
   }
   return path;
@@ -108,8 +115,16 @@ export interface WriteResult {
   conflicted: boolean;
 }
 
-export async function writeFile(env: FilesEnv, user: string, path: string, body: ArrayBuffer, ifMatch: string | null, writer?: string): Promise<WriteResult> {
+// `keepUnmatched`: a write that names no version it saw keeps whatever it replaces as a conflict. On a shared notebook
+// an editor's write without If-Match would otherwise leave the owner nothing to recover.
+export async function writeFile(env: FilesEnv, user: string, path: string, body: ArrayBuffer, ifMatch: string | null, writer?: string,
+  keepUnmatched = false): Promise<WriteResult> {
   const key = filesKey(user, checkPath(path));
+  if (body.byteLength > maxFileBytes) throw new FilesError(`${path} is ${body.byteLength} bytes, over the ${maxFileBytes}-byte limit for one file`, 413);
+  const used = await clock(env, user).bytes();
+  if (used + body.byteLength > accountBytes) {
+    throw new FilesError(`This library holds ${used} bytes; ${body.byteLength} more would pass its ${accountBytes}-byte share`, 507);
+  }
   // Always set, so a write from the iPad clears the web's mark on the file it replaces.
   const options: R2PutOptions = { customMetadata: writer ? { writer } : {} };
   // At most the whole body is new; the size it replaces is taken off once known.
@@ -120,7 +135,7 @@ export async function writeFile(env: FilesEnv, user: string, path: string, body:
   for (let attempt = 0; attempt < 5; attempt++) {
     const current = await env.FILES.head(key);
     if (attempt > 0) { extraA++; extraB++; }
-    if (current && ifMatch !== null && current.httpEtag !== ifMatch) {
+    if (current && (ifMatch !== null ? current.httpEtag !== ifMatch : keepUnmatched)) {
       await keepConflict(env, user, path, current);
       conflicted = true;
       extraA++; extraB++;
@@ -138,7 +153,9 @@ export async function writeFile(env: FilesEnv, user: string, path: string, body:
         console.error("Couldn't count a write; the hourly recount will", { user, path, err });
       }
       try {
-        await clock(env, user).bump();
+        const library = clock(env, user);
+        await library.bump();
+        await library.addBytes(written.size - (current?.size ?? 0) + keptBytes);
       } catch (err) {
         console.error("Couldn't move the library version after a write; other devices see it at their next listing", { user, path, err });
       }

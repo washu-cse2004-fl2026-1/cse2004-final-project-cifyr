@@ -45,7 +45,9 @@ async function person(): Promise<Person> {
   return { token: body.token, userID: body.userID, email };
 }
 
+// As the iPad does: the notebook is in the owner's library before it's shared.
 async function share(owner: Person, notebookID: string, email: string, role: "edit" | "view"): Promise<Response> {
+  await call(`/v1/files/notebooks/${notebookID}/notebook.json`, { method: "PUT", token: owner.token, body: "{}" });
   return call(`/v1/shares/${notebookID}`, { method: "PUT", token: owner.token, body: JSON.stringify({ email, role, name: "Physics" }) });
 }
 
@@ -96,12 +98,16 @@ describe("a shared notebook's files", () => {
     const shared = `/v1/shared/${owner.userID}/${notebook}`;
 
     const listing = (await (await call(`${shared}/files`, { token: viewer.token })).json()) as { files: { path: string }[] };
-    expect(listing.files.map((f) => f.path)).toEqual([page]);
+    expect(listing.files.map((f) => f.path).sort()).toEqual([page, `notebooks/${notebook}/notebook.json`].sort());
     expect(await (await call(`${shared}/files/${page}`, { token: viewer.token })).text()).toBe("owner ink");
     expect((await put(viewer.token, `${shared}/files/${page}`, "viewer ink")).status).toBe(403);
 
     expect((await put(editor.token, `${shared}/files/${page}`, "editor ink")).status).toBe(200);
     expect(await (await call(`/v1/files/${page}`, { token: owner.token })).text()).toBe("editor ink");
+    const kept = (await (await call(`/v1/conflicts/${page}`, { token: owner.token })).json()) as { versions: string[] };
+    expect(kept.versions).toHaveLength(1);
+    expect(await (await call(`/v1/conflicts/${page}?version=${kept.versions[0]}`, { token: owner.token })).text())
+      .toBe("owner ink");
     expect((await put(editor.token, `${shared}/files/folders/x.json`, "{}")).status).toBe(403);
 
     expect((await call(`${shared}/files`, { token: stranger.token })).status).toBe(403);
@@ -188,12 +194,12 @@ describe("live writing", () => {
     const v = (await connect(viewer, owner, notebook)) as Socket;
     await v.next("welcome");
 
-    b.ws.send(JSON.stringify({ t: "add", page: "P", strokes: [{ id: "S1" }] }));
+    b.ws.send(JSON.stringify({ t: "add", page: "P", d: "S1" }));
     const added = await a.next("add");
-    expect(added.strokes).toEqual([{ id: "S1" }]);
+    expect(added.d).toBe("S1");
     expect(added.from).toBe((await v.next("add")).from);
 
-    v.ws.send(JSON.stringify({ t: "add", page: "P", strokes: [{ id: "V1" }] }));
+    v.ws.send(JSON.stringify({ t: "add", page: "P", d: "V1" }));
     v.ws.send(JSON.stringify({ t: "page", page: "Q" }));
     expect((await a.next("page")).page).toBe("Q");
     expect(a.messages.some((m) => m.t === "add")).toBe(false);
@@ -210,8 +216,8 @@ describe("live writing", () => {
     await ipad.next("welcome");
     const phone = (await connect(owner, owner, notebook)) as Socket;
     expect(((await phone.next("welcome")).peers as unknown[]).length).toBe(1);
-    phone.ws.send(JSON.stringify({ t: "add", page: "P", strokes: [{ id: "S1" }] }));
-    expect((await ipad.next("add")).strokes).toEqual([{ id: "S1" }]);
+    phone.ws.send(JSON.stringify({ t: "add", page: "P", d: "S1" }));
+    expect((await ipad.next("add")).d).toBe("S1");
     for (const s of [ipad, phone]) s.ws.close(1000);
   });
 
@@ -248,5 +254,47 @@ describe("the live budget", () => {
     expect(over.allowed).toBe(false);
     expect(over.reason).toContain("midnight UTC");
     expect((await stub.spendLive(0, day + 24 * 60 * 60 * 1000)).allowed).toBe(true);
+  });
+});
+
+describe("limits that keep one account from spending everyone's free tier", () => {
+  it("refuses files outside a library's folders, and ones too big to be a page", async () => {
+    const owner = await person();
+    expect((await put(owner.token, "/v1/files/junk/a1", "x")).status).toBe(400);
+    const big = new Uint8Array(64 * 1024 * 1024 + 1);
+    const response = await call("/v1/files/notebooks/AB12/assets/huge.pdf", { method: "PUT", token: owner.token, body: big });
+    expect(response.status).toBe(413);
+  });
+
+  it("only shares a notebook that's in the sharer's library", async () => {
+    const [owner, friend] = [await person(), await person()];
+    const squatted = crypto.randomUUID().toUpperCase();
+    const response = await call(`/v1/shares/${squatted}`, { method: "PUT", token: owner.token,
+      body: JSON.stringify({ email: friend.email, role: "edit", name: "Physics notes" }) });
+    expect(response.status).toBe(404);
+    expect(((await (await call("/v1/shared", { token: friend.token })).json()) as { notebooks: unknown[] }).notebooks).toHaveLength(0);
+  });
+
+  it("answers a malformed path with 400, not a crash", async () => {
+    const owner = await person();
+    expect((await call("/v1/files/%E0%A4%A", { token: owner.token })).status).toBe(400);
+  });
+
+  it("relays only the fields a message kind carries, and only counts what it relays", async () => {
+    const [owner, editor] = [await person(), await person()];
+    const notebook = crypto.randomUUID().toUpperCase();
+    await share(owner, notebook, editor.email, "edit");
+    const a = (await connect(owner, owner, notebook)) as Socket;
+    await a.next("welcome");
+    const b = (await connect(editor, owner, notebook)) as Socket;
+    await b.next("welcome");
+    await a.next("join");
+    b.ws.send(JSON.stringify({ t: "add", page: "P", d: "S1", role: "owner", name: "Alice", strokes: ["injected"] }));
+    const added = await a.next("add");
+    expect(Object.keys(added).sort()).toEqual(["d", "from", "page", "t"]);
+    b.ws.send(JSON.stringify({ t: "page", page: "x".repeat(3000) }));
+    b.ws.send(JSON.stringify({ t: "page", page: "Q" }));
+    expect((await a.next("page")).page).toBe("Q");
+    for (const s of [a, b]) s.ws.close(1000);
   });
 });
