@@ -15,6 +15,9 @@ import {
   paths,
   sortedPages,
   withAddedPage,
+  isoDate,
+  makeFolder,
+  sortedJSON,
 } from "./library.js";
 import { fingerprints, mergeInk, replay, sameInk } from "./merge.js";
 
@@ -193,8 +196,8 @@ export class LibrarySync extends Store {
     }
   }
 
-  async createNotebook(name, { folderID } = {}) {
-    const doc = makeNotebookDocument(name.trim() || "Untitled", { folderID });
+  async createNotebook(name, { folderID, paper, isQuickNote, layoutMode } = {}) {
+    const doc = makeNotebookDocument(name.trim() || "Untitled", { folderID, paper, isQuickNote, layoutMode });
     const path = paths.notebook(doc.notebook.id);
     console.info("creating a notebook", { id: doc.notebook.id, name: doc.notebook.name, folderID: folderID ?? null });
     const result = await this.api.writeFile(ownScope, path, encodeNotebookDocument(doc), null);
@@ -204,6 +207,55 @@ export class LibrarySync extends Store {
     const library = buildLibrary({ files, docs: new Map([...this.docs].filter(([k]) => k.startsWith("own|")).map(([k, v]) => [k.slice(4), v.value])) });
     this.set({ folders: library.folders, notebooks: library.notebooks, pageFiles: library.pageFiles });
     return doc;
+  }
+
+  // A new section, written the way the iPad writes folders/<id>.json.
+  async createFolder(name, { parentID } = {}) {
+    const folder = makeFolder(name.trim() || "Section", { parentID });
+    const path = paths.folder(folder.id);
+    console.info("creating a section", { id: folder.id, name: folder.name, parentID: parentID ?? null });
+    const result = await this.api.writeFile(ownScope, path, sortedJSON(folder), null);
+    this.docs.set(`own|${path}`, { etag: result.etag, value: folder });
+    this.rebuildOwn([{ path, etag: result.etag, size: result.size, modified: result.modified, conflicts: false, writer: "web" }]);
+    return folder;
+  }
+
+  // Renames or files a notebook: notebook.json rewritten with a later updatedAt, so the iPad's merge takes it.
+  async updateNotebook(notebookID, patch) {
+    const path = paths.notebook(notebookID);
+    const stored = this.docs.get(`own|${path}`);
+    if (!stored) throw new Error(`No notebook ${notebookID} in this library to change`);
+    const doc = stored.value;
+    const notebook = { ...doc.notebook, ...patch, updatedAt: isoDate() };
+    if (patch.folderID === null) delete notebook.folderID;
+    const next = { ...doc, notebook };
+    console.info("changing a notebook", { notebookID, patch });
+    const result = await this.api.writeFile(ownScope, path, encodeNotebookDocument(next), stored.etag);
+    this.docs.set(`own|${path}`, { etag: result.etag, value: next });
+    this.rebuildOwn([{ path, etag: result.etag, size: result.size, modified: result.modified, conflicts: false, writer: "web" }]);
+    return next;
+  }
+
+  // Renames or colors a section: folders/<id>.json rewritten with If-Match.
+  async updateFolder(folderID, patch) {
+    const path = paths.folder(folderID);
+    const stored = this.docs.get(`own|${path}`);
+    if (!stored) throw new Error(`No section ${folderID} in this library to change`);
+    const folder = { ...stored.value, ...patch };
+    for (const [key, value] of Object.entries(patch)) if (value === null) delete folder[key];
+    console.info("changing a section", { folderID, patch });
+    const result = await this.api.writeFile(ownScope, path, sortedJSON(folder), stored.etag);
+    this.docs.set(`own|${path}`, { etag: result.etag, value: folder });
+    this.rebuildOwn([{ path, etag: result.etag, size: result.size, modified: result.modified, conflicts: false, writer: "web" }]);
+    return folder;
+  }
+
+  rebuildOwn(changed) {
+    const replaced = new Set(changed.map((f) => f.path));
+    const files = [...this.listing(ownScope).filter((f) => !replaced.has(f.path)), ...changed];
+    this.listings.set("own", files);
+    const library = buildLibrary({ files, docs: new Map([...this.docs].filter(([k]) => k.startsWith("own|")).map(([k, v]) => [k.slice(4), v.value])) });
+    this.set({ folders: library.folders, notebooks: library.notebooks, pageFiles: library.pageFiles });
   }
 }
 
@@ -302,9 +354,9 @@ export class NotebookSession extends Store {
     return !this.readOnly && this.page(pageID).status === "ready";
   }
 
-  // One undoable step: the page's strokes before and after it.
-  record(pageID, before, after) {
-    this.undoStack.push({ pageID, before, after });
+  // One undoable step: the page's strokes before and after it, named as the iPad names undo steps.
+  record(pageID, before, after, name = "Write") {
+    this.undoStack.push({ pageID, before, after, name });
     if (this.undoStack.length > 200) this.undoStack.shift();
     this.redoStack = [];
   }
@@ -325,6 +377,41 @@ export class NotebookSession extends Store {
     this.setStrokes(pageID, after);
   }
 
+  // A whole-page change made by a gesture (scratch out, move, recolor...), as one named undo step.
+  applyEdit(pageID, after, name) {
+    if (!this.editable(pageID)) return false;
+    const before = this.page(pageID).strokes;
+    if (after === before) return false;
+    this.record(pageID, before, after, name);
+    this.setStrokes(pageID, after);
+    console.info("applied an edit", { pageID, name, before: before.length, after: after.length });
+    return true;
+  }
+
+  // Takes gesture marks back off the page (a confirmed "||", a menu line, the loop that selected): the strokes go, and
+  // so do the "Write" steps that only added them, so undo after a gesture undoes what came before it.
+  retract(pageID, ids) {
+    if (!ids?.size) return;
+    const p = this.page(pageID);
+    const after = p.strokes.filter((s) => !ids.has(s.id));
+    if (after.length === p.strokes.length) return;
+    for (let i = this.undoStack.length - 1; i >= 0; i--) {
+      const step = this.undoStack[i];
+      if (step.pageID !== pageID || step.name !== "Write" || step.after.length !== step.before.length + 1) continue;
+      if (ids.has(step.after[step.after.length - 1].id)) this.undoStack.splice(i, 1);
+    }
+    this.setStrokes(pageID, after);
+  }
+
+  // The names of the steps undo and redo would take, for the status pill.
+  get undoName() {
+    return this.undoStack[this.undoStack.length - 1]?.name ?? null;
+  }
+
+  get redoName() {
+    return this.redoStack[this.redoStack.length - 1]?.name ?? null;
+  }
+
   // Removes whole strokes; one eraser drag is one undo step (begin, erase..., end).
   beginErase(pageID) {
     this.erasing = { pageID, before: this.page(pageID).strokes };
@@ -342,7 +429,7 @@ export class NotebookSession extends Store {
     this.erasing = null;
     if (!step) return;
     const after = this.page(step.pageID).strokes;
-    if (after !== step.before) this.record(step.pageID, step.before, after);
+    if (after !== step.before) this.record(step.pageID, step.before, after, "Erase");
     this.publish(step.pageID);
   }
 
@@ -505,11 +592,28 @@ export class NotebookSession extends Store {
 
   async addPage() {
     if (this.readOnly) return null;
-    const path = paths.notebook(this.notebookID);
     const { doc, page } = withAddedPage(this.state.doc);
-    this.set({ doc, pages: sortedPages(doc.notebook, doc.deletedIDs) });
     this.page(page.id).status = "ready";
-    this.publish(page.id);
+    const saved = await this.writeDoc(doc, "add a page");
+    if (!saved) return null;
+    console.info("added a page", { notebookID: this.notebookID, pageID: page.id });
+    return page;
+  }
+
+  // Changes one page's entry in notebook.json (its paper, say), moving updatedAt so the iPad's merge takes it.
+  async updatePage(pageID, patch) {
+    if (this.readOnly) return false;
+    const now = isoDate();
+    const doc = this.state.doc;
+    const pages = doc.notebook.pages.map((p) => (p.id === pageID ? { ...p, ...patch, updatedAt: now } : p));
+    return this.writeDoc({ ...doc, notebook: { ...doc.notebook, pages, updatedAt: now } }, "change the page");
+  }
+
+  // Shows `doc` at once, then writes it with If-Match, merging any version it replaced.
+  async writeDoc(doc, operation) {
+    const path = paths.notebook(this.notebookID);
+    this.set({ doc, pages: sortedPages(doc.notebook, doc.deletedIDs) });
+    for (const p of sortedPages(doc.notebook, doc.deletedIDs)) if (this.pages.get(p.id)?.status === "ready") this.publish(p.id);
     this.savingDoc = true;
     try {
       let result = await this.api.writeFile(this.scope, path, encodeNotebookDocument(doc), this.docETag);
@@ -532,13 +636,12 @@ export class NotebookSession extends Store {
         if (read.length) await this.api.resolveConflicts(this.scope, path, read);
         this.set({ doc: merged, pages: sortedPages(merged.notebook, merged.deletedIDs) });
       }
-      console.info("added a page", { notebookID: this.notebookID, pageID: page.id });
-      return page;
+      return true;
     } catch (err) {
-      console.error("add page failed", { path, status: err?.status, err });
-      this.set({ error: `Couldn't add a page: ${describe(err)}` });
+      console.error(`${operation} failed`, { path, status: err?.status, err });
+      this.set({ error: `Couldn't ${operation}: ${describe(err)}` });
       if (err?.name === "SignedOutError") throw err;
-      return null;
+      return false;
     } finally {
       this.savingDoc = false;
     }

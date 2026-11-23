@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { config, defaults } from "../src/config.js";
-import { installGrain } from "../src/grain.js";
+import { toothedBackground } from "../src/graphite/texture.js";
 import { parseRoute, routeHash, routeKey } from "../src/routes.js";
 
 describe("the site's built-in settings", () => {
@@ -11,7 +11,8 @@ describe("the site's built-in settings", () => {
   });
 
   it("leaves pages plain where no canvas can draw the grain", () => {
-    expect(() => installGrain()).not.toThrow();
+    expect(() => toothedBackground("#D3D7DA")).not.toThrow();
+    expect(toothedBackground("#D3D7DA")).toContain("#D3D7DA");
   });
 });
 

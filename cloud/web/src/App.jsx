@@ -1,29 +1,17 @@
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { createApi, ownScope } from "./api.js";
 import { config } from "./config.js";
+import { graphite } from "./graphite/palette.js";
+import { toothedBackground } from "./graphite/texture.js";
+import { InkblotController, snapshotEditor } from "./graphite/inkblot.js";
 import { parseRoute, routeHash, routeKey as keyOf } from "./routes.js";
-import Library from "./components/Library.jsx";
-import NotebookView from "./components/NotebookView.jsx";
+import Editor from "./components/Editor.jsx";
 import SignIn from "./components/SignIn.jsx";
+import { findTarget, launchTarget, markOpened, quickNotesName, switcherLibrary } from "./launch.js";
 import { loadSession, needsRenewal, saveSession } from "./session.js";
 import { LibrarySync, NotebookSession } from "./sync.js";
 
 const pollInterval = 5000;
-
-
-// The notebook a route names, as the library has it; null when it isn't there.
-function findTarget(state, target) {
-  if (target.scope.kind === "shared") {
-    const shared = state.shared.find((s) => s.scope.owner === target.scope.owner && s.scope.notebookID === target.notebookID);
-    if (!shared?.doc) return null;
-    return { doc: shared.doc, readOnly: shared.entry.role === "view", sharedBy: shared.entry.ownerEmail ?? "a friend", folderName: null };
-  }
-  const doc = state.notebooks.find((d) => d.notebook.id.toUpperCase() === target.notebookID);
-  if (!doc) return null;
-  const folderID = doc.notebook.folderID?.toUpperCase();
-  const folder = folderID ? state.folders.find((f) => f.id.toUpperCase() === folderID) : null;
-  return { doc, readOnly: false, sharedBy: null, folderName: folder?.name ?? null };
-}
 
 function useHashRoute() {
   const [hash, setHash] = useState(() => (typeof location === "undefined" ? "" : location.hash));
@@ -32,8 +20,11 @@ function useHashRoute() {
     window.addEventListener("hashchange", onChange);
     return () => window.removeEventListener("hashchange", onChange);
   }, []);
-  const go = useCallback((next) => {
-    if (location.hash !== next) location.hash = next;
+  const go = useCallback((next, { replace = false } = {}) => {
+    if (location.hash !== next) {
+      if (replace) history.replaceState(null, "", next);
+      else location.hash = next;
+    }
     setHash(next);
   }, []);
   return [hash, go];
@@ -92,12 +83,29 @@ export default function App({ apiFactory = createApi, settings = config }) {
   return <SignedIn key={session.userID} api={api} account={session} onSignOut={() => signOut()} />;
 }
 
+// LibraryUnreadableView, for a library the web couldn't read.
+function Unreadable({ error, onRetry }) {
+  return (
+    <main className="unreadable" style={{ background: toothedBackground(graphite.shell) }}>
+      <div className="unreadable-card">
+        <h1>Your notebooks couldn&rsquo;t be opened</h1>
+        <p>Nothing has been changed or saved over them. Try again, or reload Etch.</p>
+        {error && <p className="unreadable-detail" role="alert">{error}</p>}
+        <button type="button" className="bordered-button" onClick={onRetry}>Try again</button>
+      </div>
+    </main>
+  );
+}
+
 function SignedIn({ api, account, onSignOut }) {
   const library = useMemo(() => new LibrarySync({ api, email: account.email }), [api, account.email]);
   const state = useSyncExternalStore(library.subscribe, library.getSnapshot);
   const [hash, go] = useHashRoute();
   const route = parseRoute(hash);
   const [open, setOpen] = useState(null);
+  const makingQuickNotes = useRef(false);
+  // The notebook switch's ink wash, kept across editors: the old one freezes its frame, the new one lets it go.
+  const [inkblot] = useState(() => new InkblotController());
 
   useEffect(() => {
     library.load().catch(() => {});
@@ -133,23 +141,34 @@ function SignedIn({ api, account, onSignOut }) {
     };
   }, [library]);
 
+  // No home screen: with nothing named, open the last notebook, else Quick Notes, made the first time.
+  useEffect(() => {
+    if (route || state.status !== "ready") return;
+    const target = launchTarget(state);
+    if (target) {
+      console.info("launching into a notebook", { notebookID: target.notebookID, scope: target.scope.kind });
+      go(routeHash(target), { replace: true });
+      return;
+    }
+    if (makingQuickNotes.current) return;
+    makingQuickNotes.current = true;
+    console.info("no Quick Notes yet; making it");
+    library.createNotebook(quickNotesName, { paper: "dotted", isQuickNote: true })
+      .then((doc) => go(routeHash({ scope: ownScope, notebookID: doc.notebook.id.toUpperCase() }), { replace: true }))
+      .catch((err) => console.error("couldn't make Quick Notes", { err }));
+  }, [route, state, library, go]);
+
   // The open notebook follows the route, once the library knows it.
   const routeKey = keyOf(route);
   const openRef = useRef(null);
   useEffect(() => {
     const target = parseRoute(hash);
     const key = keyOf(target);
-    if (!target) {
-      if (openRef.current) {
-        openRef.current.session.close();
-        openRef.current = null;
-      }
-      return;
-    }
+    if (!target) return;
     if (state.status !== "ready" || openRef.current?.key === key) return;
     const found = findTarget(state, target);
     if (!found) return;
-    const { doc, readOnly, sharedBy, folderName } = found;
+    const { doc, readOnly, sharedBy } = found;
     const stored = library.doc(target.scope, target.notebookID);
     const session = new NotebookSession({
       api,
@@ -161,8 +180,9 @@ function SignedIn({ api, account, onSignOut }) {
       readOnly,
     });
     console.info("opened a notebook", { notebookID: target.notebookID, scope: target.scope.kind, readOnly });
+    markOpened(key);
     openRef.current?.session.close();
-    openRef.current = { key, session, readOnly, sharedBy, folderName };
+    openRef.current = { key, session, readOnly, sharedBy, target };
     setOpen(openRef.current);
   }, [hash, state, library, api]);
 
@@ -196,39 +216,90 @@ function SignedIn({ api, account, onSignOut }) {
     };
   }, [open]);
 
-  const onCreate = async (name, folderID) => {
-    const doc = await library.createNotebook(name, { folderID });
-    go(routeHash({ scope: ownScope, notebookID: doc.notebook.id }));
-  };
+  const index = useMemo(() => switcherLibrary(state), [state, open?.key]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const actions = useMemo(() => {
+    // Switching notebooks runs the inkblot from the top-right corner, where the dog-ear is.
+    const switchTo = (target) => {
+      const hash = routeHash(target);
+      if (location.hash === hash) return;
+      inkblot.cover(snapshotEditor(document.querySelector(".editor")));
+      go(hash);
+    };
+    return {
+    openNotebook: (n) => switchTo(n.target),
+    quickNotes: () => {
+      const target = switcherLibrary(library.getSnapshot()).notebooks.find((n) => n.isQuickNote)?.target;
+      if (target) switchTo(target);
+    },
+    createNotebook: async ({ name, folderID, layoutMode, paper }) => {
+      const doc = await library.createNotebook(name, { folderID, layoutMode, paper });
+      switchTo({ scope: ownScope, notebookID: doc.notebook.id.toUpperCase() });
+    },
+    createFolder: async (name) => {
+      try {
+        return await library.createFolder(name);
+      } catch (err) {
+        console.error("couldn't make a section", { name, err });
+        return null;
+      }
+    },
+    updateNotebook: (n, patch) => library.updateNotebook(n.id, patch).catch((err) => console.error("couldn't change a notebook", { id: n.id, patch, err })),
+    updateFolder: (f, patch) => library.updateFolder(f.id, patch).catch((err) => console.error("couldn't change a section", { id: f.id, patch, err })),
+    };
+  }, [library, go, inkblot]);
+
+  if (state.status === "error" && !open) return <Unreadable error={state.error} onRetry={() => library.load().catch(() => {})} />;
 
   const missing = route && state.status === "ready" && !findTarget(state, route);
-  if (route && open?.key === routeKey) {
+  if (!open || open.key !== routeKey) {
     return (
-      <NotebookView
-        key={open.key}
-        session={open.session}
-        folderName={open.folderName}
-        readOnly={open.readOnly}
-        sharedBy={route.scope.kind === "shared" ? open.sharedBy : null}
-        onBack={() => go("#/")}
-      />
+      <main className="editor is-waiting" style={{ background: toothedBackground(graphite.shell) }} aria-busy="true">
+        {missing && (
+          <p className="toast" role="alert">
+            That notebook isn&rsquo;t in your library any more ({route.notebookID}).{" "}
+            <button type="button" className="text-button" onClick={() => go("#/")}>Open Quick Notes</button>
+          </p>
+        )}
+      </main>
     );
   }
+  const found = findTarget(state, open.target);
   return (
-    <>
-      {missing && (
-        <p className="toast" role="alert">
-          That notebook isn&rsquo;t in your library any more ({route.notebookID}).
-        </p>
-      )}
-      <Library
-        library={state}
-        account={account}
-        onOpen={(target) => go(routeHash(target))}
-        onCreate={onCreate}
-        onSignOut={onSignOut}
-        onRetry={() => library.load().catch(() => {})}
-      />
-    </>
+    <OpenNotebook
+      key={open.key}
+      open={open}
+      found={found}
+      index={index}
+      account={account}
+      actions={actions}
+      inkblot={inkblot}
+      onSignOut={onSignOut}
+    />
+  );
+}
+
+function OpenNotebook({ open, found, index, account, actions, inkblot, onSignOut }) {
+  const notebook = found?.doc.notebook ?? open.session.getSnapshot().doc.notebook;
+  return (
+    <Editor
+      session={open.session}
+      notebookID={open.target.notebookID}
+      title={notebook.name}
+      section={found?.section ?? null}
+      readOnly={open.readOnly}
+      sharedBy={open.sharedBy}
+      layoutMode={notebook.layoutMode ?? "pages"}
+      library={index}
+      account={account}
+      onOpenNotebook={actions.openNotebook}
+      onQuickNotes={actions.quickNotes}
+      onCreateNotebook={actions.createNotebook}
+      onCreateFolder={actions.createFolder}
+      onUpdateNotebook={actions.updateNotebook}
+      onUpdateFolder={actions.updateFolder}
+      onSignOut={onSignOut}
+      inkblot={inkblot}
+    />
   );
 }

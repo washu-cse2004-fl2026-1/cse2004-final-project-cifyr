@@ -88,15 +88,15 @@ export function makePage(order, { paper = "blank", size = defaultPageSize, now =
 }
 
 // Notebook.make, wrapped as the RemoteNotebookDocument the sync engine reads.
-export function makeNotebookDocument(name, { folderID, paper = "blank", now = new Date() } = {}) {
+export function makeNotebookDocument(name, { folderID, paper = "blank", isQuickNote = false, layoutMode = "pages", now = new Date() } = {}) {
   const stamp = isoDate(now);
   const notebook = {
     id: newID(),
     name,
     kind: "notebook",
-    layoutMode: "pages",
+    layoutMode,
     pages: [makePage(0, { paper, now })],
-    isQuickNote: false,
+    isQuickNote,
     createdAt: stamp,
     updatedAt: stamp,
     isShared: false,
@@ -195,4 +195,11 @@ export function folderTree(folders, notebooks) {
 // Every notebook under a folder and its subfolders, for counts.
 export function countNotebooks(node) {
   return node.notebooks.length + node.children.reduce((sum, child) => sum + countNotebooks(child), 0);
+}
+
+// NotebookFolder: what the iPad's decoder needs for a new section.
+export function makeFolder(name, { parentID = null, now = new Date() } = {}) {
+  const folder = { id: newID(), name, createdAt: isoDate(now) };
+  if (parentID) folder.parentID = parentID;
+  return folder;
 }

@@ -1,5 +1,7 @@
 import { useEffect, useRef, useState } from "react";
-import { SheetArt, Underline } from "./Sketch.jsx";
+import { GraphiteSheet, SketchLine } from "../ui/graphite.jsx";
+import { graphite } from "../graphite/palette.js";
+import { toothedBackground } from "../graphite/texture.js";
 
 const gisURL = "https://accounts.google.com/gsi/client";
 let gisLoading = null;
@@ -49,13 +51,12 @@ export default function SignIn({ clientID, onCredential, busy = false, error = n
   }, [clientID, onCredential]);
 
   return (
-    <main className="signin">
-      <div className="signin-card sheet">
-        <SheetArt seed="signin" />
-        <div className="sheet-in">
+    <main className="signin" style={{ background: toothedBackground(graphite.shell) }}>
+      <GraphiteSheet seed="signin" className="signin-card">
+        <div className="signin-body">
           <h1 className="wordmark">
             Etch
-            <Underline seed="signin-wordmark" />
+            <SketchLine from={[0.004, 0.5]} to={[0.96, 0.375]} seed="signin-wordmark" lineWidth={1.4} />
           </h1>
           <p className="signin-lede">Your iPad notebooks, open on any screen. Write on a page here and it&rsquo;s on your iPad a moment later.</p>
           {clientID ? (
@@ -78,9 +79,9 @@ export default function SignIn({ clientID, onCredential, busy = false, error = n
               {error || loadError}
             </p>
           )}
-          <p className="quiet signin-foot">Signs in with the same Google account as Etch on your iPad.</p>
+          <p className="quiet">Signs in with the same Google account as Etch on your iPad.</p>
         </div>
-      </div>
+      </GraphiteSheet>
     </main>
   );
 }
