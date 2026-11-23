@@ -27,7 +27,7 @@
     // Comma-separated Google OAuth client IDs: the iPad's (an iOS client), and the web app's once it exists.
     "GOOGLE_CLIENT_IDS": "897636185520-8i5rd22nlv3pog4qvjq1is7fjfnm4g6r.apps.googleusercontent.com",
     // Comma-separated origins the web app is served from.
-    "WEB_ORIGINS": ""
+    "WEB_ORIGINS": "https://washu-cse2004-fl2026-1.github.io,http://localhost:5173"
   }
   // SESSION_SECRET is set with `wrangler secret put SESSION_SECRET`, never here.
 }
