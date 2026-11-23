@@ -1,81 +1,57 @@
 // Etch's open ink format (etch.ink, version 1), as the iPad writes it from PencilKit (Etch/Sync/PortableInk.swift).
 // The web app reads and edits pages through this; anything it writes back must still parse on the iPad.
 
-export type Channel = number | number[];
+/** @typedef {number | number[]} Channel */
+/**
+ * @typedef {{ count: number, x: Channel, y: Channel, t: Channel, width: Channel, height: Channel, opacity: Channel,
+ *   force: Channel, azimuth: Channel, altitude: Channel, secondaryScale: Channel }} InkPoints
+ */
+/** @typedef {[string, ...number[]]} PathCommand */
+/**
+ * @typedef {{ id: string, ink: string, color: number[], created: number, transform?: number[], seed?: number,
+ *   mask?: PathCommand[], points: InkPoints }} InkStroke
+ */
+/** @typedef {{ format: "etch.ink", version: number, strokes: InkStroke[] }} InkPage */
+/** @typedef {{ x: number, y: number, t: number, width: number, height: number, opacity: number, force: number }} Point */
+/** @typedef {{ x: number, y: number, width: number, height: number }} Rect */
 
-export interface InkPoints {
-  count: number;
-  x: Channel;
-  y: Channel;
-  t: Channel;
-  width: Channel;
-  height: Channel;
-  opacity: Channel;
-  force: Channel;
-  azimuth: Channel;
-  altitude: Channel;
-  secondaryScale: Channel;
-}
-
-export type PathCommand = [string, ...number[]];
-
-export interface InkStroke {
-  id: string;
-  ink: string;
-  color: [number, number, number, number];
-  created: number;
-  transform?: [number, number, number, number, number, number];
-  seed?: number;
-  mask?: PathCommand[];
-  points: InkPoints;
-}
-
-export interface InkPage {
-  format: "etch.ink";
-  version: number;
-  strokes: InkStroke[];
-}
-
-export interface Point {
-  x: number;
-  y: number;
-  t: number;
-  width: number;
-  height: number;
-  opacity: number;
-  force: number;
-}
+import { sortedJSON } from "./json.js";
 
 export class InkFormatError extends Error {}
 
 export const supportedVersion = 1;
 // Far past any stroke PencilKit records; a count past it is damage, and expanding it would hang the tab.
 export const maximumPoints = 100_000;
-const channels = ["x", "y", "t", "width", "height", "opacity", "force", "azimuth", "altitude", "secondaryScale"] as const;
-const pathArity: Record<string, number> = { M: 2, L: 2, Q: 4, C: 6, Z: 0 };
+export const channels = ["x", "y", "t", "width", "height", "opacity", "force", "azimuth", "altitude", "secondaryScale"];
+// The inks PortableInk names; anything else draws as pen on the iPad.
+export const inkNames = ["pen", "pencil", "marker", "monoline", "fountainPen", "watercolor", "crayon"];
+const pathArity = { M: 2, L: 2, Q: 4, C: 6, Z: 0 };
+
+const isNumber = (v) => typeof v === "number" && Number.isFinite(v);
+const numbers = (list) => list.every(isNumber);
 
 // Checks everything the iPad checks before it rebuilds strokes, with the stroke and channel named on failure.
-export function parseInk(json: unknown): InkPage {
-  const page = json as Partial<InkPage>;
+/** @returns {InkPage} */
+export function parseInk(json) {
+  const page = json;
   if (page?.format !== "etch.ink") throw new InkFormatError(`Not Etch ink: format is ${JSON.stringify(page?.format)}`);
   if (typeof page.version !== "number" || page.version > supportedVersion) {
     throw new InkFormatError(`Etch ink version ${page.version} is newer than this web app reads (${supportedVersion})`);
   }
   if (!Array.isArray(page.strokes)) throw new InkFormatError("Etch ink has no strokes list");
-  for (const stroke of page.strokes as unknown[] as InkStroke[]) {
+  for (const stroke of page.strokes) {
     if (typeof stroke !== "object" || stroke === null) throw new InkFormatError(`A stroke is ${JSON.stringify(stroke)}, not an object`);
     const count = stroke.points?.count;
     if (typeof count !== "number" || !Number.isInteger(count) || count < 0) throw new InkFormatError(`Stroke ${stroke.id} has no point count`);
     if (count > maximumPoints) throw new InkFormatError(`Stroke ${stroke.id} has ${count} points, over the ${maximumPoints} a stroke can hold`);
     for (const name of channels) {
       const channel = stroke.points[name];
-      if (typeof channel === "number" && Number.isFinite(channel)) continue;
+      if (isNumber(channel)) continue;
       if (!Array.isArray(channel) || channel.length !== count) {
         throw new InkFormatError(`Stroke ${stroke.id} has ${Array.isArray(channel) ? channel.length : "no"} values of ${name} for ${count} points`);
       }
-      if (!channel.every((v) => typeof v === "number" && Number.isFinite(v))) throw new InkFormatError(`Stroke ${stroke.id} has a value of ${name} that isn't a number`);
+      if (!numbers(channel)) throw new InkFormatError(`Stroke ${stroke.id} has a value of ${name} that isn't a number`);
     }
-    const numbers = (list: unknown[]) => list.every((v) => typeof v === "number" && Number.isFinite(v));
     if (!Array.isArray(stroke.color) || stroke.color.length !== 4 || !numbers(stroke.color)) throw new InkFormatError(`Stroke ${stroke.id} has no RGBA color`);
     if (stroke.transform !== undefined && (!Array.isArray(stroke.transform) || stroke.transform.length !== 6 || !numbers(stroke.transform))) {
       throw new InkFormatError(`Stroke ${stroke.id} has a transform that isn't 6 numbers`);
@@ -87,15 +63,16 @@ export function parseInk(json: unknown): InkPage {
       if (pathArity[op] !== values.length || !numbers(values)) throw new InkFormatError(`Stroke ${stroke.id}'s mask has ${op} with ${values.length} values`);
     }
   }
-  return page as InkPage;
+  return page;
 }
 
-function value(channel: Channel, index: number): number {
+function value(channel, index) {
   return typeof channel === "number" ? channel : channel[index];
 }
 
 // A stroke's points one by one, with steady channels filled in.
-export function points(stroke: InkStroke): Point[] {
+/** @param {InkStroke} stroke @returns {Point[]} */
+export function points(stroke) {
   const p = stroke.points;
   return Array.from({ length: p.count }, (_, i) => ({
     x: value(p.x, i),
@@ -108,18 +85,14 @@ export function points(stroke: InkStroke): Point[] {
   }));
 }
 
-export interface Rect {
-  x: number;
-  y: number;
-  width: number;
-  height: number;
-}
+const identity = [1, 0, 0, 1, 0, 0];
 
 // Where a stroke's ink lies on the page: its points through its transform, grown by half the widest pen.
-export function strokeBounds(stroke: InkStroke): Rect {
+/** @param {InkStroke} stroke @returns {Rect} */
+export function strokeBounds(stroke) {
   const all = points(stroke);
   if (all.length === 0) return { x: 0, y: 0, width: 0, height: 0 };
-  const [a, b, c, d, tx, ty] = stroke.transform ?? [1, 0, 0, 1, 0, 0];
+  const [a, b, c, d, tx, ty] = stroke.transform ?? identity;
   let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity, pen = 0;
   for (const point of all) {
     const x = a * point.x + c * point.y + tx, y = b * point.x + d * point.y + ty;
@@ -131,7 +104,8 @@ export function strokeBounds(stroke: InkStroke): Rect {
   return { x: minX - half, y: minY - half, width: maxX - minX + half * 2, height: maxY - minY + half * 2 };
 }
 
-export function pageBounds(page: InkPage): Rect | null {
+/** @param {InkPage} page @returns {Rect | null} */
+export function pageBounds(page) {
   const rects = page.strokes.map(strokeBounds).filter((r) => r.width > 0 || r.height > 0);
   if (rects.length === 0) return null;
   // A loop, not Math.min(...rects): spreading tens of thousands of strokes overflows the call stack.
@@ -144,12 +118,66 @@ export function pageBounds(page: InkPage): Rect | null {
 }
 
 // CSS for a stroke's color, as it looks on light paper.
-export function cssColor(stroke: InkStroke): string {
+/** @param {InkStroke} stroke */
+export function cssColor(stroke) {
   const [r, g, b, a] = stroke.color;
   return `rgba(${Math.round(r * 255)}, ${Math.round(g * 255)}, ${Math.round(b * 255)}, ${a})`;
 }
 
 // The page as JSON the iPad reads back: key order and steady channels as the iPad writes them.
-export function serializeInk(page: InkPage): string {
-  return JSON.stringify(parseInk(page));
+/** @param {InkPage} page */
+export function serializeInk(page) {
+  return sortedJSON(parseInk(page));
+}
+
+// PortableInk.Channel.of: rounded to `places`, and one number when every value rounds the same.
+/** @param {number[]} values @param {number} places @returns {Channel} */
+export function channelOf(values, places) {
+  const factor = 10 ** places;
+  const rounded = values.map((v) => Math.round(v * factor) / factor);
+  if (rounded.length > 0 && rounded.every((v) => v === rounded[0])) return rounded[0];
+  return rounded;
+}
+
+// Same as the iPad: uppercase, so ids compare equal across both sides.
+export function newID() {
+  return crypto.randomUUID().toUpperCase();
+}
+
+/**
+ * A stroke drawn in the browser, rounded as the iPad rounds its own.
+ * @param {{ ink: string, color: number[], created?: number, id?: string, seed?: number,
+ *   points: { x: number, y: number, t: number, width: number, force: number, azimuth?: number, altitude?: number }[] }} drawn
+ * @returns {InkStroke}
+ */
+export function makeStroke(drawn) {
+  if (!inkNames.includes(drawn.ink)) throw new InkFormatError(`The web app can't write ink ${JSON.stringify(drawn.ink)}`);
+  const list = drawn.points;
+  const pick = (name, fallback) => list.map((p) => p[name] ?? fallback);
+  const stroke = {
+    id: drawn.id ?? newID(),
+    ink: drawn.ink,
+    color: drawn.color.map((c) => Math.round(Math.min(1, Math.max(0, c)) * 10_000) / 10_000),
+    created: drawn.created ?? Date.now() / 1000,
+    points: {
+      count: list.length,
+      x: channelOf(pick("x"), 2),
+      y: channelOf(pick("y"), 2),
+      t: channelOf(pick("t"), 4),
+      width: channelOf(pick("width"), 2),
+      height: channelOf(pick("width"), 2),
+      opacity: channelOf(list.map(() => 1), 3),
+      force: channelOf(pick("force", 1), 3),
+      azimuth: channelOf(pick("azimuth", 0), 3),
+      altitude: channelOf(pick("altitude", Math.PI / 2), 3),
+      secondaryScale: channelOf(list.map(() => 1), 3),
+    },
+  };
+  if (drawn.seed !== undefined) stroke.seed = drawn.seed >>> 0;
+  return stroke;
+}
+
+/** @param {InkStroke[]} strokes @returns {InkPage} */
+export function inkPage(strokes) {
+  return { format: "etch.ink", version: supportedVersion, strokes };
 }

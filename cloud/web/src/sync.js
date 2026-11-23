@@ -1,0 +1,568 @@
+// The library and an open notebook as the server holds them, kept current by polling, with edits saved back the
+// way the iPad's sync engine expects: If-Match on every write, and stroke-by-stroke merges when another device's
+// write was replaced. Both classes are plain stores (subscribe/getSnapshot) for React's useSyncExternalStore.
+
+import { ownScope } from "./api.js";
+import { inkPage, parseInk, serializeInk } from "./ink.js";
+import {
+  buildLibrary,
+  classifyPath,
+  encodeNotebookDocument,
+  makeNotebookDocument,
+  mergeNotebookDocuments,
+  parseFolder,
+  parseNotebookDocument,
+  paths,
+  sortedPages,
+  withAddedPage,
+} from "./library.js";
+import { fingerprints, mergeInk, replay, sameInk } from "./merge.js";
+
+export const scopeKey = (scope) => (scope.kind === "shared" ? `shared:${scope.owner}/${scope.notebookID}` : "own");
+
+class Store {
+  constructor(state) {
+    this.state = state;
+    this.listeners = new Set();
+    this.subscribe = this.subscribe.bind(this);
+    this.getSnapshot = this.getSnapshot.bind(this);
+  }
+  subscribe(listener) {
+    this.listeners.add(listener);
+    return () => this.listeners.delete(listener);
+  }
+  getSnapshot() {
+    return this.state;
+  }
+  set(patch) {
+    this.state = { ...this.state, ...patch };
+    for (const listener of this.listeners) listener();
+  }
+}
+
+// Runs `work` over `items`, at most `limit` at once.
+async function mapLimit(items, limit, work) {
+  const results = new Array(items.length);
+  let next = 0;
+  const run = async () => {
+    while (next < items.length) {
+      const index = next++;
+      results[index] = await work(items[index], index);
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(limit, items.length) }, run));
+  return results;
+}
+
+const describe = (err) => err?.message ?? String(err);
+
+// The account's own library and the notebooks shared with it.
+export class LibrarySync extends Store {
+  constructor({ api, email = null }) {
+    super({ status: "idle", error: null, folders: [], notebooks: [], shared: [], loadedAt: null });
+    this.api = api;
+    this.email = email;
+    this.ownVersion = null;
+    this.sharedVersions = {};
+    this.listings = new Map();
+    this.docs = new Map();
+    this.sharedList = [];
+    this.polls = 0;
+    this.listingListeners = new Set();
+  }
+
+  // An open notebook hears every fresh listing of its scope.
+  onListing(listener) {
+    this.listingListeners.add(listener);
+    return () => this.listingListeners.delete(listener);
+  }
+
+  listing(scope) {
+    return this.listings.get(scopeKey(scope)) ?? [];
+  }
+
+  doc(scope, notebookID) {
+    return this.docs.get(`${scopeKey(scope)}|${paths.notebook(notebookID)}`) ?? null;
+  }
+
+  async load() {
+    console.info("loading the library");
+    this.set({ status: this.state.loadedAt ? "ready" : "loading", error: null });
+    try {
+      this.ownVersion = await this.api.version();
+      await this.refreshOwn();
+      await this.refreshShared(true);
+      this.set({ status: "ready", loadedAt: Date.now() });
+    } catch (err) {
+      console.error("library load failed", { err });
+      this.set({ status: "error", error: `Couldn't load your library: ${describe(err)}` });
+      throw err;
+    }
+  }
+
+  // Cheap checks first: a file listing only when a version moved.
+  async poll() {
+    this.polls++;
+    try {
+      const version = await this.api.version();
+      if (version !== this.ownVersion) {
+        console.info("library version moved", { from: this.ownVersion, to: version });
+        this.ownVersion = version;
+        await this.refreshOwn();
+      }
+      // A new share writes no file, so the shared list is re-read now and then as well.
+      await this.refreshShared(this.polls % 6 === 0);
+      if (this.state.error) this.set({ error: null });
+    } catch (err) {
+      if (err?.name === "SignedOutError") throw err;
+      console.error("poll failed", { err });
+      this.set({ error: `Couldn't check for changes: ${describe(err)}` });
+    }
+  }
+
+  async readDocs(scope, files) {
+    const key = scopeKey(scope);
+    const wanted = files.filter((f) => {
+      const kind = classifyPath(f.path).kind;
+      return kind === "folder" || kind === "notebook";
+    });
+    const live = new Set(wanted.map((f) => `${key}|${f.path}`));
+    for (const docKey of [...this.docs.keys()]) if (docKey.startsWith(`${key}|`) && !live.has(docKey)) this.docs.delete(docKey);
+    const stale = wanted.filter((f) => this.docs.get(`${key}|${f.path}`)?.etag !== f.etag);
+    await mapLimit(stale, 6, async (file) => {
+      try {
+        const { etag, json } = await this.api.readJSON(scope, file.path);
+        const kind = classifyPath(file.path).kind;
+        const value = kind === "folder" ? parseFolder(json, file.path) : parseNotebookDocument(json, file.path);
+        this.docs.set(`${key}|${file.path}`, { etag: etag ?? file.etag, value });
+      } catch (err) {
+        if (err?.name === "SignedOutError") throw err;
+        console.error("couldn't read a library file", { path: file.path, scope: key, err });
+      }
+    });
+    return new Map(wanted.filter((f) => this.docs.has(`${key}|${f.path}`)).map((f) => [f.path, this.docs.get(`${key}|${f.path}`).value]));
+  }
+
+  async refreshOwn() {
+    const files = await this.api.listFiles(ownScope);
+    this.listings.set("own", files);
+    const docs = await this.readDocs(ownScope, files);
+    const library = buildLibrary({ files, docs });
+    this.set({ folders: library.folders, notebooks: library.notebooks, pageFiles: library.pageFiles });
+    this.announce(ownScope, files);
+  }
+
+  async refreshShared(rereadList) {
+    if (!this.email) return;
+    const versions = await this.api.sharedVersions();
+    const moved = Object.keys(versions).filter((owner) => versions[owner] !== this.sharedVersions[owner]);
+    const ownersGone = Object.keys(this.sharedVersions).some((owner) => !(owner in versions));
+    if (!rereadList && moved.length === 0 && !ownersGone && this.sharedLoaded) return;
+    this.sharedVersions = versions;
+    this.sharedList = await this.api.sharedNotebooks();
+    this.sharedLoaded = true;
+    const refreshed = await mapLimit(this.sharedList, 4, async (entry) => {
+      const scope = { kind: "shared", owner: entry.owner, notebookID: entry.notebookID.toUpperCase() };
+      const previous = this.state.shared.find((s) => scopeKey(s.scope) === scopeKey(scope));
+      if (previous && !moved.includes(entry.owner) && !rereadList) return previous;
+      try {
+        const files = await this.api.listFiles(scope);
+        this.listings.set(scopeKey(scope), files);
+        const docs = await this.readDocs(scope, files);
+        const library = buildLibrary({ files, docs });
+        this.announce(scope, files);
+        const deleted = library.tombstoned.notebook.has(scope.notebookID);
+        return { scope, entry, doc: library.notebooks[0] ?? null, pageFiles: library.pageFiles, error: null, deleted };
+      } catch (err) {
+        if (err?.name === "SignedOutError") throw err;
+        console.error("couldn't read a shared notebook", { owner: entry.owner, notebookID: entry.notebookID, err });
+        return { scope, entry, doc: previous?.doc ?? null, pageFiles: previous?.pageFiles ?? new Map(), error: describe(err) };
+      }
+    });
+    // A notebook its owner deleted carries a tombstone; one not synced up yet still shows, unopenable.
+    this.set({ shared: refreshed.filter((s) => !s.deleted) });
+  }
+
+  announce(scope, files) {
+    for (const listener of this.listingListeners) {
+      try {
+        listener(scope, files);
+      } catch (err) {
+        console.error("a listing listener failed", { scope: scopeKey(scope), err });
+      }
+    }
+  }
+
+  async createNotebook(name, { folderID } = {}) {
+    const doc = makeNotebookDocument(name.trim() || "Untitled", { folderID });
+    const path = paths.notebook(doc.notebook.id);
+    console.info("creating a notebook", { id: doc.notebook.id, name: doc.notebook.name, folderID: folderID ?? null });
+    const result = await this.api.writeFile(ownScope, path, encodeNotebookDocument(doc), null);
+    this.docs.set(`own|${path}`, { etag: result.etag, value: doc });
+    const files = [...this.listing(ownScope).filter((f) => f.path !== path), { path, etag: result.etag, size: result.size, modified: result.modified, conflicts: false, writer: "web" }];
+    this.listings.set("own", files);
+    const library = buildLibrary({ files, docs: new Map([...this.docs].filter(([k]) => k.startsWith("own|")).map(([k, v]) => [k.slice(4), v.value])) });
+    this.set({ folders: library.folders, notebooks: library.notebooks, pageFiles: library.pageFiles });
+    return doc;
+  }
+}
+
+const emptyPage = { status: "idle", strokes: [], error: null };
+
+// One open notebook: its pages' ink, loaded as they come into view, saved after a pause in writing.
+export class NotebookSession extends Store {
+  constructor({ api, scope, notebookID, doc, docETag, listing = [], readOnly = false, saveDelay = 800 }) {
+    super({
+      doc,
+      pages: sortedPages(doc.notebook, doc.deletedIDs),
+      ink: {},
+      saving: false,
+      error: null,
+      canUndo: false,
+      canRedo: false,
+    });
+    this.api = api;
+    this.scope = scope;
+    this.notebookID = notebookID;
+    this.docETag = docETag;
+    this.readOnly = readOnly;
+    this.saveDelay = saveDelay;
+    this.files = new Map(listing.map((f) => [f.path, f]));
+    this.pages = new Map();
+    this.undoStack = [];
+    this.redoStack = [];
+    this.disposed = false;
+    this.assets = new Map();
+  }
+
+  page(pageID) {
+    let p = this.pages.get(pageID);
+    if (!p) {
+      p = { strokes: [], base: null, etag: null, dirty: false, timer: null, saving: null, again: false, loading: null, status: "idle" };
+      this.pages.set(pageID, p);
+    }
+    return p;
+  }
+
+  inkPath(pageID) {
+    return paths.ink(this.notebookID, pageID);
+  }
+
+  publish(pageID, extra = {}) {
+    const p = this.page(pageID);
+    this.set({
+      ink: { ...this.state.ink, [pageID]: { status: p.status, strokes: p.strokes, error: p.error ?? null, dirty: p.dirty, ...extra } },
+      saving: [...this.pages.values()].some((x) => x.saving || x.dirty),
+      canUndo: this.undoStack.length > 0,
+      canRedo: this.redoStack.length > 0,
+    });
+  }
+
+  pageState(pageID) {
+    return this.state.ink[pageID] ?? emptyPage;
+  }
+
+  // Reads a page's ink the first time it's wanted. A page the iPad drew but hasn't mirrored as portable ink waits.
+  loadPage(pageID) {
+    const p = this.page(pageID);
+    if (p.loading || p.status === "ready" || p.status === "awaiting") return p.loading;
+    const path = this.inkPath(pageID);
+    const listed = this.files.get(path);
+    if (!listed) {
+      p.status = this.files.has(paths.drawing(this.notebookID, pageID)) ? "awaiting" : "ready";
+      this.publish(pageID);
+      return null;
+    }
+    p.status = "loading";
+    this.publish(pageID);
+    p.loading = (async () => {
+      try {
+        const { etag, json } = await this.api.readJSON(this.scope, path);
+        const strokes = parseInk(json).strokes;
+        p.strokes = p.dirty ? mergeInk(null, p.strokes, strokes).strokes : strokes;
+        p.base = fingerprints(strokes);
+        p.etag = etag ?? listed.etag;
+        p.status = "ready";
+        p.error = null;
+        console.info("read page ink", { path, strokes: strokes.length, etag: p.etag });
+      } catch (err) {
+        if (err?.name === "SignedOutError") throw err;
+        console.error("couldn't read page ink", { path, status: err?.status, err });
+        p.status = "error";
+        p.error = `Couldn't read this page's ink: ${describe(err)}`;
+      } finally {
+        p.loading = null;
+        this.publish(pageID);
+      }
+    })();
+    return p.loading;
+  }
+
+  editable(pageID) {
+    return !this.readOnly && this.page(pageID).status === "ready";
+  }
+
+  // One undoable step: the page's strokes before and after it.
+  record(pageID, before, after) {
+    this.undoStack.push({ pageID, before, after });
+    if (this.undoStack.length > 200) this.undoStack.shift();
+    this.redoStack = [];
+  }
+
+  setStrokes(pageID, strokes) {
+    const p = this.page(pageID);
+    p.strokes = strokes;
+    p.dirty = true;
+    this.scheduleSave(pageID);
+    this.publish(pageID);
+  }
+
+  addStroke(pageID, stroke) {
+    if (!this.editable(pageID)) return;
+    const before = this.page(pageID).strokes;
+    const after = [...before, stroke];
+    this.record(pageID, before, after);
+    this.setStrokes(pageID, after);
+  }
+
+  // Removes whole strokes; one eraser drag is one undo step (begin, erase..., end).
+  beginErase(pageID) {
+    this.erasing = { pageID, before: this.page(pageID).strokes };
+  }
+
+  erase(pageID, ids) {
+    if (!this.editable(pageID) || ids.size === 0) return;
+    if (this.erasing?.pageID !== pageID) this.beginErase(pageID);
+    const strokes = this.page(pageID).strokes.filter((s) => !ids.has(s.id));
+    this.setStrokes(pageID, strokes);
+  }
+
+  endErase() {
+    const step = this.erasing;
+    this.erasing = null;
+    if (!step) return;
+    const after = this.page(step.pageID).strokes;
+    if (after !== step.before) this.record(step.pageID, step.before, after);
+    this.publish(step.pageID);
+  }
+
+  undo() {
+    const step = this.undoStack.pop();
+    if (!step) return;
+    this.redoStack.push(step);
+    this.setStrokes(step.pageID, replay(step.before, step.after, this.page(step.pageID).strokes));
+  }
+
+  redo() {
+    const step = this.redoStack.pop();
+    if (!step) return;
+    this.undoStack.push(step);
+    this.setStrokes(step.pageID, replay(step.after, step.before, this.page(step.pageID).strokes));
+  }
+
+  scheduleSave(pageID) {
+    const p = this.page(pageID);
+    clearTimeout(p.timer);
+    p.timer = setTimeout(() => {
+      p.timer = null;
+      this.save(pageID);
+    }, this.saveDelay);
+  }
+
+  async flush() {
+    await Promise.all([...this.pages.entries()].map(([pageID, p]) => {
+      if (p.timer) {
+        clearTimeout(p.timer);
+        p.timer = null;
+      }
+      return p.dirty || p.saving ? this.save(pageID) : null;
+    }));
+  }
+
+  save(pageID) {
+    const p = this.page(pageID);
+    if (p.saving) {
+      p.again = true;
+      return p.saving;
+    }
+    if (!p.dirty || this.readOnly) return Promise.resolve();
+    const path = this.inkPath(pageID);
+    // Started a tick later, so the page reads as saving from the first publish on.
+    p.saving = Promise.resolve().then(async () => {
+      try {
+        do {
+          p.again = false;
+          const sent = p.strokes;
+          const baseBefore = p.base;
+          p.dirty = false;
+          this.publish(pageID);
+          const result = await this.api.writeFile(this.scope, path, serializeInk(inkPage(sent)), p.etag);
+          p.etag = result.etag;
+          p.base = fingerprints(sent);
+          if (p.strokes !== sent) p.dirty = true;
+          if (result.conflicted) await this.resolveConflicts(pageID, baseBefore, sent);
+          this.files.set(path, { path, etag: p.etag, conflicts: false, writer: "web" });
+        } while (p.dirty && !this.disposed);
+        p.error = null;
+        this.set({ error: null });
+      } catch (err) {
+        p.dirty = true;
+        console.error("save failed", { path, status: err?.status, err });
+        p.error = `Couldn't save this page: ${describe(err)}`;
+        this.set({ error: `Couldn't save ${path.split("/").pop()}: ${describe(err)}` });
+        if (err?.name === "SignedOutError") throw err;
+      } finally {
+        p.saving = null;
+        this.publish(pageID);
+      }
+    });
+    return p.saving;
+  }
+
+  // The write replaced versions this browser hadn't read (the iPad's, or another tab's). They're merged stroke by
+  // stroke against the last version read, saved again, and only the versions read are resolved.
+  async resolveConflicts(pageID, baseBefore, sent, round = 0) {
+    const p = this.page(pageID);
+    const path = this.inkPath(pageID);
+    const versions = await this.api.conflictVersions(this.scope, path);
+    console.info("merging conflict versions", { path, versions });
+    let merged = sent;
+    const read = [];
+    for (const version of versions) {
+      try {
+        const remote = parseInk(await this.api.readConflictJSON(this.scope, path, version)).strokes;
+        merged = mergeInk(baseBefore, merged, remote).strokes;
+        read.push(version);
+      } catch (err) {
+        if (err?.name === "SignedOutError") throw err;
+        console.error("a conflict version didn't merge; it stays for the next round", { path, version, err });
+      }
+    }
+    const result = await this.api.writeFile(this.scope, path, serializeInk(inkPage(merged)), p.etag);
+    p.etag = result.etag;
+    p.base = fingerprints(merged);
+    if (read.length) await this.api.resolveConflicts(this.scope, path, read);
+    // Strokes drawn while this ran are kept on top of the merge.
+    const current = p.strokes;
+    p.strokes = current === sent ? merged : mergeInk(fingerprints(sent), current, merged).strokes;
+    p.dirty = !sameInk(p.strokes, merged);
+    if (result.conflicted && round < 3) await this.resolveConflicts(pageID, fingerprints(merged), merged, round + 1);
+  }
+
+  // A fresh listing: pages whose ink changed elsewhere are read again and merged with what's here.
+  async applyListing(files) {
+    if (this.disposed) return;
+    this.files = new Map(files.map((f) => [f.path, f]));
+    const docEntry = this.files.get(paths.notebook(this.notebookID));
+    if (docEntry && docEntry.etag !== this.docETag && !this.savingDoc) await this.reloadDoc();
+    const work = [];
+    for (const [pageID, p] of this.pages) {
+      const entry = this.files.get(this.inkPath(pageID));
+      if (p.status === "awaiting" && entry) {
+        p.status = "idle";
+        work.push(this.loadPage(pageID));
+      } else if (p.status === "ready" && entry && entry.etag !== p.etag && !p.saving && !p.loading) {
+        work.push(this.refreshPage(pageID, entry));
+      }
+    }
+    await Promise.all(work);
+  }
+
+  async refreshPage(pageID) {
+    const p = this.page(pageID);
+    const path = this.inkPath(pageID);
+    try {
+      const { etag, json } = await this.api.readJSON(this.scope, path);
+      if (p.saving) return;
+      const remote = parseInk(json).strokes;
+      const merged = mergeInk(p.base, p.strokes, remote).strokes;
+      p.etag = etag;
+      p.base = fingerprints(remote);
+      p.strokes = merged;
+      p.dirty = !sameInk(merged, remote);
+      console.info("merged a newer version of a page", { path, remote: remote.length, kept: merged.length, unsaved: p.dirty });
+      if (p.dirty) this.scheduleSave(pageID);
+      this.publish(pageID);
+    } catch (err) {
+      if (err?.name === "SignedOutError") throw err;
+      console.error("couldn't refresh a page", { path, status: err?.status, err });
+    }
+  }
+
+  async reloadDoc() {
+    const path = paths.notebook(this.notebookID);
+    try {
+      const { etag, json } = await this.api.readJSON(this.scope, path);
+      const doc = parseNotebookDocument(json, path);
+      this.docETag = etag;
+      this.set({ doc, pages: sortedPages(doc.notebook, doc.deletedIDs) });
+      console.info("notebook changed elsewhere", { path, pages: doc.notebook.pages.length });
+    } catch (err) {
+      if (err?.name === "SignedOutError") throw err;
+      console.error("couldn't re-read the notebook", { path, err });
+    }
+  }
+
+  async addPage() {
+    if (this.readOnly) return null;
+    const path = paths.notebook(this.notebookID);
+    const { doc, page } = withAddedPage(this.state.doc);
+    this.set({ doc, pages: sortedPages(doc.notebook, doc.deletedIDs) });
+    this.page(page.id).status = "ready";
+    this.publish(page.id);
+    this.savingDoc = true;
+    try {
+      let result = await this.api.writeFile(this.scope, path, encodeNotebookDocument(doc), this.docETag);
+      this.docETag = result.etag;
+      if (result.conflicted) {
+        const versions = await this.api.conflictVersions(this.scope, path);
+        let merged = doc;
+        const read = [];
+        for (const version of versions) {
+          try {
+            merged = mergeNotebookDocuments(merged, parseNotebookDocument(await this.api.readConflictJSON(this.scope, path, version), path));
+            read.push(version);
+          } catch (err) {
+            if (err?.name === "SignedOutError") throw err;
+            console.error("a notebook conflict version didn't merge", { path, version, err });
+          }
+        }
+        result = await this.api.writeFile(this.scope, path, encodeNotebookDocument(merged), this.docETag);
+        this.docETag = result.etag;
+        if (read.length) await this.api.resolveConflicts(this.scope, path, read);
+        this.set({ doc: merged, pages: sortedPages(merged.notebook, merged.deletedIDs) });
+      }
+      console.info("added a page", { notebookID: this.notebookID, pageID: page.id });
+      return page;
+    } catch (err) {
+      console.error("add page failed", { path, status: err?.status, err });
+      this.set({ error: `Couldn't add a page: ${describe(err)}` });
+      if (err?.name === "SignedOutError") throw err;
+      return null;
+    } finally {
+      this.savingDoc = false;
+    }
+  }
+
+  // A background picture or placed image, read once with the session's token.
+  asset(filename) {
+    if (!this.assets.has(filename)) {
+      const path = paths.asset(this.notebookID, filename);
+      this.assets.set(filename, this.api.readBlob(this.scope, path).then(({ blob }) => blob).catch((err) => {
+        console.error("couldn't read an asset", { path, status: err?.status, err });
+        return null;
+      }));
+    }
+    return this.assets.get(filename);
+  }
+
+  // Leaving the notebook: whatever is waiting to save goes now.
+  async close() {
+    try {
+      await this.flush();
+    } catch (err) {
+      console.error("couldn't save everything on leaving the notebook", { notebookID: this.notebookID, err });
+    }
+    this.disposed = true;
+  }
+}
