@@ -211,6 +211,7 @@ final class SyncController: ObservableObject {
         let controller = SyncController(engine: engine, account: EtchAccount(), libraryVersion: { try await remote.libraryVersion() },
                                         libraries: libraries, carriedFiles: [stateURL, sharedStateURL], shared: shared)
         store.onLocalChange = { [weak controller] in controller?.localChanged() }
+        store.onPeerSaved = { [weak controller] in controller?.peerSaved() }
         return controller
     }
 
@@ -227,6 +228,13 @@ final class SyncController: ObservableObject {
 
     func syncNow() {
         requestSync("asked from settings", safePoint: false)
+    }
+
+    // A device put changes to the open notebook on the server and the worker told its room: fetched now, not at the
+    // next poll.
+    func peerSaved() {
+        guard isEnabled, engine != nil, libraryLoaded else { return }
+        requestSync("another device saved", safePoint: false)
     }
 
     // Signed in again after the server refused the old session: sync was on all along, so it just goes now.

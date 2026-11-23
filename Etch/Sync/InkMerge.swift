@@ -89,6 +89,30 @@ enum InkMerge {
         return PKDrawing(strokes: strokes)
     }
 
+    // `drawing` with strokes erased by id, and added ones put in (a stroke already there is replaced).
+    static func applying(added: [PKStroke], erased: [UUID], to drawing: PKDrawing) -> PKDrawing {
+        var strokes = drawing.strokes
+        let gone = Set(erased)
+        strokes.removeAll { gone.contains($0.id) }
+        for stroke in added {
+            if let index = strokes.firstIndex(where: { $0.id == stroke.id }) {
+                strokes[index] = stroke
+            } else {
+                strokes.append(stroke)
+            }
+        }
+        return PKDrawing(strokes: strokes)
+    }
+
+    // What changed from one drawing to the next: strokes new or redrawn (by fingerprint), and ids gone.
+    static func delta(from before: PKDrawing, to after: PKDrawing) -> (added: [PKStroke], erased: [UUID]) {
+        let was = fingerprints(of: before)
+        let now = fingerprints(of: after)
+        let added = after.strokes.filter { was[$0.id.uuidString] != now[$0.id.uuidString] }
+        let erased = before.strokes.map(\.id).filter { now[$0.uuidString] == nil }
+        return (added, erased)
+    }
+
     // Undo and redo on a shared page put back only what the step changed, so strokes the other person wrote since stay.
     // `target` is what the step goes back (or forward) to, `source` what it left.
     static func replay(to target: PKDrawing, from source: PKDrawing, onto current: PKDrawing) -> PKDrawing {

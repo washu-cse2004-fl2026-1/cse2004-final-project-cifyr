@@ -2,8 +2,7 @@ import Foundation
 
 struct LocalSnapshot: Sendable {
     var library: LibrarySnapshot
-    // The notebook in the editor. Outside safe points sync only pushes it: the editor holds its pages in memory and
-    // would save over ink pulled underneath it.
+    // The notebook in the editor. Its pages are in memory, so ink written under them goes to the editor too.
     var openNotebookID: UUID?
 }
 
@@ -13,7 +12,8 @@ protocol SyncLocal: Sendable {
     func snapshot(flushingInk: Bool) async throws -> LocalSnapshot
     func drawingStamp(notebookID: UUID, pageID: UUID) async -> FileStamp?
     func readDrawing(notebookID: UUID, pageID: UUID) async throws -> Data?
-    // Nil when the page has ink waiting to save; sync leaves the page for next time instead of writing under it.
+    // Nil when the page has ink waiting to save; sync leaves the page for next time instead of writing under it. A page
+    // of the open notebook also gets the strokes added and erased in its editor.
     func writeDrawing(_ data: Data, notebookID: UUID, pageID: UUID) async throws -> FileStamp?
     func assetNames(notebookID: UUID) async throws -> Set<String>
     func readAsset(notebookID: UUID, filename: String) async throws -> Data
@@ -51,13 +51,7 @@ struct AppStoreSyncLocal: SyncLocal {
     }
 
     func writeDrawing(_ data: Data, notebookID: UUID, pageID: UUID) async throws -> FileStamp? {
-        guard await !store.hasPendingInk(notebookID: notebookID, pageID: pageID) else {
-            SyncLog.logger.info("Page \(pageID.uuidString, privacy: .public) of notebook \(notebookID.uuidString, privacy: .public) has ink waiting to save; leaving its synced ink for later")
-            return nil
-        }
-        // Through the repository, so the page's previous ink is kept as a version when the pulled copy is much
-        // smaller.
-        try await repository.saveDrawing(data, notebookID: notebookID, pageID: pageID)
+        guard try await store.writeSyncedDrawing(data, notebookID: notebookID, pageID: pageID) else { return nil }
         return await drawingStamp(notebookID: notebookID, pageID: pageID)
     }
 

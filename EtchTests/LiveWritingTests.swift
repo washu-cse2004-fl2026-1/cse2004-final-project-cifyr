@@ -134,6 +134,36 @@ struct LiveWritingTests {
         #expect(wire.pages[page]?.strokes.isEmpty == false)
     }
 
+    // Sync's ink for the open notebook goes on the page like live ink: never under a stroke in flight, never echoed.
+    @Test func syncedInkWaitsForTheStrokeInFlightAndIsntSentBack() {
+        let (writing, live, wire) = liveWriting()
+        var taken: [UUID] = []
+        writing.taken = { taken.append($0) }
+        let mine = PKDrawing(strokes: strokes("a", x: 100))
+        wire.pages[page] = mine
+        writing.seen(mine, pageID: page)
+        let theirs = strokes("b", x: 300)
+        wire.busy = true
+        writing.absorb(page: page, strokes: theirs, erased: [mine.strokes[0].id])
+        #expect(wire.pages[page] == mine, "not while the pencil is down")
+        #expect(taken.isEmpty)
+        wire.busy = false
+        writing.applyQueued()
+        #expect(wire.pages[page]?.strokes.map(\.id) == theirs.map(\.id), "added and erased")
+        #expect(taken == [page])
+        #expect(!wire.sent.contains { $0.t == "add" || $0.t == "remove" }, "the room had it already")
+        _ = live
+    }
+
+    // The worker tells the room when any device saves the notebook (cloud/worker's tests cover that side).
+    @Test func aSavedNoticeAsksForASync() {
+        let (writing, live, _) = liveWriting()
+        var heard = 0
+        writing.peerSaved = { heard += 1 }
+        live.handle(LiveMessage(t: "saved", from: "them"))
+        #expect(heard == 1)
+    }
+
     @Test func aViewerSendsNoInk() {
         let (writing, _, wire) = liveWriting(role: .view)
         writing.seen(PKDrawing(), pageID: page)

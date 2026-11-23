@@ -383,6 +383,7 @@ struct NotebookEditorView: View {
             let editorID = editorID
             Task {
                 await flushAllDrawings()
+                store.clearSyncedInkHandler(owner: editorID)
                 store.clearSuspendPreparation(owner: editorID)
                 // The session's closures and undo steps hold this view; dropping them frees the notebook's ink.
                 session.detachFromEditor()
@@ -900,6 +901,11 @@ struct NotebookEditorView: View {
         liveWriting.drawing = { [drawings] pageID in drawings.isLoaded(pageID) ? (drawings[pageID] ?? PKDrawing()) : nil }
         liveWriting.apply = { drawing, pageID in applyDrawing(drawing, to: pageID) }
         liveWriting.roleChanged = { role in logger.notice("This notebook is now shared here to \(role.rawValue, privacy: .public)") }
+        liveWriting.taken = { [store, notebookID] pageID in store.syncedInkTaken(notebookID: notebookID, pageID: pageID) }
+        liveWriting.peerSaved = { [store] in store.onPeerSaved() }
+        store.setSyncedInkHandler(owner: editorID, notebookID: notebookID) { [weak liveWriting] pageID, added, erased in
+            liveWriting?.absorb(page: pageID, strokes: added, erased: erased)
+        }
         startLiveWriting()
         // Captures only references: the store outlives this view and must not keep it alive.
         store.setSuspendPreparation(owner: editorID) { [session, drawings, unsavedPages, handedInk, store, notebookID, canvasController, viewportGate] in
@@ -1297,6 +1303,20 @@ struct NotebookEditorView: View {
         scheduleSave(drawing, for: pageID)
     }
 
+    // A page's stored ink, read again when sync wrote the page while it was being read.
+    private func readStoredInk(_ pageID: UUID) async -> PKDrawing? {
+        for _ in 0..<3 {
+            let writes = store.syncedInkWriteCount(notebookID: notebookID, pageID: pageID)
+            let stored = await store.readDrawing(notebookID: notebookID, pageID: pageID)
+            guard store.syncedInkWriteCount(notebookID: notebookID, pageID: pageID) == writes else {
+                logger.info("Sync wrote page \(pageID.uuidString, privacy: .public) while it loaded; reading it again")
+                continue
+            }
+            return stored
+        }
+        return await store.readDrawing(notebookID: notebookID, pageID: pageID)
+    }
+
     // A page whose stored ink hasn't loaded holds only part of its ink; saving it would overwrite the file. Its load
     // saves the two together instead. Ink a gesture holds off the page (glowing marks, a drag) is saved with it.
     private func scheduleSave(_ drawing: PKDrawing, for pageID: UUID) {
@@ -1476,7 +1496,7 @@ struct NotebookEditorView: View {
             if Task.isCancelled { break }
             if !drawings.isLoaded(page.id) {
                 // Unreadable ink leaves the page unloaded, taking no ink, so nothing overwrites its file.
-                if let stored = await store.readDrawing(notebookID: notebookID, pageID: page.id) {
+                if let stored = await readStoredInk(page.id) {
                     if let loaded = drawings.finishLoading(page.id, stored: stored) {
                         liveWriting.seen(stored, pageID: page.id)
                         needsRender = true

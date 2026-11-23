@@ -1173,7 +1173,7 @@ final class AppStore: ObservableObject {
 
     func scheduleDrawingSave(notebookID: UUID, pageID: UUID, drawing: PKDrawing) {
         let key = PageKey(notebookID: notebookID, pageID: pageID)
-        unsavedDrawings[key] = drawing
+        unsavedDrawings[key] = withSyncedInkAwaiting(drawing, key)
         armAutosave()
         saveTasks[key]?.cancel()
         saveTasks[key] = Task { [weak self] in
@@ -1194,7 +1194,7 @@ final class AppStore: ObservableObject {
 
     func saveDrawingImmediately(notebookID: UUID, pageID: UUID, drawing: PKDrawing) async {
         let key = PageKey(notebookID: notebookID, pageID: pageID)
-        unsavedDrawings[key] = drawing
+        unsavedDrawings[key] = withSyncedInkAwaiting(drawing, key)
         saveTasks.removeValue(forKey: key)?.cancel()
         await writeUnsavedDrawing(key, whileWriting: false)
     }
@@ -1572,6 +1572,8 @@ final class AppStore: ObservableObject {
 
     // Called after every saved change to the library or a page; sync uses it to send edits soon after they're made.
     var onLocalChange: () -> Void = {}
+    // The worker told the open notebook's live room it was saved; set by sync to fetch it now.
+    var onPeerSaved: () -> Void = {}
 
     private func persistLibrary(operation: String) async {
         guard !libraryLoadFailed else {
@@ -1593,6 +1595,79 @@ final class AppStore: ObservableObject {
         guard isLoaded, !libraryLoadFailed else { throw SyncError.libraryNotReady }
         if flushingInk { await saveUnsavedDrawings(reason: "iCloud sync at a safe point") }
         return LocalSnapshot(library: library, openNotebookID: selectedNotebookID)
+    }
+
+    typealias SyncedInkHandler = (_ pageID: UUID, _ added: [PKStroke], _ erased: [UUID]) -> Void
+    // Set by an open notebook's editor: sync's ink for one of its pages, as the strokes it added and erased, so pages
+    // it holds in memory take it without a rebuild.
+    private var syncedInkHandler: (owner: UUID, notebookID: UUID, absorb: SyncedInkHandler)?
+    // Sync's ink handed to the editor and not yet on its page: a save of the page meanwhile includes it, or the save
+    // would read to the next sync as those strokes erased here.
+    private var syncedInkAwaiting: [PageKey: [(added: [PKStroke], erased: [UUID])]] = [:]
+    // Sync's writes per page: a page that was loading as one landed reads its ink again.
+    private var syncedInkWrites: [PageKey: Int] = [:]
+
+    func syncedInkWriteCount(notebookID: UUID, pageID: UUID) -> Int {
+        syncedInkWrites[PageKey(notebookID: notebookID, pageID: pageID), default: 0]
+    }
+
+    func setSyncedInkHandler(owner: UUID, notebookID: UUID, _ absorb: @escaping SyncedInkHandler) {
+        syncedInkHandler = (owner, notebookID, absorb)
+    }
+
+    // After the editor's last save: what it never took is in the page's file already.
+    func clearSyncedInkHandler(owner: UUID) {
+        guard let handler = syncedInkHandler, handler.owner == owner else { return }
+        syncedInkHandler = nil
+        syncedInkAwaiting = syncedInkAwaiting.filter { $0.key.notebookID != handler.notebookID }
+    }
+
+    func syncedInkTaken(notebookID: UUID, pageID: UUID) {
+        syncedInkAwaiting[PageKey(notebookID: notebookID, pageID: pageID)] = nil
+    }
+
+    private func withSyncedInkAwaiting(_ drawing: PKDrawing, _ key: PageKey) -> PKDrawing {
+        guard let changes = syncedInkAwaiting[key] else { return drawing }
+        logger.info("Saving page \(key.pageID.uuidString, privacy: .public) with \(changes.count) synced changes its editor hasn't taken yet")
+        return changes.reduce(drawing) { InkMerge.applying(added: $1.added, erased: $1.erased, to: $0) }
+    }
+
+    // Writes ink sync brought for a page; false, writing nothing, when the page has ink waiting to save.
+    func writeSyncedDrawing(_ data: Data, notebookID: UUID, pageID: UUID) async throws -> Bool {
+        guard !hasPendingInk(notebookID: notebookID, pageID: pageID) else {
+            logger.info("Page \(pageID.uuidString, privacy: .public) of notebook \(notebookID.uuidString, privacy: .public) has ink waiting to save; leaving its synced ink for later")
+            return false
+        }
+        let key = PageKey(notebookID: notebookID, pageID: pageID)
+        // What the editor showed: the page's file, since it has no ink waiting to save.
+        let absorb = syncedInkHandler.flatMap { $0.notebookID == notebookID ? $0.absorb : nil }
+        var delta: (added: [PKStroke], erased: [UUID])?
+        if absorb != nil {
+            let before = try await repository.loadDrawing(notebookID: notebookID, pageID: pageID)
+            let shown = (try? before.map { try PKDrawing(data: $0) }) ?? PKDrawing()
+            let change = InkMerge.delta(from: shown, to: try PKDrawing(data: data))
+            // Waiting before the file is written, so a save the editor makes meanwhile already carries it.
+            if !change.added.isEmpty || !change.erased.isEmpty {
+                delta = change
+                syncedInkAwaiting[key, default: []].append(change)
+            }
+        }
+        do {
+            // Through the repository, so the page's previous ink is kept as a version when the pulled copy is much
+            // smaller.
+            try await repository.saveDrawing(data, notebookID: notebookID, pageID: pageID)
+        } catch {
+            if delta != nil { syncedInkAwaiting[key]?.removeLast() }
+            throw error
+        }
+        syncedInkWrites[key, default: 0] += 1
+        // A save queued while the file was written was made without it.
+        if delta != nil, let queued = unsavedDrawings[key] { unsavedDrawings[key] = withSyncedInkAwaiting(queued, key) }
+        if let delta, let absorb {
+            logger.info("Sync brought \(delta.added.count) strokes and \(delta.erased.count) erasures to page \(pageID.uuidString, privacy: .public) of the open notebook")
+            absorb(pageID, delta.added, delta.erased)
+        }
+        return true
     }
 
     func hasPendingInk(notebookID: UUID, pageID: UUID) -> Bool {

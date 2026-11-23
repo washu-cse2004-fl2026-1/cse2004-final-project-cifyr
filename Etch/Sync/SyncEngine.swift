@@ -8,7 +8,8 @@ struct SyncReport: Equatable, Sendable {
     var deletedHere: [UUID] = []
     var deletedInCloud: [UUID] = []
     var waitingForDownload: Set<String> = []
-    // The open notebook, when it changed in iCloud and waits for a safe point (launch, leaving or returning to the app).
+    // The open notebook, when a change in iCloud waits for a safe point (launch, leaving or returning to the app): its
+    // deletion, or a page changed on both sides that can't merge.
     var heldOpenNotebook: UUID?
     // Notebooks and folders edited while the sync ran; merged again next time.
     var skippedWhileEditing: Set<UUID> = []
@@ -478,8 +479,10 @@ actor SyncEngine {
                     && plan.conflictVersions.isEmpty
             }()
 
-            if plan.frozen, tombstoned || (plan.remoteDocument != nil && !remoteUnchanged) {
-                logger.info("Open notebook \(id.uuidString, privacy: .public) changed in iCloud; holding it until a safe point")
+            // The open notebook takes the cloud's pages and ink as they come: the editor follows the library, and ink
+            // written under its pages reaches it as strokes (SyncLocal.writeDrawing). Only deleting it waits.
+            if plan.frozen, tombstoned {
+                logger.info("Open notebook \(id.uuidString, privacy: .public) was deleted in iCloud; holding it until a safe point")
                 report.heldOpenNotebook = id
                 return nil
             }
@@ -514,8 +517,9 @@ actor SyncEngine {
             plan.mergesInk = mergesAllInk || plan.local?.isShared == true || plan.local?.sharedFrom != nil || plan.remoteDocument?.notebook.isShared == true
             var merge = SyncMerge.mergeNotebook(base: base, local: plan.local, remote: plan.remoteDocument, drawings: plan.hashes, now: clock(),
                                                 mergesInk: plan.mergesInk)
-            if plan.frozen, !plan.conflictVersions.isEmpty || merge.drawingActions.values.contains(where: { $0 == .pull || $0 == .conflict || $0 == .merge }) {
-                logger.info("Open notebook \(id.uuidString, privacy: .public) has cloud ink to bring in; holding it until a safe point")
+            // A page changed on both sides that can't merge stroke by stroke becomes a copy page: that waits.
+            if plan.frozen, !plan.mergesInk, !plan.conflictVersions.isEmpty || merge.drawingActions.values.contains(.conflict) {
+                logger.info("Open notebook \(id.uuidString, privacy: .public) has a page changed on both sides; holding it until a safe point")
                 report.heldOpenNotebook = id
                 return nil
             }

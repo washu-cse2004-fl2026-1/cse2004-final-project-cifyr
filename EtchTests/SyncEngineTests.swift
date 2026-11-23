@@ -521,7 +521,9 @@ struct SyncEngineTests {
         #expect(await b.local.drawing(notebook.id, page) == ink("lots"))
     }
 
-    @Test func openNotebookOnlyPushesUntilASafePoint() async throws {
+    // Asked on the iPad (2026-11-23): one person's devices work like a shared doc, so an open notebook takes the
+    // cloud's ink as it comes instead of waiting for the app to be left.
+    @Test func openNotebookTakesCloudInkAsItComes() async throws {
         let remote = MemoryRemote()
         let notebook = twoPageNotebook("Open")
         let (first, second) = (notebook.pages[0].id, notebook.pages[1].id)
@@ -531,22 +533,57 @@ struct SyncEngineTests {
         try await b.sync()
         await b.local.setOpen(notebook.id)
 
-        // B writes in the open notebook: pushed even outside a safe point, since iCloud has nothing newer.
         await b.local.draw(ink("B live"), notebookID: notebook.id, pageID: second)
         try await b.sync(safePoint: false)
         try await a.sync()
         #expect(await a.local.drawing(notebook.id, second) == ink("B live"))
 
-        // A's change to it waits on B until a safe point, when the editor is rebuilt to show it.
         await a.local.draw(ink("A later"), notebookID: notebook.id, pageID: first)
         try await a.sync()
+        let report = try await b.sync(safePoint: false)
+        #expect(report.heldOpenNotebook == nil)
+        #expect(await b.local.drawing(notebook.id, first) == ink("A later"))
+        #expect(await b.local.reloadedOpenNotebook == 0, "the editor isn't rebuilt: the ink reaches it as strokes")
+    }
+
+    @Test func aPageAddedElsewhereReachesTheOpenNotebook() async throws {
+        let remote = MemoryRemote()
+        let notebook = Notebook.make(name: "Open", now: day)
+        let a = SyncDevice("A", remote, LibrarySnapshot(notebooks: [notebook]))
+        try await a.sync()
+        let b = SyncDevice("B", remote)
+        try await b.sync()
+        await b.local.setOpen(notebook.id)
+
+        await a.local.edit { library in
+            guard let index = library.notebooks.firstIndex(where: { $0.id == notebook.id }) else { return }
+            library.notebooks[index].pages.append(.make(order: 1, now: day.addingTimeInterval(60)))
+            library.notebooks[index].updatedAt = day.addingTimeInterval(60)
+        }
+        try await a.sync()
+        let report = try await b.sync(safePoint: false)
+        #expect(report.heldOpenNotebook == nil)
+        #expect(await b.notebook(notebook.id)?.pages.count == 2)
+    }
+
+    @Test func anOpenNotebookDeletedElsewhereWaitsForASafePoint() async throws {
+        let remote = MemoryRemote()
+        let notebook = Notebook.make(name: "Open", now: day)
+        let keep = Notebook.make(name: "Keep", now: day)
+        let a = SyncDevice("A", remote, LibrarySnapshot(notebooks: [notebook, keep]))
+        try await a.sync()
+        let b = SyncDevice("B", remote)
+        try await b.sync()
+        await b.local.setOpen(notebook.id)
+
+        await a.local.edit { $0.notebooks.removeAll { $0.id == notebook.id } }
+        try await a.sync()
         let held = try await b.sync(safePoint: false)
-        #expect(held.heldOpenNotebook == notebook.id)
-        #expect(await b.local.drawing(notebook.id, first) == nil)
+        #expect(held.heldOpenNotebook == notebook.id, "not pulled out from under the writer")
+        #expect(await b.notebook(notebook.id) != nil)
         let safe = try await b.sync(safePoint: true)
         #expect(safe.heldOpenNotebook == nil)
-        #expect(await b.local.drawing(notebook.id, first) == ink("A later"))
-        #expect(await b.local.reloadedOpenNotebook == 1)
+        #expect(await b.notebook(notebook.id) == nil)
     }
 
     @Test func pageWithInkWaitingToSaveIsLeftAlone() async throws {
@@ -1039,6 +1076,70 @@ struct AppStoreSyncTests {
         #expect(reloaded.notebooks.contains { $0.id == id }, "the merged library is saved, not only in memory")
     }
 
+    // The open notebook's editor holds its pages in memory: sync's ink reaches it as the strokes added and erased, and
+    // a save of the page before the editor takes them still includes them, or the next round would read them as erased.
+    @Test func syncedInkReachesTheOpenEditorAndSurvivesASaveBeforeItsTaken() async throws {
+        let cloud = temporaryFolder("cloud")
+        let repositoryA = NoteRepository(rootURL: temporaryFolder("library-a"))
+        let storeA = AppStore(repository: repositoryA)
+        await storeA.load()
+        let id = try #require(await storeA.createNotebook(name: "Physics"))
+        let page = try #require(storeA.library.notebooks.first { $0.id == id }?.pages.first?.id)
+        let first = InkGestureSynthesizer.handwriting("ab", origin: CGPoint(x: 100, y: 100))
+        await storeA.saveDrawingImmediately(notebookID: id, pageID: page, drawing: PKDrawing(strokes: first))
+        let syncA = engine(for: storeA, repository: repositoryA, cloud: cloud, name: "A")
+        try await syncA.run(safePoint: true)
+
+        let repositoryB = NoteRepository(rootURL: temporaryFolder("library-b"))
+        let storeB = AppStore(repository: repositoryB)
+        await storeB.load()
+        let syncB = engine(for: storeB, repository: repositoryB, cloud: cloud, name: "B")
+        try await syncB.run(safePoint: true)
+        let editor = UUID()
+        var absorbed: [(page: UUID, added: [PKStroke], erased: [UUID])] = []
+        storeB.setSyncedInkHandler(owner: editor, notebookID: id) { absorbed.append(($0, $1, $2)) }
+
+        let more = InkGestureSynthesizer.handwriting("cd", origin: CGPoint(x: 300, y: 100))
+        await storeA.saveDrawingImmediately(notebookID: id, pageID: page, drawing: PKDrawing(strokes: Array(first.dropFirst()) + more))
+        try await syncA.run(safePoint: true)
+        try await syncB.run(safePoint: false)
+        #expect(absorbed.count == 1)
+        #expect(absorbed.first?.added.map(\.id) == more.map(\.id))
+        #expect(absorbed.first?.erased == [first[0].id])
+
+        // The editor, not having taken it yet, saves its page with a new stroke.
+        let mine = InkGestureSynthesizer.handwriting("e", origin: CGPoint(x: 500, y: 100))
+        await storeB.saveDrawingImmediately(notebookID: id, pageID: page, drawing: PKDrawing(strokes: first + mine))
+        let saved = Set(await storeB.loadDrawing(notebookID: id, pageID: page).strokes.map(\.id))
+        #expect(saved == Set((Array(first.dropFirst()) + more + mine).map(\.id)), "the synced strokes are kept and the erase holds")
+
+        // Taken, they aren't laid over the page again.
+        storeB.syncedInkTaken(notebookID: id, pageID: page)
+        await storeB.saveDrawingImmediately(notebookID: id, pageID: page, drawing: PKDrawing(strokes: mine))
+        #expect(await storeB.loadDrawing(notebookID: id, pageID: page).strokes.map(\.id) == mine.map(\.id))
+        storeB.clearSyncedInkHandler(owner: editor)
+    }
+
+    @Test func aSaveTheRoomHearsOfSyncsNow() async throws {
+        let defaults = try #require(UserDefaults(suiteName: "EtchSyncTests-\(UUID().uuidString)"))
+        let remote = MemoryRemote()
+        let local = MemoryLocal(LibrarySnapshot(notebooks: [Notebook.make(name: "Mine", now: day)]))
+        let engine = SyncEngine(local: local, remote: remote,
+                                stateStore: SyncStateStore(url: temporaryFolder("state").appendingPathComponent("state.json")),
+                                deviceName: "Test")
+        let controller = SyncController(engine: engine, defaults: defaults)
+        controller.libraryDidLoad()
+        controller.isEnabled = true
+        try await waitUntil { controller.status == .upToDate }
+
+        let before = controller.lastSyncedAt
+        let added = Notebook.make(name: "Written meanwhile", now: day)
+        await local.add(added)
+        controller.peerSaved()
+        try await waitUntil { controller.lastSyncedAt != before && controller.status == .upToDate }
+        #expect(try await remote.document(added.id) != nil, "a peer's save started a round at once")
+    }
+
     @Test func libraryThatFailedToLoadIsNeverSynced() async throws {
         let root = temporaryFolder("broken")
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
@@ -1133,6 +1234,31 @@ struct SharedInkMergeTests {
         }
         #expect(try ids(await remote.data(SyncPaths.drawing(notebook.id, page))) == expected)
         #expect(!report.conflicts.contains { $0.contains("conflicted") })
+    }
+
+    // Both devices writing on the open page: merged in the round, not held until the app is left.
+    @Test func anOpenPageWrittenOnBothSidesMergesWithoutWaiting() async throws {
+        let remote = MemoryRemote()
+        var notebook = Notebook.make(name: "Lab", now: day)
+        notebook.isShared = true
+        let page = notebook.pages[0].id
+        let first = strokes("ab", x: 100)
+        let a = SyncDevice("A", remote, LibrarySnapshot(notebooks: [notebook]))
+        await a.local.draw(data(first), notebookID: notebook.id, pageID: page)
+        try await a.sync()
+        let b = SyncDevice("B", remote)
+        try await b.sync()
+        await b.local.setOpen(notebook.id)
+
+        let fromA = strokes("cd", x: 300), fromB = strokes("ef", x: 500)
+        await a.local.draw(data(first + fromA), notebookID: notebook.id, pageID: page)
+        await b.local.draw(data(first + fromB), notebookID: notebook.id, pageID: page)
+        try await a.sync()
+        let report = try await b.sync(safePoint: false)
+        #expect(report.heldOpenNotebook == nil)
+        let expected = Set((first + fromA + fromB).map(\.id))
+        #expect(try ids(await b.local.drawing(notebook.id, page)) == expected)
+        #expect(try ids(await remote.data(SyncPaths.drawing(notebook.id, page))) == expected)
     }
 
     @Test func anUnsharedPageStillKeepsBothAsACopy() async throws {

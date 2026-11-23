@@ -16,6 +16,10 @@ final class LiveWriting: ObservableObject {
     var drawing: @MainActor (UUID) -> PKDrawing? = { _ in nil }
     var apply: @MainActor (PKDrawing, UUID) -> Void = { _, _ in }
     var roleChanged: @MainActor (ShareRole) -> Void = { _ in }
+    // Changes for a page are on it now (or it hadn't loaded, and its file already has them).
+    var taken: @MainActor (UUID) -> Void = { _ in }
+    // The worker says a device saved this notebook to the server: sync now rather than at the next poll.
+    var peerSaved: @MainActor () -> Void = {}
 
     // Each page's strokes as last sent or received, by id and fingerprint.
     private var known: [UUID: [String: String]] = [:]
@@ -41,6 +45,10 @@ final class LiveWriting: ObservableObject {
         let session = LiveSession(baseURL: baseURL, owner: room.owner, notebookID: notebook.id) { EtchAccount.currentToken() }
         session.onStrokes = { [weak self] page, strokes, _ in self?.receive(page: page, strokes: strokes, erased: []) }
         session.onErase = { [weak self] page, ids in self?.receive(page: page, strokes: [], erased: ids) }
+        session.onSaved = { [weak self] in
+            self?.logger.info("The notebook was saved on the server; syncing now")
+            self?.peerSaved()
+        }
         session.onRole = { [weak self] role in
             self?.role = role
             self?.roleChanged(role)
@@ -100,6 +108,11 @@ final class LiveWriting: ObservableObject {
         live?.sendPage(pageID)
     }
 
+    // Ink sync brought for a page, taken the way live strokes are, live or not: never under a stroke in flight.
+    func absorb(page: UUID, strokes: [PKStroke], erased: [UUID]) {
+        receive(page: page, strokes: strokes, erased: erased)
+    }
+
     private func receive(page: UUID, strokes: [PKStroke], erased: [UUID]) {
         queued.append((page, strokes, erased))
         applyQueued()
@@ -125,17 +138,7 @@ final class LiveWriting: ObservableObject {
                 logger.debug("Live ink for page \(change.page.uuidString, privacy: .public), which hasn't loaded here; sync brings it")
                 continue
             }
-            var strokes = drawing.strokes
-            let gone = Set(change.erased)
-            strokes.removeAll { gone.contains($0.id) }
-            for stroke in change.strokes {
-                if let index = strokes.firstIndex(where: { $0.id == stroke.id }) {
-                    strokes[index] = stroke
-                } else {
-                    strokes.append(stroke)
-                }
-            }
-            drawing = PKDrawing(strokes: strokes)
+            drawing = InkMerge.applying(added: change.strokes, erased: change.erased, to: drawing)
             pages[change.page] = drawing
         }
         for (page, drawing) in pages {
@@ -143,6 +146,7 @@ final class LiveWriting: ObservableObject {
             known[page] = InkMerge.fingerprints(of: drawing)
             apply(drawing, page)
         }
+        for page in Set(batch.map(\.page)) { taken(page) }
     }
 }
 
