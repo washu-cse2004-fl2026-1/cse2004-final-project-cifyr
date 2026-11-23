@@ -3,12 +3,12 @@ import PencilKit
 import Testing
 @testable import Etch
 
-// The iPhone's editing: plain finger ink, typed text placed in view and picked up whole, a tap lifting a line of writing.
+// The iPhone's editing: finger ink read for gestures like the Pencil's, typed text placed in view, picked up whole and
+// edited in place, a tap lifting a line of writing.
 @MainActor
 @Suite struct PhoneEditingTests {
     private func phoneHarness() -> GestureHarness {
         let harness = GestureHarness()
-        harness.session.plainInk = true
         harness.session.selectsWritingOnTap = true
         harness.session.environment.pageBounds = { _ in CGRect(x: 0, y: 0, width: 816, height: 1056) }
         harness.session.environment.visibleRect = { _ in CGRect(x: 0, y: 0, width: 816, height: 1056) }
@@ -18,6 +18,7 @@ import Testing
 
     @Test func plainInkIsNeverReadAsAGesture() async throws {
         let harness = phoneHarness()
+        harness.session.plainInk = true
         let word = InkGestureSynthesizer.handwriting("red", origin: CGPoint(x: 120, y: 200), style: .neat)
         harness.pencil(word)
         harness.pencil([InkGestureSynthesizer.loop(around: InkGestureSynthesizer.bounds(of: word))])
@@ -26,6 +27,44 @@ import Testing
         #expect(harness.drawing.strokes.count == word.count + 1)
         harness.session.undo()
         #expect(harness.drawing.strokes.count == word.count, "each stroke is its own undo")
+    }
+
+    @Test func aFingerLoopSelectsOnThePhoneAsThePencilDoes() async throws {
+        let harness = phoneHarness()
+        let word = InkGestureSynthesizer.handwriting("red", origin: CGPoint(x: 120, y: 200), style: .neat)
+        harness.pencil(word)
+        harness.pencil([InkGestureSynthesizer.loop(around: InkGestureSynthesizer.bounds(of: word))])
+        try await Task.sleep(for: .milliseconds(300))
+        #expect(harness.session.proposal != nil || harness.session.selection != nil, "the loop is read as a selection")
+        #expect(harness.drawing.strokes.count == word.count, "and doesn't stay on the page as ink")
+    }
+
+    @Test func typedTextIsEditedWhereItNowSitsAsOneStep() async throws {
+        let harness = phoneHarness()
+        let ink = PKInk(.pen, color: .systemBlue)
+        let typed = try #require(harness.session.layTyped("one two", pageID: harness.pageID, ink: ink, width: 3.5))
+        harness.session.placeTyped(typed)
+        harness.session.moveSelection(by: CGPoint(x: 40, y: 300), finished: true)
+        let moved = harness.drawing.strokes
+        let movedBounds = moved.reduce(CGRect.null) { $0.union($1.renderBounds) }
+        let block = try #require(harness.session.selectedTypedBlock, "the moved block is still its typed text")
+        #expect(block.text == "one two")
+
+        let edit = try #require(harness.session.relayTyped("three four five", replacing: block, pageID: harness.pageID))
+        harness.session.placeTyped(edit)
+        let now = harness.drawing.strokes
+        #expect(Set(now.map(\.id)).isDisjoint(with: moved.map(\.id)), "the old words are gone")
+        #expect(now.count == edit.strokes.count)
+        let bounds = now.reduce(CGRect.null) { $0.union($1.renderBounds) }
+        let xHeight = InkGestureSession.typedXHeight(zoom: 0.47)
+        #expect(abs(bounds.minX - movedBounds.minX) < xHeight && abs(bounds.minY - movedBounds.minY) < xHeight * 2,
+                "written where the block was dragged to: \(bounds) vs \(movedBounds)")
+        #expect(now.allSatisfy { $0.ink.color == ink.color }, "in the block's own ink")
+        #expect(harness.session.selectedTypedBlock?.text == "three four five", "and it can be edited again")
+
+        harness.session.endSelection()
+        harness.session.undo()
+        #expect(Set(harness.drawing.strokes.map(\.id)) == Set(moved.map(\.id)), "one undo brings the old words back")
     }
 
     @Test func typedTextGoesOnTheFirstEmptyLineInView() {

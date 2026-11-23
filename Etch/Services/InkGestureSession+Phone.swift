@@ -9,6 +9,21 @@ extension InkGestureSession {
         let strokes: [PKStroke]
         // Words that didn't fit above the page's bottom margin.
         let leftOver: String
+        var text = ""
+        var cursor: HandwrittenText.Cursor?
+        // The typed block this rewrites in place, for an edit.
+        var replacing: TypedBlock?
+    }
+
+    // What was typed, kept so it can be edited: its strokes (a moved stroke adds its new id), the words, and where and
+    // how they were laid out.
+    struct TypedBlock {
+        var strokeIDs: Set<UUID>
+        let text: String
+        let cursor: HandwrittenText.Cursor
+        let laidBounds: CGRect
+        let ink: PKInk
+        let width: CGFloat
     }
 
     // About this tall on screen at the zoom it's typed at, kept within what reads as writing on the page.
@@ -31,12 +46,38 @@ extension InkGestureSession {
         let occupied = environment.drawing(pageID).strokes.map(\.renderBounds) + environment.images(pageID).map(\.frame)
         let bottom = page.map { $0.maxY - max(24, xHeight * 2) } ?? area.maxY + 2000
         let cursor = Self.typingCursor(in: area, occupied: occupied, xHeight: xHeight, bottom: bottom)
+        return lay(words, at: cursor, pageID: pageID, ink: ink, width: width)
+    }
+
+    private func lay(_ words: String, at cursor: HandwrittenText.Cursor, pageID: UUID, ink: PKInk, width: CGFloat, replacing: TypedBlock? = nil) -> TypedInk? {
         let hand = environment.handwriting?.hand
         let laid = HandwrittenText.lay(words, from: cursor, hand: hand)
         let strokes = HandwrittenText.strokes(laid, ink: ink, width: width, hand: hand)
-        logger.info("Laid \(words.count) typed characters as \(strokes.count) strokes at \(Self.describe(CGPoint(x: cursor.left, y: cursor.baseline)), privacy: .public), x-height \(xHeight), in \(hand == nil ? "Etch's hand" : "the writer's hand", privacy: .public)")
+        logger.info("Laid \(words.count) typed characters as \(strokes.count) strokes at \(Self.describe(CGPoint(x: cursor.left, y: cursor.baseline)), privacy: .public), x-height \(cursor.xHeight), in \(hand == nil ? "Etch's hand" : "the writer's hand", privacy: .public)\(replacing == nil ? "" : ", replacing a typed block", privacy: .public)")
         guard !strokes.isEmpty else { return nil }
-        return TypedInk(pageID: pageID, strokes: strokes, leftOver: laid.leftOver)
+        return TypedInk(pageID: pageID, strokes: strokes, leftOver: laid.leftOver, text: words, cursor: cursor, replacing: replacing)
+    }
+
+    // The typed block the selection is, whole: what the editor offers to edit.
+    var selectedTypedBlock: TypedBlock? {
+        guard let selection, !selection.strokeIDs.isEmpty else { return nil }
+        let pageID = selection.pageID
+        let present = Set(environment.drawing(pageID).strokes.map(\.id))
+        return typedBlocks[pageID]?.first { $0.strokeIDs.intersection(present) == selection.strokeIDs }
+    }
+
+    // New words for a typed block, laid out where the block sits now (it may have been dragged), in its ink.
+    func relayTyped(_ text: String, replacing block: TypedBlock, pageID: UUID) -> TypedInk? {
+        let words = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !words.isEmpty else { return nil }
+        let drawing = environment.drawing(pageID)
+        let current = drawing.strokes.filter { block.strokeIDs.contains($0.id) }.map(\.renderBounds).reduce(CGRect.null) { $0.union($1) }
+        let dx = current.isNull ? 0 : current.minX - block.laidBounds.minX
+        let dy = current.isNull ? 0 : current.minY - block.laidBounds.minY
+        let old = block.cursor
+        let cursor = HandwrittenText.Cursor(left: old.left + dx, x: old.left + dx, baseline: old.baseline + dy, right: old.right + dx,
+                                            bottom: old.bottom + dy, xHeight: old.xHeight)
+        return lay(words, at: cursor, pageID: pageID, ink: block.ink, width: block.width, replacing: block)
     }
 
     // Writes laid-out text as one undo step and selects it.
@@ -48,13 +89,25 @@ extension InkGestureSession {
         }
         if selection != nil { endSelection() }
         let drawing = environment.drawing(typed.pageID)
-        let updated = PKDrawing(strokes: drawing.strokes + typed.strokes)
+        let gone = typed.replacing?.strokeIDs ?? []
+        let updated = PKDrawing(strokes: drawing.strokes.filter { !gone.contains($0.id) } + typed.strokes)
         environment.applyDrawing(updated, typed.pageID)
-        recordDrawingChange(pageID: typed.pageID, before: drawing, after: updated, name: "Type")
+        recordDrawingChange(pageID: typed.pageID, before: drawing, after: updated, name: typed.replacing == nil ? "Type" : "Edit Text")
         let ids = Set(typed.strokes.map(\.id))
-        typedBlocks[typed.pageID, default: []].append(ids)
+        let laidBounds = typed.strokes.map(\.renderBounds).reduce(CGRect.null) { $0.union($1) }
+        if let cursor = typed.cursor, let first = typed.strokes.first {
+            let block = TypedBlock(strokeIDs: ids, text: typed.text, cursor: cursor, laidBounds: laidBounds, ink: first.ink,
+                                   width: typed.replacing?.width ?? first.path.first?.size.width ?? 3)
+            var blocks = typedBlocks[typed.pageID, default: []]
+            if let old = typed.replacing, let index = blocks.firstIndex(where: { $0.strokeIDs == old.strokeIDs }) {
+                blocks[index] = block
+            } else {
+                blocks.append(block)
+            }
+            typedBlocks[typed.pageID] = blocks
+        }
         selection = Self.selection(of: ids, in: updated, pageID: typed.pageID)
-        trace.log("type-write", pageID: typed.pageID, fields: ["strokes": "\(typed.strokes.count)", "phone": "1"])
+        trace.log(typed.replacing == nil ? "type-write" : "type-edit", pageID: typed.pageID, fields: ["strokes": "\(typed.strokes.count)", "phone": "1"])
         if !typed.leftOver.isEmpty { environment.showStatus("Some words didn't fit on this page") }
     }
 
@@ -63,8 +116,8 @@ extension InkGestureSession {
         guard var blocks = typedBlocks[pageID], !blocks.isEmpty else { return }
         let renamed = Dictionary(zip(old, new), uniquingKeysWith: { first, _ in first })
         for index in blocks.indices {
-            let added = blocks[index].compactMap { renamed[$0] }
-            blocks[index].formUnion(added)
+            let added = blocks[index].strokeIDs.compactMap { renamed[$0] }
+            blocks[index].strokeIDs.formUnion(added)
         }
         typedBlocks[pageID] = blocks
     }
@@ -104,8 +157,8 @@ extension InkGestureSession {
         guard let hit else { return false }
         let present = Set(drawing.strokes.map(\.id))
         let ids: Set<UUID>
-        if let block = typedBlocks[pageID]?.first(where: { $0.contains(hit.id) }) {
-            ids = block.intersection(present)
+        if let block = typedBlocks[pageID]?.first(where: { $0.strokeIDs.contains(hit.id) }) {
+            ids = block.strokeIDs.intersection(present)
         } else {
             ids = Self.lineOfWriting(around: hit, in: drawing.strokes)
         }

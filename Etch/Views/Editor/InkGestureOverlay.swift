@@ -18,6 +18,8 @@ struct InkGestureOverlay: View {
     var onShare: (InkGestureSelection) -> Void = { _ in }
     // Copies a picture of a selection with no ink in it, which the session can't copy as ink.
     var onCopyPicture: (InkGestureSelection) -> Void = { _ in }
+    // Set on the iPhone: a selected typed block can be edited.
+    var onEditTyped: ((InkGestureSession.TypedBlock) -> Void)?
     // The island is docked on the left or right edge, so the menu it opens stands upright beside it.
     var islandIsVertical = true
 
@@ -122,7 +124,9 @@ struct InkGestureOverlay: View {
                     let fillable = session.fillableSelection
                     let style = session.selectionStyle
                     let isArea = session.selection?.isArea == true
-                    let width = SelectionActionBar.width(isArea: isArea, restyles: style != nil, fillable: fillable != nil, solves: !isArea && !EtchDevice.isPhone && session.selectionLooksLikeMath)
+                    let typed = onEditTyped == nil ? nil : session.selectedTypedBlock
+                    let width = SelectionActionBar.width(isArea: isArea, restyles: style != nil, fillable: fillable != nil, solves: !isArea && !EtchDevice.isPhone && session.selectionLooksLikeMath,
+                                                         edits: typed != nil)
                     let position = palettePosition(for: frame, width: width)
                     SelectionActionBar(
                         isArea: isArea,
@@ -150,7 +154,8 @@ struct InkGestureOverlay: View {
                         fill: fillable.map { target in (target.ink, { ink in act { session.fillSelection(with: ink) } }) },
                         // Room above for the fan's captions, or it opens below.
                         fansDown: position.y - SelectionActionBar.height / 2 < 150,
-                        onSolve: isArea || EtchDevice.isPhone || !session.selectionLooksLikeMath ? nil : { act(session.solveSelection) }
+                        onSolve: isArea || EtchDevice.isPhone || !session.selectionLooksLikeMath ? nil : { act(session.solveSelection) },
+                        onEdit: typed.flatMap { block in onEditTyped.map { edit in { edit(block) } } }
                     )
                     .graphiteSketchIn(from: .top, seed: "selection-palette")
                     .position(position)

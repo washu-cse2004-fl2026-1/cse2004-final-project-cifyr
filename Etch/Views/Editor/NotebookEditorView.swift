@@ -19,6 +19,8 @@ struct NotebookEditorView: View {
     @State private var sharingNotebook: Notebook?
     @State private var phoneMode: PhoneEditorMode = .read
     @State private var phoneText = ""
+    // The typed block the composer is rewriting, when it was opened from Edit.
+    @State private var editingTyped: (block: InkGestureSession.TypedBlock, pageID: UUID)?
     @State private var writeOn: (ink: WriteOnInk, started: Date)?
     // Each page's ink. A reference, so ink the canvas drew (and already shows) doesn't re-render the whole editor on
     // every stroke; changes the canvas must be handed bump `drawingsRevision` instead.
@@ -453,6 +455,7 @@ struct NotebookEditorView: View {
                 if phoneMode == .type {
                     PhoneComposer(text: $phoneText, onWrite: writeTypedText, onCancel: {
                         phoneText = ""
+                        editingTyped = nil
                         phoneMode = .read
                     })
                 } else {
@@ -497,13 +500,18 @@ struct NotebookEditorView: View {
             return
         }
         let ink = PKInk(DrawingToolConfiguration.penInk, color: tools.color)
-        guard let typed = session.layTyped(text, pageID: pageID, ink: ink, width: CGFloat(tools.penWidth)) else {
-            showStatus("Couldn't fit that on this page")
+        let editing = editingTyped
+        let laid = editing.map { session.relayTyped(text, replacing: $0.block, pageID: $0.pageID) }
+            ?? session.layTyped(text, pageID: pageID, ink: ink, width: CGFloat(tools.penWidth))
+        guard let typed = laid else {
+            showStatus(editing == nil ? "Couldn't fit that on this page" : "Couldn't rewrite that text")
             return
         }
         phoneText = ""
+        editingTyped = nil
         phoneMode = .read
-        let writing = WriteOnInk(typed: typed, color: tools.color, width: CGFloat(tools.penWidth))
+        let writing = WriteOnInk(typed: typed, color: typed.strokes.first?.ink.color ?? tools.color,
+                                 width: editing?.block.width ?? CGFloat(tools.penWidth))
         guard !reduceMotion else {
             session.placeTyped(typed)
             showStatus("Drag it where you want it")
@@ -632,6 +640,14 @@ struct NotebookEditorView: View {
             onCapture: captureSelection,
             onShare: shareSelection,
             onCopyPicture: copySelectionPicture,
+            onEditTyped: EtchDevice.isPhone && !isReadOnly ? { block in
+                guard let pageID = session.selection?.pageID else { return }
+                logger.info("Editing \(block.text.count) typed characters on page \(pageID.uuidString, privacy: .public)")
+                editingTyped = (block, pageID)
+                phoneText = block.text
+                session.endSelection()
+                phoneMode = .type
+            } : nil,
             islandIsVertical: islandEdge.isVertical
         )
     }
@@ -835,7 +851,6 @@ struct NotebookEditorView: View {
     }
 
     private func configureSession() {
-        session.plainInk = EtchDevice.isPhone
         session.selectsWritingOnTap = EtchDevice.isPhone
         session.environment = InkGestureSession.Environment(
             drawing: { pageID in drawings[pageID] ?? PKDrawing() },

@@ -141,7 +141,7 @@ final class InkGestureSession: ObservableObject {
     var plainInk = false
     var selectsWritingOnTap = false
     // Text typed on this page while it's open, as written, so a tap on any of it picks up the whole block.
-    var typedBlocks: [UUID: [Set<UUID>]] = [:]
+    var typedBlocks: [UUID: [TypedBlock]] = [:]
 
     @Published var proposal: InkGestureActiveProposal? {
         didSet { refreshPendingSelection() }

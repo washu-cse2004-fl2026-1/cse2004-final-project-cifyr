@@ -32,14 +32,16 @@ struct SelectionActionBar: View {
     var fansDown = false
     // Set when the selection holds ink: works the circled math out.
     var onSolve: (() -> Void)?
+    // Typed text on the iPhone: its words open in the composer again.
+    var onEdit: (() -> Void)?
 
     static let inks = IslandInkFan.inks
     static let height: CGFloat = 64
 
     // Captioned 60 pt buttons, the dot and weight groups after their dividers, and the padding: the overlay keeps the
     // whole bar on screen and off the island.
-    static func width(isArea: Bool, restyles: Bool, fillable: Bool, solves: Bool = false) -> CGFloat {
-        let buttons: CGFloat = (isArea ? 2 : 3) + (solves ? 1 : 0)
+    static func width(isArea: Bool, restyles: Bool, fillable: Bool, solves: Bool = false, edits: Bool = false) -> CGFloat {
+        let buttons: CGFloat = (isArea ? 2 : 3) + (solves ? 1 : 0) + (edits ? 1 : 0)
         // The iPhone's bar leaves out the weights to fit across its screen.
         let restyle: CGFloat = restyles ? 13 + CGFloat(inks.count) * 34 + (EtchDevice.isPhone ? 0 : 2 * 36) : 0
         let fills: CGFloat = fillable ? 13 + CGFloat(ShapeFill.inks.count) * 34 : 0
@@ -48,6 +50,13 @@ struct SelectionActionBar: View {
 
     var body: some View {
         HStack(spacing: 2) {
+            if let onEdit {
+                paletteButton("Edit text", caption: "edit", identifier: "selection-edit-text", action: onEdit) {
+                    Text("Aa")
+                        .font(.system(size: 19, weight: .medium, design: .serif))
+                        .foregroundStyle(GraphitePalette.graphite)
+                }
+            }
             paletteButton("Copy", caption: "copy", identifier: "selection-copy", action: onCopy) {
                 ChromeGlyph(.copy, size: 24, seed: "selection-copy")
             }
