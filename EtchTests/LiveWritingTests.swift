@@ -105,6 +105,23 @@ struct LiveWritingTests {
         #expect(wire.sent.isEmpty)
     }
 
+    @Test func aRoomWithNobodyElseInItIsSentNothing() {
+        let (writing, live, wire) = liveWriting()
+        live.handle(LiveMessage(t: "leave", id: "them"))
+        writing.seen(PKDrawing(), pageID: page)
+        writing.publish(PKDrawing(strokes: strokes("a", x: 100)), pageID: page)
+        writing.points(page: page, points: [CGPoint(x: 1, y: 1)], ended: false, color: .black, width: 3)
+        #expect(wire.sent.isEmpty, "alone in the room, nothing spends the live budget")
+    }
+
+    @Test func aStrokeWhoseEndWasLostIsLetGo() {
+        let (_, live, _) = liveWriting()
+        live.handle(LiveMessage(t: "pts", page: page.uuidString, s: "k1", p: [1, 2, 3, 4], from: "them"))
+        #expect(live.drawingNow.count == 1)
+        live.settleRecent(now: Date().addingTimeInterval(LiveSession.quietStrokeSeconds + 1))
+        #expect(live.drawingNow.isEmpty, "no ghost stroke left on the page")
+    }
+
     @Test func theirInkWaitsWhileMineIsInFlight() async throws {
         let (writing, live, wire) = liveWriting()
         wire.pages[page] = PKDrawing()

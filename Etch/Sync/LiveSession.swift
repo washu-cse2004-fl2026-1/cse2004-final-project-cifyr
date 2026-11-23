@@ -49,6 +49,8 @@ struct LiveStroke: Equatable, Identifiable {
     var points: [CGPoint]
     var color: UIColor
     var width: CGFloat
+    // When its last points came: a stroke whose "end" was dropped is let go after a few quiet seconds.
+    var updatedAt = Date()
 }
 
 // A stroke the other person just finished, tinted in their color for a moment before it settles into its own ink.
@@ -145,7 +147,14 @@ final class LiveSession: ObservableObject {
                 try? await Task.sleep(for: .seconds(30))
                 guard let self, !Task.isCancelled, self.task === task else { return }
                 task.sendPing { error in
-                    if let error { Logger(subsystem: "com.cadenwarren.etch", category: "live").notice("Live ping failed: \(error.localizedDescription, privacy: .public)") }
+                    guard let error else { return }
+                    Logger(subsystem: "com.cadenwarren.etch", category: "live").notice("Live ping failed: \(error.localizedDescription, privacy: .public)")
+                    // A socket that can't answer a ping is gone, even if it hasn't said so: reconnect instead of
+                    // showing "live" over a dead line.
+                    Task { @MainActor [weak self] in
+                        guard let self, self.task === task else { return }
+                        self.closed(task, error: error)
+                    }
                 }
             }
         }
@@ -198,12 +207,17 @@ final class LiveSession: ObservableObject {
         peers = []
         drawingNow = [:]
         logger.notice("Live writing closed (code \(code), HTTP \(http ?? 0)): \(error.localizedDescription, privacy: .public)")
+        // The session was refused: retrying with it can't work, and sync asks for a sign-in.
+        if http == 401 {
+            status = .closed("Sign in again to write together live.")
+            return
+        }
         // Unshared, never shared, or not this account's: nothing to retry.
         if code == 4003 || http == 403 || http == 404 {
             status = .closed(code == 4003 || http == 403 ? "This notebook is no longer shared with you." : "Not shared yet.")
             return
         }
-        if http == 429 {
+        if http == 429 || code == 4029 {
             status = .paused("Live writing has used today's free share; your ink still saves and syncs.")
         } else if case .paused = status {
             // Stays paused: the room closed for the day's budget, and the next try says whether it's back.
@@ -220,6 +234,7 @@ final class LiveSession: ObservableObject {
     }
 
     func handle(_ message: LiveMessage) {
+        settleRecent()
         switch message.t {
         case "welcome":
             me = message.you
@@ -240,6 +255,7 @@ final class LiveSession: ObservableObject {
             let id = "\(from)/\(key)"
             if var stroke = drawingNow[id] {
                 stroke.points += points
+                stroke.updatedAt = Date()
                 drawingNow[id] = stroke
             } else {
                 let color = message.c.flatMap(UIColor.init(hex:)) ?? peer(from)?.uiColor ?? .systemBlue
@@ -284,11 +300,16 @@ final class LiveSession: ObservableObject {
         }
     }
 
-    // Prunes tints that have run their course; the overlay calls it as it draws.
+    // Prunes tints that have run their course, and strokes in progress that went quiet (their "end" lost to the room's
+    // rate limit); the overlay calls it as it draws.
     func settleRecent(now: Date = .now) {
         let kept = recent.filter { now.timeIntervalSince($0.arrived) < $0.lasts }
         if kept.count != recent.count { recent = kept }
+        let drawing = drawingNow.filter { now.timeIntervalSince($0.value.updatedAt) < Self.quietStrokeSeconds }
+        if drawing.count != drawingNow.count { drawingNow = drawing }
     }
+
+    nonisolated static let quietStrokeSeconds: TimeInterval = 4
 
     // Strokes from the web are shown, not added: rebuilt here they'd get new ids, and the web's saved page would then
     // bring each one in a second time.

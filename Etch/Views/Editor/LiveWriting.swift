@@ -73,7 +73,8 @@ final class LiveWriting: ObservableObject {
             return
         }
         known[pageID] = now
-        guard canWrite, let live else { return }
+        // Nobody else in the room: sending would only spend the day's shared live budget.
+        guard canWrite, let live, !live.peers.isEmpty else { return }
         let added = drawing.strokes.filter { before[$0.id.uuidString] != now[$0.id.uuidString] }
         let erased = before.keys.filter { now[$0] == nil }.compactMap(UUID.init(uuidString:))
         if !added.isEmpty { live.sendStrokes(added, pageID: pageID) }
@@ -84,7 +85,7 @@ final class LiveWriting: ObservableObject {
     }
 
     func points(page: UUID, points: [CGPoint], ended: Bool, color: UIColor, width: CGFloat) {
-        guard canWrite, let live, live.isLive else { return }
+        guard canWrite, let live, live.isLive, !live.peers.isEmpty else { return }
         if ended {
             if let strokeKey { live.sendEnd(stroke: strokeKey) }
             strokeKey = nil
