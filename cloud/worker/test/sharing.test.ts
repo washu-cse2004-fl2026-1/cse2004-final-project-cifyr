@@ -209,6 +209,24 @@ describe("live writing", () => {
     for (const s of [a, b, v]) s.ws.close(1000);
   });
 
+  it("lets the web join with its session as a subprotocol, since a browser can't set headers on a WebSocket", async () => {
+    const owner = await person();
+    const notebook = crypto.randomUUID().toUpperCase();
+    const response = await call(`/v1/live/${owner.userID}/${notebook}`, {
+      headers: { upgrade: "websocket", "sec-websocket-protocol": `etch, bearer.${owner.token}` },
+    });
+    expect(response.status).toBe(101);
+    expect(response.headers.get("sec-websocket-protocol")).toBe("etch");
+    response.webSocket?.accept();
+    response.webSocket?.close(1000);
+    const forged = await call(`/v1/live/${owner.userID}/${notebook}`, {
+      headers: { upgrade: "websocket", "sec-websocket-protocol": `etch, bearer.${owner.token}x` },
+    });
+    expect(forged.status).toBe(401);
+    const plain = await call(`/v1/files`, { headers: { "sec-websocket-protocol": `bearer.${owner.token}` } });
+    expect(plain.status, "only a WebSocket upgrade reads it").toBe(401);
+  });
+
   it("lets the owner's own devices write together in a notebook shared with nobody", async () => {
     const owner = await person();
     const notebook = crypto.randomUUID().toUpperCase();

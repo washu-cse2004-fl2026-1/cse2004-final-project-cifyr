@@ -175,7 +175,10 @@ export class NotebookRoom extends DurableObject<MeterEnv> {
     if (this.paused) server.send(JSON.stringify({ t: "paused", reason: this.paused }));
     this.broadcast({ t: "join", peer: this.public(peer) }, server);
     console.log("Joined a live notebook", { user, role, peers: others.length + 1 });
-    return new Response(null, { status: 101, webSocket: client });
+    // A browser offered "etch" with its token (webSocketBearer) and drops a socket whose answer names no protocol.
+    const offered = (request.headers.get("sec-websocket-protocol") ?? "").split(",").map((p) => p.trim());
+    const headers: HeadersInit = offered.includes("etch") ? { "sec-websocket-protocol": "etch" } : {};
+    return new Response(null, { status: 101, webSocket: client, headers });
   }
 
   private public(peer: Attachment): Peer {

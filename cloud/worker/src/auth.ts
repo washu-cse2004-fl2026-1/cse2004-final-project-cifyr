@@ -150,8 +150,17 @@ export async function sessionUser(request: Request, env: AuthEnv, now = Date.now
 }
 
 // Sessions from before sharing carry no email; signing in again adds it.
+// A browser can't set headers on a WebSocket, so the web app sends its session as a subprotocol, "bearer.<token>",
+// beside "etch"; the token never goes in the URL, where logs would keep it.
+export function webSocketBearer(request: Request): string | null {
+  if (request.headers.get("upgrade")?.toLowerCase() !== "websocket") return null;
+  const offered = (request.headers.get("sec-websocket-protocol") ?? "").split(",").map((p) => p.trim());
+  const token = offered.find((p) => p.startsWith("bearer."))?.slice("bearer.".length);
+  return token ? `Bearer ${token}` : null;
+}
+
 export async function sessionIdentity(request: Request, env: AuthEnv, now = Date.now() / 1000): Promise<Identity> {
-  const header = request.headers.get("authorization") ?? "";
+  const header = request.headers.get("authorization") ?? webSocketBearer(request) ?? "";
   const match = /^Bearer (.+)$/.exec(header);
   if (!match) throw new AuthError("Sign in first: no session token was sent");
   const parts = match[1].split(".");
