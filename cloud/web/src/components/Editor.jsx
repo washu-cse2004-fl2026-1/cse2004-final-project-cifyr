@@ -7,7 +7,7 @@ import { graphite, widthLabel } from "../graphite/palette.js";
 import { dpr as devicePixelRatio, toothedBackground } from "../graphite/texture.js";
 import { fanIndexAt, makeFan } from "../editor/fan.js";
 import { drawStroke, hitsStroke, placed, scratchFor } from "../editor/inkRender.js";
-import { pointerRole, shortcut, touchTap } from "../editor/input.js";
+import { markIsTap, pointerRole, shortcut, tapTravel, touchTap } from "../editor/input.js";
 import { loadTools, pressedSize, setting, strokeStyle, toolTitles, withInk, withTool, withWidth } from "../editor/tools.js";
 import {
   activePage, clampView, fitZoom, layoutPages, pageAt, recenterView, settleZoom, toContent, visibleFrames, zoomAbout, zoomLimits,
@@ -16,7 +16,7 @@ import { animate } from "../ui/support.js";
 import { easings } from "../graphite/motion.js";
 import { Presence, SketchIn } from "../ui/graphite.jsx";
 import CanvasSurface from "./CanvasSurface.jsx";
-import { BinderTitle, DogEar, HandQuestion, InkFan, Island, ShareButton, StatusPill } from "./Chrome.jsx";
+import { BinderTitle, DogEar, HandQuestion, InkFan, Island, StatusPill } from "./Chrome.jsx";
 import InkMenu from "./InkMenu.jsx";
 import PageView from "./PageView.jsx";
 import { PhoneComposer } from "./PhoneChrome.jsx";
@@ -24,6 +24,7 @@ import Switcher from "./Switcher.jsx";
 import GestureLayer from "./GestureLayer.jsx";
 import { GestureSession, selectionFrame } from "../gestures/session.js";
 import { snapShape } from "../gestures/recognize.js";
+import { closePDFs } from "../editor/paper.js";
 
 const phoneWidth = 600;
 const eraserRadius = 6;
@@ -59,7 +60,7 @@ function savedView(id) {
 
 export default function Editor({
   session, notebookID, title, section, readOnly = false, layoutMode = "pages", library, account,
-  onOpenNotebook, onQuickNotes, onCreateNotebook, onCreateFolder, onUpdateNotebook, onUpdateFolder, onSignOut, onShare,
+  onOpenNotebook, onQuickNotes, onCreateNotebook, onCreateFolder, onUpdateNotebook, onUpdateFolder, onSignOut,
   inkblot = null,
 }) {
   const snapshot = useSyncExternalStore(session.subscribe, session.getSnapshot);
@@ -162,6 +163,10 @@ export default function Editor({
   }));
   const gestureState = useSyncExternalStore(gestures.subscribe, gestures.getSnapshot);
   useEffect(() => () => gestures.settle(), [gestures]);
+  // Leaving the notebook lets go of its PDFs.
+  useEffect(() => () => {
+    closePDFs(`${notebookID}/`).catch((err) => console.error("couldn't close the notebook's PDFs", { notebookID, err }));
+  }, [notebookID]);
 
   const pageOf = useCallback((pageID) => session.pageState(pageID) ?? emptyPage, [session]);
   const frames = layout.frames;
@@ -367,8 +372,8 @@ export default function Editor({
       erasing, style: strokeStyle(tools), points: [], startX: event.clientX, startY: event.clientY, travel: 0, scratch: liveRef.current ? scratchFor(liveRef.current) : null,
     };
     live.current = s;
-    setMenu(null);
-    gestures.strokeBegan(pageID);
+    // Whatever waits for a tap (an offer, the menu, a selection) waits until this is clearly a stroke, not a tap.
+    if (erasing) beginStroke(s);
     if (erasing) {
       session.beginErase(pageID);
       eraseAlong(s, pagePointFromEvent(event, hit.frame));
@@ -382,6 +387,7 @@ export default function Editor({
     const s = live.current;
     const p = pagePointFromEvent(event, s.frame);
     s.travel = Math.max(s.travel, Math.hypot(event.clientX - s.startX, event.clientY - s.startY));
+    if (s.travel >= tapTravel) beginStroke(s);
     if (s.erasing) {
       eraseAlong(s, p);
       return;
@@ -425,6 +431,15 @@ export default function Editor({
     }, 250);
   };
 
+  // The stroke is real ink from here: offers and the menu step aside, as a new stroke dismisses them on the iPad.
+  const lastHandledTap = useRef(-Infinity);
+  const beginStroke = (s) => {
+    if (s.begun) return;
+    s.begun = true;
+    setMenu(null);
+    gestures.strokeBegan(s.pageID);
+  };
+
   const finishWrite = (event, cancelled) => {
     const s = live.current;
     live.current = null;
@@ -441,11 +456,15 @@ export default function Editor({
     }
     clearLive();
     if (cancelled || s.points.length === 0) return;
-    // A quick tap of the mouse or Pencil on an offer or a selection answers it instead of leaving a dot.
-    if (s.travel < 4 && event.timeStamp - s.start < 300 && gestures.tapAnswers(s.pageID, s.points[0])) {
-      gestures.fingerTap(s.pageID, s.points[0]);
+    // A tap of the mouse or Pencil while something waits for a tap answers it, as a finger would, and leaves no dot.
+    const waiting = !!menu || gestures.tapAnswers(s.pageID);
+    if (markIsTap({ travel: s.travel, duration: event.timeStamp - s.start, waiting, sinceHandledTap: event.timeStamp - lastHandledTap.current })) {
+      lastHandledTap.current = event.timeStamp;
+      if (menu) setMenu(null);
+      else gestures.fingerTap(s.pageID, s.points[0]);
       return;
     }
+    beginStroke(s);
     const stroke = makeStroke({ ink: s.style.ink, color: s.style.color, points: s.points, seed: Math.floor(Math.random() * 2 ** 32) });
     session.addStroke(s.pageID, stroke);
     gestures.setZoom(viewRef.current.zoom);
@@ -473,6 +492,8 @@ export default function Editor({
 
   const onPointerDown = (event) => {
     if (!viewRef.current) return;
+    // The label scrap and the selection bar take their own taps; they never start ink under them.
+    if (event.target.closest?.(".proposal-place, .selection-bar-place, button")) return;
     if (event.pointerType === "pen") inkblot?.cancel();
     cancelAnimationFrame(coast.current);
     if (event.pointerType === "pen" && !penSeen.current) {
@@ -624,6 +645,7 @@ export default function Editor({
   };
 
   const fingerTap = (event) => {
+    lastHandledTap.current = event.timeStamp;
     if (menu) {
       setMenu(null);
       return;
@@ -773,6 +795,8 @@ export default function Editor({
         onPointerUp={(e) => onPointerUp(e)}
         onPointerCancel={(e) => onPointerUp(e, true)}
         onContextMenu={(e) => e.preventDefault()}
+        role="application"
+        aria-roledescription="notebook"
         aria-label={`${title}, page ${Math.max(1, frames.findIndex((f) => f.id === current?.id) + 1)} of ${frames.length}`}
       >
         {view && canvasMode && frames[0] && (
@@ -814,9 +838,6 @@ export default function Editor({
 
       <div className="inkblot-host" ref={inkblotHost} />
       <div className="chrome-layer">
-        {!phone && canShareButton(onShare, readOnly) && !switcher && (
-          <div className="presence"><ShareButton onShare={onShare} /></div>
-        )}
         {view && !(phone && switcher) && (
           <div className="island-area">
             <Island
@@ -858,7 +879,7 @@ export default function Editor({
             onAction={menuAction}
           />
         )}
-        <StatusPill status={status} bottom={statusBottom} />
+        <StatusPill status={status ?? (snapshot.saveProblem ? { id: "not-saved", message: `Not saved: ${snapshot.saveProblem}` } : null)} bottom={statusBottom} />
         <BinderTitle section={section} title={title} indexOpen={!!switcher} onOpen={() => openSwitcher(true)} />
         {phone && typing && canWrite && (
           <div className="phone-bottom">
@@ -904,7 +925,4 @@ export default function Editor({
   );
 }
 
-function canShareButton(onShare, readOnly) {
-  return !!onShare && !readOnly;
-}
 

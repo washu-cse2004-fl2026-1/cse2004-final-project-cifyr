@@ -35,10 +35,23 @@ export default function App({ apiFactory = createApi, settings = config }) {
   const [signInError, setSignInError] = useState(null);
   const [signingIn, setSigningIn] = useState(false);
 
-  const signOut = useCallback((reason) => {
+  // Set by the signed-in app: saves (or, when the server refused the session, keeps in this browser) the open
+  // notebook's unsaved ink before the token goes.
+  const beforeSignOutRef = useRef(null);
+  const signingOut = useRef(false);
+  const signOut = useCallback(async (reason) => {
+    if (signingOut.current) return;
+    signingOut.current = true;
     console.info("signing out", { reason: reason?.message ?? "asked to" });
-    saveSession(null);
-    setSession(null);
+    try {
+      await beforeSignOutRef.current?.({ refused: reason?.name === "SignedOutError" });
+    } catch (err) {
+      console.error("couldn't settle unsaved ink before signing out", { err });
+    } finally {
+      saveSession(null);
+      setSession(null);
+      signingOut.current = false;
+    }
     if (reason?.message) setSignInError(`You were signed out: ${reason.message}`);
   }, []);
 
@@ -80,7 +93,7 @@ export default function App({ apiFactory = createApi, settings = config }) {
   if (!session) {
     return <SignIn clientID={settings.googleClientID} onCredential={onCredential} busy={signingIn} error={signInError} />;
   }
-  return <SignedIn key={session.userID} api={api} account={session} onSignOut={() => signOut()} />;
+  return <SignedIn key={session.userID} api={api} account={session} onSignOut={() => signOut()} beforeSignOutRef={beforeSignOutRef} />;
 }
 
 // LibraryUnreadableView, for a library the web couldn't read.
@@ -97,7 +110,7 @@ function Unreadable({ error, onRetry }) {
   );
 }
 
-function SignedIn({ api, account, onSignOut }) {
+function SignedIn({ api, account, onSignOut, beforeSignOutRef }) {
   const library = useMemo(() => new LibrarySync({ api, email: account.email }), [api, account.email]);
   const state = useSyncExternalStore(library.subscribe, library.getSnapshot);
   const [hash, go] = useHashRoute();
@@ -203,18 +216,52 @@ function SignedIn({ api, account, onSignOut }) {
     });
   }, [library, open]);
 
-  // Unsaved strokes go before the tab is hidden or closed.
+  // Unsaved strokes go before the tab is hidden or closed, as keepalive requests that outlive the page; closing with
+  // ink still unsaved asks first; coming back online retries what failed.
   useEffect(() => {
     if (!open) return undefined;
-    const flush = () => open.session.flush().catch((err) => console.error("flush failed", { err }));
+    const { session } = open;
+    const flush = () => session.flush({ keepalive: true }).catch((err) => console.error("flush failed", { err }));
     const onHide = () => document.visibilityState === "hidden" && flush();
+    const onLeave = (event) => {
+      if (!session.hasUnsaved) return;
+      flush();
+      event.preventDefault();
+      event.returnValue = "";
+    };
+    const onOnline = () => {
+      console.info("back online; saving what's waiting");
+      session.retryNow();
+    };
     document.addEventListener("visibilitychange", onHide);
     window.addEventListener("pagehide", flush);
+    window.addEventListener("beforeunload", onLeave);
+    window.addEventListener("online", onOnline);
     return () => {
       document.removeEventListener("visibilitychange", onHide);
       window.removeEventListener("pagehide", flush);
+      window.removeEventListener("beforeunload", onLeave);
+      window.removeEventListener("online", onOnline);
     };
   }, [open]);
+
+  useEffect(() => {
+    beforeSignOutRef.current = async ({ refused }) => {
+      const session = openRef.current?.session;
+      if (!session) return;
+      if (!refused) {
+        try {
+          await session.flush();
+        } catch (err) {
+          console.error("couldn't save before signing out", { err });
+        }
+      }
+      session.stashUnsaved();
+    };
+    return () => {
+      beforeSignOutRef.current = null;
+    };
+  }, [beforeSignOutRef]);
 
   const index = useMemo(() => switcherLibrary(state), [state, open?.key]); // eslint-disable-line react-hooks/exhaustive-deps
 

@@ -1,12 +1,26 @@
 // The binder's index (NotebookSwitcherView.swift): a torn pad sheet taped over the page with a search line, one
 // place at a time (the front, a section, a search), and a footer. It is where notebooks are made and filed.
 
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { countLabel, folderPath, groups as indexGroups, inkForFolder, notebookDetail, notebookIcon, placeTitle } from "../binderIndex.js";
 import { colorNamed, cssOf, folderInks } from "../graphite/palette.js";
+import { shortcutKey } from "../editor/input.js";
 import { CircleMark, Floating, GraphiteIcon, GraphiteSheet, SketchLine } from "../ui/graphite.jsx";
 
 const finePointer = () => typeof matchMedia === "function" && matchMedia("(pointer: fine)").matches;
+
+// NotebookSwitcherView's ViewThatFits: the whole hint, else the short one, else none.
+function FooterHint() {
+  const key = useMemo(() => shortcutKey(), []);
+  const ref = useRef(null);
+  const [fit, setFit] = useState(0);
+  const hints = [`${key}K closes · ${key}0 quick notes`, `${key}K closes`, ""];
+  useLayoutEffect(() => {
+    const node = ref.current;
+    if (node && node.scrollWidth > node.clientWidth + 1 && fit < 2) setFit(fit + 1);
+  }, [fit]);
+  return <span ref={ref} className="footer-hint">{hints[fit]}</span>;
+}
 
 function GroupHeading({ title }) {
   return (
@@ -363,7 +377,7 @@ export default function Switcher({ library, currentID, phone, maxListHeight, acc
               <span>settings</span>
             </button>
             <span className="footer-space" />
-            {keyboard && !phone && <span className="footer-hint">⌘K closes</span>}
+            {keyboard && !phone && <FooterHint />}
           </div>
         </div>
       </GraphiteSheet>

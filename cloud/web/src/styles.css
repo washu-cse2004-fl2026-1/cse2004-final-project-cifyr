@@ -200,7 +200,8 @@ button { font: inherit; color: inherit; }
   pointer-events: none !important;
   z-index: 3;
 }
-.status-pill { height: 44px; padding: 0 18px; display: flex; align-items: center; gap: 8px; font: 17px var(--hand); color: var(--graphite); white-space: nowrap; }
+.status-pill { height: 44px; max-width: calc(100vw - 32px); padding: 0 18px; display: flex; align-items: center; gap: 8px; font: 17px var(--hand); color: var(--graphite); white-space: nowrap; }
+.status-pill > span:last-child { overflow: hidden; text-overflow: ellipsis; min-width: 0; }
 .status-swatch { width: 21px; height: 21px; margin: -2.5px; }
 
 .binder-marks { position: absolute; top: 8px; left: 6px; right: 6px; height: 52px; pointer-events: none !important; transition: opacity 220ms var(--sketch); }
@@ -235,8 +236,6 @@ button { font: inherit; color: inherit; }
   cursor: pointer;
   z-index: 6;
 }
-.presence { position: absolute; top: 6px; right: 64px; z-index: 1; }
-.editor-share { width: 44px; height: 44px; display: grid; place-items: center; border: 0; background: none; cursor: pointer; }
 
 .wash { position: absolute; inset: 0; background: var(--wash); animation: fade-in 220ms var(--sketch); z-index: 4; }
 .wash.is-leaving { animation: fade-out 140ms ease-out forwards; }
@@ -250,7 +249,10 @@ button { font: inherit; color: inherit; }
   pointer-events: none !important;
   z-index: 5;
 }
-.switcher-place > * { pointer-events: auto; }
+.switcher-place > * { pointer-events: auto; width: min(500px, 100%); display: flex; justify-content: center; }
+/* The iPhone's index spans the screen inside 16 pt margins, its torn top clear of the dog-ear's 46 pt corner. */
+.editor.is-phone .switcher-place { top: 60px; }
+.editor.is-phone .switcher-place > * { width: 100%; }
 .editor.has-index .island { z-index: 7; }
 .editor.has-index .island-area { z-index: 6; }
 
@@ -331,7 +333,7 @@ button { font: inherit; color: inherit; }
 .footer-button { display: flex; align-items: center; gap: 6px; padding: 0 6px; min-height: 44px; border: 0; background: none; cursor: pointer; font: 16px var(--hand); color: var(--graphite-soft); white-space: nowrap; }
 .footer-button .g-icon { margin: 2px; }
 .footer-space { flex: 1; }
-.footer-hint { font: 16px var(--hand); color: var(--faint); white-space: nowrap; overflow: hidden; }
+.footer-hint { font: 16px var(--hand); color: var(--faint); white-space: nowrap; overflow: hidden; min-width: 0; flex: 0 1 auto; }
 
 /* Sheets over the index */
 .sheet-scrim { position: fixed; inset: 0; z-index: 50; display: grid; place-items: center; background: rgba(0, 0, 0, 0.08); padding: 16px; animation: fade-in 140ms ease-out; }
@@ -461,3 +463,5 @@ button { font: inherit; color: inherit; }
 @keyframes hold-ring { from { transform: scale(0.6); opacity: 1; } to { transform: scale(1.5); opacity: 0; } }
 .inkblot-host { position: absolute; inset: 0; pointer-events: none; }
 .inkblot { position: absolute; inset: 0; width: 100%; height: 100%; display: none; pointer-events: none; }
+.signin-links { margin: 0; font: 16px var(--hand); color: var(--faint); }
+.signin-links a { color: var(--graphite-soft); }

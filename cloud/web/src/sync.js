@@ -21,6 +21,8 @@ import {
 } from "./library.js";
 import { fingerprints, mergeInk, replay, sameInk } from "./merge.js";
 
+const stashKey = (scope, notebookID, pageID) => `etch.unsaved.${scopeKey(scope)}.${notebookID}.${pageID}`;
+
 export const scopeKey = (scope) => (scope.kind === "shared" ? `shared:${scope.owner}/${scope.notebookID}` : "own");
 
 class Store {
@@ -263,7 +265,7 @@ const emptyPage = { status: "idle", strokes: [], error: null };
 
 // One open notebook: its pages' ink, loaded as they come into view, saved after a pause in writing.
 export class NotebookSession extends Store {
-  constructor({ api, scope, notebookID, doc, docETag, listing = [], readOnly = false, saveDelay = 800 }) {
+  constructor({ api, scope, notebookID, doc, docETag, listing = [], readOnly = false, saveDelay = 800, retryDelay = 1000 }) {
     super({
       doc,
       pages: sortedPages(doc.notebook, doc.deletedIDs),
@@ -279,6 +281,7 @@ export class NotebookSession extends Store {
     this.docETag = docETag;
     this.readOnly = readOnly;
     this.saveDelay = saveDelay;
+    this.retryDelay = retryDelay;
     this.files = new Map(listing.map((f) => [f.path, f]));
     this.pages = new Map();
     this.undoStack = [];
@@ -333,6 +336,7 @@ export class NotebookSession extends Store {
         const strokes = parseInk(json).strokes;
         p.strokes = p.dirty ? mergeInk(null, p.strokes, strokes).strokes : strokes;
         p.base = fingerprints(strokes);
+        this.restoreStash(pageID, strokes);
         p.etag = etag ?? listed.etag;
         p.status = "ready";
         p.error = null;
@@ -348,6 +352,28 @@ export class NotebookSession extends Store {
       }
     })();
     return p.loading;
+  }
+
+  // Ink kept by stashUnsaved, merged over what the server has and saved.
+  restoreStash(pageID, remote) {
+    const key = stashKey(this.scope, this.notebookID, pageID);
+    let stash = null;
+    try {
+      stash = JSON.parse(localStorage.getItem(key) ?? "null");
+    } catch (err) {
+      console.error("kept ink in this browser is unreadable", { key, err });
+    }
+    if (!stash?.strokes) return;
+    const p = this.page(pageID);
+    p.strokes = mergeInk(stash.base, stash.strokes, remote).strokes;
+    p.dirty = !sameInk(p.strokes, remote);
+    try {
+      localStorage.removeItem(key);
+    } catch {
+      // A stash that can't be removed is merged again next time; merging is idempotent.
+    }
+    console.info("merged ink kept in this browser", { pageID, strokes: p.strokes.length, unsaved: p.dirty });
+    if (p.dirty) this.scheduleSave(pageID);
   }
 
   editable(pageID) {
@@ -447,26 +473,42 @@ export class NotebookSession extends Store {
     this.setStrokes(step.pageID, replay(step.after, step.before, this.page(step.pageID).strokes));
   }
 
-  scheduleSave(pageID) {
+  scheduleSave(pageID, delay = this.saveDelay) {
     const p = this.page(pageID);
     clearTimeout(p.timer);
     p.timer = setTimeout(() => {
       p.timer = null;
-      this.save(pageID);
-    }, this.saveDelay);
+      // save() reports its own failure; a sign-out rejection here has nowhere else to go.
+      this.save(pageID).catch((err) => console.error("a scheduled save failed", { pageID, err }));
+    }, delay);
   }
 
-  async flush() {
+  // Whether anything written here hasn't reached the server yet.
+  get hasUnsaved() {
+    return [...this.pages.values()].some((p) => p.dirty || p.saving || p.timer);
+  }
+
+  // `keepalive` when the tab is going away: the requests are sent so they outlive the page.
+  async flush({ keepalive = false } = {}) {
     await Promise.all([...this.pages.entries()].map(([pageID, p]) => {
       if (p.timer) {
         clearTimeout(p.timer);
         p.timer = null;
       }
-      return p.dirty || p.saving ? this.save(pageID) : null;
+      return p.dirty || p.saving ? this.save(pageID, { keepalive }) : null;
     }));
   }
 
-  save(pageID) {
+  // Back online (or asked to): every page still waiting tries again now.
+  retryNow() {
+    for (const [pageID, p] of this.pages) {
+      if (!p.dirty || p.saving) continue;
+      p.failures = 0;
+      this.scheduleSave(pageID, 0);
+    }
+  }
+
+  save(pageID, { keepalive = false } = {}) {
     const p = this.page(pageID);
     if (p.saving) {
       p.again = true;
@@ -483,7 +525,7 @@ export class NotebookSession extends Store {
           const baseBefore = p.base;
           p.dirty = false;
           this.publish(pageID);
-          const result = await this.api.writeFile(this.scope, path, serializeInk(inkPage(sent)), p.etag);
+          const result = await this.api.writeFile(this.scope, path, serializeInk(inkPage(sent)), p.etag, { keepalive });
           p.etag = result.etag;
           p.base = fingerprints(sent);
           if (p.strokes !== sent) p.dirty = true;
@@ -491,13 +533,17 @@ export class NotebookSession extends Store {
           this.files.set(path, { path, etag: p.etag, conflicts: false, writer: "web" });
         } while (p.dirty && !this.disposed);
         p.error = null;
-        this.set({ error: null });
+        p.failures = 0;
+        if (![...this.pages.values()].some((x) => x.error)) this.set({ error: null, saveProblem: null });
       } catch (err) {
         p.dirty = true;
-        console.error("save failed", { path, status: err?.status, err });
+        p.failures = (p.failures ?? 0) + 1;
+        console.error("save failed", { path, status: err?.status, failures: p.failures, err });
         p.error = `Couldn't save this page: ${describe(err)}`;
-        this.set({ error: `Couldn't save ${path.split("/").pop()}: ${describe(err)}` });
+        this.set({ error: `Couldn't save ${path.split("/").pop()}: ${describe(err)}`, saveProblem: describe(err) });
         if (err?.name === "SignedOutError") throw err;
+        // Tries again on its own, 1 s, 2 s, 4 s... up to a minute apart, and at once when the browser is back online.
+        if (!this.disposed) this.scheduleSave(pageID, Math.min(60_000, this.retryDelay * 2 ** (p.failures - 1)));
       } finally {
         p.saving = null;
         this.publish(pageID);
@@ -660,6 +706,20 @@ export class NotebookSession extends Store {
   }
 
   // Leaving the notebook: whatever is waiting to save goes now.
+  // The session was refused (or is ending) with ink still unsaved: it's kept in this browser and merged back the
+  // next time the page is read, instead of being dropped with the token.
+  stashUnsaved() {
+    for (const [pageID, p] of this.pages) {
+      if (!p.dirty) continue;
+      try {
+        localStorage.setItem(stashKey(this.scope, this.notebookID, pageID), JSON.stringify({ strokes: p.strokes, base: p.base ?? null }));
+        console.info("kept unsaved ink in this browser", { notebookID: this.notebookID, pageID, strokes: p.strokes.length });
+      } catch (err) {
+        console.error("couldn't keep unsaved ink in this browser", { notebookID: this.notebookID, pageID, err });
+      }
+    }
+  }
+
   async close() {
     try {
       await this.flush();

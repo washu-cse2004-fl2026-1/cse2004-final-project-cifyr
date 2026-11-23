@@ -305,6 +305,55 @@ describe("writing in a notebook", () => {
     expect(session.pageState(pageID).strokes).toHaveLength(1);
   });
 
+  const click = (target, at, type = "mouse", id = 7) => {
+    const [x, y] = screenOf(...at);
+    fireEvent.pointerDown(target, { pointerId: id, pointerType: type, button: 0, buttons: 1, clientX: x, clientY: y, pressure: 0.5 });
+    fireEvent.pointerUp(target, { pointerId: id, pointerType: type, clientX: x, clientY: y });
+  };
+
+  it("lets a mouse click confirm 'Tap for menu' on the line, leaving no dot", async () => {
+    const { session, pageID, workspace } = await openNotebook({ ink: [] });
+    draw(workspace, "mouse", [300, 1500], [900, 1504]);
+    expect(await screen.findByRole("button", { name: "Tap for menu" }, { timeout: 1000 })).toBeTruthy();
+    click(workspace, [600, 1502]);
+    expect(screen.getByTestId("ink-menu")).toBeTruthy();
+    // The line was the gesture's mark and the click was the tap: no ink is left behind.
+    expect(session.pageState(pageID).strokes).toHaveLength(0);
+    // A click on the paper closes the menu, also without a dot.
+    click(workspace, [600, 1800]);
+    expect(screen.queryByTestId("ink-menu")).toBeNull();
+    expect(session.pageState(pageID).strokes).toHaveLength(0);
+  });
+
+  it("takes a click on the label scrap without starting a stroke under it", async () => {
+    const { session, pageID, workspace } = await openNotebook({ ink: [] });
+    draw(workspace, "mouse", [300, 1500], [900, 1504]);
+    const scrap = await screen.findByRole("button", { name: "Tap for menu" }, { timeout: 1000 });
+    fireEvent.pointerDown(scrap, { pointerId: 9, pointerType: "mouse", button: 0, buttons: 1, clientX: 1, clientY: 1 });
+    fireEvent.pointerUp(scrap, { pointerId: 9, pointerType: "mouse", clientX: 1, clientY: 1 });
+    fireEvent.click(scrap);
+    expect(screen.getByTestId("ink-menu")).toBeTruthy();
+    expect(session.pageState(pageID).strokes).toHaveLength(0);
+  });
+
+  it("ends a selection with a click on the paper, leaving no dot", async () => {
+    const { session, pageID, workspace } = await openNotebook({ ink: [] });
+    draw(workspace, "mouse", [300, 300], [700, 340]);
+    const loop = [];
+    for (let i = 0; i <= 40; i++) {
+      const a = -Math.PI * 0.6 - (i / 40) * Math.PI * 2 * 0.97;
+      loop.push(screenOf(500 + Math.cos(a) * 280, 320 + Math.sin(a) * 120));
+    }
+    fireEvent.pointerDown(workspace, { pointerId: 3, pointerType: "mouse", button: 0, buttons: 1, clientX: loop[0][0], clientY: loop[0][1] });
+    for (const [x, y] of loop.slice(1)) fireEvent.pointerMove(workspace, { pointerId: 3, pointerType: "mouse", buttons: 1, clientX: x, clientY: y });
+    fireEvent.pointerUp(workspace, { pointerId: 3, pointerType: "mouse", clientX: loop.at(-1)[0], clientY: loop.at(-1)[1] });
+    expect(screen.getByTestId("selection-bar")).toBeTruthy();
+    click(workspace, [1200, 1800]);
+    expect(screen.queryByTestId("selection-bar")).toBeNull();
+    // The loop stays as ink (it was dismissed), and the click added nothing.
+    expect(session.pageState(pageID).strokes).toHaveLength(2);
+  });
+
   it("adds a page at the end from the menu", async () => {
     const { server, notebookID } = await openNotebook();
     openMenu();

@@ -34,7 +34,7 @@ export function fakeServer({ token = "session-token", email = "me@example.com" }
     const parsed = new URL(url);
     const path = decodeURIComponent(parsed.pathname);
     const headers = Object.fromEntries(Object.entries(init.headers ?? {}).map(([k, v]) => [k.toLowerCase(), v]));
-    requests.push({ method, path, search: parsed.search, headers, body: init.body });
+    requests.push({ method, path, search: parsed.search, headers, body: init.body, keepalive: !!init.keepalive });
 
     if (path === "/v1/auth/google" && method === "POST") return json({ token, userID: "google.1", email });
     if (headers.authorization !== `Bearer ${token}`) return json({ error: "The session has expired; sign in again" }, 401);

@@ -264,23 +264,69 @@ export function drawStroke(ctx, stroke, { scratch = null, tint = null, alpha = 1
   }
   target.restore();
   if (layer) {
-    ctx.save();
-    ctx.setTransform(1, 0, 0, 1, 0, 0);
-    ctx.globalAlpha = inkAlpha;
-    // A marker darkens what it crosses, the way PencilKit's marker overlaps, and its edges are soft.
-    if (marker) {
-      ctx.globalCompositeOperation = "multiply";
-      const pixels = Math.hypot(ctx.getTransform().a, ctx.getTransform().b);
-      if (pixels > 0.3) ctx.filter = `blur(${pixels.toFixed(2)}px)`;
+    const m = ctx.getTransform();
+    const pixels = Math.hypot(m.a, m.b);
+    const blur = marker && pixels > 0.3 ? pixels : 0;
+    // Only the stroke's own box goes through the compositor: a full-page blur per highlight cost seconds on big pages.
+    const box = pixelBox(m, strokeBox(stroke), blur * 3 + 2, layer.canvas.width, layer.canvas.height);
+    if (box) {
+      ctx.save();
+      ctx.setTransform(1, 0, 0, 1, 0, 0);
+      ctx.globalAlpha = inkAlpha;
+      // A marker darkens what it crosses, the way PencilKit's marker overlaps, and its edges are soft.
+      if (marker) {
+        ctx.globalCompositeOperation = "multiply";
+        if (blur) ctx.filter = `blur(${blur.toFixed(2)}px)`;
+      }
+      ctx.drawImage(layer.canvas, box.x, box.y, box.width, box.height, box.x, box.y, box.width, box.height);
+      ctx.restore();
+      layer.save();
+      layer.setTransform(1, 0, 0, 1, 0, 0);
+      layer.clearRect(box.x, box.y, box.width, box.height);
+      layer.restore();
     }
-    ctx.drawImage(layer.canvas, 0, 0);
-    ctx.restore();
-    layer.save();
-    layer.setTransform(1, 0, 0, 1, 0, 0);
-    layer.clearRect(0, 0, layer.canvas.width, layer.canvas.height);
-    layer.restore();
   }
 }
+
+// A stroke's box in page points, wide enough for any ink's nib (a pencil lays down 1.6 times its size).
+export function strokeBox(stroke) {
+  const { bounds, widest, scale } = placed(stroke);
+  const pad = widest * scale * 0.6 + 2;
+  return { x: bounds.x - pad, y: bounds.y - pad, width: bounds.width + 2 * pad, height: bounds.height + 2 * pad };
+}
+
+// A page-point box through the canvas transform, as whole pixels clamped to the canvas; null when off it.
+export function pixelBox(m, box, pad, width, height) {
+  const xs = [], ys = [];
+  for (const [x, y] of [[box.x, box.y], [box.x + box.width, box.y], [box.x, box.y + box.height], [box.x + box.width, box.y + box.height]]) {
+    xs.push(m.a * x + m.c * y + m.e);
+    ys.push(m.b * x + m.d * y + m.f);
+  }
+  const x0 = Math.max(0, Math.floor(Math.min(...xs) - pad)), y0 = Math.max(0, Math.floor(Math.min(...ys) - pad));
+  const x1 = Math.min(width, Math.ceil(Math.max(...xs) + pad)), y1 = Math.min(height, Math.ceil(Math.max(...ys) + pad));
+  return x1 > x0 && y1 > y0 ? { x: x0, y: y0, width: x1 - x0, height: y1 - y0 } : null;
+}
+
+// How to bring a page's ink canvas from what it shows to `after`: lay new strokes on top, repaint only the box
+// around what changed (an erase, an undo, a move), or repaint it all when most of the page changed.
+export function repaintPlan(before, after, pageArea = Infinity) {
+  if (!before) return { kind: "full" };
+  if (after.length >= before.length && before.every((s, i) => after[i] === s)) return { kind: "append", from: before.length };
+  const was = new Set(before), now = new Set(after);
+  const changed = [...before.filter((s) => !now.has(s)), ...after.filter((s) => !was.has(s))];
+  if (!changed.length) return { kind: "rect", rect: null };
+  let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+  for (const s of changed) {
+    const b = strokeBox(s);
+    x0 = Math.min(x0, b.x); y0 = Math.min(y0, b.y);
+    x1 = Math.max(x1, b.x + b.width); y1 = Math.max(y1, b.y + b.height);
+  }
+  const rect = { x: x0, y: y0, width: x1 - x0, height: y1 - y0 };
+  if (rect.width * rect.height > pageArea * 0.6) return { kind: "full" };
+  return { kind: "rect", rect };
+}
+
+export const boxesMeet = (a, b) => a.x <= b.x + b.width && a.x + a.width >= b.x && a.y <= b.y + b.height && a.y + a.height >= b.y;
 
 // A scratch-canvas factory matched to `canvas`, for drawStroke's layered inks.
 export function scratchFor(canvas) {

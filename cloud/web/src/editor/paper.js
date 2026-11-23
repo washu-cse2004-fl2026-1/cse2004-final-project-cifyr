@@ -113,9 +113,54 @@ export function frameRect(frame) {
   return { x: 0, y: 0, width: 0, height: 0 };
 }
 
-// PDF documents opened with pdf.js, one per asset, and page renders cached per scale.
+// A map that forgets the least recently used entries past `limit`, handing each to `evict`.
+export class LRU {
+  constructor(limit, evict = () => {}) {
+    this.limit = limit;
+    this.evict = evict;
+    this.map = new Map();
+  }
+  get(key) {
+    if (!this.map.has(key)) return undefined;
+    const value = this.map.get(key);
+    this.map.delete(key);
+    this.map.set(key, value);
+    return value;
+  }
+  has(key) {
+    return this.map.has(key);
+  }
+  set(key, value) {
+    this.map.delete(key);
+    this.map.set(key, value);
+    while (this.map.size > this.limit) {
+      const [oldest, old] = this.map.entries().next().value;
+      this.map.delete(oldest);
+      this.evict(old, oldest);
+    }
+  }
+  delete(key) {
+    return this.map.delete(key);
+  }
+  keys() {
+    return [...this.map.keys()];
+  }
+  get size() {
+    return this.map.size;
+  }
+}
+
+// PDF documents opened with pdf.js, one per notebook asset (keyed "<notebookID>/<filename>"), destroyed when the
+// notebook closes; rendered pages kept for the few most recently drawn, their bitmaps released when they go.
+const renderedPages = 8;
 const documents = new Map();
-const renders = new Map();
+const renders = new LRU(renderedPages, (render, key) => {
+  render.then((canvas) => {
+    if (canvas) canvas.width = canvas.height = 0;
+  });
+  console.info("let go of a rendered PDF page", { key });
+});
+export const pdfCaches = { documents, renders };
 
 async function loadPDFJS() {
   const pdfjs = await import("pdfjs-dist");
@@ -144,28 +189,51 @@ export function openPDF(key, readBlob) {
   return documents.get(key);
 }
 
+// Every PDF a notebook opened (keys starting with `prefix`): its documents destroyed, its renders dropped.
+export async function closePDFs(prefix) {
+  for (const key of renders.keys()) {
+    if (!key.startsWith(prefix)) continue;
+    const render = renders.get(key);
+    renders.delete(key);
+    render?.then((canvas) => {
+      if (canvas) canvas.width = canvas.height = 0;
+    });
+  }
+  const closing = [...documents.keys()].filter((key) => key.startsWith(prefix));
+  await Promise.all(closing.map(async (key) => {
+    const doc = await documents.get(key);
+    documents.delete(key);
+    try {
+      await doc?.destroy?.();
+      console.info("closed a PDF background", { key });
+    } catch (err) {
+      console.error("couldn't close a PDF background", { key, err });
+    }
+  }));
+}
+
 // One PDF page rendered at `pixelsPerPoint` of its own size (crop box, rotation honored by pdf.js's viewport).
 export function renderPDFPage(key, readBlob, pageIndex, pixelsPerPoint) {
   const scale = Math.max(0.25, Math.min(3, Math.round(pixelsPerPoint * 4) / 4));
   const renderKey = `${key}|${pageIndex}|${scale}`;
-  if (!renders.has(renderKey)) {
-    renders.set(renderKey, (async () => {
-      const doc = await openPDF(key, readBlob);
-      if (!doc || pageIndex >= doc.numPages) return null;
-      const page = await doc.getPage(pageIndex + 1);
-      const viewport = page.getViewport({ scale });
-      const canvas = document.createElement("canvas");
-      canvas.width = Math.ceil(viewport.width);
-      canvas.height = Math.ceil(viewport.height);
-      await page.render({ canvas, canvasContext: canvas.getContext("2d"), viewport }).promise;
-      return canvas;
-    })().catch((err) => {
-      console.error("couldn't render a PDF page", { key, pageIndex, scale, err });
-      renders.delete(renderKey);
-      return null;
-    }));
-    // Old scales of the same page go, so zooming doesn't pile up bitmaps.
-    for (const k of renders.keys()) if (k.startsWith(`${key}|${pageIndex}|`) && k !== renderKey && renders.size > 24) renders.delete(k);
-  }
-  return renders.get(renderKey);
+  const cached = renders.get(renderKey);
+  if (cached) return cached;
+  const render = (async () => {
+    const doc = await openPDF(key, readBlob);
+    if (!doc || pageIndex >= doc.numPages) return null;
+    const page = await doc.getPage(pageIndex + 1);
+    const viewport = page.getViewport({ scale });
+    const canvas = document.createElement("canvas");
+    canvas.width = Math.ceil(viewport.width);
+    canvas.height = Math.ceil(viewport.height);
+    await page.render({ canvas, canvasContext: canvas.getContext("2d"), viewport }).promise;
+    page.cleanup?.();
+    return canvas;
+  })().catch((err) => {
+    console.error("couldn't render a PDF page", { key, pageIndex, scale, err });
+    renders.delete(renderKey);
+    return null;
+  });
+  renders.set(renderKey, render);
+  return render;
 }

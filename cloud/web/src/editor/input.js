@@ -38,3 +38,19 @@ export function shortcut(event) {
   if (key === "0") return "quickNotes";
   return null;
 }
+
+// iPad and iPhone rule: a tap-sized mark (under 4 points of travel, under 0.3 s) made while an offer, the menu or a
+// selection waits for a tap, or within half a second of a tap that was answered, is that tap, not ink.
+export const tapTravel = 4;
+export const tapMarkTime = 300;
+export const tapFollowTime = 500;
+
+export function markIsTap({ travel, duration, waiting, sinceHandledTap = Infinity }) {
+  if (travel >= tapTravel || duration > tapMarkTime) return false;
+  return !!waiting || sinceHandledTap < tapFollowTime;
+}
+
+// The shortcut key as the keyboard labels it: ⌘ on a Mac (and iPad), Ctrl elsewhere.
+export function shortcutKey(platform = typeof navigator === "undefined" ? "" : navigator.userAgentData?.platform ?? navigator.platform ?? "") {
+  return /mac|iphone|ipad|ipod/i.test(platform) ? "⌘" : "Ctrl ";
+}

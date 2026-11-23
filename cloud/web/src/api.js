@@ -8,6 +8,8 @@ export const writerName = "web";
 // Sent as If-Match for a file this browser never read: if one exists after all, the server keeps it as a conflict
 // version instead of overwriting it unseen.
 export const unseenETag = '"etch-web-unseen"';
+// Browsers refuse keepalive requests whose bodies add up past 64 KB; this leaves room for headers.
+export const keepaliveLimit = 60_000;
 
 export class ApiError extends Error {
   constructor(message, { status, path, method, cause } = {}) {
@@ -45,7 +47,7 @@ export function createApi({ baseURL = defaultBaseURL, getToken = () => null, onS
     return `/v1/${kind}${tail}`;
   };
 
-  async function send(method, route, { body, headers = {}, auth = true, what = route } = {}) {
+  async function send(method, route, { body, headers = {}, auth = true, what = route, keepalive = false } = {}) {
     const allHeaders = { ...headers };
     if (auth) {
       const token = getToken();
@@ -58,7 +60,7 @@ export function createApi({ baseURL = defaultBaseURL, getToken = () => null, onS
     }
     let response;
     try {
-      response = await doFetch(root + route, { method, headers: allHeaders, body });
+      response = await doFetch(root + route, keepalive ? { method, headers: allHeaders, body, keepalive: true } : { method, headers: allHeaders, body });
     } catch (err) {
       console.error("request didn't reach Etch's server", { method, route, err });
       throw new ApiError(`Couldn't reach Etch's server for ${what}: ${err?.message ?? err}`, { path: what, method, cause: err });
@@ -150,14 +152,18 @@ export function createApi({ baseURL = defaultBaseURL, getToken = () => null, onS
     /**
      * Every write names its base version (If-Match) and its writer, so the server keeps any newer version as a
      * conflict and the iPad knows the web wrote it.
+     * `keepalive` lets the request outlive the page (a save started as the tab closes); browsers cap such bodies at
+     * 64 KB, so a larger one goes as an ordinary request.
      * @param {Scope} scope @param {string} path @param {string} body @param {string | null | undefined} etag
      * @returns {Promise<{ etag: string, size: number, modified: string, conflicted: boolean }>}
      */
-    async writeFile(scope, path, body, etag) {
-      console.info("saving", { path, scope: scope.kind, ifMatch: etag ?? unseenETag, bytes: body.length });
+    async writeFile(scope, path, body, etag, { keepalive = false } = {}) {
+      const survives = keepalive && body.length < keepaliveLimit;
+      console.info("saving", { path, scope: scope.kind, ifMatch: etag ?? unseenETag, bytes: body.length, keepalive: survives });
       const response = await send("PUT", route(scope, "files", path), {
         what: path,
         body,
+        keepalive: survives,
         headers: { "content-type": "application/json", "if-match": etag ?? unseenETag, "x-etch-writer": writerName },
       });
       const result = await json(response, path);

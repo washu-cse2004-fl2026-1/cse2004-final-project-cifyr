@@ -80,6 +80,11 @@ export default function SignIn({ clientID, onCredential, busy = false, error = n
             </p>
           )}
           <p className="quiet">Signs in with the same Google account as Etch on your iPad.</p>
+          <p className="signin-links">
+            <a href={`${import.meta.env.BASE_URL ?? "/"}privacy.html`}>privacy</a>
+            <span aria-hidden="true"> · </span>
+            <a href={`${import.meta.env.BASE_URL ?? "/"}terms.html`}>terms</a>
+          </p>
         </div>
       </GraphiteSheet>
     </main>

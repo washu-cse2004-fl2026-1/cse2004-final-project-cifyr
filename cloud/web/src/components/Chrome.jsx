@@ -206,14 +206,6 @@ export function DogEar({ indexOpen, onToggle }) {
   );
 }
 
-export function ShareButton({ onShare }) {
-  return (
-    <button type="button" className="editor-share" onClick={onShare} aria-label="Share notebook">
-      <GraphiteIcon name="share" size={22} ink="graphiteSoft" seed="editor-share" />
-    </button>
-  );
-}
-
 // HandQuestionView: which side the island goes, before anything else.
 export function HandQuestion({ onPick }) {
   return (

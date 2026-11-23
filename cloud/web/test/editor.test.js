@@ -1,9 +1,10 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { groups, matchScore, notebookDetail } from "../src/binderIndex.js";
 import { fanIndexAt, fanPosition, islandCenter, makeFan, menuBeside, menuNear, throwIsland } from "../src/editor/fan.js";
-import { bspline, inkWidth, markerPointSize, markerStamps, penPointSize } from "../src/editor/inkRender.js";
-import { pointerRole, shortcut, touchTap } from "../src/editor/input.js";
-import { patternOpacity, pixelScale } from "../src/editor/paper.js";
+import { bspline, drawStroke, inkWidth, markerPointSize, markerStamps, penPointSize, pixelBox, repaintPlan, strokeBox } from "../src/editor/inkRender.js";
+import { makeStroke } from "../src/ink.js";
+import { markIsTap, pointerRole, shortcut, touchTap } from "../src/editor/input.js";
+import { LRU, closePDFs, patternOpacity, pdfCaches, pixelScale } from "../src/editor/paper.js";
 import { clampView, fitZoom, layoutPages, pageAt, settleZoom, zoomAbout, zoomLimits } from "../src/editor/viewport.js";
 import { launchTarget } from "../src/launch.js";
 
@@ -169,6 +170,15 @@ describe("input", () => {
     expect(pointerRole({ pointerType: "pen" }, { penSeen: true, readOnly: true })).toBe("navigate");
   });
 
+  it("reads a tap-sized mark as the tap while something waits for one, or right after a tap, else as ink", () => {
+    expect(markIsTap({ travel: 1, duration: 90, waiting: true })).toBe(true);
+    expect(markIsTap({ travel: 1, duration: 90, waiting: false })).toBe(false);
+    expect(markIsTap({ travel: 1, duration: 90, waiting: false, sinceHandledTap: 200 })).toBe(true);
+    expect(markIsTap({ travel: 1, duration: 90, waiting: false, sinceHandledTap: 900 })).toBe(false);
+    expect(markIsTap({ travel: 30, duration: 90, waiting: true })).toBe(false);
+    expect(markIsTap({ travel: 1, duration: 800, waiting: true })).toBe(false);
+  });
+
   it("reads three-finger taps as undo and four as redo, and the keyboard's shortcuts", () => {
     expect(touchTap({ fingers: 3, duration: 120, travel: 2 })).toBe("undo");
     expect(touchTap({ fingers: 4, duration: 120, travel: 2 })).toBe("redo");
@@ -240,5 +250,79 @@ describe("launching", () => {
     expect(launchTarget(state, null, { "own:N2": 10 }).notebookID).toBe("N2");
     expect(launchTarget(state, null, {}).notebookID).toBe("Q1");
     expect(launchTarget({ ...state, notebooks: [] }, null, {})).toBeNull();
+  });
+});
+
+describe("repainting a page's ink", () => {
+  const stroke = (id, x, y, ink = "pen") => makeStroke({ id, ink, color: [0, 0, 0, ink === "marker" ? 0.45 : 1], points: [{ x, y, t: 0, width: 3.23, force: 1 }, { x: x + 40, y: y + 5, t: 0.1, width: 3.23, force: 1 }] });
+
+  it("lays new strokes on top, repaints only around what was erased, and repaints whole pages when most changed", () => {
+    const a = stroke("A", 100, 100), b = stroke("B", 900, 1500), c = stroke("C", 400, 400);
+    expect(repaintPlan(null, [a])).toEqual({ kind: "full" });
+    expect(repaintPlan([a], [a, b])).toEqual({ kind: "append", from: 1 });
+    const erased = repaintPlan([a, b, c], [a, c], 1536 * 2048);
+    expect(erased.kind).toBe("rect");
+    expect(erased.rect.x).toBeGreaterThan(850);
+    expect(erased.rect.width).toBeLessThan(120);
+    const big = Array.from({ length: 2 }, (_, i) => makeStroke({ id: `L${i}`, ink: "pen", color: [0, 0, 0, 1], points: [{ x: 0, y: i * 2000, t: 0, width: 3, force: 1 }, { x: 1536, y: i * 2000 + 40, t: 0.1, width: 3, force: 1 }] }));
+    expect(repaintPlan([...big, a], [a], 1536 * 2048).kind).toBe("full");
+  });
+
+  it("composites a translucent stroke over its own box, not the whole canvas", () => {
+    const calls = [];
+    const canvas = { width: 3072, height: 4096 };
+    const matrix = { a: 2, b: 0, c: 0, d: 2, e: 0, f: 0 };
+    const recorder = (name) => (...args) => calls.push([name, ...args]);
+    const fake = (target) => new Proxy({}, {
+      get: (_, key) => (key === "canvas" ? target : key === "getTransform" ? () => matrix : recorder(key)),
+      set: () => true,
+    });
+    const ctx = fake(canvas), layer = fake({ width: 3072, height: 4096 });
+    globalThis.Path2D ??= class { moveTo() {} lineTo() {} arc() {} closePath() {} quadraticCurveTo() {} bezierCurveTo() {} };
+    drawStroke(ctx, stroke("M", 500, 500, "marker"), { scratch: () => layer });
+    const draw = calls.find(([name]) => name === "drawImage");
+    expect(draw).toHaveLength(10);
+    const [, , sx, sy, sw, sh] = draw;
+    expect(sw).toBeLessThan(canvas.width / 4);
+    expect(sh).toBeLessThan(canvas.height / 4);
+    expect(sx).toBeGreaterThan(900);
+    expect(sy).toBeGreaterThan(900);
+    const box = pixelBox(matrix, strokeBox(stroke("M", 500, 500)), 0, 3072, 4096);
+    expect(box.x).toBeLessThanOrEqual(1000);
+  });
+});
+
+describe("PDF memory", () => {
+  it("keeps only the most recent entries, handing the rest to be released", () => {
+    const evicted = [];
+    const lru = new LRU(2, (value, key) => evicted.push(key));
+    lru.set("a", 1);
+    lru.set("b", 2);
+    lru.get("a");
+    lru.set("c", 3);
+    expect(evicted).toEqual(["b"]);
+    expect(lru.keys()).toEqual(["a", "c"]);
+  });
+
+  it("destroys a notebook's PDF documents and drops its renders when it closes", async () => {
+    const destroy = vi.fn();
+    pdfCaches.documents.set("NB1/exam.pdf", Promise.resolve({ destroy }));
+    pdfCaches.documents.set("NB2/other.pdf", Promise.resolve({ destroy: vi.fn() }));
+    pdfCaches.renders.set("NB1/exam.pdf|0|1", Promise.resolve(null));
+    await closePDFs("NB1/");
+    expect(destroy).toHaveBeenCalledTimes(1);
+    expect(pdfCaches.documents.has("NB1/exam.pdf")).toBe(false);
+    expect(pdfCaches.documents.has("NB2/other.pdf")).toBe(true);
+    expect(pdfCaches.renders.has("NB1/exam.pdf|0|1")).toBe(false);
+  });
+});
+
+describe("keyboard hints", () => {
+  it("labels shortcuts with ⌘ on Apple platforms and Ctrl elsewhere", async () => {
+    const { shortcutKey } = await import("../src/editor/input.js");
+    expect(shortcutKey("MacIntel")).toBe("⌘");
+    expect(shortcutKey("macOS")).toBe("⌘");
+    expect(shortcutKey("Win32")).toBe("Ctrl ");
+    expect(shortcutKey("Linux x86_64")).toBe("Ctrl ");
   });
 });

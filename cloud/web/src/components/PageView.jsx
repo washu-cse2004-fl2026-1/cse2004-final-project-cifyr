@@ -2,7 +2,7 @@
 // a resolution matched to the zoom (redrawn once a zoom settles, like the iPad's redraw cover), page points inside.
 
 import { memo, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
-import { drawStroke, scratchFor } from "../editor/inkRender.js";
+import { boxesMeet, drawStroke, pixelBox, repaintPlan, scratchFor, strokeBox } from "../editor/inkRender.js";
 import { drawBackground, drawPaper, drawPattern, frameRect, patternOpacity, pixelScale, renderPDFPage } from "../editor/paper.js";
 
 
@@ -47,7 +47,7 @@ function PlacedImage({ session, image, wanted, onReady }) {
 function PageView({ session, page, frame, state, renderZoom, dpr, visible, hidden, chrome = true }) {
   const paperRef = useRef(null);
   const inkRef = useRef(null);
-  const drawn = useRef({ strokes: null, scale: 0, hidden: null });
+  const drawn = useRef({ shown: null, scale: 0 });
   const [images, setImages] = useState(() => new Map());
   const [pdfCanvas, setPDFCanvas] = useState(null);
   const background = page.backgroundAsset;
@@ -64,7 +64,7 @@ function PageView({ session, page, frame, state, renderZoom, dpr, visible, hidde
   useEffect(() => {
     if (!visible || background?.kind !== "pdf") return undefined;
     let cancelled = false;
-    renderPDFPage(background.filename, () => session.asset(background.filename), background.pageIndex ?? 0, scale)
+    renderPDFPage(`${session.notebookID}/${background.filename}`, () => session.asset(background.filename), background.pageIndex ?? 0, scale)
       .then((canvas) => !cancelled && canvas && setPDFCanvas(canvas));
     return () => {
       cancelled = true;
@@ -107,22 +107,41 @@ function PageView({ session, page, frame, state, renderZoom, dpr, visible, hidde
     const before = drawn.current;
     const [pw, ph] = sizeCanvas(canvas, frame.width, frame.height, scale);
     const scratch = scratchFor(canvas);
-    // Strokes only added since the last draw are laid on top; anything else repaints the page.
-    const appended = before.strokes && before.scale === scale && before.hidden === hidden && strokes.length >= before.strokes.length
-      && before.strokes.every((s, i) => strokes[i] === s);
-    ctx.setTransform(1, 0, 0, 1, 0, 0);
-    if (!appended) ctx.clearRect(0, 0, pw, ph);
-    ctx.setTransform(scale, 0, 0, scale, 0, 0);
-    for (let i = appended ? before.strokes.length : 0; i < strokes.length; i++) {
-      const stroke = strokes[i];
-      if (hidden?.has(stroke.id)) continue;
+    const shown = hidden?.size ? strokes.filter((s) => !hidden.has(s.id)) : strokes;
+    // New strokes go on top; an erase, undo or move repaints only the box around what changed.
+    // A canvas that was remounted (the page scrolled back into view) or resized starts blank: it's painted whole.
+    const same = before.canvas === canvas && before.scale === scale && before.pw === pw && before.ph === ph && before.shown;
+    const plan = same ? repaintPlan(before.shown, shown, frame.width * frame.height) : { kind: "full" };
+    const draw = (stroke) => {
       try {
         drawStroke(ctx, stroke, { scratch });
       } catch (err) {
         console.error("couldn't draw a stroke", { pageID: page.id, strokeID: stroke.id, err });
       }
+    };
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    if (plan.kind === "full") {
+      ctx.clearRect(0, 0, pw, ph);
+      ctx.setTransform(scale, 0, 0, scale, 0, 0);
+      shown.forEach(draw);
+    } else if (plan.kind === "append") {
+      ctx.setTransform(scale, 0, 0, scale, 0, 0);
+      for (let i = plan.from; i < shown.length; i++) draw(shown[i]);
+    } else if (plan.rect) {
+      const box = pixelBox(new DOMMatrix([scale, 0, 0, scale, 0, 0]), plan.rect, 1, pw, ph);
+      if (box) {
+        ctx.save();
+        ctx.clearRect(box.x, box.y, box.width, box.height);
+        ctx.beginPath();
+        ctx.rect(box.x, box.y, box.width, box.height);
+        ctx.clip();
+        ctx.setTransform(scale, 0, 0, scale, 0, 0);
+        const area = { x: box.x / scale, y: box.y / scale, width: box.width / scale, height: box.height / scale };
+        for (const stroke of shown) if (boxesMeet(strokeBox(stroke), area)) draw(stroke);
+        ctx.restore();
+      }
     }
-    drawn.current = { strokes, scale, hidden };
+    drawn.current = { shown, scale, canvas, pw, ph };
   }, [visible, strokes, scale, hidden, frame.width, frame.height, page.id]);
 
   return (

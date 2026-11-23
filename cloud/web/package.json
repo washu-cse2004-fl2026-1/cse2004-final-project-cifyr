@@ -9,7 +9,8 @@
     "build": "vite build",
     "preview": "vite preview",
     "test": "vitest run",
-    "lint": "oxlint"
+    "lint": "oxlint",
+    "build:pages": "VITE_BASE=${VITE_BASE:-/cse2004-final-project-cifyr/} vite build"
   },
   "dependencies": {
     "pdfjs-dist": "^6.5.438",
