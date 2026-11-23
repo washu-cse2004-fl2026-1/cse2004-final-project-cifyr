@@ -639,3 +639,62 @@ struct HandwritingSyncTests {
         #expect(phone.otherDevice(at: "learner/IPAD.json") == nil && phone.otherDevice(at: "handwriting/IPAD.json") == "IPAD")
     }
 }
+
+// Misreadings: Vision filed the writer's M's as "H", two copies of one outvoted the real H, and typed H's came out as M's.
+struct HandwritingMisreadTests {
+    private func sample(_ character: Character, wobble: CGFloat, source: HandwritingLine.Source) throws -> HandwritingProfile.GlyphSample {
+        let strokes = try #require(InkGestureSynthesizer.glyphStrokes(character))
+        var index = 0
+        let moved = strokes.map { stroke in stroke.map { point -> CGPoint in
+            index += 1
+            return CGPoint(x: point.x + sin(CGFloat(index) * 1.7) * wobble, y: point.y + cos(CGFloat(index) * 2.3) * wobble)
+        } }
+        let xs = moved.flatMap { $0 }.map(\.x)
+        return .init(strokes: moved, advance: (xs.max() ?? 1) - (xs.min() ?? 0), learnedAt: Date(timeIntervalSince1970: 1_790_000_000 + Double(index)), source: source)
+    }
+
+    private func profileLikeTheIPads() throws -> (HandwritingProfile, misread: HandwritingProfile.GlyphSample) {
+        var profile = HandwritingProfile()
+        profile.glyphs["M"] = try (1...6).map { try sample("M", wobble: 0.01 * CGFloat($0), source: .transcription) }
+        let misread = try sample("M", wobble: 0.015, source: .transcription)
+        profile.glyphs["H"] = [try sample("H", wobble: 0.01, source: .lesson), misread, misread, try sample("H", wobble: 0.02, source: .transcription)]
+        profile.glyphs["o"] = try (1...4).map { try sample("o", wobble: 0.01 * CGFloat($0), source: .transcription) }
+        return (profile, misread)
+    }
+
+    @Test func anMFiledAsHIsCaughtAndARealHIsNot() throws {
+        let (profile, misread) = try profileLikeTheIPads()
+        #expect(profile.looksLikeAnother(misread, not: "H") == "M")
+        #expect(profile.looksLikeAnother(try sample("H", wobble: 0.025, source: .transcription), not: "H") == nil)
+        #expect(profile.looksLikeAnother(try sample("O", wobble: 0.01, source: .transcription), not: "O") == nil, "an O may look like an o")
+    }
+
+    @Test func typedHIsWrittenAsAnHEvenWhenMisreadsOutnumberIt() throws {
+        let (profile, _) = try profileLikeTheIPads()
+        let hand = try #require(HandwritingHand(profile))
+        let kept = hand.trusted(profile.samples(for: "H"), for: "H", limit: nil)
+        #expect(kept.count == 2, "the lesson's H and the real one, not the two copies of an M")
+        #expect(kept.allSatisfy { $0.strokes.count > 1 || $0.source == .lesson })
+
+        let glyph = try #require(hand.glyph(for: "H", occurrence: 0))
+        let drawn = HandwritingMath.shapePoints(glyph.strokes)
+        let h = HandwritingMath.shapePoints(try #require(InkGestureSynthesizer.glyphStrokes("H")))
+        let m = HandwritingMath.shapePoints(try #require(InkGestureSynthesizer.glyphStrokes("M")))
+        #expect(HandwritingMath.shapeDistance(drawn, h) < HandwritingMath.shapeDistance(drawn, m), "it reads as an H")
+    }
+
+    // Run against a real learned hand: TEST_RUNNER_ETCH_HAND_PROFILE=<path to profile.json>.
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["ETCH_HAND_PROFILE"] != nil))
+    func aRealHandsHIsWrittenAsAnH() throws {
+        let url = URL(fileURLWithPath: try #require(ProcessInfo.processInfo.environment["ETCH_HAND_PROFILE"]))
+        let profile = try JSONDecoder().decode(HandwritingProfile.self, from: Data(contentsOf: url))
+        let hand = try #require(HandwritingHand(profile))
+        let kept = hand.trusted(profile.samples(for: "H"), for: "H", limit: nil)
+        print("Real hand: \(profile.samples(for: "H").count) H samples, \(kept.count) kept, strokes \(kept.map(\.strokes.count))")
+        let glyph = try #require(hand.glyph(for: "H", occurrence: 0))
+        let drawn = HandwritingMath.shapePoints(glyph.strokes)
+        let h = HandwritingMath.shapePoints(try #require(InkGestureSynthesizer.glyphStrokes("H")))
+        let m = HandwritingMath.shapePoints(try #require(InkGestureSynthesizer.glyphStrokes("M")))
+        #expect(HandwritingMath.shapeDistance(drawn, h) < HandwritingMath.shapeDistance(drawn, m), "the writer's H reads as an H")
+    }
+}

@@ -278,6 +278,15 @@ struct HandwritingProfile: Codable, Equatable, Sendable {
             }
             let sample = GlyphSample(strokes: Array(strokes), advance: box.width + 2 * Self.sideBearing, learnedAt: now, source: line.source)
             var list = glyphs[String(letter.character)] ?? []
+            // The same letter read twice (a page read again) would count as two votes for whatever it is.
+            if list.contains(where: { $0.strokes == sample.strokes }) {
+                kept.append(index)
+                continue
+            }
+            if line.source == .transcription, let other = looksLikeAnother(sample, not: letter.character) {
+                report.rejected.append("\(letter.character) looked like \(other)")
+                continue
+            }
             list.append(sample)
             while list.count > Self.samplesPerCharacter {
                 list.remove(at: Self.leastTypical(in: list))
@@ -569,4 +578,41 @@ extension HandwritingProfile {
         result.updatedAt = parts.compactMap(\.updatedAt).max()
         return result
     }
+}
+
+extension HandwritingProfile {
+    // Characters that are the same shape in many hands; one is never taken as a misreading of the other.
+    static let lookalikes: [Set<Character>] = [Set("oO0"), Set("lI1|"), Set("sS5"), Set("zZ2"), Set("gq9")]
+
+    // A sample read from plain writing that looks more like another character the writer has written than like this
+    // one is a misreading: on Caden's iPad, M's filed as "H" outvoted the lesson's H and typed H's came out as M's.
+    // Measured against the lesson's samples when there are any, since those are labeled for certain.
+    func looksLikeAnother(_ sample: GlyphSample, not character: Character) -> Character? {
+        let shape = HandwritingMath.shapePoints(sample.strokes)
+        let own = samples(for: character).filter { $0.strokes != sample.strokes }
+        let lessons = own.filter { $0.source == .lesson }
+        let reference = lessons.isEmpty ? own : lessons
+        let ownDistance: CGFloat
+        if let distance = HandwritingMath.median(reference.map { HandwritingMath.sampleDistance(shape, HandwritingMath.shapePoints($0.strokes)) }) {
+            ownDistance = distance
+        } else if let stock = InkGestureSynthesizer.glyphStrokes(character) {
+            ownDistance = HandwritingMath.shapeDistance(shape, HandwritingMath.shapePoints(stock))
+        } else {
+            return nil
+        }
+        let group = Self.lookalikes.first { $0.contains(character) } ?? []
+        var closest: (Character, CGFloat)?
+        for (key, list) in glyphs {
+            guard let other = key.first, key.count == 1, other != character, other.lowercased() != character.lowercased(),
+                  !group.contains(other), list.count >= 3 else { continue }
+            guard let distance = HandwritingMath.median(list.map { HandwritingMath.sampleDistance(shape, HandwritingMath.shapePoints($0.strokes)) })
+            else { continue }
+            if distance < (closest?.1 ?? .infinity) { closest = (other, distance) }
+        }
+        guard let closest, closest.1 < ownDistance * Self.misreadMargin else { return nil }
+        return closest.0
+    }
+
+    // How much nearer another character must be: well inside, so a letter merely written loosely isn't thrown out.
+    static let misreadMargin: CGFloat = 0.7
 }

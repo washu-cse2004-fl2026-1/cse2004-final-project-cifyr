@@ -13,9 +13,16 @@ struct HandwritingBackfillTests {
 
     private static let page = PKDrawing(strokes: written("hello", at: CGPoint(x: 60, y: 120)))
 
+    // Each page its own writing: the hand learns one sample of the very same ink only once.
+    private static func page(for page: HandwritingBackfill.Page) -> PKDrawing {
+        PKDrawing(strokes: written("hello", at: CGPoint(x: 60, y: 120), seed: UInt64(truncatingIfNeeded: page.pageID.hashValue) | 1))
+    }
+
     // Synthesized letters given a pencil's tilt and an uneven pace, as the writer's own ink has.
-    static func written(_ text: String, at origin: CGPoint) -> [PKStroke] {
-        InkGestureSynthesizer.handwriting(text, origin: origin, style: .init(xHeight: 24)).map { stroke in
+    static func written(_ text: String, at origin: CGPoint, seed: UInt64? = nil) -> [PKStroke] {
+        var style = InkGestureSynthesizer.Style(xHeight: 24)
+        if let seed { style.seed = seed }
+        return InkGestureSynthesizer.handwriting(text, origin: origin, style: style).map { stroke in
             let points = stroke.path.enumerated().map { index, point in
                 PKStrokePoint(location: point.location, timeOffset: point.timeOffset * (1 + 0.1 * Double(index % 3)),
                               size: point.size, opacity: point.opacity, force: point.force, azimuth: 0.8, altitude: 1.1)
@@ -42,7 +49,7 @@ struct HandwritingBackfillTests {
         let all = pages(3)
         let first = HandwritingBackfill(store: store, doneURL: url, pause: .zero, read: { page in
             await reads.add(page.pageID)
-            return Self.page
+            return Self.page(for: page)
         }, transcribe: Self.transcribe)
         let report = await first.run(pages: all)
         #expect(report.pagesRead == 3 && report.pagesSkipped == 0)

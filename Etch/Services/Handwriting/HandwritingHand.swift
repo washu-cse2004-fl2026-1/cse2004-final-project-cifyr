@@ -90,6 +90,17 @@ struct HandwritingHand: Sendable, Equatable {
     // that resemble each other are kept, most typical first; one or two must stay recognisably near the stock shape.
     // `limit` caps how many come back, most typical first; nil returns every sample that passes.
     func trusted(_ samples: [HandwritingProfile.GlyphSample], for character: Character, limit: Int? = writtenSamples) -> [HandwritingProfile.GlyphSample] {
+        // Profiles learned before misreadings were caught still hold them, and repeats of one sample: both go first, or
+        // two copies of a misread M outvote the writer's real H.
+        var unique: [HandwritingProfile.GlyphSample] = []
+        for sample in samples where !unique.contains(where: { $0.strokes == sample.strokes }) {
+            if sample.source == .transcription, let other = profile.looksLikeAnother(sample, not: character) {
+                handLog.debug("Leaving out a \(String(character), privacy: .private) sample that looks like \(String(other), privacy: .private)")
+                continue
+            }
+            unique.append(sample)
+        }
+        let samples = unique
         guard !samples.isEmpty else { return [] }
         let shapes = samples.map { HandwritingMath.shapePoints($0.strokes) }
         if samples.count >= 3 {
