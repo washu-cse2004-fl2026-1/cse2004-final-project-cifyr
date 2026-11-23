@@ -27,10 +27,11 @@ final class LiveWriting: ObservableObject {
     var isActive: Bool { live != nil }
     var canWrite: Bool { role != .view }
 
-    // Who to write with: the owner and everyone it's shared with, when the notebook is shared and this iPad signed in.
+    // Who to write with: the owner's own devices, and everyone it's shared with. Any notebook of one's own has a room
+    // once signed in, so the iPad and the phone write together the way two people in a shared notebook do.
     static func room(for notebook: Notebook, userID: String?) -> (owner: String, role: ShareRole?)? {
         if let from = notebook.sharedFrom { return (from.owner, from.role) }
-        if notebook.isShared, let userID { return (userID, nil) }
+        if let userID { return (userID, nil) }
         return nil
     }
 

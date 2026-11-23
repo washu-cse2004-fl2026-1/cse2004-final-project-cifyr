@@ -2,9 +2,10 @@ import Foundation
 import OSLog
 import PencilKit
 
-// Shared pages merge stroke by stroke, since two people write on them at once: every stroke either side added is
-// kept, and a stroke either side erased since the last sync goes on both. Unshared pages still keep both sides whole
-// as a conflicted copy. PKStroke ids last through saving and syncing; a moved stroke gets a new one.
+// Pages merge stroke by stroke, since two people (or one person's iPad and phone) write on them at once: every stroke
+// either side added is kept, and a stroke either side erased since the last sync goes on both. Only a sync engine made
+// without mergesAllInk still keeps an unshared page's two sides whole as a conflicted copy. PKStroke ids last through
+// saving and syncing; a moved stroke gets a new one.
 enum InkMerge {
     private static let logger = Logger(subsystem: "com.cadenwarren.etch", category: "ink-merge")
 

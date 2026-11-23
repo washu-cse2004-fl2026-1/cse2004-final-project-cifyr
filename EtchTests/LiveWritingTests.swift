@@ -151,9 +151,10 @@ struct LiveWritingTests {
         #expect(live.peers.isEmpty)
     }
 
-    @Test func aSharedNotebookJoinsItsOwnersRoom() {
+    @Test func everyNotebookJoinsItsOwnersRoomOnceSignedIn() {
         var own = Notebook.make(name: "Mine")
-        #expect(LiveWriting.room(for: own, userID: "google.me") == nil, "unshared: no room")
+        #expect(LiveWriting.room(for: own, userID: nil) == nil, "signed out: nobody to write with")
+        #expect(LiveWriting.room(for: own, userID: "google.me")?.owner == "google.me", "unshared: this account's other devices")
         own.isShared = true
         #expect(LiveWriting.room(for: own, userID: "google.me")?.owner == "google.me")
         var theirs = Notebook.make(name: "Theirs")

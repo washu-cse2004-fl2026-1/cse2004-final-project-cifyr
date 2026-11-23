@@ -568,3 +568,74 @@ struct HandwritingObserverCapTests {
         #expect(await observer.pendingCount(b) == 0)
     }
 }
+
+// The learned hand syncs like the learner profile: each device uploads its own, and writes in all of them together.
+struct HandwritingSyncTests {
+    private func taught(_ store: HandwritingStore, lessons: ArraySlice<String>, seed: UInt64) throws {
+        for (index, text) in lessons.enumerated() {
+            let strokes = SyntheticHand.write(text, origin: CGPoint(x: 40, y: 100 + CGFloat(index) * 70), seed: seed + UInt64(index))
+            let line = try #require(HandwritingSegmenter.align(strokes.map(HandwritingInk.init), text: text, source: .verifiedMath))
+            store.learn([line])
+        }
+    }
+
+    private func engine(_ name: String, _ remote: MemoryRemote, hand: HandwritingStore) -> SyncEngine {
+        let state = FileManager.default.temporaryDirectory.appendingPathComponent("hand-sync-\(UUID().uuidString)/state.json")
+        return SyncEngine(local: MemoryLocal(LibrarySnapshot()), remote: remote, stateStore: SyncStateStore(url: state), deviceName: name,
+                          handwriting: hand)
+    }
+
+    @Test func aDeviceThatNeverWroteWritesInTheHandAnotherLearned() async throws {
+        let remote = MemoryRemote()
+        let ipad = HandwritingStore(url: nil, device: "IPAD"), phone = HandwritingStore(url: nil, device: "PHONE")
+        try taught(ipad, lessons: SyntheticHand.lessons[...], seed: 1)
+        #expect(phone.hand == nil)
+
+        try await engine("iPad", remote, hand: ipad).run(safePoint: true)
+        #expect(await remote.data("handwriting/IPAD.json") != nil)
+        try await engine("iPhone", remote, hand: phone).run(safePoint: true)
+        #expect(phone.hand != nil, "the phone writes in the iPad's hand")
+        #expect(Set(phone.profile.glyphs.keys) == Set(ipad.profile.glyphs.keys))
+        #expect(phone.ownProfile.isEmpty, "what it pulled isn't its own to upload")
+        #expect(await remote.data("handwriting/PHONE.json") == nil)
+    }
+
+    @Test func anUnchangedHandIsUploadedOnceAndAPulledOneReadOnce() async throws {
+        let remote = MemoryRemote()
+        let ipad = HandwritingStore(url: nil, device: "IPAD")
+        try taught(ipad, lessons: SyntheticHand.lessons.prefix(2), seed: 3)
+        let device = engine("iPad", remote, hand: ipad)
+        try await device.run(safePoint: true)
+        try await device.run(safePoint: true)
+        #expect(await remote.writes.filter { $0.hasPrefix("handwriting/") }.count == 1)
+    }
+
+    @Test func handsMergeTheirNewestSamplesAndWeighTheirProportions() throws {
+        let a = HandwritingStore(url: nil, device: "A"), b = HandwritingStore(url: nil, device: "B")
+        try taught(a, lessons: SyntheticHand.lessons.prefix(3), seed: 5)
+        try taught(b, lessons: SyntheticHand.lessons.suffix(3), seed: 9)
+        let merged = HandwritingProfile.merged([a.ownProfile, b.ownProfile])
+        #expect(Set(merged.glyphs.keys) == Set(a.ownProfile.glyphs.keys).union(b.ownProfile.glyphs.keys))
+        #expect(merged.glyphs.values.allSatisfy { $0.count <= HandwritingProfile.samplesPerCharacter })
+        #expect(merged.linesLearned == a.ownProfile.linesLearned + b.ownProfile.linesLearned)
+        let slants = [a.ownProfile.slant, b.ownProfile.slant].compactMap { $0?.value }
+        if let slant = merged.slant?.value, let low = slants.min(), let high = slants.max() {
+            #expect(slant >= low - 1e-9 && slant <= high + 1e-9, "a weighted mean lies between the two")
+        }
+        #expect(HandwritingProfile.merged([a.ownProfile]) == a.ownProfile, "one hand is itself")
+        #expect(HandwritingProfile.merged([a.ownProfile, HandwritingProfile()]) == a.ownProfile, "an empty hand adds nothing")
+    }
+
+    @Test func anotherDevicesHandIsKeptAcrossARelaunch() throws {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("EtchHandwriting-\(UUID().uuidString)", isDirectory: true)
+            .appendingPathComponent("profile.json")
+        let ipad = HandwritingStore(url: nil, device: "IPAD")
+        try taught(ipad, lessons: SyntheticHand.lessons.prefix(2), seed: 7)
+        let phone = HandwritingStore(url: url, device: "PHONE")
+        phone.absorb(try #require(ipad.ownData()), from: "handwriting/IPAD.json")
+        phone.absorb(Data("not json".utf8), from: "handwriting/OTHER.json")
+        phone.absorb(try #require(ipad.ownData()), from: "handwriting/PHONE.json")
+        #expect(HandwritingStore(url: url, device: "PHONE").profile.glyphCount == ipad.profile.glyphCount)
+        #expect(phone.otherDevice(at: "learner/IPAD.json") == nil && phone.otherDevice(at: "handwriting/IPAD.json") == "IPAD")
+    }
+}

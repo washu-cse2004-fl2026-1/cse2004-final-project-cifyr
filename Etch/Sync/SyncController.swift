@@ -184,7 +184,10 @@ final class SyncController: ObservableObject {
             remote: remote,
             stateStore: SyncStateStore(url: stateURL),
             deviceName: UIDevice.current.name,
-            learner: LearnerStore.shared
+            learner: LearnerStore.shared,
+            handwriting: HandwritingStore.shared,
+            // One person's devices edit a page together the way people do in a shared notebook: stroke by stroke.
+            mergesAllInk: true
         )
         let cache = SharedInboxCache()
         let sharedEngine = SyncEngine(
@@ -198,7 +201,11 @@ final class SyncController: ObservableObject {
                                 reconcile: { await store.reconcileShared($0) }, hasSharedNotebooks: { store.hasSharedNotebooks })
         let libraries = AccountLibraries(
             owner: { await store.libraryOwner() },
-            claim: { await store.claimLibrary(for: $0) },
+            claim: { owner in
+                // The account's own notebooks on the server: this device joins them rather than starting the account.
+                let joining = await (try? remote.listFiles())?.keys.contains { $0.hasPrefix("notebooks/") && $0.hasSuffix("/notebook.json") } ?? false
+                await store.claimLibrary(for: owner, joiningExisting: joining)
+            },
             switchTo: { try await store.switchAccountLibrary(to: $0, carrying: [stateURL, sharedStateURL]) }
         )
         let controller = SyncController(engine: engine, account: EtchAccount(), libraryVersion: { try await remote.libraryVersion() },

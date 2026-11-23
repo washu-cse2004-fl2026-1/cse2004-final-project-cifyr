@@ -175,7 +175,6 @@ describe("live writing", () => {
   it("passes an editor's strokes to the others, and a viewer's only where they are", async () => {
     const [owner, editor, viewer] = [await person(), await person(), await person()];
     const notebook = crypto.randomUUID().toUpperCase();
-    expect(((await connect(owner, owner, notebook)) as Response).status).toBe(404);
     await share(owner, notebook, editor.email, "edit");
     await share(owner, notebook, viewer.email, "view");
 
@@ -204,7 +203,19 @@ describe("live writing", () => {
     for (const s of [a, b, v]) s.ws.close(1000);
   });
 
-  it("closes a socket whose share was taken away", async () => {
+  it("lets the owner's own devices write together in a notebook shared with nobody", async () => {
+    const owner = await person();
+    const notebook = crypto.randomUUID().toUpperCase();
+    const ipad = (await connect(owner, owner, notebook)) as Socket;
+    await ipad.next("welcome");
+    const phone = (await connect(owner, owner, notebook)) as Socket;
+    expect(((await phone.next("welcome")).peers as unknown[]).length).toBe(1);
+    phone.ws.send(JSON.stringify({ t: "add", page: "P", strokes: [{ id: "S1" }] }));
+    expect((await ipad.next("add")).strokes).toEqual([{ id: "S1" }]);
+    for (const s of [ipad, phone]) s.ws.close(1000);
+  });
+
+    it("closes a socket whose share was taken away", async () => {
     const [owner, editor, stranger] = [await person(), await person(), await person()];
     const notebook = crypto.randomUUID().toUpperCase();
     await share(owner, notebook, editor.email, "edit");

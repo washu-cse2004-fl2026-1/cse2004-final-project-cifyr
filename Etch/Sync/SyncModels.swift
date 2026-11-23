@@ -178,6 +178,8 @@ struct SyncState: Codable, Equatable, Sendable {
     // Other devices' learner files as last read, and the hash of this device's as last written.
     var learnerStamps: [String: FileStamp]?
     var learnerHash: String?
+    // What each of this device's own files (learner, hand) held when last pushed, by path.
+    var ownHashes: [String: String]?
 
     static func drawingKey(_ notebookID: UUID, _ pageID: UUID) -> String { "\(notebookID.uuidString)/\(pageID.uuidString)" }
 }

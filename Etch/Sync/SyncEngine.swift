@@ -29,12 +29,16 @@ actor SyncEngine {
     private let deviceName: String
     private let clock: @Sendable () -> Date
     private let learner: (any LearnerSyncing)?
+    // The learned hand travels the same way: each device's own file, everyone else's read.
+    private let handwriting: (any LearnerSyncing)?
     private let logger = SyncLog.logger
     // The engine for notebooks shared with this account: every page there merges stroke by stroke.
     private let mergesAllInk: Bool
 
     init(local: any SyncLocal, remote: any SyncRemote, stateStore: SyncStateStore, deviceName: String,
-         learner: (any LearnerSyncing)? = nil, mergesAllInk: Bool = false, clock: @escaping @Sendable () -> Date = { .now }) {
+         learner: (any LearnerSyncing)? = nil, handwriting: (any LearnerSyncing)? = nil, mergesAllInk: Bool = false,
+         clock: @escaping @Sendable () -> Date = { .now }) {
+        self.handwriting = handwriting
         self.mergesAllInk = mergesAllInk
         self.local = local
         self.remote = remote
@@ -255,7 +259,11 @@ actor SyncEngine {
     // they changed, this one's written when it did. A failure here is logged and left for the next round; it never
     // holds up the notebooks.
     private func exchangeLearner(listing: Listing, state: inout SyncState) async {
-        guard let learner else { return }
+        if let learner { await exchange(learner, listing: listing, state: &state) }
+        if let handwriting { await exchange(handwriting, listing: listing, state: &state) }
+    }
+
+    private func exchange(_ learner: any LearnerSyncing, listing: Listing, state: inout SyncState) async {
         var stamps = state.learnerStamps ?? [:]
         for (path, file) in listing.files.sorted(by: { $0.key < $1.key }) where learner.otherDevice(at: path) != nil {
             guard file.isDownloaded, file.stamp == nil || stamps[path] != file.stamp else { continue }
@@ -270,10 +278,11 @@ actor SyncEngine {
         state.learnerStamps = stamps
         guard let data = learner.ownData() else { return }
         let hash = SyncHash.of(data)
-        guard hash != state.learnerHash || listing.files[learner.ownPath] == nil else { return }
+        let pushed = state.ownHashes?[learner.ownPath] ?? (learner.ownPath.hasPrefix(LearnerStore.syncFolder + "/") ? state.learnerHash : nil)
+        guard hash != pushed || listing.files[learner.ownPath] == nil else { return }
         do {
             _ = try await remote.write(data, to: learner.ownPath)
-            state.learnerHash = hash
+            state.ownHashes = (state.ownHashes ?? [:]).merging([learner.ownPath: hash]) { $1 }
             logger.info("Pushed this iPad's learner profile to \(learner.ownPath, privacy: .public) (\(data.count) bytes)")
         } catch {
             logger.error("Couldn't push the learner profile to \(learner.ownPath, privacy: .public): \(String(reflecting: error), privacy: .public)")

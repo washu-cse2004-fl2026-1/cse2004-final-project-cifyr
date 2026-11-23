@@ -5,9 +5,12 @@ import Synchronization
 private let storeLog = Logger(subsystem: "com.cadenwarren.etch", category: "handwriting")
 
 // The device's learned hand: read once, kept in memory, saved as JSON in Application Support after each lesson.
-// Learning runs off the main actor; reading `hand` is a lock and a copy, cheap enough for a tap.
+// Learning runs off the main actor; reading `hand` is a lock and a copy, cheap enough for a tap. Sync carries each
+// device's own hand as handwriting/<device>.json, and the hand that writes is every device's put together, so the
+// phone writes typed text in the hand the iPad learned.
 final class HandwritingStore: Sendable {
-    static let shared = HandwritingStore(url: defaultURL)
+    static let shared = HandwritingStore(url: defaultURL, device: LearnerStore.shared.device)
+    static let syncFolder = "handwriting"
 
     static var defaultURL: URL? {
         FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first?
@@ -19,7 +22,11 @@ final class HandwritingStore: Sendable {
     static let maximumFileBytes = 4_000_000
 
     let url: URL?
+    let device: String
     private let state: Mutex<HandwritingProfile>
+    private let others: Mutex<[String: HandwritingProfile]>
+    // All the hands put together, rebuilt after a lesson or a pull rather than on every tap.
+    private let combined = Mutex<HandwritingProfile?>(nil)
     // Saves happen one at a time and always write the newest profile, so a slow save can't land after a newer one.
     private let saving = Mutex(())
     private let observer: HandwritingObserver
@@ -30,10 +37,12 @@ final class HandwritingStore: Sendable {
     private let readFailed: Bool
 
     // A nil `url` keeps the profile in memory only (tests, previews).
-    init(url: URL?, observeIdle: Duration = .seconds(4)) {
+    init(url: URL?, device: String = UUID().uuidString, observeIdle: Duration = .seconds(4)) {
         self.url = url
+        self.device = device
         let loaded = Self.load(from: url)
         state = Mutex(loaded.profile)
+        others = Mutex(Self.loadOthers(from: url))
         startedFresh = loaded.outcome == .setAside
         readFailed = loaded.outcome == .readFailed
         observer = HandwritingObserver(idle: observeIdle)
@@ -41,14 +50,27 @@ final class HandwritingStore: Sendable {
 
     enum LoadOutcome { case loaded, none, setAside, readFailed }
 
-    var profile: HandwritingProfile { state.withLock { $0 } }
+    // Every device's hand together: what writes typed text and answers.
+    var profile: HandwritingProfile {
+        if let cached = combined.withLock({ $0 }) { return cached }
+        let own = ownProfile
+        let theirs = others.withLock { $0 }.sorted { $0.key < $1.key }.map(\.value)
+        let merged = HandwritingProfile.merged([own] + theirs)
+        combined.withLock { $0 = merged }
+        return merged
+    }
+    // What this device learned itself, the part it uploads.
+    var ownProfile: HandwritingProfile { state.withLock { $0 } }
     var hand: HandwritingHand? { HandwritingHand(profile) }
 
     @discardableResult
     func learn(_ lines: [HandwritingLine]) -> [HandwritingLearnReport] {
         guard !lines.isEmpty else { return [] }
         let reports = state.withLock { profile in lines.map { profile.learn($0) } }
-        if reports.contains(where: { !$0.learned.isEmpty }) { save() }
+        if reports.contains(where: { !$0.learned.isEmpty }) {
+            combined.withLock { $0 = nil }
+            save()
+        }
         return reports
     }
 
@@ -74,7 +96,89 @@ final class HandwritingStore: Sendable {
     func reset() {
         storeLog.notice("Resetting the learned hand")
         state.withLock { $0 = HandwritingProfile() }
+        others.withLock { $0 = [:] }
+        combined.withLock { $0 = nil }
         save()
+        saveOthers()
+    }
+
+    // MARK: Sync
+
+    var ownPath: String { "\(Self.syncFolder)/\(device).json" }
+
+    // Sorted keys, so an unchanged hand encodes to the same bytes and isn't uploaded again.
+    func ownData() -> Data? {
+        let own = ownProfile
+        guard !own.isEmpty else { return nil }
+        do {
+            let encoder = JSONEncoder()
+            encoder.outputFormatting = [.sortedKeys]
+            return try encoder.encode(own)
+        } catch {
+            storeLog.error("Couldn't encode this device's hand for sync: \(String(reflecting: error), privacy: .public)")
+            return nil
+        }
+    }
+
+    func otherDevice(at path: String) -> String? {
+        let parts = path.split(separator: "/").map(String.init)
+        guard parts.count == 2, parts[0] == Self.syncFolder, parts[1].hasSuffix(".json") else { return nil }
+        let device = String(parts[1].dropLast(".json".count))
+        return device.isEmpty || device == self.device ? nil : device
+    }
+
+    func absorb(_ data: Data, from path: String) {
+        guard let device = otherDevice(at: path) else {
+            storeLog.notice("Not another device's hand: \(path, privacy: .public)")
+            return
+        }
+        guard data.count <= Self.maximumFileBytes else {
+            storeLog.error("Hand file \(path, privacy: .public) is \(data.count) bytes; ignoring it")
+            return
+        }
+        let profile: HandwritingProfile
+        do {
+            profile = try JSONDecoder().decode(HandwritingProfile.self, from: data)
+        } catch {
+            storeLog.error("Couldn't decode hand file \(path, privacy: .public): \(String(reflecting: error), privacy: .public)")
+            return
+        }
+        guard profile.version == HandwritingProfile.currentVersion else {
+            storeLog.notice("Hand file \(path, privacy: .public) is version \(profile.version); this build reads \(HandwritingProfile.currentVersion)")
+            return
+        }
+        others.withLock { $0[device] = profile }
+        combined.withLock { $0 = nil }
+        storeLog.info("Took device \(device, privacy: .public)'s hand: \(profile.sampleCount) samples of \(profile.glyphCount) characters")
+        saveOthers()
+    }
+
+    private static func othersURL(_ url: URL?) -> URL? {
+        url?.deletingLastPathComponent().appendingPathComponent("others.json")
+    }
+
+    private func saveOthers() {
+        guard let target = Self.othersURL(url) else { return }
+        let snapshot = others.withLock { $0 }
+        saving.withLock { _ in
+            do {
+                try FileManager.default.createDirectory(at: target.deletingLastPathComponent(), withIntermediateDirectories: true)
+                try JSONEncoder().encode(snapshot).write(to: target, options: [.atomic])
+            } catch {
+                storeLog.error("Couldn't save other devices' hands to \(target.path, privacy: .public): \(String(reflecting: error), privacy: .public)")
+            }
+        }
+    }
+
+    private static func loadOthers(from url: URL?) -> [String: HandwritingProfile] {
+        guard let target = othersURL(url), let data = try? Data(contentsOf: target) else { return [:] }
+        do {
+            return try JSONDecoder().decode([String: HandwritingProfile].self, from: data)
+                .filter { $0.value.version == HandwritingProfile.currentVersion }
+        } catch {
+            storeLog.error("Couldn't read other devices' hands at \(target.path, privacy: .public); sync brings them again: \(String(reflecting: error), privacy: .public)")
+            return [:]
+        }
     }
 
     // MARK: Persistence
@@ -192,3 +296,5 @@ actor HandwritingObserver {
         return near.filter { $0.bounds.height <= height * 3 && $0.bounds.width <= max(height * 5, 40) }
     }
 }
+
+extension HandwritingStore: LearnerSyncing {}

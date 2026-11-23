@@ -509,12 +509,73 @@ final class AppStore: ObservableObject {
         await repository.owner()
     }
 
-    func claimLibrary(for owner: NoteRepository.Owner) async {
+    // `joiningExisting`: the account already has notebooks, so this device's untouched guide would only arrive on the
+    // others as a second copy of something they've had or deleted.
+    func claimLibrary(for owner: NoteRepository.Owner, joiningExisting: Bool = false) async {
         do {
             try await repository.setOwner(owner)
         } catch {
             logger.error("Couldn't record which account this library syncs with: \(String(reflecting: error), privacy: .public)")
         }
+        if joiningExisting { await setAsideUntouchedStartHere() }
+    }
+
+    private func setAsideUntouchedStartHere() async {
+        guard let id = UserDefaults.standard.string(forKey: Self.startHereNotebookKey).flatMap(UUID.init(uuidString:)),
+              let notebook = library.notebooks.first(where: { $0.id == id }) else { return }
+        guard await !hasWriting(notebook) else {
+            logger.info("Start here \(id.uuidString, privacy: .public) has writing on it; it joins the account like any notebook")
+            return
+        }
+        startHereTask?.cancel()
+        logger.notice("Joining an account with notebooks; setting this device's untouched Start here \(id.uuidString, privacy: .public) aside instead of uploading it")
+        library.notebooks.removeAll { $0.id == id }
+        await persistLibrary(operation: "set aside an untouched Start here")
+        await setAside([notebook])
+        if selectedNotebookID == id { await openQuickNote() }
+    }
+
+    // Ink, placed images or an imported page: anything the writer put there. A guide page's own background doesn't count.
+    func hasWriting(_ notebook: Notebook) async -> Bool {
+        let isGuide = UserDefaults.standard.string(forKey: Self.startHereNotebookKey) == notebook.id.uuidString
+        for page in notebook.pages {
+            if !page.images.isEmpty || (!isGuide && page.backgroundAsset != nil) { return true }
+            if let drawing = await readDrawing(notebookID: notebook.id, pageID: page.id, announcing: false), !drawing.strokes.isEmpty { return true }
+        }
+        return false
+    }
+
+    // Two devices that each made Quick Notes before they first synced end up with two, and the binder opens on one.
+    // Every device settles them the same way: the one with writing stays (the older on a tie), an empty extra goes,
+    // and an extra with writing stays as an ordinary notebook.
+    func settleQuickNotes() async {
+        let quickNotes = library.notebooks.filter(\.isQuickNote)
+        guard quickNotes.count > 1 else { return }
+        var written: [UUID: Bool] = [:]
+        for notebook in quickNotes { written[notebook.id] = await hasWriting(notebook) }
+        let ranked = quickNotes.sorted {
+            let (a, b) = (written[$0.id] == true, written[$1.id] == true)
+            if a != b { return a }
+            if $0.createdAt != $1.createdAt { return $0.createdAt < $1.createdAt }
+            return $0.id.uuidString < $1.id.uuidString
+        }
+        let keep = ranked[0]
+        var dropped: [Notebook] = []
+        for extra in ranked.dropFirst() {
+            guard let index = library.notebooks.firstIndex(where: { $0.id == extra.id }) else { continue }
+            if written[extra.id] == true {
+                library.notebooks[index].isQuickNote = false
+                library.notebooks[index].name = Self.quickNotesName + " (earlier)"
+                logger.notice("Two Quick Notes after sync; \(extra.id.uuidString, privacy: .public) has writing, so it stays as a notebook")
+            } else {
+                dropped.append(extra)
+                logger.notice("Two Quick Notes after sync; setting the empty \(extra.id.uuidString, privacy: .public) aside, keeping \(keep.id.uuidString, privacy: .public)")
+            }
+        }
+        library.notebooks.removeAll { notebook in dropped.contains { $0.id == notebook.id } }
+        await persistLibrary(operation: "settle two Quick Notes")
+        if !dropped.isEmpty { await setAside(dropped) }
+        if let open = selectedNotebookID, dropped.contains(where: { $0.id == open }) { await openNotebook(id: keep.id) }
     }
 
     func openQuickNote() async {
@@ -1564,6 +1625,7 @@ final class AppStore: ObservableObject {
         }
         // After leaving the open one, so its last ink is saved before its folder moves.
         if !removed.isEmpty { await setAside(removed.compactMap { before[$0] }) }
+        await settleQuickNotes()
         return skipped
     }
 

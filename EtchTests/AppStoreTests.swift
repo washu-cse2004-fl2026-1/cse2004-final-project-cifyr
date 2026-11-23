@@ -890,6 +890,75 @@ struct RecentlyDeletedTests {
         return (store, repository)
     }
 
+    private static func someInk() -> Data {
+        let points = (0..<6).map { PKStrokePoint(location: CGPoint(x: 10 + Double($0) * 8, y: 40), timeOffset: Double($0) * 0.01,
+                                                 size: CGSize(width: 3, height: 3), opacity: 1, force: 0.5, azimuth: 0, altitude: .pi / 2) }
+        return PKDrawing(strokes: [PKStroke(ink: PKInk(.pen, color: .black), path: PKStrokePath(controlPoints: points, creationDate: .now))])
+            .dataRepresentation()
+    }
+
+    // Another device's Quick Notes arriving by sync, made `age` seconds from now.
+    private func syncInQuickNotes(_ store: AppStore, _ repository: NoteRepository, age: TimeInterval, ink: Bool) async throws -> Notebook {
+        var theirs = Notebook.make(name: "Quick Notes", paper: .dotted, isQuickNote: true)
+        theirs = Notebook(id: theirs.id, name: theirs.name, folderID: nil, kind: theirs.kind, layoutMode: theirs.layoutMode, pages: theirs.pages,
+                          sourcePDFFile: nil, isQuickNote: true, createdAt: Date.now.addingTimeInterval(age), updatedAt: .now, lastOpenedAt: nil)
+        if ink { try await repository.saveDrawing(Self.someInk(), notebookID: theirs.id, pageID: theirs.pages[0].id) }
+        let before = store.library
+        var after = before
+        after.notebooks.append(theirs)
+        _ = try await store.applySyncedLibrary(expected: before, merged: after, touched: [theirs.id], reloadOpenNotebook: false)
+        return theirs
+    }
+
+    @Test func twoEmptyQuickNotesSettleToTheOlderOne() async throws {
+        let (store, repository) = await freshStore()
+        let mine = try #require(store.library.notebooks.first { $0.isQuickNote })
+        let theirs = try await syncInQuickNotes(store, repository, age: 3600, ink: false)
+        #expect(store.library.notebooks.filter(\.isQuickNote).map(\.id) == [mine.id])
+        #expect(store.recentlyDeleted.map(\.notebook.id) == [theirs.id], "set aside, not lost")
+    }
+
+    @Test func theQuickNotesWithWritingIsTheOneKept() async throws {
+        let (store, repository) = await freshStore()
+        let mine = try #require(store.library.notebooks.first { $0.isQuickNote })
+        let theirs = try await syncInQuickNotes(store, repository, age: 3600, ink: true)
+        #expect(store.library.notebooks.filter(\.isQuickNote).map(\.id) == [theirs.id])
+        #expect(!store.library.notebooks.contains { $0.id == mine.id })
+        #expect(store.selectedNotebookID == theirs.id, "the binder opens on the one that's kept")
+    }
+
+    @Test func twoQuickNotesWithWritingKeepBothAndOneBecomesANotebook() async throws {
+        let (store, repository) = await freshStore()
+        let mine = try #require(store.library.notebooks.first { $0.isQuickNote })
+        try await repository.saveDrawing(Self.someInk(), notebookID: mine.id, pageID: mine.pages[0].id)
+        let theirs = try await syncInQuickNotes(store, repository, age: 3600, ink: true)
+        #expect(store.library.notebooks.filter(\.isQuickNote).map(\.id) == [mine.id], "the older stays Quick Notes")
+        let kept = try #require(store.library.notebooks.first { $0.id == theirs.id })
+        #expect(!kept.isQuickNote && kept.name == "Quick Notes (earlier)")
+    }
+
+    @Test func anUntouchedStartHereStaysOffAnAccountThatHasNotebooks() async throws {
+        let defaults = UserDefaults.standard
+        let saved = defaults.string(forKey: AppStore.startHereNotebookKey)
+        defer { defaults.set(saved, forKey: AppStore.startHereNotebookKey) }
+        let owner = NoteRepository.Owner(userID: "google.test", email: "t@x.com")
+
+        let (store, repository) = await freshStore()
+        let guide = try #require(await store.createNotebook(name: "Start here"))
+        defaults.set(guide.uuidString, forKey: AppStore.startHereNotebookKey)
+        await store.claimLibrary(for: owner, joiningExisting: false)
+        #expect(store.library.notebooks.contains { $0.id == guide }, "a new account keeps its guide")
+        await store.claimLibrary(for: owner, joiningExisting: true)
+        #expect(!store.library.notebooks.contains { $0.id == guide })
+
+        let written = try #require(await store.createNotebook(name: "Start here"))
+        defaults.set(written.uuidString, forKey: AppStore.startHereNotebookKey)
+        let page = try #require(store.library.notebooks.first { $0.id == written }?.pages.first?.id)
+        try await repository.saveDrawing(Self.someInk(), notebookID: written, pageID: page)
+        await store.claimLibrary(for: owner, joiningExisting: true)
+        #expect(store.library.notebooks.contains { $0.id == written }, "a guide written on joins like any notebook")
+    }
+
     @Test func aDeletedNotebookComesBackWithItsInk() async throws {
         let (store, repository) = await freshStore()
         let id = try #require(await store.createNotebook(name: "Lab notes"))

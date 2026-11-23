@@ -224,9 +224,8 @@ async function routeSharing(request: Request, env: Env, identity: Identity, path
     const owner = checkOwner(live[1]), notebookID = checkNotebookID(live[2]);
     if (request.headers.get("upgrade")?.toLowerCase() !== "websocket") throw new ShareError("Live writing needs a WebSocket", 426);
     const role = await access(env, identity, owner, notebookID);
+    // The owner's own devices write together live even in a notebook shared with nobody; a quiet socket hibernates.
     const notebookRoom = room(env, owner, notebookID);
-    // An owner alone in an unshared notebook has nobody to write with; saying so costs less than an idle socket.
-    if (role === "owner" && (await notebookRoom.listing()).members.length === 0) throw new ShareError("This notebook isn't shared yet", 404);
     const today = await meter(env).spendLive(0);
     if (!today.allowed) throw new ShareError(today.reason ?? "Live writing is paused for today", 429);
     const headers = new Headers(request.headers);

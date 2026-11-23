@@ -537,3 +537,36 @@ enum HandwritingMath {
         return points.indices.filter { keep[$0] }.map { points[$0] }
     }
 }
+
+extension HandwritingProfile {
+    // Several devices' hands as one: each letter keeps its newest samples from any device (up to the usual count), and
+    // each proportion is the mean weighted by how much each device has measured it.
+    static func merged(_ parts: [HandwritingProfile]) -> HandwritingProfile {
+        let parts = parts.filter { !$0.isEmpty }
+        guard parts.count > 1 else { return parts.first ?? HandwritingProfile() }
+        var result = HandwritingProfile()
+        var pooled: [String: [GlyphSample]] = [:]
+        for part in parts { for (character, samples) in part.glyphs { pooled[character, default: []] += samples } }
+        result.glyphs = pooled.mapValues { samples in
+            var seen = Set<String>()
+            let newest = samples.sorted { $0.learnedAt > $1.learnedAt }
+                .filter { seen.insert("\($0.learnedAt.timeIntervalSince1970)|\($0.advance)|\($0.strokes.count)").inserted }
+                .prefix(samplesPerCharacter)
+            return newest.sorted { $0.learnedAt < $1.learnedAt }
+        }
+        let measures: [WritableKeyPath<HandwritingProfile, Measure?>] = [
+            \.slant, \.digitRatio, \.letterSpacing, \.wordSpace, \.baselineWobble, \.strokeWidth, \.force, \.speed, \.strokeGap,
+        ]
+        for key in measures {
+            let found = parts.compactMap { $0[keyPath: key] }
+            let weight = found.reduce(0) { $0 + $1.weight }
+            guard !found.isEmpty else { continue }
+            result[keyPath: key] = weight > 0
+                ? Measure(value: found.reduce(0) { $0 + $1.value * $1.weight } / weight, weight: min(weight, Measure.memory))
+                : found[0]
+        }
+        result.linesLearned = parts.reduce(0) { $0 + $1.linesLearned }
+        result.updatedAt = parts.compactMap(\.updatedAt).max()
+        return result
+    }
+}
