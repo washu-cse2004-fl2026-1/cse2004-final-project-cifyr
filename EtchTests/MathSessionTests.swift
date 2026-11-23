@@ -218,11 +218,11 @@ struct MathSessionTests {
         #expect(harness.session.mathJob == nil, "and its read is dropped")
     }
 
-    // An "=" whose offer went away (or was never caught) is asked about by circling the problem: the loop leaves, the
-    // answer is worked out at once, and a tap writes it.
-    @Test func circlingAProblemWithAnEqualsWorksItOut() async throws {
+    // An "=" whose offer went away (or was never caught) is asked about by circling the problem. Asked on the iPad
+    // (2026-11-23): the circle alone never runs it, so the problem can still be dragged; "Tap to solve" waits on it.
+    @Test func circlingAProblemWithAnEqualsWaitsToBeAsked() async throws {
         let calls = Calls()
-        let harness = harness(recognized: "ab", calls: calls) { _ in
+        let harness = harness(recognized: "x=", calls: calls) { _ in
             Self.reading(kind: .derivative, expression: "x^2", display: ["2x"], answerExpression: "2*x")
         }
         let written = InkGestureSynthesizer.handwriting("x2=", origin: CGPoint(x: 100, y: 300))
@@ -232,11 +232,46 @@ struct MathSessionTests {
         #expect(harness.session.proposal == nil)
 
         harness.pencil([InkGestureSynthesizer.loop(around: InkGestureSynthesizer.bounds(of: written))])
+        await harness.waitForRecognition()
+        #expect(harness.session.selectionAsk == .solve)
+        guard case .selection = harness.session.proposal?.proposal.kind else {
+            Issue.record("expected a selection, got \(String(describing: harness.session.proposal?.proposal.kind))")
+            return
+        }
+        #expect(harness.session.pendingSelection != nil, "a finger can take it and drag it")
+        try? await Task.sleep(for: .milliseconds(150))
+        #expect(await calls.hints.isEmpty, "nothing is asked until the tap")
+
+        harness.session.askSelection()
         await waitUntil { readyLines(harness) != nil }
-        #expect(readyLines(harness) == ["2x"], "no tap needed to start it")
+        #expect(readyLines(harness) == ["2x"])
+        #expect(await calls.hints == [.equals], "asked about the =, as written")
         #expect(harness.drawing.strokes.count == written.count, "the loop leaves the page")
         await harness.tapProposal()
         #expect(harness.drawing.strokes.count > written.count, "a tap writes the answer")
+    }
+
+    @Test func aCircledProblemCanBeDraggedWithoutSolvingIt() async throws {
+        let calls = Calls()
+        let harness = harness(recognized: "x=", calls: calls) { _ in
+            Self.reading(kind: .derivative, expression: "x^2", display: ["2x"], answerExpression: "2*x")
+        }
+        let written = InkGestureSynthesizer.handwriting("x2=", origin: CGPoint(x: 100, y: 300))
+        harness.pencil(written)
+        await waitUntil { stage(harness) == .offered }
+        harness.session.dismissProposal(reason: "the writer tapped away")
+        harness.pencil([InkGestureSynthesizer.loop(around: InkGestureSynthesizer.bounds(of: written))])
+        await harness.waitForRecognition()
+
+        harness.session.grabPendingSelection()
+        #expect(harness.session.adoptGrabbedSelection(draggedBy: 40))
+        harness.session.moveSelection(by: CGPoint(x: 0, y: 120), finished: true)
+        let moved = PKDrawing(strokes: harness.drawing.strokes).bounds
+        #expect(abs(moved.minY - (InkGestureSynthesizer.bounds(of: written).minY + 120)) < 6, "dragged down the page")
+        #expect(harness.drawing.strokes.count == written.count, "moved whole, loop gone")
+        #expect(stage(harness) == nil, "dragging it asked nothing")
+        #expect(await calls.hints.isEmpty)
+        #expect(harness.session.selectionAsk == .solve, "still offered where it landed")
     }
 
     // Asked for on the iPad: circle any math, "3x^2 = x + 3" too, and Solve from the selection's bar. No "=" after it.
@@ -297,6 +332,22 @@ struct MathSessionTests {
         harness.session.solveSelection()
         #expect(readyLines(harness) == ["5"], "ready with no wait")
         #expect(await calls.hints.isEmpty, "nothing sent to the reader")
+    }
+
+    // Seen in a UI test: Explain on a sum the iPad worked out threw its answer away to ask a reader for steps.
+    @Test func explainingACircledSumKeepsTheIPadsAnswer() async throws {
+        let calls = Calls()
+        let harness = harness(recognized: "3+2", calls: calls) { _ in throw GeminiMathError.http(status: 503, code: "UNAVAILABLE", message: "busy") }
+        let written = InkGestureSynthesizer.handwriting("3+2", origin: CGPoint(x: 100, y: 300))
+        harness.pencil(written)
+        harness.session.flushDeferred()
+        harness.pencil([InkGestureSynthesizer.loop(around: InkGestureSynthesizer.bounds(of: written))])
+        await harness.waitForRecognition()
+        #expect(harness.session.selectionAsk == .solve)
+        harness.session.askSelection(explains: true)
+        #expect(readyLines(harness) == ["5"], "ready with no wait")
+        try? await Task.sleep(for: .milliseconds(150))
+        #expect(await calls.hints.isEmpty, "a sum has no steps to ask for")
     }
 
     // "23 x 2" read as "3x2" has a character fewer than the marks written: 6 isn't offered, the reader is asked.

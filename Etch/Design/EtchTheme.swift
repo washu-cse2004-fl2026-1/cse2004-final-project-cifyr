@@ -194,6 +194,12 @@ extension View {
         modifier(FingerOnlyModifier(action: action, name: nil, allowsPencil: true))
     }
 
+    // A tap by finger or Pencil acts; pressing and sliding reports the touch instead.
+    func tappedOrSlid(_ action: @escaping () -> Void, slide: PressSlide) -> some View {
+        allowsHitTesting(false)
+            .overlay { FingerTouchArea(isPressed: .constant(false), onTap: action, pressSlide: slide, allowsPencil: true) }
+    }
+
     // A tap by finger or Pencil acts; holding shows the name instead.
     func namedOnHold(_ name: String, action: @escaping () -> Void) -> some View {
         modifier(FingerOnlyModifier(action: action, name: name, allowsPencil: true))

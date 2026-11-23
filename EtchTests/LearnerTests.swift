@@ -320,11 +320,11 @@ struct LearnerSessionTests {
         for _ in 0..<200 where !condition() { try? await Task.sleep(for: .milliseconds(20)) }
     }
 
-    // Writes "x3=", asks for the answer, and taps it onto the page; returns the problem's strokes.
-    private func answerAndWrite(_ harness: GestureHarness) async -> [PKStroke] {
+    // Writes "x3=" and asks for the answer, with Explain unless `explains` is false; returns the problem's strokes.
+    private func answerAndWrite(_ harness: GestureHarness, explains: Bool = true) async -> [PKStroke] {
         let problem = InkGestureSynthesizer.handwriting("x3=", origin: CGPoint(x: 100, y: 300))
         harness.pencil(problem)
-        await harness.askForAnswer()
+        await harness.askForAnswer(explains: explains)
         await waitUntil { harness.session.proposal?.mathStage == .ready }
         return problem
     }
@@ -334,7 +334,7 @@ struct LearnerSessionTests {
         let harness = harness(Self.derivative(work: Self.steps, skills: ["power rule"]), learner: learner)
         let problem = await answerAndWrite(harness)
         let proposal = try #require(harness.session.proposal)
-        let work = try #require(proposal.mathWork, "steps come with the answer for a writer who hasn't shown they know the rule")
+        let work = try #require(proposal.mathWork, "Explain shows the steps with the answer")
         #expect(proposal.label.hasSuffix("tap to write with steps"))
         #expect(learner.profile.skills["power rule"]?.seen == 1, "the problem's skill is noted when it's read")
         let answerOnly = MathAnswerWriter.paths(lines: ["3x^2"], origin: .zero, xHeight: 10).count
@@ -420,14 +420,70 @@ struct LearnerSessionTests {
         #expect(harness.session.learnerWatch.isEmpty)
     }
 
-    @Test func aWriterWhoKnowsEveryRuleGetsNoSteps() async throws {
+    // Asked on the iPad (2026-11-23): steps only when they're asked for. A tap solves; sliding up onto Explain explains.
+    @Test func aPlainSolveGetsNoSteps() async throws {
+        let learner = LearnerStore(directory: nil)
+        let harness = harness(Self.derivative(work: Self.steps, skills: ["power rule"]), learner: learner)
+        let problem = await answerAndWrite(harness, explains: false)
+        #expect(harness.session.proposal?.mathStage == .ready)
+        #expect(harness.session.proposal?.mathWork == nil, "even when the reader sent some")
+        #expect(harness.session.proposal?.label.hasSuffix("tap to write") == true)
+        await harness.tapProposal()
+        let written = harness.drawing.strokes.dropFirst(problem.count)
+        #expect(!written.contains { $0.renderBounds.minY > InkGestureSynthesizer.bounds(of: problem).maxY + 8 }, "nothing under the problem")
+        #expect(harness.session.learnerWatch.isEmpty)
+    }
+
+    @Test func explainShowsStepsEvenForRulesTheWriterKnows() async throws {
         let learner = LearnerStore(directory: nil)
         learner.erased(["power rule"])
         let harness = harness(Self.derivative(work: Self.steps, skills: ["power rule"]), learner: learner)
         _ = await answerAndWrite(harness)
-        #expect(harness.session.proposal?.mathStage == .ready)
-        #expect(harness.session.proposal?.mathWork == nil)
-        #expect(harness.session.proposal?.label.hasSuffix("tap to write") == true)
+        #expect(harness.session.proposal?.mathWork != nil, "the writer asked to see them")
+        #expect(harness.session.proposal?.label.hasSuffix("tap to write with steps") == true)
+    }
+
+    // Explain goes to the reader asked for steps; a plain Solve to the one asked for the answer alone.
+    @Test func explainAsksTheReaderForSteps() async throws {
+        let plain = HintLog(), explaining = HintLog()
+        let harness = GestureHarness(recognizer: DelayedRecognizer(text: "x3", delay: .milliseconds(5)))
+        harness.session.environment.mathReader = { { _, hint in await plain.add(hint); return Self.derivative(work: nil, skills: ["power rule"]) } }
+        harness.session.environment.explainingMathReader = {
+            { _, hint in await explaining.add(hint); return Self.derivative(work: Self.steps, skills: ["power rule"]) }
+        }
+        harness.session.environment.learner = LearnerStore(directory: nil)
+        _ = await answerAndWrite(harness)
+        #expect(await plain.hints.isEmpty)
+        #expect(await explaining.hints == [.equals])
+        #expect(harness.session.proposal?.mathWork != nil)
+    }
+
+    // The writer's own Ollama reads ahead without steps; Explain then reads again for them.
+    @Test func explainAfterAReadAheadReadsAgainForTheSteps() async throws {
+        let plain = HintLog(), explaining = HintLog()
+        let harness = GestureHarness(recognizer: DelayedRecognizer(text: "x3", delay: .milliseconds(5)))
+        harness.session.remoteMathPause = .zero
+        harness.session.environment.prefetchesMath = { true }
+        harness.session.environment.mathReader = { { _, hint in await plain.add(hint); return Self.derivative(work: nil, skills: []) } }
+        harness.session.environment.explainingMathReader = {
+            { _, hint in await explaining.add(hint); return Self.derivative(work: Self.steps, skills: []) }
+        }
+        let problem = InkGestureSynthesizer.handwriting("x3=", origin: CGPoint(x: 100, y: 300))
+        harness.pencil(problem)
+        await waitUntil { harness.session.hasMathOutcome }
+        #expect(await plain.hints == [.equals], "read ahead of the tap")
+        await harness.session.confirmProposal(explains: true)
+        await waitUntil { harness.session.proposal?.mathStage == .ready }
+        #expect(await explaining.hints == [.equals])
+        #expect(harness.session.proposal?.mathWork != nil)
+    }
+
+    @Test func theNotesAskForTheAnswerAloneOrTheSteps() {
+        #expect(ClaudeMathPrompt.answerOnlyNote.contains("work is null"))
+        #expect(ClaudeMathPrompt.explainNote.contains("give work"))
+        let body = String(decoding: OllamaMathReader.requestBody(image: Data([1]), hint: .equals, model: "m", learner: ClaudeMathPrompt.answerOnlyNote).serialized(),
+                          as: UTF8.self)
+        #expect(body.contains("work is null"), "the local reader is told too")
     }
 
     @Test func aCircledQuestionIsAnsweredUnderIt() async throws {
@@ -444,6 +500,9 @@ struct LearnerSessionTests {
         harness.session.flushDeferred()
         harness.pencil([InkGestureSynthesizer.loop(around: InkGestureSynthesizer.bounds(of: question))])
         await harness.waitForRecognition()
+        #expect(harness.session.selectionAsk == .answer, "circled, it waits to be asked")
+        #expect(await hints.hints.isEmpty)
+        harness.session.askSelection()
         await waitUntil { harness.session.proposal?.mathStage == .ready }
         guard let proposal = harness.session.proposal, case .writeAnswer(let lines, _, _) = proposal.proposal.kind else {
             Issue.record("no answer offered for the circled question")

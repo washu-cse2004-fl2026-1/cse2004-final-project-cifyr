@@ -44,11 +44,14 @@ struct OllamaMathReader: Sendable {
     private static let logger = Logger(subsystem: "com.cadenwarren.etch", category: "math-ollama")
 
     let server: Server
+    // Sent with each read: the answer alone, or the steps too (ClaudeMathPrompt's notes).
+    let learner: String?
     let session: URLSession
     // A cold model loads into memory before it reads, which can take most of a minute on the first request.
     let timeout: TimeInterval
 
-    init(server: Server, session: URLSession = .shared, timeout: TimeInterval = 180) {
+    init(server: Server, session: URLSession = .shared, timeout: TimeInterval = 180, learner: String? = nil) {
+        self.learner = learner
         self.server = server
         self.session = session
         self.timeout = timeout
@@ -132,7 +135,7 @@ struct OllamaMathReader: Sendable {
     static let transient: Set<URLError.Code> = [.networkConnectionLost, .cannotConnectToHost, .secureConnectionFailed, .notConnectedToInternet]
 
     func makeRequest(image: Data, hint: MathHint) -> URLRequest {
-        let body = Self.requestBody(image: image, hint: hint, model: server.model).serialized()
+        let body = Self.requestBody(image: image, hint: hint, model: server.model, learner: learner).serialized()
         var request = URLRequest(url: server.baseURL.appending(path: "api/chat"), timeoutInterval: timeout)
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "content-type")
@@ -144,7 +147,7 @@ struct OllamaMathReader: Sendable {
         return request
     }
 
-    static func requestBody(image: Data, hint: MathHint, model: String, predictLimit: Int? = nil) -> JSONValue {
+    static func requestBody(image: Data, hint: MathHint, model: String, predictLimit: Int? = nil, learner: String? = nil) -> JSONValue {
         var options: [(String, JSONValue)] = [("temperature", .int(0)), ("num_ctx", .int(8192))]
         if let predictLimit { options.append(("num_predict", .int(predictLimit))) }
         return
@@ -155,7 +158,7 @@ struct OllamaMathReader: Sendable {
                 .object([("role", .string("system")), ("content", .string(OllamaMathPrompt.system + schemaInstruction))]),
                 .object([
                     ("role", .string("user")),
-                    ("content", .string(ClaudeMathPrompt.request(for: hint))),
+                    ("content", .string(ClaudeMathPrompt.request(for: hint, learner: learner))),
                     ("images", .array([.string(image.base64EncodedString())])),
                 ]),
             ])),

@@ -46,11 +46,14 @@ extension InkGestureSession {
         }
     }
 
-    // Circling a problem with an "=" in it asks for its answer, even when the "=" wasn't caught as it was written. The
-    // rightmost "=" inside the loop is the one asked about; the loop itself leaves the page. False when there's none.
-    func solveCircled(_ selectedIDs: Set<UUID>, loop loopIDs: Set<UUID>, pageID: UUID, after: PKDrawing) -> Bool {
+    // The rightmost "=" in the ink, when nothing is written after it yet: "2x+3=" circled asks about that "=". "7+2=9"
+    // already has its answer, so it has none. Read as words ("red" has strokes that pass for an "="), it has none.
+    func circledEquals(_ selected: InkGestureSelection, text: String?) -> (InkGestureStrokeRecord, InkGestureStrokeRecord)? {
+        if let text, !Self.looksLikeMath(text) { return nil }
+        if let memo = circledEqualsMemo, memo.ids == selected.strokeIDs { return memo.bars }
         let zoom = environment.zoomScale()
-        let bars = after.strokes.filter { selectedIDs.contains($0.id) }.map(cachedRecord).filter { InkMath.isEqualsBar($0, zoom: zoom) }
+        let strokes = environment.drawing(selected.pageID).strokes.filter { selected.strokeIDs.contains($0.id) }
+        let bars = strokes.map(cachedRecord).filter { InkMath.isEqualsBar($0, zoom: zoom) }
         var equals: (first: InkGestureStrokeRecord, second: InkGestureStrokeRecord)?
         for first in bars {
             for second in bars where second.id != first.id && second.beganAt >= first.beganAt
@@ -59,36 +62,69 @@ extension InkGestureSession {
                 if equals.map({ right > max($0.first.bounds.maxX, $0.second.bounds.maxX) }) ?? true { equals = (first, second) }
             }
         }
-        guard let equals else { return false }
-        // "7+2=9" circled already has its answer: that circle is a selection, to move or restyle it.
-        let sign = equals.first.bounds.union(equals.second.bounds)
-        let answered = after.strokes.contains { stroke in
-            selectedIDs.contains(stroke.id) && stroke.id != equals.first.id && stroke.id != equals.second.id
-                && stroke.renderBounds.midX > sign.maxX
+        var found = equals.map { ($0.first, $0.second) }
+        if let equals {
+            let sign = equals.first.bounds.union(equals.second.bounds)
+            let answered = strokes.contains { stroke in
+                stroke.id != equals.first.id && stroke.id != equals.second.id && stroke.renderBounds.midX > sign.maxX
+            }
+            if answered {
+                logger.debug("The = at \(Self.describe(sign), privacy: .public) already has writing after it")
+                found = nil
+            }
         }
-        guard !answered else {
-            logger.debug("Circled an = at \(Self.describe(sign), privacy: .public) that already has writing after it; selecting instead")
-            return false
-        }
-        environment.applyDrawing(removing(loopIDs, from: after), pageID)
-        guard let job = mathJob(equalsBars: equals.first, equals.second, pageID: pageID) else {
-            logger.info("Circled an = at \(Self.describe(equals.first.bounds.union(equals.second.bounds)), privacy: .public) with nothing before it to read")
-            return false
-        }
-        logger.info("Circled the = at \(Self.describe(job.equals), privacy: .public); working it out")
-        trace.log("math-circled", pageID: pageID, fields: ["equals": Self.describe(job.equals), "selected": "\(selectedIDs.count)"])
-        flushDeferred()
-        mathOfferTask?.cancel()
-        mathOfferTask = nil
-        mathJob?.task?.cancel()
-        mathJob = nil
-        offerMath(job)
-        // The circle was the ask: the answer shows as soon as it's back, and a tap writes it.
-        if let offered = proposal, offered.mathStage == .offered { requestMath(offered) }
-        return true
+        circledEqualsMemo = (selected.strokeIDs, found)
+        return found
     }
 
-    // The selection bar's Solve: the selected ink is the problem, whatever it is ("3x^2 = x + 3", "∫x dx", "12 x 7"),
+    enum SelectionAsk: Equatable {
+        // Math: a tap solves it, sliding up onto Explain solves it with the steps.
+        case solve
+        // A question in words: a tap asks it.
+        case answer
+    }
+
+    // What the selected (or still waiting) loop can be asked: circling never asks by itself, so the ink can still be
+    // dragged; the ask waits on a scrap for a tap. Nil for ink that's neither math nor a question.
+    var selectionAsk: SelectionAsk? {
+        guard drag == nil, proposal?.isReading != true, let shown = selection ?? pendingSelection, !shown.strokeIDs.isEmpty,
+              !shown.isArea else { return nil }
+        let text = selectionText
+        // "half-life of C-14?" has digits, but it's asked as a question.
+        if let text, Self.isQuestion(text) { return .answer }
+        if selectionLooksLikeMath || circledEquals(shown, text: text) != nil { return .solve }
+        return nil
+    }
+
+    // The tap (or slide onto Explain) on the selection's ask.
+    func askSelection(explains: Bool = false) {
+        guard let ask = selectionAsk else { return }
+        adoptPendingSelection()
+        guard let selected = selection else { return }
+        logger.info("Asked about the selection: \(String(describing: ask), privacy: .public)\(explains ? ", with steps" : "")")
+        switch ask {
+        case .answer:
+            askQuestion(about: selected)
+        case .solve:
+            if let (first, second) = circledEquals(selected, text: selected.recognizedText), let job = mathJob(equalsBars: first, second, pageID: selected.pageID) {
+                logger.info("Solving the circled = at \(Self.describe(job.equals), privacy: .public)")
+                trace.log("math-circled", pageID: selected.pageID, fields: ["equals": Self.describe(job.equals), "selected": "\(selected.strokeIDs.count)",
+                                                                           "explains": "\(explains)"])
+                endSelection()
+                flushDeferred()
+                mathOfferTask?.cancel()
+                mathOfferTask = nil
+                mathJob?.task?.cancel()
+                mathJob = nil
+                offerMath(job)
+                if let offered = proposal, offered.mathStage == .offered { requestMath(offered, explains: explains) }
+            } else {
+                solveSelection(explains: explains)
+            }
+        }
+    }
+
+    // The selection's Solve: the selected ink is the problem, whatever it is ("3x^2 = x + 3", "∫x dx", "12 x 7"),
     // with no "=" written after it. The answer is worked out at once and shows faintly right of the selection; a tap
     // writes it there.
     // What the selected (or still waiting) loop read as, when the recognizer read it.
@@ -114,7 +150,7 @@ extension InkGestureSession {
         return InkMath.solve(plain)
     }
 
-    func solveSelection() {
+    func solveSelection(explains: Bool = false) {
         guard let selection, !selection.strokeIDs.isEmpty else { return }
         let drawing = environment.drawing(selection.pageID)
         let records = drawing.strokes.filter { selection.strokeIDs.contains($0.id) }.map(cachedRecord)
@@ -147,6 +183,8 @@ extension InkGestureSession {
             trace.log("math", pageID: selection.pageID, fields: ["raw": text ?? "", "answer": answer, "via": "selection"])
             job.outcome = .answer(lines: [answer], origin: CGPoint(x: anchor.minX, y: bounds.maxY), xHeight: xHeight, problem: nil,
                                   hand: environment.handwriting?.hand, problemIDs: Set(records.map(\.id)))
+            // Worked out here, it has no steps a reader could add.
+            job.solvedExplaining = true
         }
         logger.info("Solving \(records.count) selected strokes at \(Self.describe(bounds), privacy: .public)")
         trace.log("math-solve-selection", pageID: selection.pageID, fields: ["strokes": "\(records.count)", "bounds": Self.describe(bounds)])
@@ -157,7 +195,7 @@ extension InkGestureSession {
         mathJob?.task?.cancel()
         mathJob = nil
         offerMath(job)
-        if let offered = proposal, offered.mathStage == .offered { requestMath(offered) }
+        if let offered = proposal, offered.mathStage == .offered { requestMath(offered, explains: explains) }
     }
 
     // What the "=" made of these two bars asks: the writing before it, read on the iPad when it's a plain sum and by
@@ -251,11 +289,22 @@ extension InkGestureSession {
 
     // The tap on an offered "=": show the answer if it's back, otherwise say it's being worked on (and start, for a
     // reader that waits to be asked).
-    func requestMath(_ current: InkGestureActiveProposal) {
+    func requestMath(_ current: InkGestureActiveProposal, explains: Bool = false) {
         guard var job = mathJob, job.proposalID == current.proposal.id else { return }
         job.requested = true
+        if explains, !job.explains {
+            job.explains = true
+            if let reader = environment.explainingMathReader() { job.reader = reader }
+            // Read ahead without steps: asked again for them. A read still under way is redone when it lands.
+            if job.outcome != nil, !job.solvedExplaining {
+                logger.info("Explain asked after a read without steps; reading again for them")
+                job.outcome = nil
+                job.task = nil
+                job.localTried = false
+            }
+        }
         mathJob = job
-        trace.log("math-request", pageID: current.pageID, fields: ["ready": job.outcome == nil ? "no" : "yes"])
+        trace.log("math-request", pageID: current.pageID, fields: ["ready": job.outcome == nil ? "no" : "yes", "explains": "\(job.explains)"])
         if let outcome = job.outcome {
             if case .noAnswer(let status) = outcome, status != nil, !job.retriedOnTap {
                 // The tunnel may have been down a moment, or the first look shaky: the tap gets a fresh try.
@@ -284,8 +333,18 @@ extension InkGestureSession {
         let started = environment.now()
         job.task = Task { [weak self] in
             guard let self else { return }
-            let outcome = await self.solve(job, allowRemote: allowRemote)
+            let device = await self.solveOnDevice(job)
+            let outcome = device != nil ? device : await self.solve(job, allowRemote: allowRemote)
             guard !Task.isCancelled, var finished = self.mathJob, finished.id == job.id else { return }
+            if finished.explains != job.explains {
+                // Explain was asked while a plain read was out: its answer has no steps, so it's read again.
+                self.logger.info("Explain came during a plain read; reading again for the steps")
+                finished.task = nil
+                finished.localTried = false
+                self.mathJob = finished
+                self.startMath(allowRemote: true)
+                return
+            }
             if outcome == nil {
                 // The sum wasn't the device's to do; the reader waits for the tap (or runs now if it already came).
                 finished.task = nil
@@ -297,6 +356,8 @@ extension InkGestureSession {
             }
             guard let outcome else { return }
             finished.outcome = outcome
+            // A sum the device worked out has no steps to ask a reader for.
+            finished.solvedExplaining = job.explains || device != nil
             self.mathJob = finished
             let elapsed = Int((self.environment.now() - started) * 1000)
             self.logger.info("Math worked out in \(elapsed) ms\(finished.requested ? "" : " ahead of a tap")")
@@ -352,9 +413,8 @@ extension InkGestureSession {
         environment.feedback()
     }
 
-    // Sums on the device first; otherwise the picture goes to the reader and the answer has to pass MathVerifier.
-    // nil when the device couldn't do it and the reader isn't allowed yet.
-    private func solve(_ job: MathJob, allowRemote: Bool) async -> MathOutcome? {
+    // A sum the device can read and work out itself; nil when it can't.
+    private func solveOnDevice(_ job: MathJob) async -> MathOutcome? {
         if let local = job.local, !job.localTried {
             let drawing = environment.drawing(job.pageID)
             let reading = await InkMath.read(local, in: drawing, with: recognizer)
@@ -386,6 +446,11 @@ extension InkGestureSession {
             logger.info("Read \(reading.raw, privacy: .public) before the =; no arithmetic answer: \(reading.outcome, privacy: .public)")
             trace.log("math", pageID: job.pageID, fields: ["raw": reading.raw, "outcome": reading.outcome])
         }
+        return nil
+    }
+
+    // The picture goes to the reader and the answer has to pass MathVerifier. nil when the reader isn't allowed yet.
+    private func solve(_ job: MathJob, allowRemote: Bool) async -> MathOutcome? {
         // Nothing could ever read it: no status, so the "=" steps back quietly instead of waiting to be tapped.
         guard let region = job.region, let reader = job.reader else { return .noAnswer(status: nil) }
         guard allowRemote else { return nil }
@@ -445,8 +510,10 @@ extension InkGestureSession {
                                  y: problem.maxY + job.xHeight * 0.8 - frame.minY)
                 logger.info("The answer would pass the sheet's edge at \(page.maxX); writing it under the problem")
             }
-            let work = workLayout(for: reading, region: region, answer: frame.offsetBy(dx: origin.x, dy: origin.y), xHeight: job.xHeight,
-                                  hand: hand, drawing: drawing, triggers: job.triggers, pageID: job.pageID)
+            let work = job.explains
+                ? workLayout(for: reading, region: region, answer: frame.offsetBy(dx: origin.x, dy: origin.y), xHeight: job.xHeight,
+                             hand: hand, drawing: drawing, triggers: job.triggers, pageID: job.pageID)
+                : nil
             // Only kinds whose plain text is exactly what's written: "∫", "d/dx" and limits add marks the page doesn't have,
             // and after "x =" the problem's strokes are the letter, not the equation the text spells.
             let lessonText = region.request == .equals && [.arithmetic, .evaluate, .simplify].contains(reading.kind) ? reading.plainProblem : nil

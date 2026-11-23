@@ -1582,10 +1582,11 @@ final class GestureHarness {
 
     // Waits for an "=" to be offered, taps it, and waits for its answer or failure to show; returns at once if nothing
     // is offered in time.
-    func askForAnswer(polls: Int = 160) async {
+    // `explains` slides up onto Explain instead of tapping.
+    func askForAnswer(polls: Int = 160, explains: Bool = false) async {
         for _ in 0..<polls where session.proposal?.mathStage != .offered { try? await Task.sleep(for: .milliseconds(25)) }
         guard session.proposal?.mathStage == .offered else { return }
-        await tapProposal()
+        if explains { await session.confirmProposal(explains: true) } else { await tapProposal() }
         for _ in 0..<polls where session.proposal?.mathStage == .working { try? await Task.sleep(for: .milliseconds(25)) }
     }
 

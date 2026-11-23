@@ -42,6 +42,8 @@ final class InkGestureSession: ObservableObject {
         // Reads math the device can't work out from a picture of it; nil when no Anthropic key is saved, so no
         // handwriting leaves the iPad.
         var mathReader: () -> MathRemoteReader? = { nil }
+        // The same reader asked for worked steps, for Explain; nil uses `mathReader`.
+        var explainingMathReader: () -> MathRemoteReader? = { nil }
         // True when reading ahead of the writer's tap costs nothing (their own Ollama), so the answer is often ready
         // by the time they ask. Claude is only asked after the tap.
         var prefetchesMath: () -> Bool = { false }
@@ -104,7 +106,7 @@ final class InkGestureSession: ObservableObject {
         // Sums the device reads itself, when they cover the whole problem.
         let local: InkMath.Expression?
         let region: MathRegion.Region?
-        let reader: MathRemoteReader?
+        var reader: MathRemoteReader?
         let xHeight: CGFloat
         let bounds: CGRect
         var proposalID: UUID?
@@ -114,6 +116,10 @@ final class InkGestureSession: ObservableObject {
         var retriedOnTap = false
         var task: Task<Void, Never>?
         var outcome: MathOutcome?
+        // Asked with Explain: the reader is asked for the steps too, and they're shown and written with the answer.
+        var explains = false
+        // Whether the outcome came from a read asked for steps, so an Explain after a plain read asks again.
+        var solvedExplaining = false
     }
 
     enum MathOutcome {
@@ -223,6 +229,8 @@ final class InkGestureSession: ObservableObject {
     // The "=" being offered and the work behind it; the offer itself waits for the writer to pause.
     var mathJob: MathJob?
     var mathOfferTask: Task<Void, Never>?
+    // The "=" found in the last selection asked about, by stroke IDs: the overlay asks on every redraw.
+    var circledEqualsMemo: (ids: Set<UUID>, bars: (InkGestureStrokeRecord, InkGestureStrokeRecord)?)?
     // The problem behind the answer on offer; writing the answer confirms the reading, so it becomes handwriting
     // samples then.
     var handwritingLesson: (proposalID: UUID, lesson: MathLesson)?
@@ -701,13 +709,14 @@ final class InkGestureSession: ObservableObject {
         reach(.selected)
     }
 
-    func confirmProposal() async {
+    // `explains` is the offer's slide up onto Explain: the answer comes with its steps.
+    func confirmProposal(explains: Bool = false) async {
         guard var current = proposal else { return }
         if case .writeAnswer = current.proposal.kind, let stage = current.mathStage, stage != .ready {
             switch stage {
             case .offered:
                 logger.info("Tap asks for the answer to the =")
-                requestMath(current)
+                requestMath(current, explains: explains)
             case .working:
                 logger.debug("Tap on an = still being worked out; nothing to write yet")
             case .failed:

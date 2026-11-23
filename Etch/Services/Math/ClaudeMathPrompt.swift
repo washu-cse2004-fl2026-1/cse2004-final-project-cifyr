@@ -171,6 +171,14 @@ enum ClaudeMathPrompt {
     - No LaTeX, no words other than those named above, no trailing period.
     """
 
+    // Sent with a plain Solve in place of the learner note: a reply without steps comes back sooner.
+    static let answerOnlyNote = "The writer asked for the answer only: work is null."
+    // Sent with Explain after the learner note: the writer asked for the steps, so they come even when routine.
+    static let explainNote = """
+    The writer asked to see how this is worked out: give work even when the problem is routine for them, and name \
+    each rule they don't know well.
+    """
+
     // `learner` is what the iPad has learned about the writer (LearnerProfile.note), for the worked steps.
     static func request(for hint: MathHint, learner: String?) -> String {
         guard let learner, !learner.isEmpty else { return request(for: hint) }

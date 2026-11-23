@@ -79,7 +79,14 @@ struct InkGestureOverlay: View {
 
                 // Every dashed line says what a tap will do; looped plain ink shows its selection and buttons instead.
                 // Finger only: the label sits over the line above, and the Pencil writing there must reach the page.
-                if !proposal.isReading || proposal.mathStage == .working, session.pendingSelection == nil {
+                if proposal.mathStage == .offered {
+                    // "Tap to solve" after a written "=": sliding up onto Explain asks for the steps too.
+                    AskScrap(label: proposal.label, tint: tint, identifier: "ink-proposal",
+                             onTap: { Task { await session.confirmProposal() } },
+                             onExplain: { Task { await session.confirmProposal(explains: true) } })
+                        .graphiteSketchIn(from: .leading, seed: "proposal")
+                        .position(x: clampedX(rect.midX), y: max(92, rect.minY - 25))
+                } else if !proposal.isReading || proposal.mathStage == .working, session.pendingSelection == nil {
                     Button {
                         Task { await session.confirmProposal() }
                     } label: {
@@ -125,9 +132,16 @@ struct InkGestureOverlay: View {
                     let style = session.selectionStyle
                     let isArea = session.selection?.isArea == true
                     let typed = onEditTyped == nil ? nil : session.selectedTypedBlock
-                    let width = SelectionActionBar.width(isArea: isArea, restyles: style != nil, fillable: fillable != nil, solves: !isArea && !EtchDevice.isPhone && session.selectionLooksLikeMath,
-                                                         edits: typed != nil)
+                    let width = SelectionActionBar.width(isArea: isArea, restyles: style != nil, fillable: fillable != nil, edits: typed != nil)
                     let position = palettePosition(for: frame, width: width)
+                    // Circled math waits here to be asked, so circling it never runs it and the ink can still be dragged.
+                    if let ask = session.selectionAsk {
+                        AskScrap(label: ask == .solve ? "Tap to solve" : "Tap to answer", tint: GraphitePalette.pencilBlue, identifier: "selection-ask",
+                                 onTap: { session.askSelection() },
+                                 onExplain: ask == .solve ? { session.askSelection(explains: true) } : nil)
+                            .graphiteSketchIn(from: .leading, seed: "selection-ask")
+                            .position(x: clampedX(frame.midX), y: askY(frame: frame, barY: position.y))
+                    }
                     SelectionActionBar(
                         isArea: isArea,
                         onCopy: {
@@ -154,7 +168,6 @@ struct InkGestureOverlay: View {
                         fill: fillable.map { target in (target.ink, { ink in act { session.fillSelection(with: ink) } }) },
                         // Room above for the fan's captions, or it opens below.
                         fansDown: position.y - SelectionActionBar.height / 2 < 150,
-                        onSolve: isArea || EtchDevice.isPhone || !session.selectionLooksLikeMath ? nil : { act(session.solveSelection) },
                         onEdit: typed.flatMap { block in onEditTyped.map { edit in { edit(block) } } }
                     )
                     .graphiteSketchIn(from: .top, seed: "selection-palette")
@@ -237,6 +250,14 @@ struct InkGestureOverlay: View {
         let above = frame.minY - 58
         let y = above - SelectionActionBar.height / 2 >= top ? above : min(frame.maxY + 58, viewport.height - bottom)
         return CGPoint(x: x, y: y)
+    }
+
+    // On the side of the selection away from its bar: under it, or over it when the bar went below.
+    private func askY(frame: CGRect, barY: CGFloat) -> CGFloat {
+        let bottom: CGFloat = EtchDevice.isPhone ? 150 : 40
+        let below = frame.maxY + 26
+        if barY < frame.minY, below <= canvasController.viewportSize.height - bottom { return below }
+        return max(EtchDevice.isPhone ? 96 : 72, frame.minY - 26)
     }
 
     // Next to the island, toward the middle of the screen, level with the button that opened it; below or above it
@@ -389,6 +410,66 @@ private extension InkGestureProposalKind {
 // Dashes that travel along the marks at the width they were drawn: the ink is waiting for a finger tap, not yet acted on.
 // A shape layer whose dash phase Core Animation moves on the render server, so the dashes cost the main thread nothing
 // per frame, even while the next word is written.
+// A scrap that asks: a tap acts, and pressing and sliding up raises "Explain" over it to let go on.
+private struct AskScrap: View {
+    let label: String
+    let tint: Color
+    let identifier: String
+    let onTap: () -> Void
+    var onExplain: (() -> Void)?
+    // How far the finger has risen since it started sliding, in view points; nil when it isn't sliding.
+    @State private var rise: CGFloat?
+    @State private var start: CGPoint = .zero
+
+    // A finger's width up: far enough that a wobbly tap never picks it.
+    static let explainRise: CGFloat = 30
+
+    var body: some View {
+        let picked = (rise ?? 0) >= Self.explainRise
+        ProposalScrap(label: label, tint: tint)
+            // Looks 32 pt tall, takes a 44 pt tap.
+            .padding(.vertical, 6)
+            .contentShape(Rectangle())
+            .opacity(picked ? 0.45 : 1)
+            .overlay(alignment: .top) {
+                if rise != nil, onExplain != nil {
+                    ProposalScrap(label: "Explain", tint: picked ? tint : GraphitePalette.graphiteSoft)
+                        .scaleEffect(picked ? 1.08 : 1)
+                        .offset(y: -42)
+                        .allowsHitTesting(false)
+                        .transition(.graphiteSketch(from: .bottom, seed: "explain"))
+                        .accessibilityHidden(true)
+                }
+            }
+            .animation(.easeOut(duration: 0.12), value: picked)
+            .tappedOrSlid(onTap, slide: PressSlide(
+                began: { point in
+                    guard onExplain != nil else { return }
+                    start = point
+                    rise = 0
+                },
+                moved: { point in
+                    guard let was = rise else { return }
+                    let now = start.y - point.y
+                    if (was >= Self.explainRise) != (now >= Self.explainRise) { UISelectionFeedbackGenerator().selectionChanged() }
+                    rise = now
+                },
+                ended: { point in
+                    let chose = point != nil && (rise ?? 0) >= Self.explainRise
+                    rise = nil
+                    if chose { onExplain?() }
+                }
+            ))
+            .accessibilityElement(children: .ignore)
+            .accessibilityAddTraits(.isButton)
+            .accessibilityLabel(label)
+            .accessibilityValue(label)
+            .accessibilityIdentifier(identifier)
+            .accessibilityAction { onTap() }
+            .accessibilityAction(named: "Explain") { onExplain?() }
+    }
+}
+
 // The answer to an "=", shown in light graphite where it will be written until a tap makes it ink.
 private struct GhostAnswer: View {
     let paths: [[CGPoint]]

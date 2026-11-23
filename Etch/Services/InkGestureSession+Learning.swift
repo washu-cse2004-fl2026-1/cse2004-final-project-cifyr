@@ -17,19 +17,12 @@ struct LearnerWatchEntry: Equatable {
 extension InkGestureSession {
     static let workKeptAfter: TimeInterval = 600
 
-    // Steps for an answer, when the reader gave some and the problem isn't all rules the writer knows. Laid out under
-    // the problem, clear of other ink on the page.
+    // Steps for an answer asked for with Explain, when the reader gave some. Laid out under the problem, clear of other
+    // ink on the page.
     func workLayout(for reading: MathReading, region: MathRegion.Region, answer: CGRect, xHeight: CGFloat,
                     hand: HandwritingHand?, drawing: PKDrawing, triggers: Set<UUID>, pageID: UUID) -> MathWorkLayout? {
         guard reading.kind != .question, let steps = reading.answer?.work, !steps.isEmpty else { return nil }
         let skills = reading.skills ?? []
-        if let learner = environment.learner, !skills.isEmpty {
-            let profile = learner.profile
-            if skills.allSatisfy({ profile.standing($0) == .knows }) {
-                logger.info("The writer knows every rule \(skills.joined(separator: ", "), privacy: .public) uses; leaving out \(steps.count) steps")
-                return nil
-            }
-        }
         let problemIDs = Set(region.strokes.map(\.id)).union(triggers)
         let problem = region.strokes.reduce(CGRect.null) { $0.union($1.bounds) }
         let others = drawing.strokes.filter { !problemIDs.contains($0.id) }.map(\.renderBounds)
@@ -101,33 +94,31 @@ extension InkGestureSession {
     }
 
     // The circled question goes to the reader; the answer shows faintly under it and a tap writes it.
-    func askQuestion(_ current: InkGestureActiveProposal) -> Bool {
+    func askQuestion(about selected: InkGestureSelection) {
         guard let reader = environment.mathReader() else {
-            logger.info("A question was circled, but no reader is set up to answer it")
-            return false
+            logger.info("A question was asked, but no reader is set up to answer it")
+            environment.showStatus("Set up math in Settings to answer this")
+            return
         }
-        let drawing = environment.drawing(current.pageID)
-        let records = drawing.strokes.filter { current.selectedStrokeIDs.contains($0.id) }.map(cachedRecord)
-        guard !records.isEmpty else { return false }
+        let drawing = environment.drawing(selected.pageID)
+        let records = drawing.strokes.filter { selected.strokeIDs.contains($0.id) }.map(cachedRecord)
+        guard !records.isEmpty else { return }
         let bounds = records.reduce(CGRect.null) { $0.union($1.bounds) }
         let heights = records.map(\.bounds.height).filter { $0 >= 4 }.sorted()
         let xHeight = min(40, max(8, (heights.isEmpty ? 24 : heights[heights.count / 2]) / 1.4))
         // The answer reads as a reply: under the question, from its left edge.
         let anchor = CGRect(x: bounds.minX, y: bounds.maxY + xHeight * 0.4, width: 0, height: 0)
         let region = MathRegion.Region(request: .question, strokes: records, problem: records)
-        let job = MathJob(pageID: current.pageID, equals: anchor, triggers: [], local: nil, region: region, reader: reader,
+        let job = MathJob(pageID: selected.pageID, equals: anchor, triggers: [], local: nil, region: region, reader: reader,
                           xHeight: xHeight, bounds: bounds.union(anchor))
-        logger.info("Asking the circled question \(current.recognizedText ?? "", privacy: .public) at \(Self.describe(bounds), privacy: .public)")
-        trace.log("question", pageID: current.pageID, fields: ["raw": current.recognizedText ?? "", "bounds": Self.describe(bounds)])
-        // The loop is used up, as a circled "=" is.
-        clearProposal()
-        environment.applyDrawing(removing(current.proposal.triggerStrokeIDs, from: environment.drawing(current.pageID)), current.pageID)
+        logger.info("Asking the selected question \(selected.recognizedText ?? "", privacy: .public) at \(Self.describe(bounds), privacy: .public)")
+        trace.log("question", pageID: selected.pageID, fields: ["raw": selected.recognizedText ?? "", "bounds": Self.describe(bounds)])
+        endSelection()
         flushDeferred()
         mathOfferTask?.cancel()
         mathOfferTask = nil
         mathJob?.task?.cancel()
         mathJob = nil
         askMath(job)
-        return true
     }
 }

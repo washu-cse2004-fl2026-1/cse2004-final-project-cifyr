@@ -583,6 +583,28 @@ final class EtchUITests: XCTestCase {
         XCTAssertTrue(waitForValue(containing: "7 strokes", of: workspace))
     }
 
+    // Asked on the iPad (2026-11-23): circling math never runs it, so it can be dragged. "Tap to solve" waits on it,
+    // and pressing it and sliding up onto Explain asks for the answer with its steps.
+    @MainActor
+    func testCircledSumWaitsAndSlidingUpExplains() throws {
+        XCUIDevice.shared.orientation = .portrait
+        let app = launchApp(hasCompletedInkGuide: true, syntheticGesture: "12+7")
+        let ask = app.buttons["selection-ask"]
+        XCTAssertTrue(ask.waitForExistence(timeout: 10), "circled math offers to solve")
+        XCTAssertTrue(waitForValue("Tap to solve", of: ask), "offered \(ask.value ?? "nil")")
+        XCTAssertTrue(app.descendants(matching: .any)["ink-selection"].exists, "the circle is a selection a finger can drag")
+        XCTAssertFalse(app.buttons["ink-proposal"].exists, "nothing was worked out by the circle alone")
+        keepScreenshot(of: app, named: "Etch Circled Math Waits")
+
+        let start = ask.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+        start.press(forDuration: 0.15, thenDragTo: start.withOffset(CGVector(dx: 0, dy: -60)))
+        let label = app.buttons["ink-proposal"]
+        XCTAssertTrue(label.waitForExistence(timeout: 10), "letting go on Explain asks for the answer")
+        XCTAssertTrue(waitForValue("Tap to write", of: label), "a sum has no steps to show: \(label.value ?? "nil")")
+        XCTAssertFalse(ask.exists, "the selection gave way to the answer")
+        keepScreenshot(of: app, named: "Etch Circled Math Explained")
+    }
+
     @MainActor
     func testTappedShapePinchesLargerAndCanBeCaptured() throws {
         XCUIDevice.shared.orientation = .portrait
@@ -671,7 +693,7 @@ final class EtchUITests: XCTestCase {
         XCTAssertTrue(app.buttons["selection-fan-button"].exists)
         XCTAssertFalse(app.buttons["Capture"].exists, "picture and share sit under the one fan button")
         // Solve is offered only for ink that reads as math (b8bdfc0); a square isn't.
-        XCTAssertFalse(app.buttons["selection-solve"].exists, "a shape isn't math, so the bar offers no Solve")
+        XCTAssertFalse(app.buttons["selection-ask"].exists, "a shape isn't math, so nothing offers to solve it")
         keepScreenshot(of: app, named: "Etch Selection Bar")
 
         red.tap()

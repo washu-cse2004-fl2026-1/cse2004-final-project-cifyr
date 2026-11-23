@@ -30,8 +30,6 @@ struct SelectionActionBar: View {
     var fill: (current: InkNamedColor?, pick: (InkNamedColor) -> Void)?
     // The bar sits near the top of the screen, so the fan opens below it.
     var fansDown = false
-    // Set when the selection holds ink: works the circled math out.
-    var onSolve: (() -> Void)?
     // Typed text on the iPhone: its words open in the composer again.
     var onEdit: (() -> Void)?
 
@@ -39,8 +37,8 @@ struct SelectionActionBar: View {
 
     // Captioned 60 pt buttons, the dot and weight groups after their dividers, and the padding: the overlay keeps the
     // whole bar on screen and off the island.
-    static func width(isArea: Bool, restyles: Bool, fillable: Bool, solves: Bool = false, edits: Bool = false) -> CGFloat {
-        let buttons: CGFloat = (isArea ? 2 : 3) + (solves ? 1 : 0) + (edits ? 1 : 0)
+    static func width(isArea: Bool, restyles: Bool, fillable: Bool, edits: Bool = false) -> CGFloat {
+        let buttons: CGFloat = (isArea ? 2 : 3) + (edits ? 1 : 0)
         // The iPhone's bar leaves out the weights and puts the swatches on their own row, under the actions.
         let restyle: CGFloat = restyles ? (EtchDevice.isPhone ? 0 : 13) + CGFloat(inks.count) * 34 + (EtchDevice.isPhone ? 0 : 2 * 36) : 0
         let fills: CGFloat = fillable ? 13 + CGFloat(ShapeFill.inks.count) * 34 : 0
@@ -89,13 +87,6 @@ struct SelectionActionBar: View {
         if !isArea {
             paletteButton("Delete", caption: "delete", identifier: "selection-delete", role: .destructive, action: onDelete) {
                 GraphiteIcon(.trash, size: 24, ink: .pencilRed, seed: "selection-delete")
-            }
-        }
-        if let onSolve {
-            paletteButton("Solve", caption: "solve", identifier: "selection-solve", action: onSolve) {
-                Text("x=")
-                    .font(.system(size: 19, weight: .medium, design: .serif).italic())
-                    .foregroundStyle(GraphitePalette.graphite)
             }
         }
     }

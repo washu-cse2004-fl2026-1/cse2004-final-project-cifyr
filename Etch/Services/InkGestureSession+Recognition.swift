@@ -202,7 +202,6 @@ extension InkGestureSession {
         before: PKDrawing,
         after: PKDrawing
     ) {
-        if solveCircled(match.selectedStrokeIDs, loop: triggerIDs, pageID: pageID, after: after) { return }
         setProposal(
             kind: .selection(match.selectedStrokeIDs),
             label: "Reading…",
@@ -256,8 +255,10 @@ extension InkGestureSession {
             "outcome": String(describing: outcome),
             "ms": "\(Int(elapsed * 1000))"
         ])
+        // Circled math is asked about from its selection; read as a command ("x2=" as an ink name) it would vanish.
+        let circledMath = pendingSelection.flatMap { circledEquals($0, text: text) } != nil
         switch outcome {
-        case .action(let action, let normalized):
+        case .action(let action, let normalized) where !circledMath:
             logger.info("Handwriting \(text ?? "", privacy: .public) -> \(normalized, privacy: .public) -> \(String(describing: action), privacy: .public) in \(Int(elapsed * 1000)) ms")
             current.proposal = InkGestureProposal(
                 id: proposalID,
@@ -268,8 +269,10 @@ extension InkGestureSession {
             )
             current.label = Self.label(for: action)
             setRejection(nil)
+        case .action(_, let normalized):
+            logger.info("Handwriting \(text ?? "", privacy: .public) -> \(normalized, privacy: .public) reads as a command, but the loop holds an =; offering selection")
+            current.label = "Tap to select"
         case .rejected(let normalized, let reason):
-            if let text, Self.isQuestion(text), askQuestion(current) { return }
             logger.info("Handwriting \(text ?? "<nil>", privacy: .public) -> \(normalized, privacy: .public) is not a command (\(reason, privacy: .public)); offering selection")
             current.label = "Tap to select"
             setRejection("Read \"\(text ?? "")\": \(reason)")
