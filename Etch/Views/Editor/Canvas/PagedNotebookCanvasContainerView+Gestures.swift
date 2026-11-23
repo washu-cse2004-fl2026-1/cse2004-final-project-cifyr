@@ -6,6 +6,9 @@ extension PagedNotebookCanvasContainerView {
     // Three- and four-finger taps undo and redo, and a writing hand lifting to move along the line comes down and up
     // like one, so they need a longer gap after the Pencil.
     func isPalmTap(_ recognizer: UIGestureRecognizer) -> Bool {
+        // Where a finger is the pen (the iPhone) there's no Pencil for a palm to rest beside, and the tapping finger
+        // itself counts as the tip going down.
+        if configuration.fingerDrawing { return false }
         let key = ObjectIdentifier(recognizer)
         let began = fingerTouchBeganAt[key] ?? 0
         let radius = fingerTouchRadius[key] ?? .infinity

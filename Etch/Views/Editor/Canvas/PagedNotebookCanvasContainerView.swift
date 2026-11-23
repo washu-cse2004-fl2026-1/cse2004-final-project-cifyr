@@ -110,6 +110,8 @@ final class PagedNotebookCanvasContainerView: UIView {
     let palmTouches = PalmTouchObserver()
     // Off unless fingers draw (the iPhone); then they stream to live writing as the Pencil's touches do.
     let fingerPoints = FingerPointObserver()
+    // Rests, holds and live points of the tip; on the iPhone, where a finger is the pen, of the finger too.
+    let pencilTouches = PencilTouchObserver()
     // Re-zooming PencilKit's canvas while a stroke is live drops ink, so a zoom change waits for the lift.
     var renderScaleWaitsForLift = false
     // The zoom ink renders at once the page is at rest; pages take it as they come near the screen.
@@ -207,7 +209,6 @@ final class PagedNotebookCanvasContainerView: UIView {
 
         // A system double-tap recognizer also fires on short letter strokes like the stem and dot of an "i",
         // so tip taps are judged from their size instead: ink marks in the session, touches here for the eraser.
-        let pencilTouches = PencilTouchObserver()
         pencilTouches.delegate = self
         pencilTouches.onTouchBegan = { [weak self] in self?.pencilTouchBegan() }
         pencilTouches.onTouchEnded = { [weak self] touch in self?.pencilTouchEnded(touch) }
@@ -427,7 +428,18 @@ final class PagedNotebookCanvasContainerView: UIView {
 
     private func configureFingerInput() {
         let touches = configuration.fingerDrawing ? 2 : 1
-        if fingerPoints.isEnabled != configuration.fingerDrawing { fingerPoints.isEnabled = configuration.fingerDrawing }
+        // Where a finger writes, it rests, holds and taps the way the Pencil does, and the tip observer follows it (and
+        // streams its live points, so the finger observer stays off).
+        var types = [NSNumber(value: UITouch.TouchType.pencil.rawValue)]
+        #if DEBUG
+        if UserDefaults.standard.bool(forKey: "EtchUITestFingerIsPencil") { types.append(NSNumber(value: UITouch.TouchType.direct.rawValue)) }
+        #endif
+        if configuration.fingerDrawing, !types.contains(NSNumber(value: UITouch.TouchType.direct.rawValue)) {
+            types.append(NSNumber(value: UITouch.TouchType.direct.rawValue))
+        }
+        if pencilTouches.allowedTouchTypes != types { pencilTouches.allowedTouchTypes = types }
+        // Writing that starts at the left edge is writing; the dog-ear opens the notebooks.
+        if edgeSwipe.isEnabled == configuration.fingerDrawing { edgeSwipe.isEnabled = !configuration.fingerDrawing }
         if scrollView.panGestureRecognizer.minimumNumberOfTouches != touches {
             scrollView.panGestureRecognizer.minimumNumberOfTouches = touches
         }

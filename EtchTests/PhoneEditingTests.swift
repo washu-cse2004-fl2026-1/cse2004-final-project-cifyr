@@ -29,6 +29,38 @@ import Testing
         #expect(harness.drawing.strokes.count == word.count, "each stroke is its own undo")
     }
 
+    @Test func aFingerTapsDotIsTheTapWhileSomethingWaitsForOne() async throws {
+        let harness = phoneHarness()
+        harness.session.fingerIsPen = true
+        let word = InkGestureSynthesizer.handwriting("red", origin: CGPoint(x: 120, y: 200), style: .neat)
+        harness.pencil(word)
+        harness.pencil([InkGestureSynthesizer.loop(around: InkGestureSynthesizer.bounds(of: word))])
+        try await Task.sleep(for: .milliseconds(300))
+        #expect(harness.session.proposal != nil || harness.session.selection != nil)
+        let waiting = harness.drawing.strokes.count
+        harness.pencil([InkGestureSynthesizer.tap(at: CGPoint(x: 150, y: 210))])
+        #expect(harness.drawing.strokes.count == waiting, "the tap's dot isn't kept as ink")
+        #expect(harness.session.proposal != nil || harness.session.selection != nil, "and doesn't cancel what waits for the tap")
+    }
+
+    @Test func aDotWithNothingWaitingIsInkSoAnICanBeDotted() async throws {
+        let harness = phoneHarness()
+        harness.session.fingerIsPen = true
+        harness.pencil(InkGestureSynthesizer.handwriting("l", origin: CGPoint(x: 120, y: 200), style: .neat))
+        let before = harness.drawing.strokes.count
+        harness.pencil([InkGestureSynthesizer.tap(at: CGPoint(x: 124, y: 150))])
+        try await Task.sleep(for: .milliseconds(700))
+        #expect(harness.drawing.strokes.count == before + 1, "the dot stays")
+    }
+
+    @Test func aFingerTapJustHandledTakesItsDotWithIt() async throws {
+        let harness = phoneHarness()
+        harness.session.fingerIsPen = true
+        await harness.session.fingerTap(pageID: harness.pageID, point: CGPoint(x: 400, y: 600))
+        harness.pencil([InkGestureSynthesizer.tap(at: CGPoint(x: 401, y: 601))])
+        #expect(harness.drawing.strokes.isEmpty, "the dot that came with the tap is gone")
+    }
+
     @Test func aFingerLoopSelectsOnThePhoneAsThePencilDoes() async throws {
         let harness = phoneHarness()
         let word = InkGestureSynthesizer.handwriting("red", origin: CGPoint(x: 120, y: 200), style: .neat)

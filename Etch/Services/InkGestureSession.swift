@@ -140,6 +140,10 @@ final class InkGestureSession: ObservableObject {
     // The iPhone: finger ink is only ink (no glyphs read), and a tap on writing picks up its line to drag.
     var plainInk = false
     var selectsWritingOnTap = false
+    // The iPhone: one finger writes and taps, so a tap also leaves a dot of ink. Where it's taken as a tap (an offer,
+    // the menu or a selection waiting, or a tap just handled) the dot is removed instead of kept as writing.
+    var fingerIsPen = false
+    var lastFingerTap: (pageID: UUID?, point: CGPoint, at: TimeInterval)?
     // Text typed on this page while it's open, as written, so a tap on any of it picks up the whole block.
     var typedBlocks: [UUID: [TypedBlock]] = [:]
 
@@ -351,6 +355,11 @@ final class InkGestureSession: ObservableObject {
         ], strokes: records)
         if !records.isEmpty { environment.warmMath() }
 
+        if fingerIsPen, records.count == 1, let record = records.first, isTapMark(record), fingerTapOwns(record, pageID: pageID) {
+            logger.debug("A finger tap's dot at \(Self.describe(record.bounds), privacy: .public) is the tap, not ink")
+            environment.applyDrawing(removing([record.id], from: after), pageID)
+            return
+        }
         if records.count == 1, let record = records.first, isTapMark(record),
            environment.now() < suppressTapMarksUntil {
             logger.debug("Dropping Pencil tap mark that belongs to a recognized double tap")
@@ -415,7 +424,8 @@ final class InkGestureSession: ObservableObject {
            handleHeldStroke(stroke, commit: commit) {
             return
         }
-        if tools.tool == .pen { environment.handwriting?.observe(commit.addedStrokes, pageID: pageID) }
+        // A fingertip's letters aren't the writer's hand; the iPad's Pencil samples teach every device's.
+        if tools.tool == .pen, !fingerIsPen { environment.handwriting?.observe(commit.addedStrokes, pageID: pageID) }
         processSingleInteraction(commit, records: records)
         if records.count == 1, let record = records.first {
             checkForEquation(record, pageID: pageID, before: commit.before, written: previouslyWritten)
@@ -592,7 +602,16 @@ final class InkGestureSession: ObservableObject {
 
     // MARK: Finger input
 
+    // Whether a finger's tap mark is the tap, either about to be handled (something waits for a tap) or just handled.
+    func fingerTapOwns(_ record: InkGestureStrokeRecord, pageID: UUID) -> Bool {
+        if proposal != nil || menu != nil || selection != nil { return true }
+        guard let last = lastFingerTap, environment.now() - last.at < 0.6, last.pageID == pageID else { return false }
+        let reach = 30 / max(environment.zoomScale(), 0.1)
+        return hypot(record.bounds.midX - last.point.x, record.bounds.midY - last.point.y) <= reach
+    }
+
     func fingerTap(pageID: UUID?, point: CGPoint) async {
+        if fingerIsPen { lastFingerTap = (pageID, point, environment.now()) }
         if isDictating {
             stopDictation(reason: "Stopped listening")
             return

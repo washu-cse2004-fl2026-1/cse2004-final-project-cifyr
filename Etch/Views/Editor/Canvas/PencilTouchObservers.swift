@@ -48,6 +48,16 @@ final class PencilTouchObserver: UIGestureRecognizer {
 
     override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent) {
         guard let touch = touches.first else { return }
+        // A second finger down is a scroll or a pinch, not the pen resting: whatever the first finger began is let go.
+        if touch.type == .direct, (event.allTouches?.filter { $0.type == .direct }.count ?? 1) > 1 {
+            holdTask?.cancel()
+            holdTask = nil
+            if holdFired { onHoldReleased() }
+            holdFired = false
+            onPoints([], true)
+            state = .failed
+            return
+        }
         startedAt = touch.timestamp
         lastLocation = touch.location(in: view)
         travel = 0

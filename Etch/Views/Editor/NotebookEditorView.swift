@@ -836,7 +836,9 @@ struct NotebookEditorView: View {
     }
 
     private func configureSession() {
-        session.selectsWritingOnTap = EtchDevice.isPhone
+        // The iPhone's finger is the pen: its taps confirm and set down as the iPad's do, and a tap on writing is a dot
+        // on an i, so writing is picked up by looping it, as on the iPad.
+        session.fingerIsPen = EtchDevice.isPhone
         session.environment = InkGestureSession.Environment(
             drawing: { pageID in drawings[pageID] ?? PKDrawing() },
             applyDrawing: { drawing, pageID in applyDrawing(drawing, to: pageID) },

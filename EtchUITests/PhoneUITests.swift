@@ -26,6 +26,46 @@ final class PhoneUITests: XCTestCase {
         XCTAssertTrue(waitFor(valueContaining: ", 0 strokes", of: workspace), "the island's undo takes it back")
     }
 
+    // The tap that confirms an offer lands as a dot too on the phone; it must confirm, not cancel.
+    @MainActor
+    func testATapOnADrawnLineOpensTheMenu() throws {
+        let app = launch()
+        let workspace = app.descendants(matching: .any)["notebook-pages-workspace"]
+        XCTAssertTrue(workspace.waitForExistence(timeout: 10))
+        let start = workspace.coordinate(withNormalizedOffset: CGVector(dx: 0.3, dy: 0.6))
+        let end = workspace.coordinate(withNormalizedOffset: CGVector(dx: 0.85, dy: 0.6))
+        start.press(forDuration: 0.05, thenDragTo: end, withVelocity: 900, thenHoldForDuration: 0)
+        let label = app.buttons["ink-proposal"]
+        XCTAssertTrue(label.waitForExistence(timeout: 4), "the line is offered as the menu")
+        workspace.coordinate(withNormalizedOffset: CGVector(dx: 0.55, dy: 0.6)).tap()
+        XCTAssertTrue(app.descendants(matching: .any)["ink-menu"].waitForExistence(timeout: 3), "a tap on the line opens it")
+        XCTAssertTrue(waitFor(valueContaining: ", 0 strokes", of: workspace), "no dot left behind: \(workspace.value ?? "nil")")
+        keep(app, "Phone Menu From Tap")
+    }
+
+    @MainActor
+    func testAFingerHeldStillSnapsALineWithHandles() throws {
+        let app = launch()
+        let workspace = app.descendants(matching: .any)["notebook-pages-workspace"]
+        XCTAssertTrue(workspace.waitForExistence(timeout: 10))
+        let start = workspace.coordinate(withNormalizedOffset: CGVector(dx: 0.3, dy: 0.6))
+        let end = workspace.coordinate(withNormalizedOffset: CGVector(dx: 0.55, dy: 0.5))
+        start.press(forDuration: 0.05, thenDragTo: end, withVelocity: 500, thenHoldForDuration: 0.8)
+        XCTAssertTrue(waitFor(valueContaining: ", 1 strokes", of: workspace))
+        XCTAssertTrue(app.descendants(matching: .any)["shape-handle-0"].waitForExistence(timeout: 3), "the snapped line offers its handles")
+        keep(app, "Phone Held Line")
+    }
+
+    @MainActor
+    func testWritingFromTheLeftEdgeWritesInsteadOfOpeningTheNotebooks() throws {
+        let app = launch()
+        let workspace = app.descendants(matching: .any)["notebook-pages-workspace"]
+        XCTAssertTrue(workspace.waitForExistence(timeout: 10))
+        let edge = app.coordinate(withNormalizedOffset: CGVector(dx: 0, dy: 0.7)).withOffset(CGVector(dx: 3, dy: 0))
+        edge.press(forDuration: 0.05, thenDragTo: edge.withOffset(CGVector(dx: 160, dy: 10)))
+        XCTAssertFalse(app.descendants(matching: .any)["notebook-switcher"].waitForExistence(timeout: 1.5))
+    }
+
     @MainActor
     func testCircledInkIsSelectedOnThePhone() throws {
         let app = launch(syntheticGesture: "hello")
