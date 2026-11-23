@@ -16,6 +16,8 @@ struct LiveMessage: Codable, Equatable, Sendable {
     var w: Double?
     // Finished strokes, base64 PencilKit drawing data; and strokes erased, by id.
     var d: String?
+    // The same strokes as portable ink, for the web app, which can't read PencilKit data. The web sends only this.
+    var k: PortableInk?
     var ids: [String]?
     // From the room: who sent it, who's here, and why live stopped.
     var from: String?
@@ -57,6 +59,15 @@ struct RecentRemoteStroke: Identifiable, Equatable {
     let color: UIColor
     let width: CGFloat
     let arrived: Date
+    // A stroke from the web only shows here until sync brings it as ink (its id there is PencilKit's own, not the
+    // web's), so it stays longer than the tint before an iPad's stroke settles.
+    var lasts: TimeInterval = LiveSession.tintSeconds
+
+    func opacity(at date: Date) -> Double {
+        let age = date.timeIntervalSince(arrived)
+        guard age < lasts else { return 0 }
+        return 0.55 * min(1, (lasts - age) / LiveSession.tintSeconds)
+    }
 }
 
 @MainActor
@@ -82,7 +93,9 @@ final class LiveSession: ObservableObject {
     var onSaved: () -> Void = {}
     var onRole: (ShareRole) -> Void = { _ in }
 
-    static let tintSeconds: TimeInterval = 2
+    nonisolated static let tintSeconds: TimeInterval = 2
+    // About a web save (under a second) plus a sync round on a polled version.
+    nonisolated static let webStrokeSeconds: TimeInterval = 12
     // About 10 messages a second while writing: live enough to watch, and inside the free plan's budget.
     static let pointInterval: TimeInterval = 0.1
     // Under the room's 512 KB limit with room for the envelope.
@@ -236,13 +249,17 @@ final class LiveSession: ObservableObject {
             guard let from = message.from, let key = message.s else { return }
             drawingNow["\(from)/\(key)"] = nil
         case "add":
-            guard let page = message.page.flatMap(UUID.init(uuidString:)), let encoded = message.d, let data = Data(base64Encoded: encoded) else { return }
+            guard let page = message.page.flatMap(UUID.init(uuidString:)) else { return }
+            guard let encoded = message.d, let data = Data(base64Encoded: encoded) else {
+                if let ink = message.k { showWebStrokes(ink, page: page, from: message.from) }
+                return
+            }
             do {
                 let strokes = try PKDrawing(data: data).strokes
                 let sender = message.from.flatMap(peer)
                 let color = sender?.uiColor ?? .systemBlue
                 let now = Date()
-                recent = recent.filter { now.timeIntervalSince($0.arrived) < Self.tintSeconds } + strokes.map { stroke in
+                recent = recent.filter { now.timeIntervalSince($0.arrived) < $0.lasts } + strokes.map { stroke in
                     RecentRemoteStroke(id: stroke.id, pageID: page, points: stroke.path.map { $0.location.applying(stroke.transform) },
                                        color: color, width: max(2, stroke.path.first?.size.width ?? 3), arrived: now)
                 }
@@ -269,8 +286,25 @@ final class LiveSession: ObservableObject {
 
     // Prunes tints that have run their course; the overlay calls it as it draws.
     func settleRecent(now: Date = .now) {
-        let kept = recent.filter { now.timeIntervalSince($0.arrived) < Self.tintSeconds }
+        let kept = recent.filter { now.timeIntervalSince($0.arrived) < $0.lasts }
         if kept.count != recent.count { recent = kept }
+    }
+
+    // Strokes from the web are shown, not added: rebuilt here they'd get new ids, and the web's saved page would then
+    // bring each one in a second time.
+    private func showWebStrokes(_ ink: PortableInk, page: UUID, from: String?) {
+        do {
+            let strokes = try ink.drawing().strokes
+            let color = from.flatMap(peer)?.uiColor ?? .systemBlue
+            let now = Date()
+            recent = recent.filter { now.timeIntervalSince($0.arrived) < $0.lasts } + strokes.map { stroke in
+                RecentRemoteStroke(id: UUID(), pageID: page, points: stroke.path.map { $0.location.applying(stroke.transform) },
+                                   color: color, width: max(2, stroke.path.first?.size.width ?? 3), arrived: now, lasts: Self.webStrokeSeconds)
+            }
+            logger.debug("\(strokes.count) web strokes arrived live on page \(page.uuidString, privacy: .public); shown until sync brings them")
+        } catch {
+            logger.error("Live web strokes didn't read as ink: \(String(reflecting: error), privacy: .public)")
+        }
     }
 
     func peer(_ id: String) -> LivePeer? { peers.first { $0.id == id } }
@@ -324,12 +358,14 @@ final class LiveSession: ObservableObject {
         var size = 0
         func flush() {
             guard !batch.isEmpty else { return }
-            send(LiveMessage(t: "add", page: pageID.uuidString, d: PKDrawing(strokes: batch).dataRepresentation().base64EncodedString()))
+            let drawing = PKDrawing(strokes: batch)
+            send(LiveMessage(t: "add", page: pageID.uuidString, d: drawing.dataRepresentation().base64EncodedString(), k: PortableInk(drawing: drawing)))
             batch = []
             size = 0
         }
         for stroke in strokes {
-            let bytes = PKDrawing(strokes: [stroke]).dataRepresentation().count * 4 / 3
+            let single = PKDrawing(strokes: [stroke])
+            let bytes = single.dataRepresentation().count * 4 / 3 + ((try? PortableInk.data(for: single).count) ?? 0)
             if bytes > Self.maxStrokeBytes {
                 logger.notice("A \(bytes)-byte stroke is too big to send live; it reaches the others by sync")
                 continue

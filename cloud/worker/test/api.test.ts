@@ -99,6 +99,25 @@ describe("files", () => {
     expect(JSON.parse(await back.text())).toEqual(inkFixture);
   });
 
+  it("lists which client wrote a file, and an iPad write clears the web's mark", async () => {
+    const token = await signIn();
+    const path = "/v1/files/notebooks/AB12/drawings/CD34.ink.json";
+    type Listing = { files: { path: string; writer?: string }[] };
+    const listed = async () => ((await (await call("/v1/files", { token })).json()) as Listing).files.find((f) => f.path.endsWith("CD34.ink.json"));
+
+    await call(path, { method: "PUT", token, body: JSON.stringify(inkFixture), headers: { "x-etch-writer": "web" } });
+    expect((await listed())?.writer).toBe("web");
+    await call(path, { method: "PUT", token, body: JSON.stringify(inkFixture) });
+    expect((await listed())?.writer).toBeUndefined();
+    await call(path, { method: "PUT", token, body: JSON.stringify(inkFixture), headers: { "x-etch-writer": "<script>" } });
+    expect((await listed())?.writer).toBeUndefined();
+  });
+
+  it("lets the web app send who's writing across origins", async () => {
+    const preflight = await call("/v1/files/notebooks/AB12/notebook.json", { method: "OPTIONS", headers: { origin: "https://etch.example" } });
+    expect(preflight.headers.get("access-control-allow-headers")).toContain("x-etch-writer");
+  });
+
   it("keeps each writer's library to themselves", async () => {
     const mine = await signIn();
     const theirs = await signIn();

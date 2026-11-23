@@ -77,6 +77,34 @@ struct LiveWritingTests {
         #expect(wire.sent.isEmpty)
     }
 
+    @Test func sentStrokesAlsoTravelAsPortableInkForTheWeb() throws {
+        let (writing, _, wire) = liveWriting()
+        writing.seen(PKDrawing(), pageID: page)
+        let added = strokes("c", x: 300)
+        writing.publish(PKDrawing(strokes: added), pageID: page)
+        let ink = try #require(wire.sent.first { $0.t == "add" }?.k)
+        #expect(ink.strokes.map(\.id) == added.map(\.id), "the web matches them to the page by these ids")
+        let decoded = try JSONDecoder().decode(LiveMessage.self, from: JSONEncoder().encode(try #require(wire.sent.first)))
+        #expect(decoded.k?.strokes.count == added.count)
+    }
+
+    @Test func strokesFromTheWebShowUntilSyncBringsThemAndArentAdded() throws {
+        let (writing, live, wire) = liveWriting()
+        let mine = PKDrawing(strokes: strokes("ab", x: 100))
+        wire.pages[page] = mine
+        writing.seen(mine, pageID: page)
+        let web = PortableInk(drawing: PKDrawing(strokes: strokes("z", x: 400)))
+        live.handle(LiveMessage(t: "add", page: page.uuidString, k: web, from: "them"))
+        #expect(wire.pages[page] == mine, "the page's ink waits for sync, so no stroke comes in twice")
+        #expect(live.recent.count == web.strokes.count)
+        let shown = try #require(live.recent.first)
+        #expect(shown.opacity(at: shown.arrived.addingTimeInterval(LiveSession.tintSeconds + 1)) > 0, "still showing after an iPad stroke's tint")
+        #expect(shown.opacity(at: shown.arrived.addingTimeInterval(LiveSession.webStrokeSeconds)) == 0)
+        live.settleRecent(now: shown.arrived.addingTimeInterval(LiveSession.webStrokeSeconds + 1))
+        #expect(live.recent.isEmpty)
+        #expect(wire.sent.isEmpty)
+    }
+
     @Test func theirInkWaitsWhileMineIsInFlight() async throws {
         let (writing, live, wire) = liveWriting()
         wire.pages[page] = PKDrawing()

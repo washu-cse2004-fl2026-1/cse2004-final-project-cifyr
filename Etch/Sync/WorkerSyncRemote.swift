@@ -5,7 +5,8 @@ import PencilKit
 // The library on Etch's own server (a Cloudflare Worker over R2, cloud/worker), in place of iCloud, so it can be read
 // and edited from a browser on any device. The same file tree and the same promises as FileSyncRemote: listings are
 // complete, nothing but tombstones is deleted, and a write over a version this iPad hadn't seen keeps that version as
-// a conflict for the engine to merge. Each page's PencilKit file is mirrored as portable ink for the web.
+// a conflict for the engine to merge. Each page's PencilKit file is mirrored as portable ink for the web, and a page the
+// web edited (its portable ink written by "web" after the PencilKit file) is read back as that page's ink.
 actor WorkerSyncRemote: SyncRemote {
     enum Failure: Error, LocalizedError, Equatable {
         case signedOut
@@ -44,6 +45,11 @@ actor WorkerSyncRemote: SyncRemote {
     // The conflict versions of each file this iPad read: only those are resolved, so one set aside after the read
     // waits for the next round.
     private var readVersions: [String: [String]] = [:]
+    // From the last listing: pages whose newest ink is the web's portable ink, by PencilKit path; and pages whose
+    // PencilKit file and portable ink each have conflict versions.
+    private var webInk: [String: String] = [:]
+    private var drawingConflicts: Set<String> = []
+    private var inkConflicts: Set<String> = []
 
     init(baseURL: URL, session: URLSession = .shared, scope: Scope = .own, token: @escaping @Sendable () -> String?) {
         self.baseURL = baseURL
@@ -75,6 +81,7 @@ actor WorkerSyncRemote: SyncRemote {
             let modified: String
             let etag: String
             let conflicts: Bool
+            let writer: String?
         }
         let files: [Entry]
     }
@@ -116,7 +123,61 @@ actor WorkerSyncRemote: SyncRemote {
                                            isDownloaded: true, hasConflictVersions: entry.conflicts)
         }
         Self.logger.info("Listed \(files.count) files on Etch's server, \(listing.files.filter(\.conflicts).count) with conflict versions")
+        files = takeWebEdits(listing.files, into: files)
         if case .own = scope { await repairMirrors(in: files) }
+        return files
+    }
+
+    // PencilKit gives a stroke rebuilt from portable ink a new id, and the stroke merge goes by id: each stroke the web
+    // kept is taken from the page's PencilKit file instead, so only the strokes the web added are new.
+    static func drawing(fromWebInk data: Data, keeping original: PKDrawing?) throws -> PKDrawing {
+        let ink = try JSONDecoder().decode(PortableInk.self, from: data)
+        let rebuilt = try ink.drawing()
+        let originals = Dictionary((original?.strokes ?? []).map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        let strokes = zip(ink.strokes, rebuilt.strokes).map { originals[$0.id] ?? $1 }
+        logger.debug("Web ink: \(strokes.count) strokes, \(ink.strokes.filter { originals[$0.id] != nil }.count) kept from the PencilKit file")
+        return PKDrawing(strokes: strokes)
+    }
+
+    // The page's PencilKit file on the server, nil when only the web has written it.
+    private func currentDrawing(_ path: String) async throws -> PKDrawing? {
+        guard etags[path] != nil || drawingConflicts.contains(path) else { return nil }
+        do {
+            return try PKDrawing(data: try await send("GET", try route("files", path), path: path).data)
+        } catch Failure.refused(_, 404, _) {
+            return nil
+        }
+    }
+
+    static func drawingPath(forInk path: String) -> String? {
+        path.hasSuffix(".ink.json") ? String(path.dropLast(".ink.json".count)) + ".drawing" : nil
+    }
+
+    // A page the web wrote stands in the listing as its PencilKit file with the portable ink's stamp, so the engine
+    // reads it as a new remote version and merges it; the web's conflict versions join the PencilKit file's.
+    private func takeWebEdits(_ entries: [Listing.Entry], into listed: [String: RemoteFile]) -> [String: RemoteFile] {
+        var files = listed
+        webInk = [:]
+        drawingConflicts = Set(listed.values.filter { $0.hasConflictVersions && $0.path.hasSuffix(".drawing") }.map(\.path))
+        inkConflicts = []
+        for entry in entries {
+            guard let drawing = Self.drawingPath(forInk: entry.path), let ink = files[entry.path] else { continue }
+            if entry.conflicts { inkConflicts.insert(drawing) }
+            let fromWeb: Bool = {
+                guard entry.writer == "web", let written = ink.stamp?.modified else { return false }
+                // The iPad wrote the page after the web did; its mirror is only behind, and repairing catches it up.
+                guard let drawn = listed[drawing]?.stamp?.modified else { return true }
+                return written >= drawn
+            }()
+            if fromWeb { webInk[drawing] = entry.path }
+            guard fromWeb || entry.conflicts else { continue }
+            let current = files[drawing]
+            files[drawing] = RemoteFile(path: drawing, stamp: fromWeb ? ink.stamp : current?.stamp, isDownloaded: true,
+                                        hasConflictVersions: (current?.hasConflictVersions ?? false) || entry.conflicts)
+        }
+        if !webInk.isEmpty || !inkConflicts.isEmpty {
+            Self.logger.notice("\(self.webInk.count) pages were edited on the web, \(self.inkConflicts.count) have web conflict versions")
+        }
         return files
     }
 
@@ -172,6 +233,19 @@ actor WorkerSyncRemote: SyncRemote {
     }
 
     func read(_ path: String) async throws -> Data {
+        if let inkPath = webInk[path] {
+            let (ink, _) = try await send("GET", try route("files", inkPath), path: inkPath)
+            do {
+                let drawing = try Self.drawing(fromWebInk: ink, keeping: try await currentDrawing(path))
+                Self.logger.info("Read \(path, privacy: .public) from the web's portable ink: \(drawing.strokes.count) strokes")
+                return drawing.dataRepresentation()
+            } catch {
+                // The web's write can't become ink here; the page keeps its PencilKit file until the web writes again.
+                Self.logger.error("The web's ink for \(path, privacy: .public) didn't convert: \(String(describing: error), privacy: .public)")
+                webInk[path] = nil
+                if etags[path] == nil { throw Failure.unreadable(path: inkPath, reason: String(describing: error)) }
+            }
+        }
         let (data, response) = try await send("GET", try route("files", path), path: path)
         if let etag = response.value(forHTTPHeaderField: "etag") { etags[path] = etag }
         return data
@@ -199,11 +273,16 @@ actor WorkerSyncRemote: SyncRemote {
         return dates.date(from: written.modified).map { FileStamp(size: written.size, modified: $0) }
     }
 
-    // The web reads this; a page that fails to convert is logged and still synced as PencilKit data.
+    // The web reads this; a page that fails to convert is logged and still synced as PencilKit data. Sent over the
+    // version last seen, so a web edit that landed meanwhile is kept as a conflict for the next round to merge.
     private func mirrorInk(_ drawingData: Data, to path: String) async {
         do {
             let ink = try PortableInk.data(for: PKDrawing(data: drawingData))
-            _ = try await send("PUT", try route("files", path), path: path, body: ink)
+            let reply = try await send("PUT", try route("files", path), path: path, body: ink, headers: etags[path].map { ["if-match": $0] } ?? [:]).data
+            if let written = try? JSONDecoder().decode(Written.self, from: reply) {
+                etags[path] = written.etag
+                if written.conflicted { Self.logger.notice("Mirroring \(path, privacy: .public) kept a web edit that landed meanwhile") }
+            }
         } catch {
             Self.logger.error("Couldn't mirror \(path, privacy: .public) as portable ink: \(String(describing: error), privacy: .public)")
         }
@@ -220,6 +299,26 @@ actor WorkerSyncRemote: SyncRemote {
     private struct Versions: Decodable { let versions: [String] }
 
     func conflictVersions(of path: String) async throws -> [Data] {
+        let inkPath = inkConflicts.contains(path) ? Self.inkPath(forDrawing: path) : nil
+        var bodies: [Data] = []
+        if drawingConflicts.contains(path) || inkPath == nil {
+            bodies += try await readConflicts(of: path)
+        }
+        if let inkPath {
+            let original = try await currentDrawing(path)
+            for ink in try await readConflicts(of: inkPath) {
+                do {
+                    bodies.append(try Self.drawing(fromWebInk: ink, keeping: original).dataRepresentation())
+                } catch {
+                    Self.logger.error("A conflict version of \(inkPath, privacy: .public) didn't convert; leaving it out: \(String(describing: error), privacy: .public)")
+                }
+            }
+        }
+        Self.logger.info("Read \(bodies.count) conflict versions of \(path, privacy: .public)")
+        return bodies
+    }
+
+    private func readConflicts(of path: String) async throws -> [Data] {
         let data = try await send("GET", try route("conflicts", path), path: path).data
         guard let versions = try? JSONDecoder().decode(Versions.self, from: data) else {
             throw Failure.unreadable(path: path, reason: "its conflict list")
@@ -229,17 +328,18 @@ actor WorkerSyncRemote: SyncRemote {
         for version in versions.versions {
             bodies.append(try await send("GET", try route("conflicts", path), path: path, query: [URLQueryItem(name: "version", value: version)]).data)
         }
-        Self.logger.info("Read \(bodies.count) conflict versions of \(path, privacy: .public)")
         return bodies
     }
 
     func markConflictVersionsResolved(of path: String) async throws {
-        guard let versions = readVersions.removeValue(forKey: path) else {
-            Self.logger.notice("Not resolving conflicts of \(path, privacy: .public): this iPad hasn't read them")
-            return
+        var resolved = false
+        for target in [path] + (Self.inkPath(forDrawing: path).map { [$0] } ?? []) {
+            guard let versions = readVersions.removeValue(forKey: target) else { continue }
+            resolved = true
+            _ = try await send("DELETE", try route("conflicts", target), path: target,
+                               query: [URLQueryItem(name: "versions", value: versions.joined(separator: ","))])
         }
-        _ = try await send("DELETE", try route("conflicts", path), path: path,
-                           query: [URLQueryItem(name: "versions", value: versions.joined(separator: ","))])
+        if !resolved { Self.logger.notice("Not resolving conflicts of \(path, privacy: .public): this iPad hasn't read them") }
     }
 
     // MARK: Sharing

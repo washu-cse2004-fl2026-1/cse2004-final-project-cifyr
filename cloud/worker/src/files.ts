@@ -24,6 +24,14 @@ export interface FileEntry {
   modified: string;
   etag: string;
   conflicts: boolean;
+  // Which kind of client wrote it, when it said: "web" for the browser, so the iPad knows a page's portable ink is
+  // an edit to merge and not its own mirror.
+  writer?: string;
+}
+
+// A writer names itself in a word; anything else is dropped rather than stored.
+export function checkWriter(writer: string | null): string | undefined {
+  return writer && /^[a-z]{1,16}$/.test(writer) ? writer : undefined;
 }
 
 const safePath = /^[A-Za-z0-9][A-Za-z0-9._-]*(\/[A-Za-z0-9][A-Za-z0-9._-]*)*$/;
@@ -49,7 +57,7 @@ export async function listAll(bucket: R2Bucket, prefix: string): Promise<R2Objec
   const objects: R2Object[] & { calls?: number } = [];
   let cursor: string | undefined, calls = 0;
   do {
-    const page = await bucket.list({ prefix, cursor, limit: 1000 });
+    const page = await bucket.list({ prefix, cursor, limit: 1000, include: ["customMetadata"] });
     calls++;
     objects.push(...page.objects);
     cursor = page.truncated ? page.cursor : undefined;
@@ -71,7 +79,10 @@ export async function listFiles(env: FilesEnv, user: string, within = ""): Promi
   const conflicted = new Set(conflicts.map((object) => object.key.slice(`users/${user}/conflicts/`.length).replace(/\/[^/]+$/, "")));
   return files.map((object) => {
     const path = object.key.slice(prefix.length);
-    return { path, size: object.size, modified: object.uploaded.toISOString(), etag: object.httpEtag, conflicts: conflicted.has(path) };
+    const entry: FileEntry = { path, size: object.size, modified: object.uploaded.toISOString(), etag: object.httpEtag, conflicts: conflicted.has(path) };
+    const writer = object.customMetadata?.writer;
+    if (writer) entry.writer = writer;
+    return entry;
   });
 }
 
@@ -97,8 +108,10 @@ export interface WriteResult {
   conflicted: boolean;
 }
 
-export async function writeFile(env: FilesEnv, user: string, path: string, body: ArrayBuffer, ifMatch: string | null): Promise<WriteResult> {
+export async function writeFile(env: FilesEnv, user: string, path: string, body: ArrayBuffer, ifMatch: string | null, writer?: string): Promise<WriteResult> {
   const key = filesKey(user, checkPath(path));
+  // Always set, so a write from the iPad clears the web's mark on the file it replaces.
+  const options: R2PutOptions = { customMetadata: writer ? { writer } : {} };
   // At most the whole body is new; the size it replaces is taken off once known.
   await admit(env, { classA: 1, classB: 1, addedBytes: body.byteLength });
   let conflicted = false, extraA = 0, extraB = 0, keptBytes = 0;
@@ -114,8 +127,8 @@ export async function writeFile(env: FilesEnv, user: string, path: string, body:
       keptBytes += current.size;
     }
     const written = current
-      ? await env.FILES.put(key, body, { onlyIf: { etagMatches: current.etag } })
-      : await env.FILES.put(key, body);
+      ? await env.FILES.put(key, body, { ...options, onlyIf: { etagMatches: current.etag } })
+      : await env.FILES.put(key, body, options);
     if (written) {
       // The file is written; a failure to count it or announce it mustn't turn into an error the device retries,
       // or its retry (with the old If-Match) keeps its own write as a conflict.
@@ -129,7 +142,7 @@ export async function writeFile(env: FilesEnv, user: string, path: string, body:
       } catch (err) {
         console.error("Couldn't move the library version after a write; other devices see it at their next listing", { user, path, err });
       }
-      console.log("Wrote file", { user, path, size: written.size, conflicted, attempt });
+      console.log("Wrote file", { user, path, size: written.size, conflicted, attempt, writer: writer ?? null });
       return { etag: written.httpEtag, size: written.size, modified: written.uploaded.toISOString(), conflicted };
     }
     console.log("A write landed first; checking again", { user, path, attempt });

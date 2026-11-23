@@ -10,6 +10,7 @@ import {
   writeFile,
   listAll,
   fileExists,
+  checkWriter,
   type FilesEnv,
 } from "./files";
 import { budgets, liveBudget, meter } from "./meter";
@@ -37,9 +38,9 @@ import { clock } from "./clock";
 //   POST   /v1/auth/renew           (with a valid session) -> {token, userID}
 //   GET    /v1/account              -> {userID}
 //   GET    /v1/version              -> {version}: goes up with every change to the library
-//   GET    /v1/files                -> {files: [{path, size, modified, etag, conflicts}]}
+//   GET    /v1/files                -> {files: [{path, size, modified, etag, conflicts, writer?}]}
 //   GET    /v1/files/<path>         -> the file, with its ETag
-//   PUT    /v1/files/<path>         body, optional If-Match -> {etag, size, modified, conflicted}
+//   PUT    /v1/files/<path>         body, optional If-Match and X-Etch-Writer -> {etag, size, modified, conflicted}
 //   DELETE /v1/files/tombstones/... -> 204 (nothing else is ever deleted)
 //   GET    /v1/conflicts/<path>     -> {versions: [...]}; ?version=<id> -> that version's bytes
 //   DELETE /v1/conflicts/<path>     -> {resolved: n}; ?versions=<id>,<id> -> only those
@@ -66,7 +67,7 @@ function corsHeaders(request: Request, env: Env): Record<string, string> {
   return {
     "access-control-allow-origin": origin,
     "access-control-allow-methods": "GET, PUT, POST, DELETE, OPTIONS",
-    "access-control-allow-headers": "authorization, content-type, if-match",
+    "access-control-allow-headers": "authorization, content-type, if-match, x-etch-writer",
     "access-control-expose-headers": "etag",
     "access-control-max-age": "86400",
     vary: "origin",
@@ -110,7 +111,7 @@ async function route(request: Request, env: Env): Promise<Response> {
         return new Response(object.body, { headers: { etag: object.httpEtag, "content-length": String(object.size) } });
       }
       case "PUT":
-        return json(await writeFile(env, user, file, await request.arrayBuffer(), request.headers.get("if-match")));
+        return json(await writeFile(env, user, file, await request.arrayBuffer(), request.headers.get("if-match"), checkWriter(request.headers.get("x-etch-writer"))));
       case "DELETE":
         await deleteTombstone(env, user, file);
         return new Response(null, { status: 204 });
@@ -202,7 +203,7 @@ async function routeSharing(request: Request, env: Env, identity: Identity, path
       if (request.method === "PUT") {
         if (role === "view") throw new ShareError("This notebook is shared with you to view, not to edit", 403);
         const target = sharedPath(notebookID, file, true);
-        return json(await writeFile(env, owner, target, await request.arrayBuffer(), request.headers.get("if-match")));
+        return json(await writeFile(env, owner, target, await request.arrayBuffer(), request.headers.get("if-match"), checkWriter(request.headers.get("x-etch-writer"))));
       }
     }
     if (kind === "conflicts" && file) {

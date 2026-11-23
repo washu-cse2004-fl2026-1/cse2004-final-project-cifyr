@@ -158,10 +158,9 @@ struct LiveInkOverlay: View {
                 TimelineView(.animation(minimumInterval: 1.0 / 30)) { context in
                     Canvas { graphics, _ in
                         for stroke in live.recent {
-                            let age = context.date.timeIntervalSince(stroke.arrived)
-                            guard age < LiveSession.tintSeconds else { continue }
-                            draw(stroke.points, on: stroke.pageID, color: stroke.color.withAlphaComponent(0.55 * (1 - age / LiveSession.tintSeconds)),
-                                 width: stroke.width + 2, in: &graphics)
+                            let opacity = stroke.opacity(at: context.date)
+                            guard opacity > 0 else { continue }
+                            draw(stroke.points, on: stroke.pageID, color: stroke.color.withAlphaComponent(opacity), width: stroke.width + 2, in: &graphics)
                         }
                     }
                     .onChange(of: Int(context.date.timeIntervalSince1970 * 2)) { _, _ in live.settleRecent(now: context.date) }

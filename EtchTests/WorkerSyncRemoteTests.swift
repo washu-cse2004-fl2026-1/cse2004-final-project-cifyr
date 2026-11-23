@@ -7,7 +7,7 @@ import Testing
 // cover the real one), so these check what the iPad sends and how it reads the replies. Set ETCH_SYNC_URL and
 // ETCH_SYNC_TOKEN to run the live check against `wrangler dev`.
 final class FakeEtchServer: URLProtocol {
-    struct Stored { var data: Data; var etag: String; var modified: Date }
+    struct Stored { var data: Data; var etag: String; var modified: Date; var writer: String? = nil }
     nonisolated(unsafe) static var files: [String: Stored] = [:]
     nonisolated(unsafe) static var conflicts: [String: [Data]] = [:]
     nonisolated(unsafe) static var requests: [URLRequest] = []
@@ -56,8 +56,10 @@ final class FakeEtchServer: URLProtocol {
         if route == "/v1/account" { return json(["userID": "apple.test"]) }
         if route == "/v1/files" {
             return json(["files": Self.files.sorted { $0.key < $1.key }.map { path, file in
-                ["path": path, "size": file.data.count, "modified": stamp.string(from: file.modified), "etag": file.etag,
-                 "conflicts": !(Self.conflicts[path] ?? []).isEmpty] as [String: Any]
+                var entry: [String: Any] = ["path": path, "size": file.data.count, "modified": stamp.string(from: file.modified), "etag": file.etag,
+                                            "conflicts": !(Self.conflicts[path] ?? []).isEmpty]
+                if let writer = file.writer { entry["writer"] = writer }
+                return entry
             }])
         }
         if route.hasPrefix("/v1/files/") {
@@ -72,7 +74,8 @@ final class FakeEtchServer: URLProtocol {
                     Self.conflicts[path, default: []].append(current.data)
                     conflicted = true
                 }
-                let file = Stored(data: request.httpBody ?? Data(), etag: "\"\(UUID().uuidString)\"", modified: Date())
+                let file = Stored(data: request.httpBody ?? Data(), etag: "\"\(UUID().uuidString)\"", modified: Date(),
+                                  writer: request.value(forHTTPHeaderField: "x-etch-writer"))
                 Self.files[path] = file
                 return json(["etag": file.etag, "size": file.data.count, "modified": stamp.string(from: file.modified), "conflicted": conflicted])
             case "DELETE":
@@ -85,7 +88,13 @@ final class FakeEtchServer: URLProtocol {
         if route.hasPrefix("/v1/conflicts/") {
             let path = String(route.dropFirst("/v1/conflicts/".count))
             let versions = Self.conflicts[path] ?? []
-            if method == "DELETE" { Self.conflicts[path] = nil; return json(["resolved": versions.count]) }
+            if method == "DELETE" {
+                let only = URLComponents(url: request.url!, resolvingAgainstBaseURL: false)?.queryItems?.first { $0.name == "versions" }?.value?
+                    .split(separator: ",").compactMap { Int($0) } ?? Array(versions.indices)
+                Self.conflicts[path] = versions.indices.filter { !only.contains($0) }.map { versions[$0] }
+                if Self.conflicts[path]?.isEmpty == true { Self.conflicts[path] = nil }
+                return json(["resolved": only.count])
+            }
             if let version = URLComponents(url: request.url!, resolvingAgainstBaseURL: false)?.queryItems?.first(where: { $0.name == "version" })?.value,
                let index = Int(version), versions.indices.contains(index) {
                 return reply(200, versions[index])
@@ -316,5 +325,153 @@ struct SharedRemoteTests {
         await #expect(throws: WorkerSyncRemote.Failure.self) {
             try await shared.write(Data(), to: "notebooks/\(notebook.uuidString)/drawings/X.drawing")
         }
+    }
+}
+
+// The web app writes a page as portable ink, marked "web"; the iPad reads that back as the page's ink and merges it.
+@Suite(.serialized)
+struct WebEditTests {
+    private static let day = Date(timeIntervalSince1970: 1_790_000_000)
+
+    private func session() -> URLSession {
+        FakeEtchServer.reset()
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [FakeEtchServer.self]
+        return URLSession(configuration: configuration)
+    }
+
+    private func remote(_ session: URLSession) -> WorkerSyncRemote {
+        WorkerSyncRemote(baseURL: URL(string: "https://sync.etch.test")!, session: session) { FakeEtchServer.token }
+    }
+
+    // As the app syncs with Etch's server: every page merges stroke by stroke.
+    private func device(_ name: String, _ session: URLSession, _ library: LibrarySnapshot = LibrarySnapshot()) -> (local: MemoryLocal, engine: SyncEngine) {
+        let local = MemoryLocal(library)
+        let state = FileManager.default.temporaryDirectory.appendingPathComponent("web-edit-tests-\(UUID().uuidString)/state.json")
+        return (local, SyncEngine(local: local, remote: remote(session), stateStore: SyncStateStore(url: state), deviceName: name, mergesAllInk: true))
+    }
+
+    private static func stroke(y: Double) -> PKStroke {
+        let points = (0..<6).map { PKStrokePoint(location: CGPoint(x: 10 + Double($0) * 8, y: y), timeOffset: Double($0) * 0.01,
+                                                 size: CGSize(width: 3, height: 3), opacity: 1, force: 0.5, azimuth: 0, altitude: .pi / 2) }
+        return PKStroke(ink: PKInk(.pen, color: .black), path: PKStrokePath(controlPoints: points, creationDate: day))
+    }
+
+    // Where each stroke starts, to find a web stroke: PencilKit gives one rebuilt from portable ink a new id.
+    private static func rows(_ drawing: PKDrawing) -> [Int] {
+        drawing.strokes.compactMap { $0.path.first.map { Int($0.location.y.rounded()) } }.sorted()
+    }
+
+    // What the web app does: read the portable ink, add a stroke, write it back marked as the web's.
+    private static func webAdds(_ stroke: PKStroke, to inkPath: String, at time: Date = Date().addingTimeInterval(1)) throws {
+        var ink = FakeEtchServer.files[inkPath].map { try? JSONDecoder().decode(PortableInk.self, from: $0.data) } ?? nil
+        ink = ink ?? PortableInk(drawing: PKDrawing())
+        ink!.strokes += PortableInk(drawing: PKDrawing(strokes: [stroke])).strokes
+        FakeEtchServer.files[inkPath] = .init(data: try JSONEncoder().encode(ink!), etag: "\"web-\(UUID().uuidString)\"", modified: time, writer: "web")
+    }
+
+    @Test func aPageTheWebEditedReadsBackAsItsInk() async throws {
+        let remote = remote(session())
+        let drawing = "notebooks/N1/drawings/P1.drawing", ink = "notebooks/N1/drawings/P1.ink.json"
+        _ = try await remote.write(PKDrawing(strokes: [Self.stroke(y: 20)]).dataRepresentation(), to: drawing)
+        let original = try PKDrawing(data: try #require(FakeEtchServer.files[drawing]).data)
+        try Self.webAdds(Self.stroke(y: 60), to: ink)
+
+        let listed = try await remote.listFiles()
+        #expect(listed[drawing]?.stamp == listed[ink]?.stamp, "the page shows as changed, with the web's stamp")
+        let back = try PKDrawing(data: try await remote.read(drawing))
+        #expect(Self.rows(back) == [20, 60], "the web's stroke joins the page")
+        #expect(back.strokes.first?.id == original.strokes.first?.id, "the stroke the web kept keeps its id, so the merge sees one stroke")
+    }
+
+    @Test func theIPadsOwnMirrorIsntTakenForAWebEdit() async throws {
+        let remote = remote(session())
+        let drawing = "notebooks/N1/drawings/P1.drawing"
+        let page = PKDrawing(strokes: [Self.stroke(y: 20)]).dataRepresentation()
+        _ = try await remote.write(page, to: drawing)
+        let listed = try await remote.listFiles()
+        #expect(listed[drawing]?.stamp?.size == page.count, "its own stamp, not the mirror's")
+        #expect(try await remote.read(drawing) == page, "the PencilKit file itself, untouched")
+    }
+
+    @Test func aWebEditTheIPadAlreadyWroteOverIsLeftForTheMirrorRepair() async throws {
+        let remote = remote(session())
+        let drawing = "notebooks/N1/drawings/P1.drawing", ink = "notebooks/N1/drawings/P1.ink.json"
+        let page = PKDrawing(strokes: [Self.stroke(y: 20)]).dataRepresentation()
+        _ = try await remote.write(page, to: drawing)
+        try Self.webAdds(Self.stroke(y: 60), to: ink, at: Date(timeIntervalSinceNow: -60))
+        #expect(try await remote.read(drawing) == page)
+        _ = try await remote.listFiles()
+        #expect(FakeEtchServer.files[ink]?.writer == nil, "mirrored again from the newer PencilKit file")
+    }
+
+    @Test func aPageOnlyTheWebHasInkOnAppearsAsAPage() async throws {
+        let remote = remote(session())
+        let drawing = "notebooks/N1/drawings/P9.drawing"
+        try Self.webAdds(Self.stroke(y: 20), to: "notebooks/N1/drawings/P9.ink.json")
+        let listed = try await remote.listFiles()
+        #expect(listed[drawing] != nil)
+        #expect(try PKDrawing(data: try await remote.read(drawing)).strokes.count == 1)
+    }
+
+    @Test func unreadableWebInkLeavesThePageAsItWas() async throws {
+        let remote = remote(session())
+        let drawing = "notebooks/N1/drawings/P1.drawing"
+        let page = PKDrawing(strokes: [Self.stroke(y: 20)]).dataRepresentation()
+        _ = try await remote.write(page, to: drawing)
+        FakeEtchServer.files["notebooks/N1/drawings/P1.ink.json"] = .init(data: Data("{\"format\":\"other\"}".utf8), etag: "\"w\"", modified: Date().addingTimeInterval(1), writer: "web")
+        _ = try await remote.listFiles()
+        #expect(try await remote.read(drawing) == page)
+    }
+
+    @Test func aWebEditThatLandsDuringTheMirrorIsKeptAndMerged() async throws {
+        let remote = remote(session())
+        let drawing = "notebooks/N1/drawings/P1.drawing", ink = "notebooks/N1/drawings/P1.ink.json"
+        _ = try await remote.write(PKDrawing(strokes: [Self.stroke(y: 20)]).dataRepresentation(), to: drawing)
+        _ = try await remote.listFiles()
+        // The web writes between this iPad's listing and its next write of the page.
+        try Self.webAdds(Self.stroke(y: 90), to: ink)
+        _ = try await remote.write(PKDrawing(strokes: [Self.stroke(y: 20), Self.stroke(y: 40)]).dataRepresentation(), to: drawing)
+        let mirror = try #require(FakeEtchServer.requests.last { $0.httpMethod == "PUT" && $0.url!.path.hasSuffix(".ink.json") })
+        #expect(mirror.value(forHTTPHeaderField: "if-match")?.hasPrefix("\"web-") == false, "sent over the version the listing saw")
+        #expect(FakeEtchServer.conflicts[ink]?.count == 1, "the web's edit is kept")
+
+        let listed = try await remote.listFiles()
+        #expect(listed[drawing]?.hasConflictVersions == true)
+        let versions = try await remote.conflictVersions(of: drawing)
+        #expect(try versions.map { Self.rows(try PKDrawing(data: $0)) }.contains([20, 90]), "the web's version, with its stroke")
+        try await remote.markConflictVersionsResolved(of: drawing)
+        #expect(FakeEtchServer.conflicts[ink] == nil)
+    }
+
+    @Test func theWebsStrokeReachesTheIPadAndAnotherDeviceThroughSync() async throws {
+        let session = session()
+        let notebook = Notebook.make(name: "Web", now: Self.day)
+        let page = notebook.pages[0].id
+        let a = device("A", session, LibrarySnapshot(notebooks: [notebook]))
+        let mine = Self.stroke(y: 20)
+        await a.local.draw(PKDrawing(strokes: [mine]).dataRepresentation(), notebookID: notebook.id, pageID: page)
+        _ = try await a.engine.run(safePoint: true)
+
+        let inkPath = "notebooks/\(notebook.id.uuidString)/drawings/\(page.uuidString).ink.json"
+        try Self.webAdds(Self.stroke(y: 70), to: inkPath)
+        // Meanwhile the iPad writes on the same page.
+        let alsoMine = Self.stroke(y: 120)
+        await a.local.draw(PKDrawing(strokes: [mine, alsoMine]).dataRepresentation(), notebookID: notebook.id, pageID: page)
+        let round = try await a.engine.run(safePoint: true)
+        #expect(round.isComplete, "\(round)")
+
+        let merged = try PKDrawing(data: try #require(await a.local.drawing(notebook.id, page)))
+        #expect(Self.rows(merged) == [20, 70, 120], "both sides' strokes on the iPad, none twice")
+        #expect(Set(merged.strokes.map(\.id)).isSuperset(of: [mine.id, alsoMine.id]), "the iPad's own strokes keep their ids")
+        let mirrored = try PortableInk.drawing(from: try #require(FakeEtchServer.files[inkPath]).data)
+        #expect(Self.rows(mirrored) == [20, 70, 120], "and on the web")
+        #expect(FakeEtchServer.files[inkPath]?.writer == nil, "the iPad's write clears the web's mark")
+
+        let b = device("B", session)
+        _ = try await b.engine.run(safePoint: true)
+        let pulled = try PKDrawing(data: try #require(await b.local.drawing(notebook.id, page)))
+        #expect(Self.rows(pulled) == [20, 70, 120])
+        #expect(Set(pulled.strokes.map(\.id)) == Set(merged.strokes.map(\.id)), "the same strokes on both devices")
     }
 }
