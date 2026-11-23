@@ -71,6 +71,24 @@ enum InkMerge {
         return merged
     }
 
+    // Every stroke of `extra` that `current` lacks, after the stroke it followed in `extra`; a stroke both hold keeps
+    // `current`'s version. Nothing is taken away.
+    static func adding(_ extra: PKDrawing, to current: PKDrawing) -> PKDrawing {
+        var strokes = current.strokes
+        var present = Set(strokes.map(\.id))
+        let order = extra.strokes.map(\.id)
+        for (index, stroke) in extra.strokes.enumerated() where !present.contains(stroke.id) {
+            let anchor = order[..<index].last { present.contains($0) }
+            let position = anchor.flatMap { anchor in strokes.firstIndex { $0.id == anchor } }.map { $0 + 1 } ?? strokes.count
+            strokes.insert(stroke, at: position)
+            present.insert(stroke.id)
+        }
+        if strokes.count != current.strokes.count {
+            logger.info("Added \(strokes.count - current.strokes.count) strokes from a set-aside write")
+        }
+        return PKDrawing(strokes: strokes)
+    }
+
     // Undo and redo on a shared page put back only what the step changed, so strokes the other person wrote since stay.
     // `target` is what the step goes back (or forward) to, `source` what it left.
     static func replay(to target: PKDrawing, from source: PKDrawing, onto current: PKDrawing) -> PKDrawing {

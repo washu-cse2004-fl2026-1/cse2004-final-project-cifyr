@@ -1167,6 +1167,38 @@ struct SharedInkMergeTests {
         #expect(try ids(await a.local.drawing(notebook.id, page)) == Set((mine + lost).map(\.id)))
     }
 
+    // Both devices write the same page in one round; the server keeps the later write and sets the earlier aside. The
+    // device whose write was set aside had already counted its own stroke as synced, and lost it.
+    @Test func aSetAsideWriteMissingAStrokeThisDeviceSyncedDoesntEraseIt() async throws {
+        let remote = MemoryRemote()
+        var notebook = Notebook.make(name: "Lab", now: day)
+        notebook.isShared = true
+        let page = notebook.pages[0].id
+        let path = SyncPaths.drawing(notebook.id, page)
+        let base = strokes("ab", x: 100), ipad = strokes("i", x: 300), phone = strokes("p", x: 500)
+        let a = SyncDevice("A", remote, LibrarySnapshot(notebooks: [notebook]))
+        await a.local.draw(data(base), notebookID: notebook.id, pageID: page)
+        try await a.sync()
+        await a.local.draw(data(base + ipad), notebookID: notebook.id, pageID: page)
+        try await a.sync()
+        // The phone's write lands over it without having seen it: current is the phone's, the iPad's is set aside.
+        await remote.put(data(base + phone), at: path)
+        await remote.setConflictVersions([data(base + ipad)], for: path)
+
+        try await a.sync()
+        let merged = try ids(await a.local.drawing(notebook.id, page))
+        #expect(merged == Set((base + ipad + phone).map(\.id)), "the iPad keeps its own stroke and gains the phone's")
+        #expect(try ids(await remote.data(path)) == merged)
+    }
+
+    @Test func addingNeverTakesAStrokeAway() {
+        let current = PKDrawing(strokes: strokes("ab", x: 100))
+        let extra = PKDrawing(strokes: [current.strokes[0]] + strokes("z", x: 400))
+        let added = InkMerge.adding(extra, to: current)
+        #expect(added.strokes.map(\.id) == [current.strokes[0].id] + extra.strokes.dropFirst().map(\.id) + current.strokes.dropFirst().map(\.id),
+                "kept in order, the new stroke after the one it followed")
+    }
+
     @Test func mergeRules() {
         let all = strokes("abcd", x: 100)
         let base = InkMerge.fingerprints(of: PKDrawing(strokes: all))

@@ -726,14 +726,19 @@ actor SyncEngine {
         let mine = try await local.readDrawing(notebookID: id, pageID: pageID).map { try PKDrawing(data: $0) } ?? PKDrawing()
         let theirs = plan.hashes[pageID]?.remote == nil ? PKDrawing() : try PKDrawing(data: await remote.read(path))
         let base = plan.baseStrokes[pageID]
-        var merged = InkMerge.merge(base: base, local: mine, remote: theirs)
+        // A set-aside write lost a race to the current one, which was written without seeing it: what it holds is
+        // added to the server's side, and nothing missing from it counts as erased. Merged against this device's base
+        // one by one, a version missing a stroke this device had synced erased that stroke (the iPad's own write, set
+        // aside, lost its newest stroke that way).
+        var remoteSide = theirs
         for version in plan.versionMerges[pageID] ?? [] {
             guard let other = try? PKDrawing(data: version) else {
                 logger.error("A set-aside write of page \(pageID.uuidString, privacy: .public) doesn't read as ink; skipping it")
                 continue
             }
-            merged = InkMerge.merge(base: base, local: merged, remote: other)
+            remoteSide = InkMerge.adding(other, to: remoteSide)
         }
+        let merged = InkMerge.merge(base: base, local: mine, remote: remoteSide)
         let data = merged.dataRepresentation()
         guard await local.drawingStamp(notebookID: id, pageID: pageID) == stamp else {
             logger.notice("Shared page \(pageID.uuidString, privacy: .public) was saved here while merging; merging it next round")
