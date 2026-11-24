@@ -14,6 +14,8 @@ final class PencilTouchObserver: UIGestureRecognizer {
 
     var onTouchBegan: () -> Void = {}
     var onTouchEnded: (Touch) -> Void = { _ in }
+    // The first finger's touch let go because a second finger came down: no lift will be reported for it.
+    var onTouchAbandoned: () -> Void = {}
     var onHold: ([CGPoint]) -> Void = { _ in }
     var onHoldReleased: () -> Void = {}
     // Moving on after a hold; true when the snapped shape follows the tip, so the hold stays.
@@ -55,6 +57,8 @@ final class PencilTouchObserver: UIGestureRecognizer {
             if holdFired { onHoldReleased() }
             holdFired = false
             onPoints([], true)
+            // Without this the page thought the pen was still down and refused the scroll the two fingers began.
+            onTouchAbandoned()
             state = .failed
             return
         }

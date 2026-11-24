@@ -212,6 +212,7 @@ final class PagedNotebookCanvasContainerView: UIView {
         pencilTouches.delegate = self
         pencilTouches.onTouchBegan = { [weak self] in self?.pencilTouchBegan() }
         pencilTouches.onTouchEnded = { [weak self] touch in self?.pencilTouchEnded(touch) }
+        pencilTouches.onTouchAbandoned = { [weak self] in self?.pencilTouchAbandoned() }
         pencilTouches.onHold = { [weak self] points in self?.pencilHeld(points) }
         pencilTouches.onDrawing = { [weak self] points in self?.pencilDrawing(points) }
         pencilTouches.onPoints = { [weak self] points, ended in self?.livePoints(points, ended: ended) }
@@ -248,7 +249,8 @@ final class PagedNotebookCanvasContainerView: UIView {
         }
         scrollView.pencilHoldsScroll = { [weak self] in
             guard let self else { return nil }
-            if self.isPencilDown { return "the Pencil is down" }
+            // A finger that is the pen can't scroll alone: the page's pan needs two fingers then, which is a scroll.
+            if self.isPencilDown, !self.configuration.fingerDrawing { return "the Pencil is down" }
             return self.isPencilHovering ? "the Pencil is hovering" : nil
         }
 
@@ -386,6 +388,16 @@ final class PagedNotebookCanvasContainerView: UIView {
         guard let page = livePointsPage else { return }
         let converted = points.compactMap { pagePoint(for: $0, on: page) }
         if !converted.isEmpty { onLivePoints(page, converted, false) }
+    }
+
+    func page(under point: CGPoint, of pageID: UUID) -> (pageID: UUID, point: CGPoint)? {
+        guard let source = pageViews[pageID] else { return nil }
+        let viewPoint = convert(point, from: source)
+        for (id, surface) in pageViews {
+            let onPage = surface.convert(viewPoint, from: self)
+            if surface.bounds.contains(onPage) { return (id, onPage) }
+        }
+        return nil
     }
 
     func pagePoint(for viewPoint: CGPoint, on pageID: UUID) -> CGPoint? {

@@ -37,6 +37,8 @@ final class InkGestureSession: ObservableObject {
         var isInkInFlight: () -> Bool = { false }
         // False until the page's stored ink is read; until then `drawing` holds only part of the page.
         var isLoaded: (UUID) -> Bool = { _ in true }
+        // The page under a point of another page and where it falls there, so a drag can carry ink across pages.
+        var pageUnder: (_ point: CGPoint, _ pageID: UUID) -> (pageID: UUID, point: CGPoint)? = { _, _ in nil }
         // The page shows a PDF page or picture, so an empty loop on it can pick out part of it.
         var hasBackground: (UUID) -> Bool = { _ in false }
         // Reads math the device can't work out from a picture of it; nil when no Anthropic key is saved, so no
@@ -619,7 +621,13 @@ final class InkGestureSession: ObservableObject {
     }
 
     func fingerTap(pageID: UUID?, point: CGPoint) async {
-        if fingerIsPen { lastFingerTap = (pageID, point, environment.now()) }
+        if fingerIsPen {
+            // The tap is also a dot of ink. With nothing waiting for a tap it's only a dot: an i's dot, a period, the
+            // second dot of a colon. Remembered as a tap, the dot was taken off the page (and could untick a box or
+            // pick up a drawn shape nearby), so writing on the phone lost its dots (found in review, 2026-11-23).
+            guard isDictating || menu != nil || selection != nil || proposal != nil else { return }
+            lastFingerTap = (pageID, point, environment.now())
+        }
         if isDictating {
             stopDictation(reason: "Stopped listening")
             return

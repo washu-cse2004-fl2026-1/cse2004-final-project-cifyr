@@ -39,6 +39,11 @@ final class NotebookCanvasController: ObservableObject {
         containerView?.pagePoint(for: viewPoint, on: pageID)
     }
 
+    // The page under a point of another page, and where that point falls on it; nil off every page.
+    func page(under point: CGPoint, of pageID: UUID) -> (pageID: UUID, point: CGPoint)? {
+        containerView?.page(under: point, of: pageID)
+    }
+
     func visibleRect(on pageID: UUID) -> CGRect? {
         containerView?.visibleRect(on: pageID)
     }

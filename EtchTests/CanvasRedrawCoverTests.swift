@@ -44,12 +44,31 @@ struct CanvasRedrawCoverTests {
         #expect(abs(cover.frame.minX - surface.canvasView.frame.minX) < 1 && abs(cover.frame.minY - surface.canvasView.frame.minY) < 1,
                 "\(cover.frame) vs \(surface.canvasView.frame)")
 
-        try await Task.sleep(for: .milliseconds(300))
+        try await Task.sleep(for: .milliseconds(50))
         #expect(surface.redrawCover != nil, "still covering while PencilKit redraws")
-        try await Task.sleep(for: .milliseconds(450))
-        #expect(surface.redrawCover == nil)
+        for _ in 0..<40 where surface.redrawCover != nil { try await Task.sleep(for: .milliseconds(100)) }
+        #expect(surface.redrawCover == nil, "uncovered once the tiles are drawn, at most a few seconds on")
         try await Task.sleep(for: .milliseconds(300))
         #expect(cover.superview == nil, "faded out and gone")
+    }
+
+    // Reported again 2026-11-23: a fixed 600 ms hold faded the still while a zoomed-in page was still blank.
+    @Test func theStillStaysUntilEveryInkedTileIsDrawn() {
+        #expect(!NotebookPageSurfaceView.redrawFinished(elapsed: .milliseconds(100), blankTiles: 0), "never before the minimum hold")
+        #expect(!NotebookPageSurfaceView.redrawFinished(elapsed: .milliseconds(900), blankTiles: 2), "not while a tile under ink is blank")
+        #expect(NotebookPageSurfaceView.redrawFinished(elapsed: .milliseconds(200), blankTiles: 0))
+        #expect(NotebookPageSurfaceView.redrawFinished(elapsed: .seconds(3), blankTiles: 2), "but not forever")
+    }
+
+    @Test func inkAddedWhileCoveredKeepsTheStill() async throws {
+        let (window, _, surface) = try await shownPage()
+        defer { window.isHidden = true }
+        surface.setRenderZoom(surface.renderZoom * 1.8)
+        surface.layoutIfNeeded()
+        let cover = try #require(surface.redrawCover)
+        let more = InkGestureSynthesizer.line(from: CGPoint(x: 100, y: 700), to: CGPoint(x: 500, y: 720))
+        surface.setDrawing(PKDrawing(strokes: surface.drawing.strokes + [more]))
+        #expect(surface.redrawCover === cover, "a stroke added draws over the still; taking the still away flashed the page")
     }
 
     @Test func aSecondRezoomWhileCoveredKeepsTheFirstStill() async throws {

@@ -56,9 +56,41 @@ import Testing
     @Test func aFingerTapJustHandledTakesItsDotWithIt() async throws {
         let harness = phoneHarness()
         harness.session.fingerIsPen = true
+        let word = InkGestureSynthesizer.handwriting("hi", origin: CGPoint(x: 100, y: 200), style: .neat)
+        harness.pencil(word)
+        harness.session.selection = InkGestureSelection(pageID: harness.pageID, strokeIDs: Set(word.map(\.id)), bounds: PKDrawing(strokes: word).bounds)
         await harness.session.fingerTap(pageID: harness.pageID, point: CGPoint(x: 400, y: 600))
+        #expect(harness.session.selection == nil, "the tap set the selection down")
         harness.pencil([InkGestureSynthesizer.tap(at: CGPoint(x: 401, y: 601))])
-        #expect(harness.drawing.strokes.isEmpty, "the dot that came with the tap is gone")
+        #expect(harness.drawing.strokes.count == word.count, "the dot that came with the tap is gone")
+    }
+
+    // Found in review (2026-11-23): every phone tap was remembered, so the dot it made, and a second dot just after
+    // (a colon, an umlaut), was taken off the page.
+    @Test func dotsWithNothingWaitingStayWhateverTheTapRecognizerSaw() async throws {
+        let harness = phoneHarness()
+        harness.session.selectsWritingOnTap = false
+        harness.session.fingerIsPen = true
+        for (index, point) in [CGPoint(x: 400, y: 600), CGPoint(x: 400, y: 615)].enumerated() {
+            await harness.session.fingerTap(pageID: harness.pageID, point: point)
+            harness.pencil([InkGestureSynthesizer.tap(at: point)])
+            harness.now += 0.2
+            #expect(harness.drawing.strokes.count == index + 1, "a colon's dots both stay")
+        }
+    }
+
+    @Test func aDotBesideADrawnBoxDoesntPickTheBoxUp() async throws {
+        let harness = phoneHarness()
+        harness.session.selectsWritingOnTap = false
+        harness.session.fingerIsPen = true
+        let box = InkGestureSynthesizer.polyline([CGPoint(x: 100, y: 100), CGPoint(x: 400, y: 100), CGPoint(x: 400, y: 300),
+                                                  CGPoint(x: 100, y: 300), CGPoint(x: 100, y: 102)])
+        harness.pencil([box])
+        harness.session.flushDeferred()
+        harness.session.dismissProposal(reason: "test box")
+        let point = CGPoint(x: 250, y: 296)
+        await harness.session.fingerTap(pageID: harness.pageID, point: point)
+        #expect(harness.session.selection == nil, "a period written inside a box is a period")
     }
 
     @Test func aFingerLoopSelectsOnThePhoneAsThePencilDoes() async throws {

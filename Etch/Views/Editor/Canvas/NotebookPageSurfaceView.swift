@@ -218,7 +218,7 @@ final class NotebookPageSurfaceView: UIView, UIPencilInteractionDelegate {
             || abs(offset.x - (area.minX + inkShift) * zoom) > 0.5 || abs(offset.y - (area.minY + inkShift) * zoom) > 0.5
         if rezooms || windowMoves {
             let change = rezooms ? "zoom \(canvasView.zoomScale) -> \(zoom)" : "window moved to \(area.debugDescription)"
-            Logger(subsystem: "com.cadenwarren.etch", category: "canvas").debug("Page \(self.pageID.uuidString, privacy: .public) canvas \(change, privacy: .public); \(self.canvasView.drawing.strokes.count) strokes")
+            Logger(subsystem: "com.cadenwarren.etch", category: "canvas").notice("Page \(self.pageID.uuidString, privacy: .public) canvas \(change, privacy: .public); \(self.canvasView.drawing.strokes.count) strokes")
             coverRedraw(reason: rezooms ? "zoom \(canvasView.zoomScale) -> \(zoom)" : "canvas window moved")
         }
         if canvasView.zoomScale != zoom || canvasView.minimumZoomScale != zoom || canvasView.maximumZoomScale != zoom {
@@ -238,8 +238,16 @@ final class NotebookPageSurfaceView: UIView, UIPencilInteractionDelegate {
 
     // PencilKit redraws every stroke when its zoom or size changes, blank until it's done, so the page flashed after a
     // pinch (or at the next lift, when the Pencil was down as the zoom settled). A still of the ink on screen sits under
-    // the canvas meanwhile. PencilKit's canvasViewDidFinishRendering doesn't come for a rezoom, so it's held for a time.
-    static let redrawHold: Duration = .milliseconds(600)
+    // the canvas meanwhile. PencilKit's canvasViewDidFinishRendering doesn't come for a rezoom, so the still stays until
+    // every inked tile on screen has its picture again. A fixed 600 ms wasn't enough for a full page zoomed in on an
+    // iPad Air: the still faded while tiles were blank (reported again 2026-11-23, "flickers a lot" after zooming).
+    static let redrawMinimumHold: Duration = .milliseconds(150)
+    static let redrawMaximumHold: Duration = .seconds(3)
+    static let redrawPoll: Duration = .milliseconds(100)
+
+    static func redrawFinished(elapsed: Duration, blankTiles: Int) -> Bool {
+        elapsed >= redrawMaximumHold || (elapsed >= redrawMinimumHold && blankTiles == 0)
+    }
     private(set) var redrawCover: UIView?
     private var redrawCoverTimeout: Task<Void, Never>?
 
@@ -257,10 +265,21 @@ final class NotebookPageSurfaceView: UIView, UIPencilInteractionDelegate {
         redrawCover = still
         Logger(subsystem: "com.cadenwarren.etch", category: "canvas").debug("Page \(self.pageID.uuidString, privacy: .public) redraws (\(reason, privacy: .public)); covering \(onScreen.debugDescription, privacy: .public) until it's done")
         redrawCoverTimeout?.cancel()
+        let started = ContinuousClock.now
         redrawCoverTimeout = Task { @MainActor [weak self] in
-            try? await Task.sleep(for: Self.redrawHold)
-            guard !Task.isCancelled else { return }
-            self?.uncoverRedraw(reason: "redraw had time to finish")
+            while !Task.isCancelled {
+                try? await Task.sleep(for: Self.redrawPoll)
+                guard let self, !Task.isCancelled else { return }
+                let elapsed = ContinuousClock.now - started
+                let ink = self.canvasView.drawing.strokes.map(\.renderBounds)
+                let blank = Self.blankInkedTiles(in: self.canvasView.layer, ink: ink, window: self.window?.layer).count
+                guard Self.redrawFinished(elapsed: elapsed, blankTiles: blank) else { continue }
+                if blank > 0 {
+                    Logger(subsystem: "com.cadenwarren.etch", category: "canvas").notice("Page \(self.pageID.uuidString, privacy: .public) still had \(blank) blank inked tiles after \(elapsed, privacy: .public); uncovering anyway")
+                }
+                self.uncoverRedraw(reason: blank == 0 ? "every inked tile drawn after \(elapsed)" : "held as long as it may")
+                return
+            }
         }
     }
 
@@ -328,7 +347,10 @@ final class NotebookPageSurfaceView: UIView, UIPencilInteractionDelegate {
     func setDrawing(_ drawing: PKDrawing) {
         let shown = self.drawing
         appliedDrawing = drawing
-        uncoverRedraw(reason: "the page's ink was replaced")
+        // New strokes draw over the still; a stroke taken away would show through it, so that uncovers.
+        let shownIDs = Set(shown.strokes.map(\.id))
+        let keepsEveryStroke = shownIDs.isSubset(of: Set(drawing.strokes.map(\.id)))
+        if redrawCover != nil, !keepsEveryStroke { uncoverRedraw(reason: "the page's ink was replaced") }
         isApplyingDrawing = true
         // A PKDrawing carries its edit history and merges with newer versions of itself: an undo that puts back an
         // older copy gets merged with the canvas's state on the next stroke, and the undone ink returns. A new drawing
@@ -366,8 +388,13 @@ final class NotebookPageSurfaceView: UIView, UIPencilInteractionDelegate {
     // and a reweight (UI tests, 2026-11-20). A while after the ink changes, a tile on screen that ink crosses but that
     // has no picture is redrawn by re-zooming the canvas a hair, which redraws every tile under the redraw cover.
     static let tileCheckDelay: Duration = .milliseconds(1500)
+    // A tile still being drawn isn't one left blank: the same tiles must be blank at two checks in a row, and a page
+    // redraws this way at most once in `retileInterval`, since each redraw is a flash risk of its own.
+    static let retileInterval: TimeInterval = 10
     private(set) var retileNudge: CGFloat = 1
     private var tileCheck: Task<Void, Never>?
+    private var blankAtLastCheck: [CGRect] = []
+    private var lastRetileAt: TimeInterval = -.infinity
 
     private func scheduleTileCheck() {
         tileCheck?.cancel()
@@ -385,8 +412,18 @@ final class NotebookPageSurfaceView: UIView, UIPencilInteractionDelegate {
         let ink = canvasView.drawing.strokes.map(\.renderBounds)
         guard !ink.isEmpty else { return [] }
         let blank = Self.blankInkedTiles(in: canvasView.layer, ink: ink, window: window?.layer)
+        let seenBefore = !blank.isEmpty && Set(blank).isSubset(of: Set(blankAtLastCheck))
+        blankAtLastCheck = blank
         guard !blank.isEmpty else { return [] }
+        let now = ProcessInfo.processInfo.systemUptime
+        guard seenBefore, now - lastRetileAt >= Self.retileInterval else {
+            Logger(subsystem: "com.cadenwarren.etch", category: "canvas").notice("Page \(self.pageID.uuidString, privacy: .public): \(blank.count) inked tile(s) without a picture; \(seenBefore ? "redrawn lately, waiting" : "checking again before redrawing", privacy: .public)")
+            scheduleTileCheck()
+            return []
+        }
         Logger(subsystem: "com.cadenwarren.etch", category: "canvas").notice("Page \(self.pageID.uuidString, privacy: .public): PencilKit left \(blank.count) inked tile(s) without a picture \(blank.map(\.debugDescription).joined(separator: " "), privacy: .public); redrawing")
+        lastRetileAt = now
+        blankAtLastCheck = []
         retile()
         return blank
     }

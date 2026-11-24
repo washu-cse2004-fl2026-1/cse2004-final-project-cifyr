@@ -86,6 +86,18 @@ extension PagedNotebookCanvasContainerView: PKCanvasViewDelegate {
         }
     }
 
+    // On the phone a finger is the pen: a second finger turns its touch into a scroll or pinch, which a page that still
+    // thought the pen was down refused (pencilHoldsScroll), so two-finger scrolling stuck until the next lift.
+    func pencilTouchAbandoned() {
+        guard isPencilDown else { return }
+        logger.info("A second finger came down; the first finger's touch is a scroll or pinch now, not ink")
+        isPencilDown = false
+        PencilActivity.ended(at: ProcessInfo.processInfo.systemUptime)
+        onPencilActivity(false)
+        showScrollIndicatorAfterWriting()
+        if renderScaleWaitsForLift { updateRenderScale() }
+    }
+
     func pencilTouchEnded(_ touch: PencilTouchObserver.Touch) {
         placeLiveShape()
         isPencilDown = false

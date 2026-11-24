@@ -6,6 +6,23 @@ import Testing
 // Drives the full write -> loop -> glow -> finger tap loop with synthesized Pencil strokes and the real PencilKit recognizer.
 @MainActor
 struct InkGestureSessionTests {
+    // Found in review (2026-11-23), the same as circled math: a circled command word couldn't be dragged, only used up.
+    @Test func aCircledCommandWordCanStillBeDraggedAway() async throws {
+        let harness = GestureHarness(recognizer: DelayedRecognizer(text: "red", delay: .milliseconds(5)))
+        let word = await harness.writeAndCircleAt("red")
+        guard case .semantic = harness.session.proposal?.proposal.kind else {
+            Issue.record("expected the command, got \(String(describing: harness.session.proposal?.proposal.kind))")
+            return
+        }
+        #expect(harness.session.pendingSelection?.strokeIDs == Set(word.map(\.id)), "a finger can take the word")
+        harness.session.grabPendingSelection()
+        #expect(harness.session.adoptGrabbedSelection(draggedBy: 40))
+        harness.session.moveSelection(by: CGPoint(x: 0, y: 200), finished: true)
+        #expect(harness.drawing.strokes.count == word.count, "moved, not used up, and the loop is gone")
+        #expect(abs(PKDrawing(strokes: harness.drawing.strokes).bounds.minY - (InkGestureSynthesizer.bounds(of: word).minY + 200)) < 4)
+        #expect(harness.session.proposal == nil)
+    }
+
     @Test(arguments: [0, 1, 2])
     func circledColorWordTurnsIntoAButtonThatSetsTheColor(styleIndex: Int) async throws {
         let harness = GestureHarness()
@@ -1565,6 +1582,15 @@ final class GestureHarness {
     }
 
     @discardableResult
+    func writeAndCircleAt(_ text: String) async -> [PKStroke] {
+        let strokes = InkGestureSynthesizer.handwriting(text, origin: CGPoint(x: 120, y: 200))
+        pencil(strokes)
+        session.flushDeferred()
+        pencil([InkGestureSynthesizer.loop(around: InkGestureSynthesizer.bounds(of: strokes))])
+        await waitForRecognition()
+        return strokes
+    }
+
     func writeAndCircle(_ text: String, style: InkGestureSynthesizer.Style = .neat) async -> InkGestureActiveProposal? {
         let strokes = InkGestureSynthesizer.handwriting(text, origin: CGPoint(x: 120, y: 200), style: style)
         pencil(strokes)

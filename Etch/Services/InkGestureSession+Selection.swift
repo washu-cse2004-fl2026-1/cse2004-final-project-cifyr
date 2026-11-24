@@ -268,8 +268,7 @@ extension InkGestureSession {
     // Makes the waiting loop a real selection, as a tap on it would, so a finger drag or button acts at once.
     @discardableResult
     func adoptPendingSelection() -> Bool {
-        guard selection == nil, pendingSelection != nil, let current = proposal,
-              case .selection(let ids) = current.proposal.kind else { return false }
+        guard selection == nil, pendingSelection != nil, let current = proposal, let ids = Self.loopedInk(of: current) else { return false }
         logger.info("Finger used the looped ink directly; selecting it")
         trace.log("confirm", pageID: current.pageID, fields: ["kind": "selection", "via": "direct"])
         beginSelection(ids, from: current)
@@ -328,6 +327,9 @@ extension InkGestureSession {
         let placed = !moved ? drag.originals : drag.originals.map {
             drag.reshapes && !ShapeFill.isFill($0) ? Self.reshaped($0, by: drag.transform) : Self.copy($0, transformedBy: drag.transform)
         }
+        if moved, let target = page(droppedOn: drag) {
+            return carry(drag, placed: placed, to: target)
+        }
         if moved { followTypedBlocks(on: drag.pageID, from: drag.originals.map(\.id), to: placed.map(\.id)) }
         let current = environment.drawing(drag.pageID)
         if !placed.isEmpty { environment.applyDrawing(PKDrawing(strokes: current.strokes + placed), drag.pageID) }
@@ -358,9 +360,83 @@ extension InkGestureSession {
         return (drag.pageID, placed)
     }
 
+    // Dragged so its middle sits on another page (loaded, so its ink is all there): the page it goes to, and how far
+    // its points move to get there.
+    private func page(droppedOn drag: SelectionDrag) -> (pageID: UUID, offset: CGPoint)? {
+        let center = CGPoint(x: drag.bounds.midX, y: drag.bounds.midY).applying(drag.transform)
+        guard let under = environment.pageUnder(center, drag.pageID), under.pageID != drag.pageID else { return nil }
+        guard environment.isLoaded(under.pageID) else {
+            logger.info("Dropped over page \(under.pageID.uuidString, privacy: .public), whose ink hasn't loaded; keeping it on its own page")
+            return nil
+        }
+        return (under.pageID, CGPoint(x: under.point.x - center.x, y: under.point.y - center.y))
+    }
+
+    // Asked on the iPad (2026-11-23): a picture captured in the app couldn't be moved to another page. Ink and
+    // pictures dropped on another page move there, as one undo step across both pages, and stay selected there.
+    private func carry(_ drag: SelectionDrag, placed: [PKStroke], to target: (pageID: UUID, offset: CGPoint)) -> (pageID: UUID, strokes: [PKStroke]) {
+        let shift = CGAffineTransform(translationX: target.offset.x, y: target.offset.y)
+        let carried = placed.map { Self.copy($0, transformedBy: shift) }
+        let liftedIDs = Set(drag.originals.map(\.id))
+        let sourceAfter = environment.drawing(drag.pageID)
+        let sourceUntouched = sourceAfter.strokes.map(\.id) == drag.pageBefore.strokes.map(\.id).filter { !liftedIDs.contains($0) }
+        let sourceBefore = sourceUntouched ? drag.pageBefore : PKDrawing(strokes: sourceAfter.strokes + drag.originals)
+        let targetBefore = environment.drawing(target.pageID)
+        let targetAfter = PKDrawing(strokes: targetBefore.strokes + carried)
+
+        let sourceImagesBefore = environment.images(drag.pageID)
+        let moving = sourceImagesBefore.compactMap { image in
+            drag.imageFrames[image.id].map { PageImage(id: image.id, filename: image.filename, frame: $0.applying(drag.transform).applying(shift)) }
+        }
+        let sourceImagesAfter = sourceImagesBefore.filter { drag.imageFrames[$0.id] == nil }
+        let targetImagesBefore = environment.images(target.pageID)
+        let targetImagesAfter = targetImagesBefore + moving
+
+        environment.dropLiftedInk()
+        // Saved again now the drag is over: while it ran, the page saved with the lifted ink still counted.
+        environment.applyDrawing(sourceAfter, drag.pageID)
+        if !carried.isEmpty { environment.applyDrawing(targetAfter, target.pageID) }
+        if !moving.isEmpty {
+            environment.setImages(sourceImagesAfter, drag.pageID, true)
+            environment.setImages(targetImagesAfter, target.pageID, true)
+        }
+        selection = Self.selection(of: Set(carried.map(\.id)), images: Set(moving.map(\.id)), in: PKDrawing(strokes: carried), placed: targetImagesAfter,
+                                   pageID: target.pageID)
+        logger.info("Moved \(carried.count) strokes and \(moving.count) images from page \(drag.pageID.uuidString, privacy: .public) to page \(target.pageID.uuidString, privacy: .public)")
+        trace.log("move-page", pageID: target.pageID, fields: ["from": drag.pageID.uuidString, "strokes": "\(carried.count)", "images": "\(moving.count)"])
+        let source = drag.pageID
+        history.record(name: drag.name) { [weak self] in
+            self?.replay(to: sourceBefore, from: sourceAfter, on: source)
+            self?.replay(to: targetBefore, from: targetAfter, on: target.pageID)
+            if !moving.isEmpty {
+                self?.environment.setImages(sourceImagesBefore, source, true)
+                self?.environment.setImages(targetImagesBefore, target.pageID, true)
+            }
+        } redo: { [weak self] in
+            self?.replay(to: sourceAfter, from: sourceBefore, on: source)
+            self?.replay(to: targetAfter, from: targetBefore, on: target.pageID)
+            if !moving.isEmpty {
+                self?.environment.setImages(sourceImagesAfter, source, true)
+                self?.environment.setImages(targetImagesAfter, target.pageID, true)
+            }
+        }
+        return (target.pageID, carried)
+    }
+
     // Ready while the handwriting is still being read, so a finger can grab the loop the moment it's drawn.
+    // The ink a loop went around: a plain selection, or a word that read as a command ("red", "undo"). Circled, a
+    // command word stays something a finger can drag away; before (found in review, 2026-11-23) the drag scrolled the
+    // page and only a tap, which used the word up, was left.
+    static func loopedInk(of current: InkGestureActiveProposal) -> Set<UUID>? {
+        switch current.proposal.kind {
+        case .selection(let ids): return ids
+        case .semantic where !current.selectedStrokeIDs.isEmpty: return current.selectedStrokeIDs
+        default: return nil
+        }
+    }
+
     func refreshPendingSelection() {
-        guard let current = proposal, case .selection(let ids) = current.proposal.kind else {
+        guard let current = proposal, let ids = Self.loopedInk(of: current) else {
             pendingSelection = nil
             return
         }

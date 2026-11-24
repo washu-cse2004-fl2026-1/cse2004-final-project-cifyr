@@ -86,7 +86,7 @@ struct InkGestureOverlay: View {
                              onExplain: { Task { await session.confirmProposal(explains: true) } })
                         .graphiteSketchIn(from: .leading, seed: "proposal")
                         .position(x: clampedX(rect.midX), y: max(92, rect.minY - 25))
-                } else if !proposal.isReading || proposal.mathStage == .working, session.pendingSelection == nil {
+                } else if !proposal.isReading || proposal.mathStage == .working, session.pendingSelection == nil || !proposal.proposal.kind.isSelection {
                     Button {
                         Task { await session.confirmProposal() }
                     } label: {
@@ -127,7 +127,9 @@ struct InkGestureOverlay: View {
                     .accessibilityLabel("Selected ink, drag to move, pinch to resize or turn")
 
                 // While the loop is still being read it may turn out to be a command, so the buttons wait for that.
-                if !dragging, shapeEdit.preview == nil, session.proposal?.isReading != true {
+                // A circled command word waits on its own scrap ("Tap for red"); the bar would sit on top of it.
+                let offersCommand = session.selection == nil && session.proposal.map { !$0.proposal.kind.isSelection } == true
+                if !dragging, shapeEdit.preview == nil, session.proposal?.isReading != true, !offersCommand {
                     let fillable = session.fillableSelection
                     let style = session.selectionStyle
                     let isArea = session.selection?.isArea == true

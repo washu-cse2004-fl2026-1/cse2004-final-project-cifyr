@@ -18,7 +18,9 @@ extension PagedNotebookCanvasContainerView {
             view.center = CGPoint(x: area.midX, y: area.midY)
             view.isUserInteractionEnabled = false
             view.accessibilityElementsHidden = true
-            surface.addSubview(view)
+            // Over every page, so ink dragged down to the next page isn't hidden under it. Same scale as the page.
+            contentView.addSubview(view)
+            view.center = contentView.convert(view.center, from: surface)
             floating = view
         }
         lifted = (pageID, floating, area, images)
@@ -29,7 +31,7 @@ extension PagedNotebookCanvasContainerView {
         guard let lifted, let surface = pageViews[lifted.pageID] else { return }
         if let view = lifted.view {
             // center' = t(center) with the linear part as the view transform equals t applied to every point.
-            view.center = CGPoint(x: lifted.area.midX, y: lifted.area.midY).applying(transform)
+            view.center = contentView.convert(CGPoint(x: lifted.area.midX, y: lifted.area.midY).applying(transform), from: surface)
             view.transform = CGAffineTransform(a: transform.a, b: transform.b, c: transform.c, d: transform.d, tx: 0, ty: 0)
         }
         if !lifted.images.isEmpty {

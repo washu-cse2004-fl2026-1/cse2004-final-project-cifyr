@@ -132,6 +132,10 @@ final class NotebookScrollView: UIScrollView {
     var pencilHoldsScroll: () -> String? = { nil }
     private let logger = Logger(subsystem: "com.cadenwarren.etch", category: "canvas")
 
+    // One finger scrolling a zoomed page stays on the axis it started along. Two fingers are a pinch or the phone's
+    // pan, and follow the hand in any direction: locked, a pinch couldn't move the page while it zoomed (2026-11-23).
+    static func locksDirection(touches: Int) -> Bool { touches < 2 }
+
     private func isScrollGesture(_ recognizer: UIGestureRecognizer) -> Bool {
         recognizer === panGestureRecognizer || recognizer === pinchGestureRecognizer
     }
@@ -140,6 +144,13 @@ final class NotebookScrollView: UIScrollView {
         if gestureRecognizer === pinchGestureRecognizer {
             let touches = (0..<gestureRecognizer.numberOfTouches).map { gestureRecognizer.location(ofTouch: $0, in: superview) }
             if pinchBelongsElsewhere(touches) { return false }
+        }
+        if gestureRecognizer === panGestureRecognizer {
+            let locks = Self.locksDirection(touches: gestureRecognizer.numberOfTouches)
+            if isDirectionalLockEnabled != locks {
+                logger.debug("Scroll with \(gestureRecognizer.numberOfTouches) touches; direction lock \(locks ? "on" : "off", privacy: .public)")
+                isDirectionalLockEnabled = locks
+            }
         }
         if isScrollGesture(gestureRecognizer) {
             if let reason = pencilHoldsScroll() {

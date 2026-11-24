@@ -868,6 +868,7 @@ struct NotebookEditorView: View {
             mathReader: { mathReader(explains: false) },
             explainingMathReader: { mathReader(explains: true) },
             prefetchesMath: { MathEngine.current().readsAhead },
+            pageUnder: { point, pageID in canvasController.page(under: point, of: pageID) },
             mathSecondLook: { MathEngine.current() == .ollama },
             warmMath: { warmMath() },
             handwriting: .shared,

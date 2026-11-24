@@ -52,6 +52,10 @@ extension PagedNotebookCanvasContainerView {
         logger.debug("Pencil \(hovering ? "hovering; scrolling waits until it leaves" : "stopped hovering; scrolling free", privacy: .public) at \(recognizer.location(in: self).debugDescription, privacy: .public)")
     }
 
+    // The Pencil writing keeps fingers from grabbing, pinching or tapping. Where the finger is the pen (the phone), the
+    // first finger of a pinch or a three-finger tap is the "pen", and holding the others back meant those never fired.
+    var pencilHoldsFingers: Bool { isPencilDown && !configuration.fingerDrawing }
+
     // Ends a pan or pinch already moving the page; one not running is left alone so a finger landing next still scrolls.
     func cancelRunningScrollGestures(reason: String) {
         for recognizer in [scrollView.panGestureRecognizer, scrollView.pinchGestureRecognizer].compactMap({ $0 })
@@ -182,7 +186,7 @@ extension PagedNotebookCanvasContainerView: UIGestureRecognizerDelegate {
             // A finger landing just after another (a pinch begun off the selection), or while the page scrolls, is part
             // of that gesture, not a grab. A thumb resting on the glass for longer doesn't count.
             let scrolling = [.began, .changed].contains(scrollView.panGestureRecognizer.state)
-            guard selectionPress.state == .possible, touch.type == .direct, !isPencilDown,
+            guard selectionPress.state == .possible, touch.type == .direct, !pencilHoldsFingers,
                   !(touch.majorRadius > Self.palmRadius && touch.timestamp - lastPencilLiftAt < Self.palmWindow),
                   !scrolling, !palmTouches.hasOtherFinger(than: touch, landedSince: touch.timestamp - 0.3),
                   selectionContains(touch.location(in: self)) else { return false }
@@ -193,7 +197,7 @@ extension PagedNotebookCanvasContainerView: UIGestureRecognizerDelegate {
             // Both fingers have to be on the selection, or on it while the first is already holding it.
             // A third finger is a three-finger tap for undo, not part of the pinch.
             guard gestureRecognizer.numberOfTouches < 2 else { return false }
-            let accepts = touch.type == .direct && !isPencilDown && (activeGrip != nil || activePinch != nil || selectionContains(touch.location(in: self)))
+            let accepts = touch.type == .direct && !pencilHoldsFingers && (activeGrip != nil || activePinch != nil || selectionContains(touch.location(in: self)))
             logger.debug("Selection \(gestureRecognizer === self.selectionPinch ? "pinch" : "rotation", privacy: .public) \(accepts ? "takes" : "skips", privacy: .public) a touch at \(touch.location(in: self).debugDescription, privacy: .public)")
             return accepts
         }
@@ -203,7 +207,7 @@ extension PagedNotebookCanvasContainerView: UIGestureRecognizerDelegate {
             logger.debug("Ignoring a \(touch.majorRadius) pt touch as a resting hand")
             return false
         }
-        if isPencilDown { return false }
+        if pencilHoldsFingers { return false }
         let key = ObjectIdentifier(gestureRecognizer)
         if gestureRecognizer.numberOfTouches == 0 || fingerTouchBeganAt[key] == nil || gestureRecognizer.state == .possible {
             fingerTouchBeganAt[key] = touch.timestamp
