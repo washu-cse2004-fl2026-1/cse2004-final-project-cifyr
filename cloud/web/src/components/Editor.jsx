@@ -768,12 +768,12 @@ export default function Editor({
     }
     const kind = touchTap({ fingers: n.fingers, duration: event.timeStamp - n.t0, travel: n.travel });
     if (kind === "undo") {
-      console.info("three-finger tap: undo");
+      console.info("two-finger tap: undo");
       undo();
       return;
     }
     if (kind === "redo") {
-      console.info("four-finger tap: redo");
+      console.info("three-finger tap: redo");
       redo();
       return;
     }

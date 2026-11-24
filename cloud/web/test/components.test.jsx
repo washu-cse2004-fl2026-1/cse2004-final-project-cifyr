@@ -288,7 +288,7 @@ describe("writing in a notebook", () => {
     expect(session.pageState(pageID).strokes[0].points.width).toBe(3.84);
   });
 
-  it("undoes with Ctrl-Z and a three-finger tap, and redoes with Shift-Ctrl-Z and four fingers", async () => {
+  it("undoes with Ctrl-Z and a two-finger tap, and redoes with Shift-Ctrl-Z and three fingers", async () => {
     const { session, pageID, workspace } = await openNotebook({ ink: [] });
     draw(workspace, "pen");
     fireEvent.keyDown(window, { key: "z", ctrlKey: true });
@@ -301,9 +301,9 @@ describe("writing in a notebook", () => {
       for (let i = 0; i < n; i++) fireEvent.pointerDown(workspace, { pointerId: 10 + i, pointerType: "touch", clientX: 400 + i * 30, clientY: 400 });
       for (let i = 0; i < n; i++) fireEvent.pointerUp(workspace, { pointerId: 10 + i, pointerType: "touch", clientX: 400 + i * 30, clientY: 400 });
     };
-    fingers(3);
+    fingers(2);
     expect(session.pageState(pageID).strokes).toHaveLength(0);
-    fingers(4);
+    fingers(3);
     expect(session.pageState(pageID).strokes).toHaveLength(1);
   });
 

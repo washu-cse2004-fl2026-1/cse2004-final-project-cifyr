@@ -640,7 +640,22 @@ struct WritingHandTests {
         #expect(PagedNotebookCanvasContainerView.isPalmTap(touches: 1, beganAt: lift + 5, pencilDown: true, lastPencilLiftAt: lift))
     }
 
-    // Three fingertips right after the Pencil lifts are an undo; the side of the hand lifting reads larger.
+    // Asked for on 2026-11-23: two fingers undo and three redo, as in other ink apps. A pinch held still also lifts as a
+    // two-finger tap, so only a quick one counts.
+    @Test func aQuickTwoFingerTapUndoesAndThreeRedo() {
+        #expect(PagedNotebookCanvasContainerView.historyTap(fingers: 2, held: 0.12) == .undo)
+        #expect(PagedNotebookCanvasContainerView.historyTap(fingers: 2, held: 0.8) == nil, "a pinch that rested without moving")
+        #expect(PagedNotebookCanvasContainerView.historyTap(fingers: 3, held: 0.5) == .redo)
+        #expect(PagedNotebookCanvasContainerView.historyTap(fingers: 4, held: 0.1) == nil)
+    }
+
+    @Test func aPalmBesideAFingerJustAfterWritingIsntAnUndo() {
+        let lift: TimeInterval = 100
+        #expect(PagedNotebookCanvasContainerView.isPalmTap(touches: 2, beganAt: lift + 0.4, pencilDown: false, lastPencilLiftAt: lift, largestRadius: 41.6))
+        #expect(!PagedNotebookCanvasContainerView.isPalmTap(touches: 2, beganAt: lift + 0.4, pencilDown: false, lastPencilLiftAt: lift, largestRadius: 20.8))
+    }
+
+    // Three fingertips right after the Pencil lifts are a history tap; the side of the hand lifting reads larger.
     @Test func threeFingertipsRightAfterWritingStillUndo() {
         let lift: TimeInterval = 100
         #expect(!PagedNotebookCanvasContainerView.isPalmTap(touches: 3, beganAt: lift + 0.4, pencilDown: false, lastPencilLiftAt: lift, largestRadius: 20.8))

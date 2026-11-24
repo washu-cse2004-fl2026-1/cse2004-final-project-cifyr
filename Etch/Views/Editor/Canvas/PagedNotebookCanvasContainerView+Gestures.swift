@@ -21,10 +21,10 @@ extension PagedNotebookCanvasContainerView {
     // iPads report a fingertip's majorRadius as about 10.4, 20.8 or 31.2 pt; the side of a hand reads larger.
     static let fingertipRadius: CGFloat = 32
 
-    // Three clearly fingertip-sized touches undo even right after writing; anything larger then is the hand lifting.
+    // Clearly fingertip-sized touches undo even right after writing; anything larger then is the hand lifting.
     static func isPalmTap(touches: Int, beganAt began: TimeInterval, pencilDown: Bool, lastPencilLiftAt: TimeInterval, largestRadius: CGFloat = .infinity) -> Bool {
         let fingertips = largestRadius <= fingertipRadius
-        return pencilDown || lastPencilLiftAt >= began - (touches >= 3 && !fingertips ? 0.6 : 0.15)
+        return pencilDown || lastPencilLiftAt >= began - (touches >= 2 && !fingertips ? 0.6 : 0.15)
     }
 
     // How long after a lift a palm-sized touch is still taken for the writing hand.
@@ -75,14 +75,29 @@ extension PagedNotebookCanvasContainerView {
         onEdgeSwipe()
     }
 
+    enum HistoryTap { case undo, redo }
+
+    // A quick two-finger tap undoes and three fingers redo; two fingers resting longer are a pinch that didn't move.
+    static func historyTap(fingers: Int, held: TimeInterval?) -> HistoryTap? {
+        switch fingers {
+        case 2: (held ?? 0) <= 0.3 ? .undo : nil
+        case 3: .redo
+        default: nil
+        }
+    }
+
     @objc func handleHistoryTap(_ recognizer: UITapGestureRecognizer) {
         guard recognizer.state == .ended, !isPalmTap(recognizer) else { return }
-        if recognizer.numberOfTouchesRequired == 3 {
-            logger.info("Three-finger tap: undo")
+        let held = fingerTouchBeganAt[ObjectIdentifier(recognizer)].map { ProcessInfo.processInfo.systemUptime - $0 }
+        switch Self.historyTap(fingers: recognizer.numberOfTouchesRequired, held: held) {
+        case .undo:
+            logger.info("Two-finger tap: undo")
             history.undo()
-        } else {
-            logger.info("Four-finger tap: redo")
+        case .redo:
+            logger.info("Three-finger tap: redo")
             history.redo()
+        case nil:
+            logger.debug("Two fingers rested \(held ?? 0) s without moving: a pinch held still, not an undo")
         }
     }
 
@@ -195,7 +210,7 @@ extension PagedNotebookCanvasContainerView: UIGestureRecognizerDelegate {
         }
         if gestureRecognizer === selectionPinch || gestureRecognizer === selectionRotation {
             // Both fingers have to be on the selection, or on it while the first is already holding it.
-            // A third finger is a three-finger tap for undo, not part of the pinch.
+            // A third finger is a three-finger tap for redo, not part of the pinch.
             guard gestureRecognizer.numberOfTouches < 2 else { return false }
             let accepts = touch.type == .direct && !pencilHoldsFingers && (activeGrip != nil || activePinch != nil || selectionContains(touch.location(in: self)))
             logger.debug("Selection \(gestureRecognizer === self.selectionPinch ? "pinch" : "rotation", privacy: .public) \(accepts ? "takes" : "skips", privacy: .public) a touch at \(touch.location(in: self).debugDescription, privacy: .public)")

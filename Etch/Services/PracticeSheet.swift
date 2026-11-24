@@ -18,7 +18,7 @@ enum PracticeSheet {
     }
 
     // Bump when the sheets change so existing practice notebooks get the new pages.
-    static let version = 8
+    static let version = 9
 
     static let pageSize = PageSize.portrait.cgSize
     static let rowHeight: CGFloat = 188
@@ -119,7 +119,7 @@ enum PracticeSheet {
                 ])
             } + [InkGestureSynthesizer.arrow(from: CGPoint(x: rect.minX + 90, y: rect.midY), to: CGPoint(x: rect.minX + 170, y: rect.midY))]
         },
-        Row(title: "Undo with fingers", detail: "Tap the page with three fingers to undo, four to redo. Undo on the island does the same.") { rect in
+        Row(title: "Undo with fingers", detail: "Tap the page with two fingers to undo, three to redo. Undo on the island does the same.") { rect in
             [0, 1].map { index in
                 InkGestureSynthesizer.loop(around: CGRect(origin: CGPoint(x: rect.minX + 60 + CGFloat(index) * 54, y: rect.midY), size: .zero), padding: 16, gapFraction: 0, wobble: 0, width: 3)
             }

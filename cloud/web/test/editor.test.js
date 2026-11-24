@@ -180,10 +180,11 @@ describe("input", () => {
     expect(markIsTap({ travel: 1, duration: 800, waiting: true })).toBe(false);
   });
 
-  it("reads three-finger taps as undo and four as redo, and the keyboard's shortcuts", () => {
-    expect(touchTap({ fingers: 3, duration: 120, travel: 2 })).toBe("undo");
-    expect(touchTap({ fingers: 4, duration: 120, travel: 2 })).toBe("redo");
-    expect(touchTap({ fingers: 2, duration: 120, travel: 2 })).toBeNull();
+  it("reads two-finger taps as undo and three as redo, and the keyboard's shortcuts", () => {
+    expect(touchTap({ fingers: 2, duration: 120, travel: 2 })).toBe("undo");
+    expect(touchTap({ fingers: 2, duration: 330, travel: 2 }), "a pinch that rested without moving").toBeNull();
+    expect(touchTap({ fingers: 3, duration: 120, travel: 2 })).toBe("redo");
+    expect(touchTap({ fingers: 4, duration: 120, travel: 2 })).toBeNull();
     expect(touchTap({ fingers: 3, duration: 900, travel: 2 })).toBeNull();
     expect(shortcut({ key: "z", metaKey: true })).toBe("undo");
     expect(shortcut({ key: "Z", ctrlKey: true, shiftKey: true })).toBe("redo");

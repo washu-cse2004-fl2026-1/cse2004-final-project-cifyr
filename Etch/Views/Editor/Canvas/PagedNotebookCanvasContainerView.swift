@@ -118,7 +118,7 @@ final class PagedNotebookCanvasContainerView: UIView {
     var targetRenderZoom: CGFloat = 1
 
     override var undoManager: UndoManager? { undoBridge }
-    // Three- and four-finger taps are Etch's undo and redo; the system's three-finger gestures would undo a second time.
+    // Two- and three-finger taps are Etch's undo and redo; the system's three-finger gestures would undo a second time.
     override var editingInteractionConfiguration: UIEditingInteractionConfiguration { .none }
 
     var activePageID: UUID?
@@ -169,18 +169,19 @@ final class PagedNotebookCanvasContainerView: UIView {
         fingerTap.delegate = self
         addGestureRecognizer(fingerTap)
 
-        // Three fingers undo and four redo; two-finger touches are pinches, and a pinch that barely moves reads as a tap.
+        // Two fingers undo and three redo, as in other ink apps (in simulated first use, people tried two first). A pinch
+        // that barely moves also reads as a two-finger tap, so that one only counts when quick (handleHistoryTap).
+        let twoFingerTap = UITapGestureRecognizer(target: self, action: #selector(handleHistoryTap(_:)))
+        twoFingerTap.numberOfTouchesRequired = 2
         let threeFingerTap = UITapGestureRecognizer(target: self, action: #selector(handleHistoryTap(_:)))
         threeFingerTap.numberOfTouchesRequired = 3
-        let fourFingerTap = UITapGestureRecognizer(target: self, action: #selector(handleHistoryTap(_:)))
-        fourFingerTap.numberOfTouchesRequired = 4
-        for recognizer in [threeFingerTap, fourFingerTap] {
+        for recognizer in [twoFingerTap, threeFingerTap] {
             recognizer.allowedTouchTypes = [NSNumber(value: UITouch.TouchType.direct.rawValue)]
             recognizer.cancelsTouchesInView = false
             recognizer.delegate = self
             addGestureRecognizer(recognizer)
         }
-        fingerTapRecognizers = [fingerTap, threeFingerTap, fourFingerTap]
+        fingerTapRecognizers = [fingerTap, twoFingerTap, threeFingerTap]
 
         // A finger on a selection grabs it on touch-down, so a drag moves it from the first point with no slop.
         selectionPress.addTarget(self, action: #selector(handleSelectionPress(_:)))

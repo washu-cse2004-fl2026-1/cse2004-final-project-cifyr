@@ -24,12 +24,15 @@ export function pointerRole({ pointerType, button = 0, width = 1, height = 1 }, 
   return "write";
 }
 
-// A finished multi-touch: one finger taps, three undo, four redo.
+// A finished multi-touch: one finger taps, two undo, three redo, as on the iPad. Two fingers resting longer are a
+// pinch that didn't move, so that undo has to be quick.
+export const twoFingerUndoTime = 300;
+
 export function touchTap({ fingers, duration, travel }) {
   if (duration > tapTime || travel > tapSlop) return null;
   if (fingers === 1) return "tap";
-  if (fingers === 3) return "undo";
-  if (fingers === 4) return "redo";
+  if (fingers === 2) return duration <= twoFingerUndoTime ? "undo" : null;
+  if (fingers === 3) return "redo";
   return null;
 }
 

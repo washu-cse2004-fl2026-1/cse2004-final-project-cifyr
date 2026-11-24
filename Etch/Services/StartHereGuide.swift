@@ -7,7 +7,7 @@ import UIKit
 @MainActor
 enum StartHereGuide {
     // Bump when the pages change so a kept Start here notebook is redrawn.
-    static let version = 1
+    static let version = 2
     static let notebookName = "Start here"
     static let pageSize = PageSize.portrait.cgSize
 
@@ -101,11 +101,11 @@ enum StartHereGuide {
                     ]
                 },
                 Lesson(heading: "Undo",
-                       detail: "Tap the page with three fingers to undo, four to redo. The island has undo too.",
-                       tryIt: "scribble, then tap with three fingers") { rect in
+                       detail: "Tap the page with two fingers to undo, three to redo. The island has undo too.",
+                       tryIt: "scribble, then tap with two fingers") { rect in
                     let center = CGPoint(x: rect.minX + 200, y: rect.midY)
                     return [
-                        .tap(center, fingers: 3, caption: "three fingers"),
+                        .tap(center, fingers: 2, caption: "two fingers"),
                         .sketch(seed: "undo", color: graphiteSoft, width: 3) { pen in
                             pen.curve([CGPoint(x: rect.minX + 520, y: rect.midY + 30), CGPoint(x: rect.minX + 470, y: rect.midY - 40),
                                        CGPoint(x: rect.minX + 380, y: rect.midY - 30)], width: 3)

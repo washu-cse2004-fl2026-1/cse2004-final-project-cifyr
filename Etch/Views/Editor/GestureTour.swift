@@ -111,7 +111,7 @@ enum GestureTour {
         GestureTourStep(
             id: "undo",
             title: "Undo",
-            instruction: "Tap the page with three fingers, or use undo on the island. Four fingers redo.",
+            instruction: "Tap the page with two fingers, or use undo on the island. Three fingers redo.",
             demo: TourDemo(marks: [.fingerTap(CGPoint(x: 100, y: 60), fingers: 2)])
         ) { $0 == .gesture(.undone) || $0 == .gesture(.command(.undo)) },
         GestureTourStep(

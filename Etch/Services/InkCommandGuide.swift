@@ -47,7 +47,7 @@ enum InkCommandGuide {
         Gesture(title: "Draw the menu", how: "Draw a long, flat line in open space, then tap it."),
         Gesture(title: "Next color", how: "Draw two short lines, ||, in open space, then tap them."),
         Gesture(title: "Eraser and back", how: "Tap the Pencil tip three times on one spot for the eraser, twice for the pen."),
-        Gesture(title: "Undo and redo", how: "Tap the page with three fingers to undo, four to redo."),
+        Gesture(title: "Undo and redo", how: "Tap the page with two fingers to undo, three to redo."),
         Gesture(title: "The dog-ear", how: "Lift the folded top-right corner for every notebook; swiping in from the left edge works too."),
     ]
 
