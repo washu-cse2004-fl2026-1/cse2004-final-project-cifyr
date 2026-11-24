@@ -51,9 +51,12 @@ struct LiveStroke: Equatable, Identifiable {
     var width: CGFloat
     // When its last points came: a stroke whose "end" was dropped is let go after a few quiet seconds.
     var updatedAt = Date()
+    // Lifted: it stays drawn until its finished stroke arrives, so it never blinks out between "end" and "add".
+    var ended = false
 }
 
-// A stroke the other person just finished, tinted in their color for a moment before it settles into its own ink.
+// A stroke the other person just finished, drawn in its own ink until it's on the page here (the page may be busy under
+// this device's own pencil), then faded off over the real ink.
 struct RecentRemoteStroke: Identifiable, Equatable {
     let id: UUID
     let pageID: UUID
@@ -64,11 +67,14 @@ struct RecentRemoteStroke: Identifiable, Equatable {
     // A stroke from the web only shows here until sync brings it as ink (its id there is PencilKit's own, not the
     // web's), so it stays longer than the tint before an iPad's stroke settles.
     var lasts: TimeInterval = LiveSession.tintSeconds
+    // Not on the page yet: drawn solid, without a timer, until the page takes it (LiveSession.release).
+    var held = false
 
     func opacity(at date: Date) -> Double {
         let age = date.timeIntervalSince(arrived)
         guard age < lasts else { return 0 }
-        return 0.55 * min(1, (lasts - age) / LiveSession.tintSeconds)
+        if held { return 1 }
+        return min(1, (lasts - age) / LiveSession.fadeSeconds)
     }
 }
 
@@ -96,10 +102,14 @@ final class LiveSession: ObservableObject {
     var onRole: (ShareRole) -> Void = { _ in }
 
     nonisolated static let tintSeconds: TimeInterval = 2
-    // About a web save (under a second) plus a sync round on a polled version.
+    nonisolated static let fadeSeconds: TimeInterval = 0.4
+    // The longest a held stroke waits for the page to take it before it's let go anyway.
+    nonisolated static let heldSeconds: TimeInterval = 30
+    // About a web save (under a second) plus the sync round the worker's "saved" starts.
     nonisolated static let webStrokeSeconds: TimeInterval = 12
-    // About 10 messages a second while writing: live enough to watch, and inside the free plan's budget.
-    static let pointInterval: TimeInterval = 0.1
+    // About 20 messages a second while writing, with the last points sent when the pen pauses: smooth to watch, and
+    // inside the room's per-socket allowance.
+    static let pointInterval: TimeInterval = 0.05
     // Under the room's 512 KB limit with room for the envelope.
     static let maxStrokeBytes = 360 * 1024
 
@@ -114,6 +124,7 @@ final class LiveSession: ObservableObject {
     private var stopped = false
     private var pendingPoints: [String: LiveMessage] = [:]
     private var lastPointSend: [String: Date] = [:]
+    private var trailingFlush: [String: Task<Void, Never>] = [:]
     private let logger = Logger(subsystem: "com.cadenwarren.etch", category: "live")
 
     init(baseURL: URL, owner: String, notebookID: UUID, urlSession: URLSession = .shared, token: @escaping @Sendable () -> String?) {
@@ -158,6 +169,18 @@ final class LiveSession: ObservableObject {
                 }
             }
         }
+    }
+
+    // Back in the app: a socket the system closed in the background is reopened now, not after the backoff or the next
+    // ping 30 s on, so ink written elsewhere meanwhile shows at once.
+    func reconnectNow() {
+        guard !stopped, status != .live else { return }
+        if case .closed = status { return }
+        logger.info("Back in the app; reconnecting live writing now")
+        reconnect?.cancel()
+        attempts = 0
+        teardown(code: .goingAway)
+        connect()
     }
 
     func disconnect() {
@@ -262,8 +285,10 @@ final class LiveSession: ObservableObject {
                 drawingNow[id] = LiveStroke(id: id, peerID: from, pageID: page, points: points, color: color, width: CGFloat(message.w ?? 3))
             }
         case "end":
-            guard let from = message.from, let key = message.s else { return }
-            drawingNow["\(from)/\(key)"] = nil
+            guard let from = message.from, let key = message.s, var stroke = drawingNow["\(from)/\(key)"] else { return }
+            stroke.ended = true
+            stroke.updatedAt = Date()
+            drawingNow["\(from)/\(key)"] = stroke
         case "add":
             guard let page = message.page.flatMap(UUID.init(uuidString:)) else { return }
             guard let encoded = message.d, let data = Data(base64Encoded: encoded) else {
@@ -273,11 +298,12 @@ final class LiveSession: ObservableObject {
             do {
                 let strokes = try PKDrawing(data: data).strokes
                 let sender = message.from.flatMap(peer)
-                let color = sender?.uiColor ?? .systemBlue
                 let now = Date()
+                finishDrawing(from: message.from, page: page)
                 recent = recent.filter { now.timeIntervalSince($0.arrived) < $0.lasts } + strokes.map { stroke in
                     RecentRemoteStroke(id: stroke.id, pageID: page, points: stroke.path.map { $0.location.applying(stroke.transform) },
-                                       color: color, width: max(2, stroke.path.first?.size.width ?? 3), arrived: now)
+                                       color: stroke.ink.color, width: max(2, stroke.path.first?.size.width ?? 3), arrived: now,
+                                       lasts: Self.heldSeconds, held: true)
                 }
                 logger.debug("\(strokes.count) strokes arrived live on page \(page.uuidString, privacy: .public)")
                 onStrokes(page, strokes, sender)
@@ -305,8 +331,32 @@ final class LiveSession: ObservableObject {
     func settleRecent(now: Date = .now) {
         let kept = recent.filter { now.timeIntervalSince($0.arrived) < $0.lasts }
         if kept.count != recent.count { recent = kept }
-        let drawing = drawingNow.filter { now.timeIntervalSince($0.value.updatedAt) < Self.quietStrokeSeconds }
+        let drawing = drawingNow.filter {
+            now.timeIntervalSince($0.value.updatedAt) < ($0.value.ended ? Self.endedStrokeSeconds : Self.quietStrokeSeconds)
+        }
         if drawing.count != drawingNow.count { drawingNow = drawing }
+    }
+
+    // A finished stroke's points stay up this long for its "add", which normally follows within a frame or two.
+    nonisolated static let endedStrokeSeconds: TimeInterval = 1.5
+
+    // The finished strokes arrived: the lifted strokes in progress they replace are let go.
+    private func finishDrawing(from: String?, page: UUID) {
+        guard let from else { return }
+        let kept = drawingNow.filter { !($0.value.peerID == from && $0.value.pageID == page && $0.value.ended) }
+        if kept.count != drawingNow.count { drawingNow = kept }
+    }
+
+    // The page took the strokes that came for it: their stand-ins fade off over the real ink.
+    func release(page: UUID, now: Date = .now) {
+        guard recent.contains(where: { $0.held && $0.pageID == page }) else { return }
+        recent = recent.map { stroke in
+            guard stroke.held, stroke.pageID == page else { return stroke }
+            var released = stroke
+            released.held = false
+            released.lasts = now.timeIntervalSince(stroke.arrived) + Self.fadeSeconds
+            return released
+        }
     }
 
     nonisolated static let quietStrokeSeconds: TimeInterval = 4
@@ -316,11 +366,12 @@ final class LiveSession: ObservableObject {
     private func showWebStrokes(_ ink: PortableInk, page: UUID, from: String?) {
         do {
             let strokes = try ink.drawing().strokes
-            let color = from.flatMap(peer)?.uiColor ?? .systemBlue
             let now = Date()
+            finishDrawing(from: from, page: page)
             recent = recent.filter { now.timeIntervalSince($0.arrived) < $0.lasts } + strokes.map { stroke in
                 RecentRemoteStroke(id: UUID(), pageID: page, points: stroke.path.map { $0.location.applying(stroke.transform) },
-                                   color: color, width: max(2, stroke.path.first?.size.width ?? 3), arrived: now, lasts: Self.webStrokeSeconds)
+                                   color: stroke.ink.color, width: max(2, stroke.path.first?.size.width ?? 3), arrived: now,
+                                   lasts: Self.webStrokeSeconds)
             }
             logger.debug("\(strokes.count) web strokes arrived live on page \(page.uuidString, privacy: .public); shown until sync brings them")
         } catch {
@@ -357,7 +408,18 @@ final class LiveSession: ObservableObject {
         var message = pendingPoints[key] ?? LiveMessage(t: "pts", page: pageID.uuidString, s: key, p: [], c: color.hexString, w: Double(width))
         message.p = (message.p ?? []) + points.flatMap { [($0.x * 10).rounded() / 10, ($0.y * 10).rounded() / 10] }
         pendingPoints[key] = message
-        if let last = lastPointSend[key], now.timeIntervalSince(last) < Self.pointInterval { return }
+        if let last = lastPointSend[key], now.timeIntervalSince(last) < Self.pointInterval {
+            // The pen paused: what came since the last send goes once the interval is up, not at the next move.
+            guard trailingFlush[key] == nil else { return }
+            let wait = Self.pointInterval - now.timeIntervalSince(last)
+            trailingFlush[key] = Task { @MainActor [weak self] in
+                try? await Task.sleep(for: .seconds(wait))
+                guard let self, !Task.isCancelled else { return }
+                self.trailingFlush[key] = nil
+                self.flushPoints(key)
+            }
+            return
+        }
         flushPoints(key, now: now)
     }
 
@@ -368,6 +430,7 @@ final class LiveSession: ObservableObject {
     }
 
     func sendEnd(stroke key: String) {
+        trailingFlush.removeValue(forKey: key)?.cancel()
         flushPoints(key)
         lastPointSend[key] = nil
         send(LiveMessage(t: "end", s: key))

@@ -586,6 +586,33 @@ struct SyncEngineTests {
         #expect(await b.notebook(notebook.id) == nil)
     }
 
+    // Found in review (2026-11-23): every round read every notebook.json one after another.
+    @Test func aRoundReadsOnlyTheNotebooksThatChanged() async throws {
+        let remote = MemoryRemote()
+        let (one, two) = (Notebook.make(name: "One", now: day), Notebook.make(name: "Two", now: day))
+        let a = SyncDevice("A", remote, LibrarySnapshot(notebooks: [one, two]))
+        try await a.sync()
+        let b = SyncDevice("B", remote)
+        try await b.sync()
+        let before = await remote.reads.count
+        try await b.sync()
+        let quiet = await remote.reads.dropFirst(before)
+        #expect(!quiet.contains(SyncPaths.notebook(one.id)) && !quiet.contains(SyncPaths.notebook(two.id)), "nothing changed: \(Array(quiet))")
+
+        await a.local.edit { library in
+            guard let index = library.notebooks.firstIndex(where: { $0.id == one.id }) else { return }
+            library.notebooks[index].name = "One, renamed"
+            library.notebooks[index].updatedAt = day.addingTimeInterval(60)
+        }
+        try await a.sync()
+        let next = await remote.reads.count
+        try await b.sync()
+        let changed = await remote.reads.dropFirst(next)
+        #expect(changed.contains(SyncPaths.notebook(one.id)))
+        #expect(!changed.contains(SyncPaths.notebook(two.id)))
+        #expect(await b.notebook(one.id)?.name == "One, renamed")
+    }
+
     @Test func pageWithInkWaitingToSaveIsLeftAlone() async throws {
         let remote = MemoryRemote()
         let notebook = Notebook.make(name: "Busy", now: day)
@@ -598,8 +625,9 @@ struct SyncEngineTests {
         await a.local.draw(ink("from A"), notebookID: notebook.id, pageID: page)
         try await a.sync()
         await b.local.setPendingInk([SyncState.drawingKey(notebook.id, page)])
-        try await b.sync()
+        let waiting = try await b.sync()
         #expect(await b.local.drawing(notebook.id, page) == nil)
+        #expect(waiting.inkLeftForLater, "so the next round comes a moment later, not at the next edit")
 
         // The pending ink lands; next round both sides changed, so both are kept.
         await b.local.setPendingInk([])

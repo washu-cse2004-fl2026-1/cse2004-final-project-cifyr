@@ -13,6 +13,8 @@ struct SyncReport: Equatable, Sendable {
     var heldOpenNotebook: UUID?
     // Notebooks and folders edited while the sync ran; merged again next time.
     var skippedWhileEditing: Set<UUID> = []
+    // Cloud ink for a page with ink still waiting to save here, left for a round a moment later.
+    var inkLeftForLater = false
     var failures: [String] = []
     var finishedAt = Date.distantPast
 
@@ -26,6 +28,9 @@ struct SyncReport: Equatable, Sendable {
 actor SyncEngine {
     private let local: any SyncLocal
     private let remote: any SyncRemote
+    // Each notebook's document as last read, by the stamp the listing gave it: a round reads again only the ones that
+    // changed, instead of every notebook.json one after another (found in review, 2026-11-23).
+    private var documentCache: [String: (stamp: FileStamp, data: Data)] = [:]
     private let stateStore: SyncStateStore
     private let deviceName: String
     private let clock: @Sendable () -> Date
@@ -388,7 +393,13 @@ actor SyncEngine {
                     logger.info("Notebook \(id.uuidString, privacy: .public) waits for its iCloud file to download")
                     return nil
                 }
-                let data = try await remote.read(documentPath)
+                let data: Data
+                if let stamp = file.stamp, let cached = documentCache[documentPath], cached.stamp == stamp {
+                    data = cached.data
+                } else {
+                    data = try await remote.read(documentPath)
+                    if let stamp = file.stamp { documentCache[documentPath] = (stamp, data) }
+                }
                 do {
                     plan.remoteDocument = try SyncCoding.decoder().decode(RemoteNotebookDocument.self, from: data)
                 } catch {
@@ -694,7 +705,10 @@ actor SyncEngine {
                     logger.notice("Page \(page.id.uuidString, privacy: .public) of notebook \(id.uuidString, privacy: .public) was saved here while its cloud ink downloaded; not pulling over it")
                     continue
                 }
-                guard let stamp = try await local.writeDrawing(data, notebookID: id, pageID: page.id) else { continue }
+                guard let stamp = try await local.writeDrawing(data, notebookID: id, pageID: page.id) else {
+                    report.inkLeftForLater = true
+                    continue
+                }
                 let hash = SyncHash.of(data)
                 bases[key] = SyncState.Drawing(hash: hash, local: stamp, remote: plan.remoteStamps[page.id],
                                                strokes: plan.mergesInk ? InkMerge.fingerprints(of: data) : nil)
@@ -748,7 +762,10 @@ actor SyncEngine {
             logger.notice("Shared page \(pageID.uuidString, privacy: .public) was saved here while merging; merging it next round")
             return
         }
-        guard let written = try await local.writeDrawing(data, notebookID: id, pageID: pageID) else { return }
+        guard let written = try await local.writeDrawing(data, notebookID: id, pageID: pageID) else {
+            report.inkLeftForLater = true
+            return
+        }
         let remoteStamp = try await remote.write(data, to: path)
         let hash = SyncHash.of(data)
         bases[SyncState.drawingKey(id, pageID)] = SyncState.Drawing(hash: hash, local: written, remote: remoteStamp, strokes: InkMerge.fingerprints(of: merged))

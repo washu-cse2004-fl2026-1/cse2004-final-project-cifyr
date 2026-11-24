@@ -8,6 +8,7 @@ struct NotebookEditorView: View {
     @EnvironmentObject private var store: AppStore
     @EnvironmentObject private var inkblot: InkblotTransitionController
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.scenePhase) private var scenePhase
     let notebookID: UUID
 
     @StateObject private var canvasController = NotebookCanvasController()
@@ -376,6 +377,9 @@ struct NotebookEditorView: View {
                     if anyone { startLiveWriting() } else { liveWriting.stop() }
                 }
             }
+        }
+        .onChange(of: scenePhase) { _, phase in
+            if phase == .active { liveWriting.live?.reconnectNow() }
         }
         .onDisappear {
             liveWriting.stop()
@@ -864,11 +868,11 @@ struct NotebookEditorView: View {
             dropLiftedInk: { canvasController.dropLiftedInk() },
             isInkInFlight: { PencilActivity.isDown || canvasController.hasInkInFlight },
             isLoaded: { [drawings] pageID in drawings.isLoaded(pageID) },
+            pageUnder: { point, pageID in canvasController.page(under: point, of: pageID) },
             hasBackground: { pageID in orderedPages.first(where: { $0.id == pageID })?.backgroundAsset != nil },
             mathReader: { mathReader(explains: false) },
             explainingMathReader: { mathReader(explains: true) },
             prefetchesMath: { MathEngine.current().readsAhead },
-            pageUnder: { point, pageID in canvasController.page(under: point, of: pageID) },
             mathSecondLook: { MathEngine.current() == .ollama },
             warmMath: { warmMath() },
             handwriting: .shared,
@@ -896,8 +900,10 @@ struct NotebookEditorView: View {
             // Gesture windows ("||", a tap to confirm) close within about half a second of the lift.
             if ProcessInfo.processInfo.systemUptime - PencilActivity.lastLiftAt < 0.6 { return true }
             guard let session else { return false }
+            // A stroke waiting to be read as a gesture is put back from a snapshot that would leave out ink applied
+            // meanwhile, and then send its removal to everyone (found in review, 2026-11-23).
             return session.proposal != nil || session.selection != nil || session.pendingSelection != nil || session.menu != nil
-                || session.isDictating || session.shapeEdit.target != nil
+                || session.isDictating || session.shapeEdit.target != nil || session.hasPendingInk
         }
         liveWriting.drawing = { [drawings] pageID in drawings.isLoaded(pageID) ? (drawings[pageID] ?? PKDrawing()) : nil }
         liveWriting.apply = { drawing, pageID in applyDrawing(drawing, to: pageID) }

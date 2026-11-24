@@ -45,10 +45,7 @@ final class LiveWriting: ObservableObject {
         let session = LiveSession(baseURL: baseURL, owner: room.owner, notebookID: notebook.id) { EtchAccount.currentToken() }
         session.onStrokes = { [weak self] page, strokes, _ in self?.receive(page: page, strokes: strokes, erased: []) }
         session.onErase = { [weak self] page, ids in self?.receive(page: page, strokes: [], erased: ids) }
-        session.onSaved = { [weak self] in
-            self?.logger.info("The notebook was saved on the server; syncing now")
-            self?.peerSaved()
-        }
+        session.onSaved = { [weak self] in self?.savedOnServer() }
         session.onRole = { [weak self] role in
             self?.role = role
             self?.roleChanged(role)
@@ -108,6 +105,19 @@ final class LiveWriting: ObservableObject {
         live?.sendPage(pageID)
     }
 
+    // One write is several files, each announced: a burst is one round, a moment after the last notice.
+    private var savedNotice: Task<Void, Never>?
+
+    private func savedOnServer() {
+        savedNotice?.cancel()
+        savedNotice = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .milliseconds(400))
+            guard let self, !Task.isCancelled else { return }
+            self.logger.info("The notebook was saved on the server; syncing now")
+            self.peerSaved()
+        }
+    }
+
     // Ink sync brought for a page, taken the way live strokes are, live or not: never under a stroke in flight.
     func absorb(page: UUID, strokes: [PKStroke], erased: [UUID]) {
         receive(page: page, strokes: strokes, erased: erased)
@@ -146,7 +156,10 @@ final class LiveWriting: ObservableObject {
             known[page] = InkMerge.fingerprints(of: drawing)
             apply(drawing, page)
         }
-        for page in Set(batch.map(\.page)) { taken(page) }
+        for page in Set(batch.map(\.page)) {
+            taken(page)
+            live?.release(page: page)
+        }
     }
 }
 
@@ -166,7 +179,7 @@ struct LiveInkOverlay: View {
                         for stroke in live.recent {
                             let opacity = stroke.opacity(at: context.date)
                             guard opacity > 0 else { continue }
-                            draw(stroke.points, on: stroke.pageID, color: stroke.color.withAlphaComponent(opacity), width: stroke.width + 2, in: &graphics)
+                            draw(stroke.points, on: stroke.pageID, color: stroke.color.withAlphaComponent(opacity), width: stroke.width, in: &graphics)
                         }
                     }
                     .onChange(of: Int(context.date.timeIntervalSince1970 * 2)) { _, _ in live.settleRecent(now: context.date) }

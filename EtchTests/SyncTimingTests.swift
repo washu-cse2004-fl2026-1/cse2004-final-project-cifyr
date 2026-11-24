@@ -30,6 +30,17 @@ struct SyncTimingTests {
         for _ in 0..<100 where controller.isSyncing { try await Task.sleep(for: .milliseconds(10)) }
     }
 
+    // Found in review (2026-11-23): writing without a pause sent nothing until the writer stopped.
+    @Test func writingWithoutAPauseStillSendsEveryFewSeconds() {
+        let wait = { (waited: TimeInterval) in
+            SyncController.editWait(editDelay: .seconds(8), maxEditWait: .seconds(4), waited: waited)
+        }
+        #expect(wait(0) == .seconds(4), "the first edit waits no longer than the cap")
+        #expect(wait(3) == .seconds(1), "a later one doesn't push the round further off")
+        #expect(wait(10) == .zero)
+        #expect(SyncController.editWait(editDelay: .seconds(1), maxEditWait: .seconds(4), waited: 0) == .seconds(1))
+    }
+
     @Test func aBurstOfEditsIsOneRound() async throws {
         let remote = MemoryRemote()
         let (controller, _) = try makeController(remote: remote, version: ServerVersion(), poll: .seconds(60))

@@ -97,6 +97,8 @@ final class SyncController: ObservableObject {
     // The server's version when the last good round began; a poll that finds another one means another device wrote.
     private var syncedVersion: Int?
     private var editSync: Task<Void, Never>?
+    private var firstUnsentEdit: Date?
+    private let maxEditWait: Duration = .seconds(4)
     private let watchesICloud: Bool
     private let libraries: AccountLibraries?
     private let carriedFiles: [URL]
@@ -215,15 +217,26 @@ final class SyncController: ObservableObject {
         return controller
     }
 
-    // An edit was saved: it goes up once the writer pauses, so a burst of strokes is one round, not one each.
-    func localChanged() {
+    // An edit was saved: it goes up once the writer pauses, so a burst of strokes is one round, not one each. Someone
+    // writing without a pause still sends within `maxEditWait` of the first edit: waiting for the pause, nothing went
+    // up while they wrote, and the other devices saw nothing until they stopped (found in review, 2026-11-23).
+    func localChanged(now: Date = .now) {
         guard isEnabled, engine != nil, libraryLoaded else { return }
+        let first = firstUnsentEdit ?? now
+        firstUnsentEdit = first
+        let wait = Self.editWait(editDelay: editDelay, maxEditWait: maxEditWait, waited: now.timeIntervalSince(first))
         editSync?.cancel()
-        editSync = Task { [weak self, editDelay] in
-            try? await Task.sleep(for: editDelay)
-            guard !Task.isCancelled else { return }
-            self?.requestSync("edited", safePoint: false)
+        editSync = Task { [weak self] in
+            try? await Task.sleep(for: wait)
+            guard !Task.isCancelled, let self else { return }
+            self.firstUnsentEdit = nil
+            self.requestSync("edited", safePoint: false)
         }
+    }
+
+    nonisolated static func editWait(editDelay: Duration, maxEditWait: Duration, waited: TimeInterval) -> Duration {
+        let left = maxEditWait - .milliseconds(Int(waited * 1000))
+        return max(.zero, min(editDelay, left))
     }
 
     func syncNow() {
@@ -330,7 +343,7 @@ final class SyncController: ObservableObject {
         case .active:
             startPeriodic()
             // Launch already ran a round a moment ago.
-            if let lastRoundStarted, Date.now.timeIntervalSince(lastRoundStarted) < 15 { return }
+            if let lastRoundStarted, Date.now.timeIntervalSince(lastRoundStarted) < 3 { return }
             requestSync("returned to the app", safePoint: true)
         case .background:
             periodic?.cancel()
@@ -440,6 +453,9 @@ final class SyncController: ObservableObject {
             }
             if !report.skippedWhileEditing.isEmpty {
                 scheduleRetry(after: .seconds(10), reason: "edited while syncing")
+            }
+            if report.inkLeftForLater {
+                scheduleRetry(after: .seconds(3), reason: "cloud ink waited for a page to save")
             }
         } catch SyncError.noAccount, WorkerSyncRemote.Failure.signedOut {
             status = .noAccount

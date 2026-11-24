@@ -156,12 +156,38 @@ struct LiveWritingTests {
     }
 
     // The worker tells the room when any device saves the notebook (cloud/worker's tests cover that side).
-    @Test func aSavedNoticeAsksForASync() {
+    // One write is several files, each announced: a burst asks for one round.
+    @Test func aBurstOfSavedNoticesAsksForOneSync() async throws {
         let (writing, live, _) = liveWriting()
         var heard = 0
         writing.peerSaved = { heard += 1 }
-        live.handle(LiveMessage(t: "saved", from: "them"))
+        for _ in 0..<3 { live.handle(LiveMessage(t: "saved", from: "server")) }
+        #expect(heard == 0, "waits a moment for the rest of the write")
+        try await Task.sleep(for: .milliseconds(600))
         #expect(heard == 1)
+    }
+
+    // Found in review (2026-11-23): a stroke from the other device faded after 2 s while this page was busy under the
+    // pencil, then popped back when the page took it; and blinked out between its "end" and its "add".
+    @Test func theirStrokeStaysDrawnUntilThePageTakesIt() throws {
+        let (writing, live, wire) = liveWriting()
+        wire.pages[page] = PKDrawing()
+        wire.busy = true
+        live.handle(LiveMessage(t: "pts", page: page.uuidString, s: "k", p: [10, 10, 40, 40], c: "#222222", w: 3, from: "them"))
+        live.handle(LiveMessage(t: "end", s: "k", from: "them"))
+        #expect(live.drawingNow.count == 1, "lifted, but its finished stroke hasn't come yet")
+        let stroke = InkGestureSynthesizer.line(from: CGPoint(x: 10, y: 10), to: CGPoint(x: 40, y: 40))
+        live.handle(LiveMessage(t: "add", page: page.uuidString, d: PKDrawing(strokes: [stroke]).dataRepresentation().base64EncodedString(), from: "them"))
+        #expect(live.drawingNow.isEmpty, "the finished stroke takes over from its points")
+        let held = try #require(live.recent.first)
+        let later = Date().addingTimeInterval(10)
+        #expect(held.opacity(at: later) == 1, "still drawn while the page hasn't taken it")
+        live.settleRecent(now: later)
+        #expect(!live.recent.isEmpty)
+        wire.busy = false
+        writing.applyQueued()
+        #expect(wire.pages[page]?.strokes.count == 1, "on the page now")
+        #expect(live.recent.first.map { $0.opacity(at: Date().addingTimeInterval(1)) } == 0, "so its stand-in fades")
     }
 
     @Test func aViewerSendsNoInk() {
@@ -193,7 +219,9 @@ struct LiveWritingTests {
         live.handle(LiveMessage(t: "pts", page: page.uuidString, s: "k", p: [5, 6], from: "them"))
         #expect(live.drawingNow["them/k"]?.points.count == 3)
         live.handle(LiveMessage(t: "end", s: "k", from: "them"))
-        #expect(live.drawingNow.isEmpty)
+        #expect(live.drawingNow["them/k"]?.ended == true, "kept until its finished stroke comes")
+        live.settleRecent(now: Date().addingTimeInterval(LiveSession.endedStrokeSeconds + 0.5))
+        #expect(live.drawingNow.isEmpty, "and let go if that never comes")
         live.handle(LiveMessage(t: "leave", id: "them"))
         #expect(live.peers.isEmpty)
     }
