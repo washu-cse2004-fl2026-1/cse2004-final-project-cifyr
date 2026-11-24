@@ -90,7 +90,9 @@ final class LiveSession: ObservableObject {
         case closed(String)
     }
 
-    @Published private(set) var status: Status = .connecting
+    @Published private(set) var status: Status = .connecting {
+        didSet { if status != oldValue { EventLog.shared.record("live.status", ["status": String(describing: status), "peers": peers.count]) } }
+    }
     @Published private(set) var peers: [LivePeer] = []
     @Published private(set) var me: LivePeer?
     @Published private(set) var drawingNow: [String: LiveStroke] = [:]
@@ -257,6 +259,9 @@ final class LiveSession: ObservableObject {
     }
 
     func handle(_ message: LiveMessage) {
+        // What came from the room, without the ink itself (that's logged when it lands on the page as ink.applied).
+        EventLog.shared.record("live.in", ["t": message.t, "from": message.from ?? "", "page": message.page ?? "",
+                                           "points": (message.p?.count ?? 0) / 2, "bytes": message.d?.count ?? 0, "web": message.k != nil])
         settleRecent()
         switch message.t {
         case "welcome":

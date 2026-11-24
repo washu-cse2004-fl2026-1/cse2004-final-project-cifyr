@@ -54,10 +54,13 @@ struct DrawingToolConfiguration: Equatable {
 
 @MainActor
 final class InkToolState: ObservableObject {
-    @Published var tool: DrawingToolKind = .pen
+    @Published var tool: DrawingToolKind = .pen {
+        didSet { if tool != oldValue { EventLog.shared.record("tool.change", ["tool": tool.rawValue, "from": oldValue.rawValue]) } }
+    }
     @Published var previousTool: DrawingToolKind = .pen
     @Published var inkColor: InkNamedColor {
         didSet {
+            if inkColor != oldValue { EventLog.shared.record("tool.color", ["color": inkColor.key, "from": oldValue.key]) }
             defaults.set(inkColor.key, forKey: "inkColor")
             if let index = InkNamedColor.palette.firstIndex(of: inkColor) { defaults.set(index, forKey: "favoriteColorIndex") }
             rememberRecent(inkColor)
@@ -67,7 +70,10 @@ final class InkToolState: ObservableObject {
     // the fixed inks, and the next pick replaces it.
     @Published private(set) var recentColors: [InkNamedColor]
     @Published var penWidth: Double {
-        didSet { defaults.set(penWidth, forKey: "penWidth") }
+        didSet {
+            defaults.set(penWidth, forKey: "penWidth")
+            if penWidth != oldValue { EventLog.shared.record("tool.width", ["width": penWidth, "from": oldValue]) }
+        }
     }
 
     private let defaults: UserDefaults

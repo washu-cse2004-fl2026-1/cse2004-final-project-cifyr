@@ -392,6 +392,7 @@ struct NotebookEditorView: View {
             if phase == .active { liveWriting.live?.reconnectNow() }
         }
         .onDisappear {
+            EventLog.shared.record("nav.notebook.close", ["notebook": notebookID.uuidString])
             liveWriting.stop()
             settleGestures()
             let editorID = editorID
@@ -851,6 +852,10 @@ struct NotebookEditorView: View {
     }
 
     private func configureSession() {
+        EventLog.shared.setPlace(notebook: notebookID, page: activePageID)
+        EventLog.shared.record("nav.notebook.open", ["notebook": notebookID.uuidString, "name": notebook?.name ?? "",
+                                                     "pages": orderedPages.count, "layout": String(describing: notebook?.layoutMode),
+                                                     "shared": notebook?.sharedFrom != nil || notebook?.isShared == true])
         // The iPhone's finger is the pen: its taps confirm and set down as the iPad's do, and a tap on writing is a dot
         // on an i, so writing is picked up by looping it, as on the iPad.
         session.fingerIsPen = EtchDevice.isPhone
@@ -863,7 +868,10 @@ struct NotebookEditorView: View {
             },
             addPage: { Task { await addPage(scrollToNewPage: true) } },
             deletePage: { pageID in Task { await deletePage(pageID) } },
-            showStatus: { message in showStatus(message) },
+            showStatus: { message in
+                EventLog.shared.record("ui.status", ["text": message])
+                showStatus(message)
+            },
             feedback: { UIImpactFeedbackGenerator(style: .soft).impactOccurred() },
             zoomScale: { canvasController.zoomScale },
             // The outer zoom, not the canvas's render zoom: that one is capped for PencilKit's tiles when zoomed far in,
@@ -1054,6 +1062,7 @@ struct NotebookEditorView: View {
     }
 
     private func setSwitcher(visible: Bool, fromKeyboard: Bool = false) {
+        EventLog.shared.record("nav.switcher", ["visible": visible, "keyboard": fromKeyboard])
         if visible {
             switcherFromKeyboard = fromKeyboard
             settleGestures()
@@ -1381,7 +1390,27 @@ struct NotebookEditorView: View {
     }
 
     private func strokeCommitted(pageID: UUID, before: PKDrawing, after: PKDrawing, penHold: TimeInterval) {
+        Self.logInk("ink.stroke", page: pageID, before: before, after: after, extra: [
+            "penHold": penHold, "tool": tools.tool.rawValue, "color": tools.inkColor.name, "width": tools.penWidth,
+            "zoom": Double(canvasController.zoomScale), "fingerDrawing": session.fingerIsPen,
+        ])
         session.strokeCommitted(pageID: pageID, before: before, after: after, penHold: penHold)
+    }
+
+    // A page's ink changed: the strokes it gained (in full, every point) and the ones it lost, by id.
+    static func logInk(_ kind: String, page: UUID, before: PKDrawing, after: PKDrawing, extra: [String: Any] = [:]) {
+        guard EventLog.shared.isEnabled else { return }
+        let had = Set(before.strokes.map(\.id))
+        let has = Set(after.strokes.map(\.id))
+        let added = after.strokes.filter { !had.contains($0.id) }
+        let removed = before.strokes.map(\.id).filter { !has.contains($0) }
+        guard !added.isEmpty || !removed.isEmpty else { return }
+        var event = extra
+        event["page"] = page.uuidString
+        event["added"] = added.map(EventLog.stroke)
+        event["removed"] = removed.map(\.uuidString)
+        event["count"] = after.strokes.count
+        EventLog.shared.record(kind, event)
     }
 
     private func countStrokes(_ drawing: PKDrawing, on pageID: UUID) {
@@ -1390,6 +1419,8 @@ struct NotebookEditorView: View {
     }
 
     private func applyDrawing(_ drawing: PKDrawing, to pageID: UUID) {
+        // Ink the app put on the page (a gesture's result, an answer, sync, live, undo), as opposed to a stroke written.
+        Self.logInk("ink.applied", page: pageID, before: drawings[pageID] ?? PKDrawing(), after: drawing)
         drawings[pageID] = drawing
         liveWriting.publish(drawing, pageID: pageID)
         drawingsRevision &+= 1
@@ -1402,6 +1433,9 @@ struct NotebookEditorView: View {
     private func setActivePage(_ pageID: UUID) {
         guard activePage.id != pageID else { return }
         activePage.id = pageID
+        EventLog.shared.setPlace(notebook: notebookID, page: pageID)
+        EventLog.shared.record("nav.page", ["page": pageID.uuidString, "index": orderedPages.firstIndex { $0.id == pageID } ?? -1,
+                                            "pages": orderedPages.count])
         liveWriting.pageShown(pageID)
         logger.debug("Page on screen is now \(pageID.uuidString, privacy: .public)")
         let notebookID = notebookID

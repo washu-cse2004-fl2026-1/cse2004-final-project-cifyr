@@ -162,7 +162,10 @@ final class InkGestureSession: ObservableObject {
     var typedBlocks: [UUID: [TypedBlock]] = [:]
 
     @Published var proposal: InkGestureActiveProposal? {
-        didSet { refreshPendingSelection() }
+        didSet {
+            refreshPendingSelection()
+            Self.logProposal(proposal, was: oldValue)
+        }
     }
     // A loop around plain ink already acts selected: a finger can drag it or use its buttons; the Pencil writes past it.
     var pendingSelection: InkGestureSelection?
@@ -171,7 +174,15 @@ final class InkGestureSession: ObservableObject {
     // The clean shape whose handles the Pencil can drag, and the shape a drag would leave; only the overlay watches it.
     let shapeEdit = ShapeEditState()
     @Published var selection: InkGestureSelection? {
-        didSet { if oldValue != selection { refreshSelectedShapeEdit() } }
+        didSet {
+            if oldValue != selection {
+                refreshSelectedShapeEdit()
+                EventLog.shared.record("ui.selection", selection.map { [
+                    "page": $0.pageID.uuidString, "strokes": $0.strokeIDs.map(\.uuidString), "images": $0.imageIDs.map(\.uuidString),
+                    "bounds": EventLog.rect($0.bounds), "text": $0.recognizedText ?? "",
+                ] } ?? ["cleared": true])
+            }
+        }
     }
     // Kept apart from the published state: a rejected loop re-renders only the diagnostics note and tour hint watcher.
     let rejection = GestureRejectionState()
@@ -181,7 +192,31 @@ final class InkGestureSession: ObservableObject {
     var reportsRejections = true {
         didSet { if !reportsRejections { setRejection(nil) } }
     }
-    @Published var menu: InkMenuState?
+    @Published var menu: InkMenuState? {
+        didSet {
+            if (oldValue == nil) != (menu == nil) {
+                EventLog.shared.record("ui.menu", ["open": menu != nil, "anchor": menu.map { EventLog.rect($0.anchor) } ?? [], "beside": menu?.beside ?? false])
+            }
+        }
+    }
+
+    // What the dashed offer said and when it changed: a new one, a new label ("Reading…" to "Tap for red"), a stage
+    // ("Working it out…", the answer shown), or gone.
+    static func logProposal(_ now: InkGestureActiveProposal?, was: InkGestureActiveProposal?) {
+        guard EventLog.shared.isEnabled else { return }
+        guard let now else {
+            if let was { EventLog.shared.record("ui.proposal.gone", ["id": was.proposal.id.uuidString, "label": was.label]) }
+            return
+        }
+        guard now.proposal.id != was?.proposal.id || now.label != was?.label || now.mathStage != was?.mathStage
+            || now.isReading != was?.isReading else { return }
+        EventLog.shared.record("ui.proposal", [
+            "id": now.proposal.id.uuidString, "kind": String(describing: now.proposal.kind).prefix(300).description, "label": now.label,
+            "stage": now.mathStage.map { String(describing: $0) } ?? "", "reading": now.isReading, "page": now.pageID.uuidString,
+            "bounds": EventLog.rect(now.proposal.bounds), "triggers": now.proposal.triggerStrokeIDs.map(\.uuidString),
+            "selected": now.selectedStrokeIDs.map(\.uuidString), "text": now.recognizedText ?? "", "ghost": !now.ghost.isEmpty,
+        ])
+    }
     // The last thing the writer finished with a gesture; the guided tour listens to it.
     @Published private(set) var milestone: InkGestureMilestoneEvent?
 
@@ -335,6 +370,7 @@ final class InkGestureSession: ObservableObject {
                 after = PKDrawing(strokes: after.strokes + phrase)
             }
         }
+        captureUnderlineNote(pageID: pageID, before: before, after: after)
         guard !history.isReplaying else { return }
         #if DEBUG
         let commitStarted = ContinuousClock.now

@@ -363,6 +363,23 @@ extension PagedNotebookCanvasContainerView {
     }
 
     // A pinch can carry the offset past the content's edge, which UIKit then jumps back from; a drag rubber-bands.
+    // Where the view is: enough to redraw what was on screen at any moment. Scrolls are sampled at most 8 times a
+    // second; their start and end are always kept.
+    func logViewport(_ kind: String, throttled: Bool = false, extra: [String: Any] = [:]) {
+        guard EventLog.shared.isEnabled else { return }
+        let now = ProcessInfo.processInfo.systemUptime
+        if throttled {
+            guard now - lastViewportLog >= 0.125 else { return }
+        }
+        lastViewportLog = now
+        var event = extra
+        event["offset"] = EventLog.point(scrollView.contentOffset)
+        event["zoom"] = (Double(scrollView.zoomScale) * 1000).rounded() / 1000
+        event["viewport"] = EventLog.point(CGPoint(x: bounds.width, y: bounds.height))
+        if let page = activePageID { event["page"] = page.uuidString }
+        EventLog.shared.record(kind, event)
+    }
+
     private func clampZoomOverscroll() {
         let minimumX = -scrollView.contentInset.left
         let maximumX = max(
@@ -432,6 +449,7 @@ extension PagedNotebookCanvasContainerView: UIScrollViewDelegate {
     // The PKCanvasViews report here too (their delegate is this view); moving a canvas window isn't the page scrolling.
     func scrollViewDidScroll(_ scrollView: UIScrollView) {
         guard scrollView === self.scrollView else { return }
+        logViewport("view.scroll", throttled: true)
         if mode == .canvas {
             updateCanvasExtent()
         } else if scrollView.isZooming || scrollView.isZoomBouncing {
@@ -459,11 +477,13 @@ extension PagedNotebookCanvasContainerView: UIScrollViewDelegate {
 
     func scrollViewWillBeginDragging(_ scrollView: UIScrollView) {
         guard scrollView === self.scrollView else { return }
+        logViewport("view.drag.begin", extra: ["touches": scrollView.panGestureRecognizer.numberOfTouches])
         cancelCanvasFlight()
     }
 
     func scrollViewWillBeginZooming(_ scrollView: UIScrollView, with view: UIView?) {
         guard scrollView === self.scrollView else { return }
+        logViewport("view.zoom.begin")
         cancelCanvasFlight()
         // A pan that began with one finger may have locked to an axis; the pinch moves the page freely.
         scrollView.isDirectionalLockEnabled = false
@@ -487,6 +507,7 @@ extension PagedNotebookCanvasContainerView: UIScrollViewDelegate {
     }
 
     func scrollViewDidEndDragging(_ scrollView: UIScrollView, willDecelerate decelerate: Bool) {
+        if scrollView === self.scrollView { logViewport("view.drag.end", extra: ["decelerates": decelerate]) }
         guard scrollView === self.scrollView else { return }
         finishPageCreationPull()
     }
@@ -498,6 +519,7 @@ extension PagedNotebookCanvasContainerView: UIScrollViewDelegate {
 
     func scrollViewDidEndZooming(_ scrollView: UIScrollView, with view: UIView?, atScale scale: CGFloat) {
         guard scrollView === self.scrollView else { return }
+        logViewport("view.zoom.end")
         animatesScroll = false
         // A settle animation would zoom the page under a stroke that has just begun.
         if mode == .pages, !isPencilDown {

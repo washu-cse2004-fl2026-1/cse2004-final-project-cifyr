@@ -36,9 +36,23 @@ final class InkGestureTrace: @unchecked Sendable {
         fields: @autoclosure () -> [String: String] = [:],
         strokes: @autoclosure () -> [InkGestureStrokeRecord] = []
     ) {
-        guard isEnabled else { return }
+        let recording = EventLog.shared.isEnabled
+        guard isEnabled || recording else { return }
         let fields = fields()
         let strokes = strokes()
+        if recording {
+            // The beta's event log gets every gesture decision too, whether or not diagnostics are on.
+            var payload: [String: Any] = fields
+            if let pageID { payload["page"] = pageID.uuidString }
+            if !strokes.isEmpty {
+                payload["strokes"] = strokes.map { stroke in
+                    ["id": stroke.id.uuidString, "began": stroke.beganAt, "ended": stroke.endedAt, "bounds": EventLog.rect(stroke.bounds),
+                     "points": stroke.points.map(EventLog.point)] as [String: Any]
+                }
+            }
+            EventLog.shared.record("gesture.\(event)", payload)
+        }
+        guard isEnabled else { return }
         let time = Date()
         Self.queue.async { [self] in
             append(event, pageID: pageID, fields: fields, strokes: strokes, time: time)

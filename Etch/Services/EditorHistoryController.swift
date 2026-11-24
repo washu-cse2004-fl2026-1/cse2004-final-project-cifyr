@@ -25,6 +25,7 @@ final class EditorHistoryController: ObservableObject {
     func record(name: String, undo: @escaping () -> Void, redo: @escaping () -> Void) -> UUID? {
         guard !isReplaying else { return nil }
         let entry = Entry(name: name, undo: undo, redo: redo)
+        EventLog.shared.record("history.step", ["name": name, "step": entry.id.uuidString, "depth": undoEntries.count + 1])
         undoEntries.append(entry)
         if undoEntries.count > limit {
             undoEntries.removeFirst(undoEntries.count - limit)
@@ -40,6 +41,7 @@ final class EditorHistoryController: ObservableObject {
     func discardNewest(_ ids: Set<UUID>) -> Bool {
         guard !ids.isEmpty, undoEntries.count >= ids.count,
               Set(undoEntries.suffix(ids.count).map(\.id)) == ids else { return false }
+        EventLog.shared.record("history.discard", ["steps": ids.map(\.uuidString)])
         undoEntries.removeLast(ids.count)
         refreshAvailability()
         return true
@@ -56,14 +58,22 @@ final class EditorHistoryController: ObservableObject {
     var newestRedoName: String? { redoEntries.last?.name }
 
     func undo() {
-        guard let entry = undoEntries.popLast() else { return }
+        guard let entry = undoEntries.popLast() else {
+            EventLog.shared.record("history.undo", ["name": "", "empty": true])
+            return
+        }
+        EventLog.shared.record("history.undo", ["name": entry.name, "step": entry.id.uuidString, "depth": undoEntries.count])
         replay(entry.undo)
         redoEntries.append(entry)
         refreshAvailability()
     }
 
     func redo() {
-        guard let entry = redoEntries.popLast() else { return }
+        guard let entry = redoEntries.popLast() else {
+            EventLog.shared.record("history.redo", ["name": "", "empty": true])
+            return
+        }
+        EventLog.shared.record("history.redo", ["name": entry.name, "step": entry.id.uuidString])
         replay(entry.redo)
         undoEntries.append(entry)
         refreshAvailability()

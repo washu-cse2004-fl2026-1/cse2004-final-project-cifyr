@@ -114,6 +114,7 @@ final class PagedNotebookCanvasContainerView: UIView {
     let pencilTouches = PencilTouchObserver()
     // Re-zooming PencilKit's canvas while a stroke is live drops ink, so a zoom change waits for the lift.
     var renderScaleWaitsForLift = false
+    var lastViewportLog: TimeInterval = 0
     // The zoom ink renders at once the page is at rest; pages take it as they come near the screen.
     var targetRenderZoom: CGFloat = 1
 

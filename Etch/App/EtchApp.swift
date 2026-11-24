@@ -8,6 +8,13 @@ struct EtchApp: App {
 
     init() {
         GraphitePaper.warmUp()
+        // The beta records everything (EventLog) and uploads it under the signed-in account.
+        EventLog.shared.upload = {
+            guard let config = EtchAccountConfig.fromBundle(), let token = EtchAccount.currentToken() else { return nil }
+            return (config.syncURL, token)
+        }
+        EventLog.shared.record("app.launch", EventLog.deviceInfo())
+        EventLog.shared.recoverPending()
         let rootURL = ProcessInfo.processInfo.environment["ETCH_UI_TEST_ROOT"].map {
             FileManager.default.temporaryDirectory.appendingPathComponent($0, isDirectory: true)
         }
@@ -55,6 +62,9 @@ struct EtchApp: App {
                 .modifier(SyncSignInPrompt(account: sync.account))
         }
         .onChange(of: scenePhase) { _, phase in
+            EventLog.shared.record("app.phase", ["phase": String(describing: phase)])
+            // Leaving the app sends what's recorded so far.
+            if phase == .background { EventLog.shared.flush() }
             if phase != .active { store.saveBeforeSuspending() }
             sync.scenePhaseChanged(phase)
         }

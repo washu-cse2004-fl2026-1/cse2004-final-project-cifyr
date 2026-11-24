@@ -68,6 +68,7 @@ extension PagedNotebookCanvasContainerView {
 
     @objc func handleEdgeSwipe(_ recognizer: UIScreenEdgePanGestureRecognizer) {
         guard recognizer.state == .changed, recognizer.translation(in: self).x > 40 else { return }
+        EventLog.shared.record("touch.edge.swipe", ["at": EventLog.point(recognizer.location(in: self))])
         logger.info("Swipe from the left edge opens the notebook list")
         // Toggling ends this swipe so one swipe opens the list once.
         recognizer.isEnabled = false
@@ -87,8 +88,12 @@ extension PagedNotebookCanvasContainerView {
     }
 
     @objc func handleHistoryTap(_ recognizer: UITapGestureRecognizer) {
-        guard recognizer.state == .ended, !isPalmTap(recognizer) else { return }
+        guard recognizer.state == .ended else { return }
         let held = fingerTouchBeganAt[ObjectIdentifier(recognizer)].map { ProcessInfo.processInfo.systemUptime - $0 }
+        let palm = isPalmTap(recognizer)
+        EventLog.shared.record("touch.fingers.tap", ["fingers": recognizer.numberOfTouchesRequired, "held": held ?? -1, "palm": palm,
+                                                     "at": EventLog.point(recognizer.location(in: self))])
+        guard !palm else { return }
         switch Self.historyTap(fingers: recognizer.numberOfTouchesRequired, held: held) {
         case .undo:
             logger.info("Two-finger tap: undo")
@@ -109,6 +114,7 @@ extension PagedNotebookCanvasContainerView {
         let pageDelta = CGPoint(x: delta.x / zoom, y: delta.y / zoom)
         switch recognizer.state {
         case .began:
+            EventLog.shared.record("touch.selection.grab", ["at": EventLog.point(location)])
             // The page must not scroll under a finger that's holding the selection.
             for pan in [scrollView.panGestureRecognizer, scrollView.pinchGestureRecognizer].compactMap({ $0 }) {
                 pan.isEnabled = false
@@ -122,6 +128,8 @@ extension PagedNotebookCanvasContainerView {
             activeGrip = active
             onSelectionDrag(pageDelta, .changed)
         case .ended, .cancelled, .failed:
+            EventLog.shared.record("touch.selection.release", ["moved": active.moved, "delta": EventLog.point(pageDelta),
+                                                               "state": recognizer.state.rawValue])
             activeGrip = nil
             if active.moved, activePinch == nil { onSelectionDrag(pageDelta, .ended) }
         default:
@@ -171,8 +179,11 @@ extension PagedNotebookCanvasContainerView {
     }
 
     @objc func handleFingerTap(_ recognizer: UITapGestureRecognizer) {
-        guard recognizer.state == .ended, !isPalmTap(recognizer) else { return }
+        guard recognizer.state == .ended else { return }
         let location = recognizer.location(in: self)
+        let palm = isPalmTap(recognizer)
+        EventLog.shared.record("touch.finger.tap", ["at": EventLog.point(location), "palm": palm, "zoom": Double(scrollView.zoomScale)])
+        guard !palm else { return }
         for pageID in orderedPageIDs {
             guard let surface = pageViews[pageID] else { continue }
             let pageLocation = surface.convert(location, from: self)

@@ -423,6 +423,8 @@ final class SyncController: ObservableObject {
         let startVersion = try? await libraryVersion?()
         status = .syncing
         logger.info("Sync round for \(reason, privacy: .public), safe point \(safePoint)")
+        EventLog.shared.record("sync.start", ["reason": reason, "safePoint": safePoint])
+        let roundStarted = Date()
         do {
             var report = try await engine.run(safePoint: safePoint)
             if let shared, let sharedReport = await shared.run(safePoint: safePoint) {
@@ -434,6 +436,10 @@ final class SyncController: ObservableObject {
             // Also after a failure: a lasting one (a full bucket, an unreadable notebook) would otherwise start a round
             // at every poll. Edits and the periodic full round still retry it.
             syncedVersion = startVersion
+            EventLog.shared.record("sync.end", ["reason": reason, "pushed": report.pushed, "pulled": report.pulled, "conflicts": report.conflicts,
+                                                "failures": report.failures, "waiting": report.waitingForDownload.count,
+                                                "skipped": report.skippedWhileEditing.count, "inkLeftForLater": report.inkLeftForLater,
+                                                "held": report.heldOpenNotebook?.uuidString ?? "", "seconds": Date().timeIntervalSince(roundStarted)])
             await account?.renewIfNeeded()
             lastSyncedAt = report.finishedAt
             defaults.set(report.finishedAt, forKey: Self.lastSyncedKey)
@@ -467,6 +473,7 @@ final class SyncController: ObservableObject {
             lastError = reason
         } catch {
             syncedVersion = startVersion
+            EventLog.shared.record("sync.error", ["reason": reason, "message": error.localizedDescription, "detail": String(reflecting: error).prefix(1000).description])
             logger.error("Sync round for \(reason, privacy: .public) failed: \(String(reflecting: error), privacy: .public)")
             status = .failed(error.localizedDescription)
             lastError = error.localizedDescription

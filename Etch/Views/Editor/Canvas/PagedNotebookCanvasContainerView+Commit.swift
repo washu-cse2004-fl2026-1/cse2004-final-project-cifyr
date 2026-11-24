@@ -68,6 +68,7 @@ extension PagedNotebookCanvasContainerView: PKCanvasViewDelegate {
     // The page's pan and pinch won't begin while the Pencil is down (NotebookScrollView), so the resting hand can't
     // drag the page. They stay enabled: a recognizer switched back on ignores fingers already on the glass.
     func pencilTouchBegan() {
+        EventLog.shared.record("touch.pen.down", ["finger": configuration.fingerDrawing, "zoom": Double(scrollView.zoomScale)])
         isPencilDown = true
         PencilActivity.began()
         onPencilActivity(true)
@@ -89,6 +90,7 @@ extension PagedNotebookCanvasContainerView: PKCanvasViewDelegate {
     // On the phone a finger is the pen: a second finger turns its touch into a scroll or pinch, which a page that still
     // thought the pen was down refused (pencilHoldsScroll), so two-finger scrolling stuck until the next lift.
     func pencilTouchAbandoned() {
+        EventLog.shared.record("touch.pen.abandoned", ["reason": "second finger"])
         guard isPencilDown else { return }
         logger.info("A second finger came down; the first finger's touch is a scroll or pinch now, not ink")
         isPencilDown = false
@@ -99,6 +101,8 @@ extension PagedNotebookCanvasContainerView: PKCanvasViewDelegate {
     }
 
     func pencilTouchEnded(_ touch: PencilTouchObserver.Touch) {
+        EventLog.shared.record("touch.pen.up", ["at": EventLog.point(touch.location), "duration": touch.duration, "travel": Double(touch.travel),
+                                                "resting": touch.restingTime, "finger": configuration.fingerDrawing])
         placeLiveShape()
         isPencilDown = false
         PencilActivity.ended(at: touch.endedAt)

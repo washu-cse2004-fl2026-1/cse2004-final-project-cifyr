@@ -1716,6 +1716,7 @@ final class AppStore: ObservableObject {
     }
 
     private func report(_ title: String, _ error: Error) {
+        EventLog.shared.record("error", ["title": title, "message": error.localizedDescription, "detail": String(reflecting: error).prefix(2000).description])
         logger.error("\(title, privacy: .public): \(String(reflecting: error), privacy: .public)")
         presentedError = AppError(title: title, message: error.localizedDescription)
     }
