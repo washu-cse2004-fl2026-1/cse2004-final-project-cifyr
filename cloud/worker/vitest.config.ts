@@ -21,6 +21,7 @@ export default defineConfig({
           GOOGLE_CLIENT_IDS: "ios-client.apps.googleusercontent.com, web-client.apps.googleusercontent.com",
           TEST_APPLE_PRIVATE_JWK: JSON.stringify({ ...privateKey.export({ format: "jwk" }), kid }),
           WEB_ORIGINS: "https://etch.example",
+          ADMIN_TOKEN: "test-admin-token-that-is-at-least-32-characters",
         },
       },
     }),

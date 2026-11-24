@@ -32,6 +32,7 @@ export { NotebookRoom, ShareInbox } from "./sharing";
 export { UsageMeter } from "./meter";
 export { LibraryClock } from "./clock";
 import { clock } from "./clock";
+import { getLog, isAdmin, listLogs, LogsError, putLog, type LogsEnv } from "./logs";
 
 // Routes, all JSON except file bodies:
 //   POST   /v1/auth/google|apple    {identityToken} -> {token, userID}
@@ -54,7 +55,9 @@ import { clock } from "./clock";
 //   GET    /v1/shared/<owner>/<notebook>/files      -> that notebook's files, and its tombstone if deleted
 //   GET|PUT /v1/shared/<owner>/<notebook>/files/<path>, GET|DELETE .../conflicts/<path>: as /v1/files (PUT: edit only)
 //   GET    /v1/live/<owner>/<notebook>              WebSocket: live writing (owner, editors and viewers)
-export type Env = AuthEnv & FilesEnv & SharingEnv & { WEB_ORIGINS?: string };
+//   PUT    /v1/logs/<device>/<day>/<file>           a compressed chunk of this device's beta event log
+//   GET    /v1/admin/logs?prefix=  /v1/admin/logs/<key>   list and read logs (x-etch-admin: ADMIN_TOKEN)
+export type Env = AuthEnv & FilesEnv & SharingEnv & LogsEnv & { WEB_ORIGINS?: string };
 
 function json(body: unknown, status = 200, headers: HeadersInit = {}): Response {
   return new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json", ...headers } });
@@ -104,8 +107,24 @@ async function route(request: Request, env: Env, ctx?: ExecutionContext): Promis
     return json({ token: await issueSession(identity.userID, env, undefined, identity.email), userID: identity.userID, email: identity.email ?? null });
   }
 
+  // The developer reads beta logs back with ADMIN_TOKEN; without it these routes don't exist.
+  if (path.startsWith("/v1/admin/")) {
+    if (!isAdmin(request, env)) return json({ error: "Not found" }, 404);
+    if (path === "/v1/admin/logs" && request.method === "GET") {
+      return json(await listLogs(env, url.searchParams.get("prefix") ?? "", url.searchParams.get("cursor") ?? undefined));
+    }
+    if (path.startsWith("/v1/admin/logs/") && request.method === "GET") {
+      const object = await getLog(env, path.slice("/v1/admin/logs/".length));
+      return new Response(object.body, { headers: { "content-length": String(object.size) } });
+    }
+    return json({ error: "Not found" }, 404);
+  }
+
   const identity = await sessionIdentity(request, env);
   const user = identity.userID;
+  if (path.startsWith("/v1/logs/") && request.method === "PUT") {
+    return json(await putLog(env, user, path.slice("/v1/logs/".length), await request.arrayBuffer()));
+  }
   if (path === "/v1/account" && request.method === "GET") return json({ userID: user });
   // A session still valid is traded for a fresh one, so a device that syncs now and then never has to sign in again.
   if (path === "/v1/auth/renew" && request.method === "POST") {
@@ -290,7 +309,7 @@ export default {
       for (const [name, value] of Object.entries(cors)) response.headers.set(name, value);
       return response;
     } catch (error) {
-      if (error instanceof AuthError || error instanceof FilesError || error instanceof ShareError) {
+      if (error instanceof AuthError || error instanceof FilesError || error instanceof ShareError || error instanceof LogsError) {
         console.log("Refused", { method: request.method, path: new URL(request.url).pathname, status: error.status, reason: error.message });
         return json({ error: error.message }, error.status, cors);
       }
