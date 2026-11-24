@@ -12,6 +12,8 @@ enum MathHint: Equatable, Sendable {
     case circled
     // The writer circled a question written in words.
     case question
+    // The writer asked what the word or phrase in the picture means.
+    case define
     // A second read after the device's own recognizer saw digits the first reading lacked: its text goes with the
     // request so the model looks for what it missed (a "/2" under a fraction bar it read as plain division).
     indirect case recheck(MathHint, recognized: String)

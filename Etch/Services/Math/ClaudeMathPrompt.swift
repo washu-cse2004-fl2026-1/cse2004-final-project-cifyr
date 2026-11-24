@@ -192,6 +192,11 @@ enum ClaudeMathPrompt {
             The writer circled this question, written in words, and asked for the answer. Its kind is question: answer \
             it in display_lines.
             """
+        case .define:
+            return """
+            The writer wrote this word or phrase and asked what it means. Its kind is question: give a short \
+            definition, one or two lines, in display_lines.
+            """
         case .recheck(let base, let recognized):
             return request(for: base) + """
 

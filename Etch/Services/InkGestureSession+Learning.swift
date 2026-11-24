@@ -104,16 +104,23 @@ extension InkGestureSession {
         let records = drawing.strokes.filter { selected.strokeIDs.contains($0.id) }.map(cachedRecord)
         guard !records.isEmpty else { return }
         let bounds = records.reduce(CGRect.null) { $0.union($1.bounds) }
+        logger.info("Asking the selected question \(selected.recognizedText ?? "", privacy: .public) at \(Self.describe(bounds), privacy: .public)")
+        trace.log("question", pageID: selected.pageID, fields: ["raw": selected.recognizedText ?? "", "bounds": Self.describe(bounds)])
+        endSelection()
+        askInWords(records, request: .question, reader: reader, pageID: selected.pageID)
+    }
+
+    // Writing asked about in words (a circled question, a word to define): the answer shows faintly under it, from its
+    // left edge, and a tap writes it.
+    func askInWords(_ records: [InkGestureStrokeRecord], request: MathRegion.Region.Request, reader: @escaping MathRemoteReader, pageID: UUID) {
+        let bounds = records.reduce(CGRect.null) { $0.union($1.bounds) }
         let heights = records.map(\.bounds.height).filter { $0 >= 4 }.sorted()
         let xHeight = min(40, max(8, (heights.isEmpty ? 24 : heights[heights.count / 2]) / 1.4))
         // The answer reads as a reply: under the question, from its left edge.
         let anchor = CGRect(x: bounds.minX, y: bounds.maxY + xHeight * 0.4, width: 0, height: 0)
-        let region = MathRegion.Region(request: .question, strokes: records, problem: records)
-        let job = MathJob(pageID: selected.pageID, equals: anchor, triggers: [], local: nil, region: region, reader: reader,
+        let region = MathRegion.Region(request: request, strokes: records, problem: records)
+        let job = MathJob(pageID: pageID, equals: anchor, triggers: [], local: nil, region: region, reader: reader,
                           xHeight: xHeight, bounds: bounds.union(anchor))
-        logger.info("Asking the selected question \(selected.recognizedText ?? "", privacy: .public) at \(Self.describe(bounds), privacy: .public)")
-        trace.log("question", pageID: selected.pageID, fields: ["raw": selected.recognizedText ?? "", "bounds": Self.describe(bounds)])
-        endSelection()
         flushDeferred()
         mathOfferTask?.cancel()
         mathOfferTask = nil

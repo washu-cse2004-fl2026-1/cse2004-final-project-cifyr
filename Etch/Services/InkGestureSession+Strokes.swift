@@ -165,6 +165,12 @@ extension InkGestureSession {
         case .typeText: "Tap to type"
         case .image: "Tap to place an image"
         case .pages: "Tap for the page editor"
+        case .help: "Tap for the list of commands"
+        case .rename(let name?): "Tap to rename to \(name)"
+        case .rename(nil): "Tap to rename this notebook"
+        case .newNotebook: "Tap for a new notebook"
+        case .explainSteps: "Tap to show the steps"
+        case .define: "Tap to define the word before it"
         }
     }
 

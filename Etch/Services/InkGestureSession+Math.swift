@@ -496,12 +496,12 @@ extension InkGestureSession {
             let frame = MathAnswerWriter.frame(lines: lines, origin: .zero, xHeight: job.xHeight, hand: hand)
             // The answer block starts just right of the "=" and centres on it, so a matrix stands level with the problem.
             // A circled question's answer reads as a reply instead: under it, from its left edge.
-            var origin = region.request == .question
+            var origin = region.request.asksInWords
                 ? CGPoint(x: job.equals.minX - frame.minX, y: job.equals.minY - frame.minY)
                 : CGPoint(x: job.equals.maxX + job.xHeight * 0.45 - frame.minX, y: job.equals.midY - frame.midY)
             // An "=" near the sheet's right edge: the answer goes under the problem, from its left edge, instead of
             // running off the page where it can't be seen or erased.
-            if region.request != .question, let page = environment.pageBounds(job.pageID),
+            if !region.request.asksInWords, let page = environment.pageBounds(job.pageID),
                origin.x + frame.maxX > page.maxX - job.xHeight {
                 let problem = region.problem.reduce(job.equals) { $0.union($1.bounds) }
                 // From the problem's left edge, or further left when even that leaves too little room.

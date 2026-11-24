@@ -657,6 +657,7 @@ enum MathSolver {
         case .solveFor: .solveFor(variable: nil)
         case .circled: .circled
         case .question: .question
+        case .define: .define
         }
     }
 

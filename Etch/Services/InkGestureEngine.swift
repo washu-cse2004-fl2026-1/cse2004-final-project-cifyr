@@ -66,6 +66,16 @@ enum InkGestureSemanticAction: Equatable, Sendable {
     case image
     // Opens the page editor for the notebook.
     case pages
+    // Opens the list of everything that can be written and circled, and the gestures (InkCommandGuide).
+    case help
+    // Renames the notebook: nil asks for the name, "rename Biology" carries it as written.
+    case rename(String?)
+    // Makes a notebook and opens it.
+    case newNotebook
+    // Explains the math problem just above the word or before it on its line, with its worked steps.
+    case explainSteps
+    // Asks the reader what the word just before it on its line means, and offers the answer under it.
+    case define
 }
 
 enum InkGestureMilestone: Equatable, Sendable {
@@ -119,8 +129,28 @@ enum InkGestureSemanticParser {
         "dictate": .dictate, "dictation": .dictate, "listen": .dictate, "voice": .dictate, "speak": .dictate,
         "text": .typeText, "type": .typeText, "type text": .typeText,
         "image": .image, "images": .image, "photo": .image, "picture": .image,
-        "pages": .pages, "page editor": .pages, "edit pages": .pages
+        "pages": .pages, "page editor": .pages, "edit pages": .pages,
+        // Asked for on 2026-11-23, with "rename <name>", "define" and "?" (symbolKeywords).
+        "help": .help, "commands": .help, "what can i do": .help,
+        "rename": .rename(nil), "rename notebook": .rename(nil), "rename this notebook": .rename(nil), "title": .rename(nil),
+        "new notebook": .newNotebook, "new note": .newNotebook,
+        "steps": .explainSteps, "explain": .explainSteps, "show steps": .explainSteps, "show work": .explainSteps,
+        "define": .define
     ]
+
+    // Written alone, a symbol has no letters for `normalize` to keep.
+    static let symbolKeywords: [String: InkGestureSemanticAction] = ["?": .help]
+
+    // Every word the table takes, grouped by what it does and shortest first, for the list a circled "help" opens.
+    static var keywordGroups: [(action: InkGestureSemanticAction, words: [String])] {
+        var groups: [String: (action: InkGestureSemanticAction, words: [String])] = [:]
+        for (word, action) in keywords.merging(symbolKeywords, uniquingKeysWith: { $1 }) {
+            groups[meaning(action), default: (action, [])].words.append(word)
+        }
+        return groups.values.map { group in
+            (group.action, group.words.sorted { $0.count != $1.count ? $0.count < $1.count : $0 < $1 })
+        }
+    }
 
     // Words worth searching for when the top reading isn't a command. Single letters are left out: alone they match too much.
     static let searchVocabulary: [String] = {
@@ -135,7 +165,7 @@ enum InkGestureSemanticParser {
         guard let top = readings.first, !top.trimmingCharacters(in: .whitespaces).isEmpty else { return nil }
         if parse(top) != nil { return top }
         let matches = readings.dropFirst().filter { reading in
-            guard let action = parse(reading), !exactOnly.contains(action) else { return false }
+            guard let action = parse(reading), !exactOnly(action) else { return false }
             return reading.count <= top.count * 2 + 1
         }
         let meanings = Set(matches.compactMap(parse).map(meaning))
@@ -152,7 +182,8 @@ enum InkGestureSemanticParser {
     // Whether the reading is the command exactly as spelled, not a near miss fixed by fuzzy matching: only then does a
     // confirmed command say what each written character was.
     static func isLiteral(_ recognizedText: String) -> Bool {
-        if UnitConversion.parse(recognizedText) != nil { return true }
+        if UnitConversion.parse(recognizedText) != nil || renameTarget(recognizedText) != nil { return true }
+        if symbolKeywords[recognizedText.trimmingCharacters(in: .whitespacesAndNewlines)] != nil { return true }
         let token = normalize(recognizedText)
         return keywords[token] != nil || InkColorCatalog.color(named: token) != nil
     }
@@ -163,6 +194,8 @@ enum InkGestureSemanticParser {
     }
 
     static func evaluate(_ recognizedText: String) -> InkGestureParseOutcome {
+        let symbol = recognizedText.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let action = symbolKeywords[symbol] { return .action(action, normalized: symbol) }
         let token = normalize(recognizedText)
         guard !token.isEmpty else { return .rejected(normalized: token, reason: "no text recognized") }
         // Before normalizing loses the case that tells mL from ML and the slash in km/h.
@@ -172,6 +205,9 @@ enum InkGestureSemanticParser {
 
         if let action = keywords[token] {
             return .action(action, normalized: token)
+        }
+        if let name = renameTarget(recognizedText) {
+            return .action(.rename(name), normalized: token)
         }
         if let width = parseWidth(token) {
             return .action(.width(width), normalized: token)
@@ -228,15 +264,32 @@ enum InkGestureSemanticParser {
         return CGFloat(value)
     }
 
+    // "rename Biology notes": the name as written, case and all; nil when nothing follows the word.
+    static func renameTarget(_ recognizedText: String) -> String? {
+        let line = recognizedText.replacingOccurrences(of: #"\s+"#, with: " ", options: .regularExpression)
+            .trimmingCharacters(in: .whitespaces)
+        guard let match = line.range(of: #"^rename\s+((to|as)\s+)?"#, options: [.regularExpression, .caseInsensitive]) else { return nil }
+        var name = String(line[match.upperBound...]).trimmingCharacters(in: .whitespaces)
+        while let last = name.last, ".,;:".contains(last) { name.removeLast() }
+        guard name.contains(where: { $0.isLetter || $0.isNumber }), !["to", "as"].contains(name.lowercased()) else { return nil }
+        return name
+    }
+
     // Wiping a page is offered only for the word written as it's spelled: "clean" is one letter from "clear", and a
-    // second guess of the recognizer's isn't what was written.
-    static let exactOnly: [InkGestureSemanticAction] = [.clearPage]
+    // second guess of the recognizer's isn't what was written. The words added on 2026-11-23 are ordinary words in
+    // notes too ("title", "steps", "define"), so a near miss ("titles", "stems", "defined") is never taken for one.
+    static func exactOnly(_ action: InkGestureSemanticAction) -> Bool {
+        switch action {
+        case .clearPage, .help, .rename, .newNotebook, .explainSteps, .define: true
+        default: false
+        }
+    }
 
     private static func fuzzyKeyword(_ token: String) -> InkGestureSemanticAction? {
         let compact = token.replacingOccurrences(of: "grey", with: "gray").filter { $0.isLetter }
         guard compact.count >= 5, compact.count == token.filter({ $0 != " " }).count else { return nil }
         var near: [InkGestureSemanticAction] = keywords
-            .filter { !$0.key.contains(" ") && $0.key.count >= 5 && !exactOnly.contains($0.value) && editDistance(compact, $0.key) == 1 }
+            .filter { !$0.key.contains(" ") && $0.key.count >= 5 && !exactOnly($0.value) && editDistance(compact, $0.key) == 1 }
             .map(\.value)
         near += InkColorCatalog.allKeys
             .filter { $0.count >= 5 && editDistance(compact, $0) == 1 }

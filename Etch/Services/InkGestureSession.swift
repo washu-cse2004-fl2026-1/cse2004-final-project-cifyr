@@ -68,6 +68,12 @@ final class InkGestureSession: ObservableObject {
         // Asks the writer for a photo for the area (page points); the editor answers with finishImagePick.
         var pickImage: (UUID, CGRect) -> Void = { _, _ in }
         var openPageEditor: () -> Void = {}
+        // A circled "help": the list of every command and gesture (InkCommandGuide).
+        var showCommands: () -> Void = {}
+        // A circled "rename": nil asks for the new name, a name renames the notebook to it.
+        var renameNotebook: (String?) -> Void = { _ in }
+        // A circled "new notebook": makes one and opens it.
+        var newNotebook: () -> Void = {}
     }
 
     // A circled "image" waiting on the photo picker: the page as it was with the word, and without it.

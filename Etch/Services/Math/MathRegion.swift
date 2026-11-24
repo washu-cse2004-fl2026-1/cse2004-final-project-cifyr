@@ -18,6 +18,11 @@ enum MathRegion {
             case circled
             // A question written in words and circled.
             case question
+            // A word written before a circled "define": what it means.
+            case define
+
+            // Answered in words, as a reply under the writing rather than after an "=".
+            var asksInWords: Bool { self == .question || self == .define }
         }
 
         let request: Request

@@ -63,6 +63,9 @@ struct NotebookEditorView: View {
     // Counted when ink changes, and only for UI tests: they read it, and each count re-renders the editor.
     @State private var strokeCounts: [UUID: Int] = [:]
     @State private var showingPageEditor = false
+    // A circled "help" and a circled "rename" with no name after it.
+    @State private var showingCommands = false
+    @State private var renamingNotebook = false
     // A circled "image" waiting for the photo picker.
     @State private var choosingPhoto = false
     @State private var photoItem: PhotosPickerItem?
@@ -311,6 +314,13 @@ struct NotebookEditorView: View {
                 onGoTo: { pageID in goToPage(pageID) }
             )
             .environmentObject(store)
+        }
+        .sheet(isPresented: $showingCommands) { InkCommandListSheet() }
+        .sheet(isPresented: $renamingNotebook) {
+            NameEntrySheet(title: "Rename Notebook", prompt: "Notebook name", initialValue: notebook?.name ?? "") { name in
+                logger.info("Renaming notebook \(notebookID.uuidString, privacy: .public) to \(name, privacy: .public) from a circled rename")
+                await store.renameNotebook(id: notebookID, name: name)
+            }
         }
         .photosPicker(isPresented: $choosingPhoto, selection: $photoItem, matching: .images)
         .onChange(of: photoItem) { _, item in
@@ -883,7 +893,10 @@ struct NotebookEditorView: View {
                 canvasMode == .canvas ? nil : orderedPages.first(where: { $0.id == pageID }).map { CGRect(origin: .zero, size: $0.size.cgSize) }
             },
             pickImage: { pageID, area in pickImage(pageID: pageID, area: area) },
-            openPageEditor: { openPageEditor() }
+            openPageEditor: { openPageEditor() },
+            showCommands: { showCommandList() },
+            renameNotebook: { name in renameNotebook(to: name) },
+            newNotebook: { makeNotebookFromInk() }
         )
         canvasController.viewport.isWatched = { [weak session, weak liveWriting] in
             if let live = liveWriting?.live, !live.drawingNow.isEmpty || !live.recent.isEmpty { return true }
@@ -1239,6 +1252,37 @@ struct NotebookEditorView: View {
         Task {
             await flushAllDrawings()
             showingPageEditor = true
+        }
+    }
+
+    private func showCommandList() {
+        settleGestures()
+        logger.info("Showing the list of commands for \(notebookID.uuidString, privacy: .public)")
+        showingCommands = true
+    }
+
+    // "rename Biology" renames straight away; a bare "rename" asks for the name.
+    private func renameNotebook(to name: String?) {
+        guard let name else {
+            settleGestures()
+            renamingNotebook = true
+            return
+        }
+        logger.info("Renaming notebook \(notebookID.uuidString, privacy: .public) to \(name, privacy: .public) as written")
+        Task {
+            await store.renameNotebook(id: notebookID, name: name)
+            showStatus("Renamed \(name)")
+        }
+    }
+
+    private func makeNotebookFromInk() {
+        Task {
+            guard let id = await store.createNotebook(besides: notebookID) else {
+                logger.error("A circled new notebook made nothing beside \(notebookID.uuidString, privacy: .public)")
+                showStatus("Couldn't make a notebook")
+                return
+            }
+            switchNotebook(to: id)
         }
     }
 

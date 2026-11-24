@@ -33,6 +33,8 @@ extension InkGestureSession {
         }
         clearProposal()
         let removedIDs = proposal.proposal.triggerStrokeIDs.union(proposal.selectedStrokeIDs)
+        // Kept before the word leaves: "steps" and "define" look for the writing around the word itself.
+        let word = proposal.drawingWithGesture.strokes.filter { proposal.selectedStrokeIDs.contains($0.id) }
         let cleaned = removing(removedIDs, from: proposal.drawingWithGesture)
         dissolve(removedIDs, of: proposal)
         environment.applyDrawing(cleaned, proposal.pageID)
@@ -43,7 +45,7 @@ extension InkGestureSession {
             return
         }
         reach(.command(action))
-        apply(action, pageID: proposal.pageID, before: proposal.beforeGesture, after: cleaned, anchor: proposal.proposal.bounds)
+        apply(action, pageID: proposal.pageID, before: proposal.beforeGesture, after: cleaned, anchor: proposal.proposal.bounds, word: word)
     }
 
     // Tapping what a circled reading proposed confirms the reading, so the words become samples of the writer's hand
@@ -125,7 +127,8 @@ extension InkGestureSession {
         withAnimation(Self.motion(.easeOut(duration: 0.14))) { menu = nil }
     }
 
-    private func apply(_ action: InkGestureSemanticAction, pageID: UUID, before: PKDrawing, after cleaned: PKDrawing, anchor: CGRect) {
+    private func apply(_ action: InkGestureSemanticAction, pageID: UUID, before: PKDrawing, after cleaned: PKDrawing, anchor: CGRect,
+                       word: [PKStroke] = []) {
         switch action {
         case .color(let color):
             let oldColor = tools.inkColor
@@ -223,6 +226,31 @@ extension InkGestureSession {
         case .pages:
             recordDrawingChange(pageID: pageID, before: before, after: cleaned, name: "Write")
             environment.openPageEditor()
+        case .help:
+            recordDrawingChange(pageID: pageID, before: before, after: cleaned, name: "Write")
+            logger.info("Opening the list of commands and gestures")
+            trace.log("help", pageID: pageID, fields: [:])
+            environment.showCommands()
+        case .rename(let name):
+            recordDrawingChange(pageID: pageID, before: before, after: cleaned, name: "Write")
+            if let name {
+                logger.info("Renaming the notebook to \(name, privacy: .public), as written")
+            } else {
+                logger.info("Asking for the notebook's new name")
+            }
+            trace.log("rename", pageID: pageID, fields: ["name": name ?? "<ask>"])
+            environment.renameNotebook(name)
+        case .newNotebook:
+            recordDrawingChange(pageID: pageID, before: before, after: cleaned, name: "Write")
+            logger.info("Making a new notebook from a circled word on page \(pageID.uuidString, privacy: .public)")
+            trace.log("new-notebook", pageID: pageID, fields: [:])
+            environment.newNotebook()
+        case .explainSteps:
+            recordDrawingChange(pageID: pageID, before: before, after: cleaned, name: "Write")
+            explainProblem(near: word.map(cachedRecord), fallback: anchor, pageID: pageID)
+        case .define:
+            recordDrawingChange(pageID: pageID, before: before, after: cleaned, name: "Write")
+            defineWord(before: word.map(cachedRecord), fallback: anchor, pageID: pageID)
         }
     }
 

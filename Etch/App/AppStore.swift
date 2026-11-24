@@ -208,6 +208,17 @@ final class AppStore: ObservableObject {
         )
     }
 
+    // A circled "new notebook": named as the new-notebook sheet would suggest, in the section of the notebook it was
+    // written in (Quick Notes has none).
+    @discardableResult
+    func createNotebook(besides notebookID: UUID?) async -> UUID? {
+        let current = library.notebooks.first { $0.id == notebookID }
+        let folderID = current?.isQuickNote == true ? nil : current?.folderID
+        let form = NewNotebookForm(library: library, folderInView: folderID)
+        logger.info("New notebook \(form.resolvedName, privacy: .public) beside \(notebookID?.uuidString ?? "none", privacy: .public), folder \(folderID?.uuidString ?? "none", privacy: .public)")
+        return await createNotebook(name: form.resolvedName, folderID: folderID, paper: form.paper, layoutMode: form.layoutMode)
+    }
+
     @discardableResult
     func createFolder(name: String, parentID: UUID? = nil) async -> UUID? {
         let cleanName = name.trimmingCharacters(in: .whitespacesAndNewlines)
