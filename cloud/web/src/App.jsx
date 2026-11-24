@@ -21,11 +21,9 @@ function useHashRoute() {
     window.addEventListener("hashchange", onChange);
     return () => window.removeEventListener("hashchange", onChange);
   }, []);
-  const go = useCallback((next, { replace = false } = {}) => {
-    if (location.hash !== next) {
-      if (replace) history.replaceState(null, "", next);
-      else location.hash = next;
-    }
+  const go = useCallback((next) => {
+    // Replaced, never pushed: Safari's edge swipe goes back a page, and must not flip between notebooks.
+    if (location.hash !== next) history.replaceState(null, "", next);
     setHash(next);
   }, []);
   return [hash, go];

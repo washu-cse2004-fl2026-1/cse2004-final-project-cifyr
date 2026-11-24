@@ -3,7 +3,8 @@ import { groups, matchScore, notebookDetail } from "../src/binderIndex.js";
 import { fanIndexAt, fanPosition, islandCenter, makeFan, menuBeside, menuNear, throwIsland } from "../src/editor/fan.js";
 import { bspline, drawStroke, inkWidth, markerPointSize, markerStamps, penPointSize, pixelBox, repaintPlan, strokeBox } from "../src/editor/inkRender.js";
 import { makeStroke } from "../src/ink.js";
-import { markIsTap, pointerRole, shortcut, touchTap } from "../src/editor/input.js";
+import { carryPressure, holdArms, isPalm, markIsTap, pointerRole, quickNotesLabel, shortcut, touchTap, wheelZoom } from "../src/editor/input.js";
+import { followShape, isWritingSized, snapShape } from "../src/gestures/recognize.js";
 import { LRU, closePDFs, patternOpacity, pdfCaches, pixelScale } from "../src/editor/paper.js";
 import { clampView, fitZoom, layoutPages, pageAt, settleZoom, zoomAbout, zoomLimits } from "../src/editor/viewport.js";
 import { launchTarget } from "../src/launch.js";
@@ -187,7 +188,9 @@ describe("input", () => {
     expect(shortcut({ key: "z", metaKey: true })).toBe("undo");
     expect(shortcut({ key: "Z", ctrlKey: true, shiftKey: true })).toBe("redo");
     expect(shortcut({ key: "k", metaKey: true })).toBe("index");
-    expect(shortcut({ key: "0", metaKey: true })).toBe("quickNotes");
+    expect(shortcut({ key: "0", metaKey: true }), "Cmd-0 stays the browser's zoom reset").toBeNull();
+    expect(shortcut({ key: ")", code: "Digit0", metaKey: true, shiftKey: true })).toBe("quickNotes");
+    expect(shortcut({ key: "0", code: "Digit0", ctrlKey: true, shiftKey: true })).toBe("quickNotes");
   });
 });
 
@@ -324,5 +327,66 @@ describe("keyboard hints", () => {
     expect(shortcutKey("macOS")).toBe("⌘");
     expect(shortcutKey("Win32")).toBe("Ctrl ");
     expect(shortcutKey("Linux x86_64")).toBe("Ctrl ");
+  });
+});
+
+describe("pointer and keyboard rules", () => {
+  it("arms hold-to-snap for the Pencil, and the finger only where it's the pen", () => {
+    expect(holdArms("pen")).toBe(true);
+    expect(holdArms("mouse")).toBe(false);
+    expect(holdArms("touch")).toBe(false);
+    expect(holdArms("touch", { fingerWrites: true })).toBe(true);
+  });
+
+  it("treats a touch while the pen is down, or just after it lifts, as the palm", () => {
+    expect(isPalm("touch", { penDown: true, now: 1000 })).toBe(true);
+    expect(isPalm("touch", { penDown: false, penUpAt: 900, now: 1000 })).toBe(true);
+    expect(isPalm("touch", { penDown: false, penUpAt: 600, now: 1000 })).toBe(false);
+    expect(isPalm("pen", { penDown: true, now: 1000 })).toBe(false);
+    expect(isPalm("mouse", { penDown: true, now: 1000 })).toBe(false);
+  });
+
+  it("zooms a ctrl-wheel the same whether it counts pixels, lines or pages, and never far in one event", () => {
+    expect(wheelZoom({ deltaY: -10, deltaMode: 0 })).toBeCloseTo(Math.exp(0.1));
+    expect(wheelZoom({ deltaY: 1, deltaMode: 1 })).toBeCloseTo(Math.exp(-0.16));
+    expect(wheelZoom({ deltaY: 1, deltaMode: 2 }, 800)).toBeCloseTo(Math.exp(-0.3));
+    expect(wheelZoom({ deltaY: -5000, deltaMode: 0 })).toBeCloseTo(Math.exp(0.3));
+  });
+
+  it("gives a pen's pressure-less first samples the first real reading", () => {
+    const points = [{ force: 1, width: 3.23, unpressed: true }, { force: 1, width: 3.23, unpressed: true }];
+    carryPressure(points, { force: 0.6, width: 3.1 });
+    expect(points).toEqual([{ force: 0.6, width: 3.1 }, { force: 0.6, width: 3.1 }]);
+  });
+
+  it("maps Delete, copy, paste, duplicate, and Quick Notes off the browser's Cmd-0", () => {
+    expect(shortcut({ key: "Delete" })).toBe("delete");
+    expect(shortcut({ key: "Backspace" })).toBe("delete");
+    expect(shortcut({ key: "c", metaKey: true })).toBe("copy");
+    expect(shortcut({ key: "v", ctrlKey: true })).toBe("paste");
+    expect(shortcut({ key: "d", metaKey: true })).toBe("duplicate");
+    expect(shortcut({ key: "c", metaKey: true, shiftKey: true })).toBeNull();
+    expect(shortcut({ key: "0", ctrlKey: true })).toBeNull();
+    expect(quickNotesLabel("⌘")).toBe("⌘⇧0");
+    expect(quickNotesLabel("Ctrl ")).toBe("Ctrl Shift 0");
+  });
+
+  it("keeps a held letter-sized stroke beside writing as a letter", () => {
+    const letters = [0, 1, 2].map((i) => ({ x: 100 + i * 22, y: 100, width: 18, height: 24 }));
+    expect(isWritingSized({ x: 170, y: 98, width: 20, height: 26 }, letters)).toBe(true);
+    expect(isWritingSized({ x: 100, y: 300, width: 200, height: 4 }, letters), "a line far below isn't").toBe(false);
+    expect(isWritingSized({ x: 100, y: 100, width: 40, height: 40 }, [])).toBe(false);
+  });
+
+  it("keeps a snapped shape under the moving tip", () => {
+    const base = snapShape(Array.from({ length: 20 }, (_, i) => ({ x: i * 5, y: 0.3 * (i % 2) })));
+    expect(base.kind).toBe("line");
+    const moved = followShape(base, { x: 95, y: 0 }, { x: 200, y: 2 });
+    expect(moved.points[0]).toEqual(base.points[0]);
+    expect(moved.points.at(-1).x).toBeCloseTo(200, 0);
+    expect(moved.points.at(-1).y, "within 5 degrees of level it settles level").toBeCloseTo(0, 5);
+    const ring = { kind: "circle", points: Array.from({ length: 13 }, (_, i) => ({ x: 100 + 50 * Math.cos((i / 12) * 2 * Math.PI), y: 100 + 50 * Math.sin((i / 12) * 2 * Math.PI) })) };
+    const grown = followShape(ring, { x: 150, y: 100 }, { x: 200, y: 100 });
+    expect(grown.points[0].x).toBeCloseTo(200);
   });
 });

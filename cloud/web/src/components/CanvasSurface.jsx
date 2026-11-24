@@ -6,7 +6,7 @@ import { drawStroke, placed, scratchFor } from "../editor/inkRender.js";
 import { drawPaper, drawPattern, patternOpacity } from "../editor/paper.js";
 import { dpr } from "../graphite/texture.js";
 
-export default function CanvasSurface({ view, size, page, state, session, hidden }) {
+export default function CanvasSurface({ view, size, page, state, session, hidden, density = 1 }) {
   const ref = useRef(null);
   useEffect(() => {
     if (state.status === "idle") session.loadPage(page.id);
@@ -41,7 +41,8 @@ export default function CanvasSurface({ view, size, page, state, session, hidden
         console.error("couldn't draw a stroke", { pageID: page.id, strokeID: stroke.id, err });
       }
     }
-  }, [view, size.width, size.height, page.paper, page.id, state.strokes, hidden]);
+    // `density` is read through dpr(); it's here so a move to another screen redraws.
+  }, [view, size.width, size.height, page.paper, page.id, state.strokes, hidden, density]);
 
   return (
     <canvas ref={ref} className="canvas-surface" role="img" aria-label={`Canvas, ${state.strokes.length} strokes`} data-page-id={page.id} data-status={state.status} />

@@ -295,6 +295,8 @@ describe("writing in a notebook", () => {
     expect(session.pageState(pageID).strokes).toHaveLength(0);
     fireEvent.keyDown(window, { key: "Z", ctrlKey: true, shiftKey: true });
     expect(session.pageState(pageID).strokes).toHaveLength(1);
+    // Touches within 300 ms of the pen lifting are the palm.
+    await new Promise((resolve) => setTimeout(resolve, 350));
     const fingers = (n) => {
       for (let i = 0; i < n; i++) fireEvent.pointerDown(workspace, { pointerId: 10 + i, pointerType: "touch", clientX: 400 + i * 30, clientY: 400 });
       for (let i = 0; i < n; i++) fireEvent.pointerUp(workspace, { pointerId: 10 + i, pointerType: "touch", clientX: 400 + i * 30, clientY: 400 });

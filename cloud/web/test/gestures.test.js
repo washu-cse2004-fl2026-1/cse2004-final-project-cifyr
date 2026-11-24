@@ -275,3 +275,78 @@ describe("the gesture session", () => {
     expect(record("x", [{ x: 0, y: 0 }]).bounds.width).toBe(0);
   });
 });
+
+describe("taps after a line, held shapes and mouse clicks", () => {
+  it("lets a tap near a line written last open the menu, but only right after it and only near it", () => {
+    const word = writing(200, 300, 120);
+    const nb = notebookWith([word]);
+    const { gestures, write, advance } = sessionFor(nb);
+    // A flat line under writing: no menu offer (ink is near), but a tap on it within 5 s opens the menu.
+    write(line({ x: 190, y: 330 }, { x: 420, y: 332 }));
+    advance(2);
+    expect(gestures.tapAnswers("P", { x: 300, y: 331 })).toBe(true);
+    expect(gestures.tapAnswers("P", { x: 300, y: 700 }), "a dot far from the line is ink").toBe(false);
+    advance(3.5);
+    expect(gestures.tapAnswers("P", { x: 300, y: 331 }), "past 5 s it's ink").toBe(false);
+  });
+
+  it("forgets the line once anything else is written, so i-dots after it stay ink", () => {
+    const word = writing(200, 300, 120);
+    const nb = notebookWith([word]);
+    const { gestures, write } = sessionFor(nb);
+    write(line({ x: 190, y: 330 }, { x: 420, y: 332 }));
+    expect(gestures.tapAnswers("P", { x: 300, y: 331 })).toBe(true);
+    write(writing(430, 300, 40));
+    expect(gestures.tapAnswers("P", { x: 300, y: 331 })).toBe(false);
+  });
+
+  it("keeps a held line as a line: no menu offer, no dial half", () => {
+    const nb = notebookWith([]);
+    const { gestures, advance } = sessionFor(nb);
+    const held = line({ x: 100, y: 600 }, { x: 500, y: 603 });
+    nb.page.strokes.push(held);
+    gestures.strokeCommitted({ pageID: "P", stroke: held, tool: "pen", zoom: 0.5, duration: durationOf(held), shape: "line" });
+    advance(2);
+    expect(gestures.getSnapshot().proposal).toBeNull();
+    expect(gestures.pending).toBe(false);
+    expect(nb.page.strokes).toEqual([held]);
+  });
+
+  it("still reads a held closed shape around ink as a loop", () => {
+    const word = writing(200, 300, 120);
+    const nb = notebookWith([word]);
+    const { gestures } = sessionFor(nb);
+    const ring = loopAround({ x: 200, y: 285, width: 120, height: 30 }, { padding: 18 });
+    nb.page.strokes.push(ring);
+    gestures.strokeCommitted({ pageID: "P", stroke: ring, tool: "pen", zoom: 0.5, duration: durationOf(ring), shape: "ellipse" });
+    expect(gestures.getSnapshot().proposal?.kind).toBe("selection");
+  });
+
+  it("doesn't count a mouse's quick clicks as Pencil tip taps", () => {
+    const nb = notebookWith([]);
+    const { gestures, advance, tools } = sessionFor(nb);
+    for (let i = 0; i < 3; i++) {
+      const dot = tap(400, 400);
+      nb.page.strokes.push(dot);
+      gestures.strokeCommitted({ pageID: "P", stroke: dot, tool: "pen", zoom: 0.5, duration: durationOf(dot), pointerType: "mouse" });
+      advance(0.15);
+    }
+    expect(tools().tool).toBe("pen");
+    expect(nb.page.strokes, "the dots stay").toHaveLength(3);
+  });
+
+  it("puts a dragged selection back on Escape", () => {
+    const word = writing(200, 300, 120);
+    const nb = notebookWith([word]);
+    const { gestures, write } = sessionFor(nb);
+    write(loopAround({ x: 200, y: 285, width: 120, height: 30 }, { padding: 18 }));
+    gestures.confirm();
+    gestures.dragBy(40, 0);
+    expect(gestures.getSnapshot().hidden.get("P")).toBeTruthy();
+    gestures.cancelDrag();
+    expect(gestures.getSnapshot().drag).toBeNull();
+    expect(gestures.getSnapshot().hidden.has("P")).toBe(false);
+    gestures.dragEnd();
+    expect(nb.steps).not.toContain("Move");
+  });
+});

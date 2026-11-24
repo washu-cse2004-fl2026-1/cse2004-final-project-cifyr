@@ -557,3 +557,55 @@ export function snapShape(points) {
   });
   return { kind: rx === ry ? "circle" : "ellipse", points: ring };
 }
+
+// Ink an object can be: past this, a stroke beside a held one isn't a letter (InkGestureSession.objectSize).
+export const objectSize = 48;
+
+// A held stroke the size of the writing on its line is a letter, not a shape (InkGestureSession.isWritingSized).
+// `held` and each of `others` are { x, y, width, height } on the page.
+export function isWritingSized(held, others) {
+  const height = Math.max(held.height, 1);
+  const line = { minX: held.x - height * 1.5, maxX: held.x + held.width + height * 1.5, minY: held.y, maxY: held.y + held.height };
+  return others.some((r) => {
+    const box = { minX: r.x, maxX: r.x + r.width, minY: r.y, maxY: r.y + r.height };
+    const inside = box.minX >= held.x && box.maxX <= held.x + held.width && box.minY >= held.y && box.maxY <= held.y + held.height;
+    if (!intersects(box, line) || inside) return false;
+    if (!(r.width < objectSize && r.height < Math.max(objectSize, height * 0.9))) return false;
+    const overlap = Math.min(box.maxY, line.maxY) - Math.max(box.minY, line.minY);
+    return overlap >= r.height * 0.5 && r.height * 1.5 > height;
+  });
+}
+
+// Within 5 degrees of level, upright or a diagonal, a followed line settles on it; a closed shape settles unturned.
+const followMagnet = Math.PI / 36;
+
+function magnetized(end, start) {
+  const length = dist(start, end);
+  if (length < 1) return end;
+  const angle = Math.atan2(end.y - start.y, end.x - start.x);
+  const snapped = Math.round(angle / (Math.PI / 4)) * (Math.PI / 4);
+  if (Math.abs(angle - snapped) > followMagnet) return end;
+  return { x: start.x + Math.cos(snapped) * length, y: start.y + Math.sin(snapped) * length };
+}
+
+// A snapped shape kept under the still-moving tip (InkShapeFollow): a line's end follows it; a closed shape scales
+// and turns about its center as the tip moves from where the hold happened (`anchor`).
+export function followShape(shape, anchor, tip) {
+  if (shape.kind === "line") {
+    const start = shape.points[0];
+    return { kind: "line", points: resampled([start, magnetized(tip, start)], 24) };
+  }
+  const b = boundsOf(shape.points);
+  const pivot = { x: b.midX, y: b.midY };
+  const from = dist(anchor, pivot), to = dist(tip, pivot);
+  if (from < 12 || to < 1) return shape;
+  let turn = Math.atan2(tip.y - pivot.y, tip.x - pivot.x) - Math.atan2(anchor.y - pivot.y, anchor.x - pivot.x);
+  turn = Math.atan2(Math.sin(turn), Math.cos(turn));
+  if (Math.abs(turn) <= followMagnet) turn = 0;
+  const k = Math.min(Math.max(to / from, 0.05), 40);
+  const cos = Math.cos(turn) * k, sin = Math.sin(turn) * k;
+  return {
+    kind: shape.kind,
+    points: shape.points.map((p) => ({ x: pivot.x + (p.x - pivot.x) * cos - (p.y - pivot.y) * sin, y: pivot.y + (p.x - pivot.x) * sin + (p.y - pivot.y) * cos })),
+  };
+}

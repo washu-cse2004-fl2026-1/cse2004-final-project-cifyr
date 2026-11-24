@@ -4,7 +4,7 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { countLabel, folderPath, groups as indexGroups, inkForFolder, notebookDetail, notebookIcon, placeTitle } from "../binderIndex.js";
 import { colorNamed, cssOf, folderInks } from "../graphite/palette.js";
-import { shortcutKey } from "../editor/input.js";
+import { quickNotesLabel, shortcutKey } from "../editor/input.js";
 import { CircleMark, Floating, GraphiteIcon, GraphiteSheet, SketchLine } from "../ui/graphite.jsx";
 
 const finePointer = () => typeof matchMedia === "function" && matchMedia("(pointer: fine)").matches;
@@ -14,7 +14,7 @@ function FooterHint() {
   const key = useMemo(() => shortcutKey(), []);
   const ref = useRef(null);
   const [fit, setFit] = useState(0);
-  const hints = [`${key}K closes · ${key}0 quick notes`, `${key}K closes`, ""];
+  const hints = [`${key}K closes · ${quickNotesLabel(key)} quick notes`, `${key}K closes`, ""];
   useLayoutEffect(() => {
     const node = ref.current;
     if (node && node.scrollWidth > node.clientWidth + 1 && fit < 2) setFit(fit + 1);

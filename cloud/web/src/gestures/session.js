@@ -12,6 +12,12 @@ import {
 } from "./recognize.js";
 
 export const windows = { barPair: 700, bar: 420, menuLine: 180, defer: 560, controlPair: 1300, recentLine: 5000 };
+
+// A held line (or arrow, polyline, arc, curve) was asked to be that shape: not a menu bar or half a two-stroke
+// command (InkGestureSession.isSettledByHold). A held closed shape still reads as a loop.
+export function isSettledByHold(kind) {
+  return kind === "line" || kind === "arrow" || kind === "polyline" || kind === "arc" || kind === "curve";
+}
 export const tunedZoom = 0.5;
 export const gestureScale = (zoom) => Math.min(8, Math.max(0.1, zoom / tunedZoom));
 
@@ -125,8 +131,23 @@ export class GestureSession extends Store {
     if (this.state.selection && !this.state.selection.pending) this.endSelection();
   }
 
-  tapAnswers(pageID) {
-    return !!this.state.proposal || !!this.state.selection || (!!this.recentLine && this.recentLine.pageID === pageID);
+  // Whether a tap-sized mark here answers something instead of being ink. A line written last answers only a tap
+  // near it, and only for 5 s (InkGestureSession.openMenuFromRecentLine).
+  tapAnswers(pageID, point = null) {
+    if (this.state.proposal || this.state.selection) return true;
+    return this.nearRecentLine(pageID, point);
+  }
+
+  nearRecentLine(pageID, point) {
+    const line = this.recentLine;
+    if (!line || line.pageID !== pageID) return false;
+    if (this.now() - line.at > windows.recentLine / 1000) {
+      this.recentLine = null;
+      return false;
+    }
+    if (!point) return true;
+    const reach = inset(line.page.bounds, -16);
+    return point.x >= reach.minX && point.x <= reach.maxX && point.y >= reach.minY && point.y <= reach.maxY;
   }
 
   // Removes gesture marks from the page without leaving their "Write" in the history.
@@ -134,9 +155,23 @@ export class GestureSession extends Store {
     this.notebook.retract?.(pageID, ids);
   }
 
-  strokeCommitted({ pageID, stroke, tool, zoom = tunedZoom, duration = 0 }) {
+  // `shape`: the kind a hold snapped the stroke to, if it did. `pointerType`: what wrote it.
+  strokeCommitted({ pageID, stroke, tool, zoom = tunedZoom, duration = 0, shape = null, pointerType = "pen" }) {
+    // A tap on a line opens the menu only while that line is the last thing written.
+    this.recentLine = null;
     if (tool !== "pen" || stroke.ink !== "pen") {
       this.clearDeferred();
+      return;
+    }
+    if (isSettledByHold(shape)) {
+      console.info("a held shape settles as ink, not a command", { pageID, shape });
+      this.taps = [];
+      const waiting = this.deferred;
+      if (waiting) {
+        this.clearDeferred();
+        waiting.resolve?.();
+        this.set({});
+      }
       return;
     }
     const at = this.now();
@@ -145,8 +180,12 @@ export class GestureSession extends Store {
     const hand = scaled(page, scale);
     const others = this.strokes(pageID).filter((s) => s.id !== stroke.id).map((s) => strokeRecord(s));
 
-    // Pencil tip taps: three quick ones on one spot take the eraser.
+    // Pencil tip taps: three quick ones on one spot take the eraser. A mouse's double and triple clicks are dots.
     if (isTapMark(hand)) {
+      if (pointerType === "mouse") {
+        this.taps = [];
+        return;
+      }
       const reach = Math.min(10, 8 / Math.max(zoom, 0.01));
       const last = this.taps[this.taps.length - 1];
       const gap = last ? at - last.at : Infinity;
@@ -367,13 +406,10 @@ export class GestureSession extends Store {
       return true;
     }
     const line = this.recentLine;
-    if (line && line.pageID === pageID && this.now() - line.at <= windows.recentLine / 1000) {
-      const reach = inset(line.page.bounds, -16);
-      if (point.x >= reach.minX && point.x <= reach.maxX && point.y >= reach.minY && point.y <= reach.maxY) {
-        this.recentLine = null;
-        this.openMenu({ pageID, bounds: line.page.bounds });
-        return true;
-      }
+    if (this.nearRecentLine(pageID, point)) {
+      this.recentLine = null;
+      this.openMenu({ pageID, bounds: line.page.bounds });
+      return true;
     }
     return false;
   }
@@ -474,6 +510,14 @@ export class GestureSession extends Store {
     if (!s) return;
     const drag = this.state.drag ?? { dx: 0, dy: 0 };
     this.set({ drag: { dx: drag.dx + dx, dy: drag.dy + dy }, hidden: this.hide(s.pageID, s.ids) });
+  }
+
+  // Escape mid-drag: the selection goes back where it was.
+  cancelDrag() {
+    const s = this.state.selection;
+    if (!this.state.drag) return;
+    this.set({ drag: null, hidden: s ? this.hide(s.pageID, null) : this.state.hidden });
+    console.info("cancelled moving the selection", { pageID: s?.pageID });
   }
 
   dragEnd() {

@@ -7,7 +7,7 @@ import { graphite, widthLabel } from "../graphite/palette.js";
 import { dpr as devicePixelRatio, toothedBackground } from "../graphite/texture.js";
 import { fanIndexAt, makeFan } from "../editor/fan.js";
 import { drawStroke, hitsStroke, placed, scratchFor } from "../editor/inkRender.js";
-import { markIsTap, pointerRole, shortcut, tapTravel, touchTap } from "../editor/input.js";
+import { carryPressure, holdArms, isPalm, markIsTap, pens, pointerRole, shortcut, tapTravel, touchTap, wheelZoom } from "../editor/input.js";
 import { highlighterScale, loadTools, pressedSize, setting, strokeStyle, toolTitles, withInk, withTool, withWidth } from "../editor/tools.js";
 import { hexOf } from "../live.js";
 import {
@@ -24,8 +24,8 @@ import PageView from "./PageView.jsx";
 import { PhoneComposer } from "./PhoneChrome.jsx";
 import Switcher from "./Switcher.jsx";
 import GestureLayer from "./GestureLayer.jsx";
-import { GestureSession, selectionFrame } from "../gestures/session.js";
-import { snapShape } from "../gestures/recognize.js";
+import { GestureSession, gestureScale, selectionFrame } from "../gestures/session.js";
+import { boundsOf, followShape, isScribble, isWritingSized, snapShape } from "../gestures/recognize.js";
 import { closePDFs } from "../editor/paper.js";
 
 const phoneWidth = 600;
@@ -117,6 +117,20 @@ export default function Editor({
     clearTimeout(settleTimer.current);
   }, []);
 
+  // Moving the window to a screen of another density redraws every canvas at the new resolution.
+  const [density, setDensity] = useState(() => devicePixelRatio());
+  useEffect(() => {
+    if (typeof matchMedia !== "function") return undefined;
+    const query = matchMedia(`(resolution: ${density}dppx)`);
+    const onChange = () => {
+      const next = devicePixelRatio();
+      console.info("the display's pixel density changed; redrawing", { from: density, to: next });
+      setDensity(next);
+    };
+    query.addEventListener?.("change", onChange);
+    return () => query.removeEventListener?.("change", onChange);
+  }, [density]);
+
   // Tools, hand, island dock.
   const [tools, setTools] = useState(loadTools);
   const [hand, setHand] = useState(() => setting.read("writingHand"));
@@ -144,7 +158,6 @@ export default function Editor({
   const [typing, setTyping] = useState(false);
   const [phoneText, setPhoneText] = useState("");
   const toolButtonRef = useRef(null);
-  const penSeen = useRef(false);
 
   // The ink gestures: write first, then an offer a tap confirms (InkGestureSession).
   const toolsRef = useRef(tools);
@@ -385,6 +398,7 @@ export default function Editor({
       erasing, style: strokeStyle(tools), points: [], startX: event.clientX, startY: event.clientY, travel: 0, scratch: liveRef.current ? scratchFor(liveRef.current) : null,
       // What the others see while it's drawn: the ink's color and the tool's width, as the iPad sends them.
       liveStyle: { color: hexOf([tools.ink.red, tools.ink.green, tools.ink.blue]), width: tools.tool === "highlighter" ? tools.penWidth * highlighterScale : tools.penWidth },
+      holdArmed: holdArms(event.pointerType, { fingerWrites: phone }),
     };
     live.current = s;
     // Whatever waits for a tap (an offer, the menu, a selection) waits until this is clearly a stroke, not a tap.
@@ -411,40 +425,72 @@ export default function Editor({
     if (last && Math.hypot(p.x - last.x, p.y - last.y) < 0.4) return;
     watchHold(s, event);
     liveWriting?.points(s.pageID, [p], s.liveStyle);
-    s.points.push({
+    const pressured = s.pen && event.pressure > 0;
+    const point = {
       x: p.x,
       y: p.y,
       t: Math.max(0, (event.timeStamp - s.start) / 1000),
       // A pen's pressure 0.5 is force 1, what a finger gives on the iPad; harder presses widen the point a little.
-      force: s.pen && event.pressure > 0 ? Math.max(0.05, event.pressure * 2) : 1,
-      width: pressedSize(s.style.width, s.pen && event.pressure > 0 ? event.pressure * 2 : 1, s.style.ink),
+      force: pressured ? Math.max(0.05, event.pressure * 2) : 1,
+      width: pressedSize(s.style.width, pressured ? event.pressure * 2 : 1, s.style.ink),
       azimuth: typeof event.azimuthAngle === "number" ? event.azimuthAngle : 0,
       altitude: typeof event.altitudeAngle === "number" ? event.altitudeAngle : Math.PI / 2,
-    });
+    };
+    if (s.pen && !pressured) point.unpressed = true;
+    else if (pressured) carryPressure(s.points, point);
+    s.points.push(point);
   };
 
-  // Hold to snap: the Pencil resting within 4 points for 0.25 s after 20 points of travel cleans the stroke into the
-  // shape it was going for (InkShapeRecognizer), with the accent ring; lifting writes the clean shape.
+  // Hold to snap: the Pencil (or a phone's finger) resting within 4 points for 0.25 s after 20 points of travel cleans
+  // the stroke into the shape it was going for (InkShapeRecognizer), with the accent ring; the shape then follows the
+  // tip until it lifts, and lifting writes it. Never a scribble, and never a stroke the size of the writing beside it.
   const [holdRing, setHoldRing] = useState(null);
+  const shapePoints = (s, shape) =>
+    shape.points.map((q, i) => ({ ...s.snapBase, x: q.x, y: q.y, t: (s.snapT * i) / Math.max(1, shape.points.length - 1) }));
   const watchHold = (s, event) => {
-    if (s.snapped || s.erasing) return;
+    if (s.snapped || s.erasing || !s.holdArmed) return;
     const here = { x: event.clientX, y: event.clientY };
     if (s.rest && Math.hypot(here.x - s.rest.x, here.y - s.rest.y) < 4) return;
     s.rest = here;
     clearTimeout(s.holdTimer);
     s.holdTimer = setTimeout(() => {
-      if (live.current !== s || s.travel < 20) return;
-      const shape = snapShape(s.points.map((q) => ({ x: q.x, y: q.y })));
+      if (live.current !== s || s.travel < 20 || s.points.length === 0) return;
+      const rough = s.points.map((q) => ({ x: q.x, y: q.y }));
       const root = rootRef.current?.getBoundingClientRect();
       if (root) setHoldRing({ id: Date.now(), x: here.x - root.left, y: here.y - root.top });
+      const scale = gestureScale(viewRef.current?.zoom ?? 0.5);
+      if (isScribble(rough.map((q) => ({ x: q.x * scale, y: q.y * scale })))) {
+        console.info("held stroke is a scribble; no shape", { pageID: s.pageID, points: rough.length });
+        return;
+      }
+      const held = boundsOf(rough);
+      if (isWritingSized(held, pageOf(s.pageID).strokes.map((x) => placed(x).bounds))) {
+        console.info("held stroke is the size of the writing beside it; keeping it as a letter", { pageID: s.pageID, width: held.width, height: held.height });
+        return;
+      }
+      const shape = snapShape(rough);
       if (!shape) return;
-      const t = s.points[s.points.length - 1].t;
-      const base = s.points[0];
       s.snapped = true;
-      s.points = shape.points.map((q, i) => ({ ...base, x: q.x, y: q.y, t: (t * i) / Math.max(1, shape.points.length - 1) }));
-      console.info("held stroke snapped to a shape", { kind: shape.kind });
+      s.snapBase = { ...s.points[0] };
+      delete s.snapBase.unpressed;
+      s.snapT = s.points[s.points.length - 1].t;
+      s.snapShape = shape;
+      s.shapeKind = shape.kind;
+      s.anchor = rough[rough.length - 1];
+      s.points = shapePoints(s, shape);
+      console.info("held stroke snapped to a shape", { kind: shape.kind, pageID: s.pageID });
       drawLive();
     }, 250);
+  };
+
+  // After a snap the shape's end (or a closed shape's size and turn) follows the tip, as the iPad's moveLiveShape.
+  const followTip = (event) => {
+    const s = live.current;
+    const tip = pagePointFromEvent(event, s.frame);
+    const shape = followShape(s.snapShape, s.anchor, tip);
+    s.points = shapePoints(s, shape);
+    cancelAnimationFrame(s.raf);
+    s.raf = requestAnimationFrame(drawLive);
   };
 
   // The stroke is real ink from here: offers and the menu step aside, as a new stroke dismisses them on the iPad.
@@ -456,6 +502,8 @@ export default function Editor({
     gestures.strokeBegan(s.pageID);
   };
 
+  // `cancelled`: the browser took the pointer (pointercancel, a lost capture, a lift never heard). A pen or mouse
+  // stroke that clearly was one is kept as ink, without reading it as a gesture; a finger's goes.
   const finishWrite = (event, cancelled) => {
     const s = live.current;
     live.current = null;
@@ -463,19 +511,31 @@ export default function Editor({
     if (!s.erasing) liveWriting?.endStroke();
     liveWriting?.applyQueued();
     clearTimeout(s.holdTimer);
+    cancelAnimationFrame(s.raf);
     if (s.erasing) {
       const before = session.undoName === "Erase" ? session.undoStack.length : -1;
       session.endErase();
-      // Two quick eraser taps go back to the tool before, and bring back what they erased.
-      if (s.travel < 12 && event.timeStamp - s.start < 300) {
+      // Two quick eraser taps go back to the tool before, and bring back what they erased. A mouse double-click isn't.
+      if (!cancelled && s.type !== "mouse" && s.travel < 12 && event.timeStamp - s.start < 300) {
         gestures.eraserTap({ at: event.timeStamp / 1000, point: s.last ?? { x: 0, y: 0 }, pageID: s.pageID, erasedStep: session.undoStack.length > before && session.undoName === "Erase" });
       }
       return;
     }
     clearLive();
-    if (cancelled || s.points.length === 0) return;
+    if (s.points.length === 0) return;
+    if (cancelled) {
+      if (s.type === "touch" || s.travel < tapTravel) {
+        console.info("a cancelled stroke was dropped", { pageID: s.pageID, type: s.type, travel: s.travel });
+        return;
+      }
+      beginStroke(s);
+      const kept = makeStroke({ ink: s.style.ink, color: s.style.color, points: s.points, seed: Math.floor(Math.random() * 2 ** 32) });
+      session.addStroke(s.pageID, kept);
+      console.info("kept a cancelled stroke as ink", { pageID: s.pageID, type: s.type, points: s.points.length });
+      return;
+    }
     // A tap of the mouse or Pencil while something waits for a tap answers it, as a finger would, and leaves no dot.
-    const waiting = !!menu || gestures.tapAnswers(s.pageID);
+    const waiting = !!menu || gestures.tapAnswers(s.pageID, s.points[0]);
     if (markIsTap({ travel: s.travel, duration: event.timeStamp - s.start, waiting, sinceHandledTap: event.timeStamp - lastHandledTap.current })) {
       lastHandledTap.current = event.timeStamp;
       if (menu) setMenu(null);
@@ -486,7 +546,10 @@ export default function Editor({
     const stroke = makeStroke({ ink: s.style.ink, color: s.style.color, points: s.points, seed: Math.floor(Math.random() * 2 ** 32) });
     session.addStroke(s.pageID, stroke);
     gestures.setZoom(viewRef.current.zoom);
-    gestures.strokeCommitted({ pageID: s.pageID, stroke, tool: tools.tool, zoom: viewRef.current.zoom, duration: (event.timeStamp - s.start) / 1000 });
+    gestures.strokeCommitted({
+      pageID: s.pageID, stroke, tool: tools.tool, zoom: viewRef.current.zoom, duration: (event.timeStamp - s.start) / 1000,
+      shape: s.snapped ? s.shapeKind : null, pointerType: s.type,
+    });
   };
 
   // Inertia after a finger lets go, at UIScrollView's normal deceleration.
@@ -508,49 +571,100 @@ export default function Editor({
     coast.current = requestAnimationFrame(step);
   };
 
+  // The pen's last lift, for palm rejection a moment after it.
+  const penUpAt = useRef(-Infinity);
+
+  // Escape, a lost lift or a pen landing on a finger's stroke: the stroke in progress goes without becoming ink.
+  const dropStroke = (reason) => {
+    const s = live.current;
+    if (!s) return false;
+    live.current = null;
+    pointers.current.delete(s.id);
+    clearTimeout(s.holdTimer);
+    cancelAnimationFrame(s.raf);
+    if (s.erasing) session.endErase();
+    else liveWriting?.endStroke();
+    clearLive();
+    liveWriting?.applyQueued();
+    console.info("dropped the stroke in progress", { reason, pageID: s.pageID, type: s.type, points: s.points.length });
+    return true;
+  };
+
+  // Whether a press at (x, y) on screen lands on the selection's own ink.
+  const onSelectedInk = (sel, frame, x, y) => {
+    const v = viewRef.current;
+    const p = toContent(v, x, y);
+    const at = { x: p.x - frame.x, y: p.y - frame.y };
+    const radius = 8 / v.zoom;
+    return pageOf(sel.pageID).strokes.some((stroke) => sel.ids.has(stroke.id) && hitsStroke(stroke, at.x, at.y, radius));
+  };
+
   const onPointerDown = (event) => {
     if (!viewRef.current) return;
     // The label scrap and the selection bar take their own taps; they never start ink under them.
     if (event.target.closest?.(".proposal-place, .selection-bar-place, button")) return;
-    if (event.pointerType === "pen") inkblot?.cancel();
+    const penDown = [...pointers.current.values()].some((p) => p.type === "pen");
+    if (isPalm(event.pointerType, { penDown, penUpAt: penUpAt.current, now: event.timeStamp })) {
+      console.info("a touch while the pen writes is the palm; ignored", { pointerId: event.pointerId });
+      return;
+    }
+    // A stroke whose lift was never heard (a lost pointerup) is finished before anything new starts.
+    const stale = live.current;
+    if (stale && (!pointers.current.has(stale.id) || (event.pointerType === stale.type && stale.type !== "touch" && event.pointerId !== stale.id))) {
+      console.error("a stroke never heard its lift; finishing it", { pageID: stale.pageID, type: stale.type, pointerId: stale.id, next: event.pointerId });
+      pointers.current.delete(stale.id);
+      finishWrite(event, true);
+    }
+    if (event.pointerType === "pen") {
+      inkblot?.cancel();
+      // The pen lands: fingers resting or scrolling are the hand, and a finger's stroke under way was the palm.
+      if (live.current?.type === "touch") dropStroke("the pen landed");
+      for (const [id, p] of pointers.current) if (p.type === "touch") pointers.current.delete(id);
+      nav.current = null;
+    }
     cancelAnimationFrame(coast.current);
-    if (event.pointerType === "pen" && !penSeen.current) {
-      penSeen.current = true;
+    if (event.pointerType === "pen" && !pens.seen) {
+      pens.seen = true;
       console.info("a pen is in use; fingers navigate now");
     }
-    // A finger (or the mouse) on the selection grabs it; the Pencil writes past it.
+    // A finger on the selection grabs it, and the mouse when it presses the selected ink itself; the Pencil writes
+    // past it. Only the primary button drags.
     const sel = gestures.getSnapshot().selection;
-    if (sel && event.pointerType !== "pen" && pointers.current.size === 0) {
+    if (sel && event.pointerType !== "pen" && pointers.current.size === 0 && (event.button ?? 0) === 0) {
       const frame = frames.find((f) => f.id === sel.pageID);
       const root = rootRef.current.getBoundingClientRect();
       const box = frame && selectionFrame(viewRef.current, frame, sel.bounds);
       const x = event.clientX - root.left, y = event.clientY - root.top;
-      if (box && x >= box.left && x <= box.right && y >= box.top && y <= box.bottom) {
+      const inside = box && x >= box.left && x <= box.right && y >= box.top && y <= box.bottom;
+      const grabs = inside && (event.pointerType !== "mouse" || (!sel.pending && onSelectedInk(sel, frame, x, y)));
+      if (grabs) {
         event.currentTarget.setPointerCapture?.(event.pointerId);
         event.preventDefault();
-        pointers.current.set(event.pointerId, { type: event.pointerType, role: "drag", x: event.clientX, y: event.clientY, x0: event.clientX, y0: event.clientY, moved: false });
+        pointers.current.set(event.pointerId, { type: event.pointerType, role: "drag", button: event.button ?? 0, x: event.clientX, y: event.clientY, x0: event.clientX, y0: event.clientY, moved: false });
         return;
       }
     }
     const touchesDown = [...pointers.current.values()].filter((p) => p.type === "touch").length;
-    const role = live.current ? "navigate" : pointerRole(event, { penSeen: penSeen.current, fingerWrites: phone, readOnly, touchesDown });
+    const role = live.current ? "navigate" : pointerRole(event, { penSeen: pens.seen, fingerWrites: phone, readOnly, touchesDown });
     if (role === "ignore") return;
     event.currentTarget.setPointerCapture?.(event.pointerId);
     event.preventDefault();
+    const at = { x: event.clientX, y: event.clientY, x0: event.clientX, y0: event.clientY };
     if (role === "write" && beginWrite(event)) {
-      pointers.current.set(event.pointerId, { type: event.pointerType, role: "write" });
+      pointers.current.set(event.pointerId, { type: event.pointerType, role: "write", button: event.button ?? 0, ...at });
       return;
     }
-    // A second finger while a finger was writing: that stroke goes, the fingers navigate.
+    // A second finger while a finger was writing: that stroke goes, the fingers navigate from where they are.
     if (live.current && live.current.type === "touch" && event.pointerType === "touch") {
-      if (live.current.erasing) session.endErase();
-      else liveWriting?.endStroke();
-      live.current = null;
-      clearLive();
-      liveWriting?.applyQueued();
-      for (const p of pointers.current.values()) p.role = "navigate";
+      const writerID = live.current.id;
+      const writer = pointers.current.get(writerID);
+      dropStroke("a second finger landed");
+      if (writer) {
+        // Its travel counts from here, so the pinch starts from where both fingers are now.
+        pointers.current.set(writerID, { ...writer, role: "navigate", x0: writer.x, y0: writer.y });
+      }
     }
-    pointers.current.set(event.pointerId, { type: event.pointerType, role: "navigate", x: event.clientX, y: event.clientY, x0: event.clientX, y0: event.clientY });
+    pointers.current.set(event.pointerId, { type: event.pointerType, role: "navigate", button: event.button ?? 0, ...at });
     const touching = [...pointers.current.values()].filter((p) => p.role === "navigate");
     if (!nav.current) nav.current = { t0: event.timeStamp, fingers: 0, travel: 0, samples: [], edge: event.clientX - (rootRef.current?.getBoundingClientRect().left ?? 0) < 20 };
     nav.current.fingers = Math.max(nav.current.fingers, touching.length);
@@ -573,8 +687,13 @@ export default function Editor({
       return;
     }
     if (p.role === "write") {
+      p.x = event.clientX;
+      p.y = event.clientY;
       if (!live.current || live.current.id !== event.pointerId) return;
-      if (live.current.snapped) return;
+      if (live.current.snapped) {
+        followTip(event);
+        return;
+      }
       const events = event.nativeEvent?.getCoalescedEvents?.() ?? [];
       for (const e of events.length ? events : [event]) addPoint(e);
       cancelAnimationFrame(live.current.raf);
@@ -617,6 +736,7 @@ export default function Editor({
   };
 
   const onPointerUp = (event, cancelled = false) => {
+    if (event.pointerType === "pen") penUpAt.current = event.timeStamp;
     const p = pointers.current.get(event.pointerId);
     if (!p) return;
     pointers.current.delete(event.pointerId);
@@ -627,6 +747,8 @@ export default function Editor({
     if (p.role === "drag") {
       if (p.moved) gestures.dragEnd();
       else if (gestures.getSnapshot().selection?.pending) gestures.confirm();
+      // A still click on the selection (not a drag) is done with it, as a click beside it is.
+      else if (p.type === "mouse" && !cancelled) gestures.endSelection();
       return;
     }
     const n = nav.current;
@@ -637,6 +759,8 @@ export default function Editor({
     }
     nav.current = null;
     if (cancelled || n.used) return;
+    // A right or middle drag scrolls; its click is no tap.
+    if (p.type === "mouse" && p.button !== 0) return;
     const v = viewRef.current;
     if (n.fingers >= 2 && !canvasMode) {
       const settled = settleZoom(v.zoom, fit);
@@ -677,14 +801,20 @@ export default function Editor({
     else gestures.settle();
   };
 
+  // Zoom to `zoom` (within the layout's limits) about a point on screen.
+  const zoomTo = (zoom, x, y) => {
+    const v = viewRef.current;
+    if (!v || !Number.isFinite(zoom)) return;
+    setView(zoomAbout(v, Math.min(limits.max, Math.max(limits.min, zoom)), x, y));
+  };
+
   const onWheel = (event) => {
     if (!viewRef.current) return;
     cancelAnimationFrame(coast.current);
     const v = viewRef.current;
     const root = rootRef.current.getBoundingClientRect();
     if (event.ctrlKey || event.metaKey) {
-      const zoom = Math.min(limits.max, Math.max(limits.min, v.zoom * Math.exp(-event.deltaY * 0.01)));
-      setView(zoomAbout(v, zoom, event.clientX - root.left, event.clientY - root.top));
+      zoomTo(v.zoom * wheelZoom(event, size.height), event.clientX - root.left, event.clientY - root.top);
       return;
     }
     const scale = event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? size.height : 1;
@@ -693,45 +823,94 @@ export default function Editor({
 
   // The latest handlers, for listeners attached once.
   const onWheelRef = useRef(null);
+  const zoomRef = useRef(null);
   const undoRef = useRef(null);
   const redoRef = useRef(null);
+  const keyActions = useRef({});
   useLayoutEffect(() => {
     onWheelRef.current = onWheel;
+    zoomRef.current = zoomTo;
     undoRef.current = undo;
     redoRef.current = redo;
+    keyActions.current = { paste: () => menuAction({ kind: "paste" }), dropStroke };
   });
 
-  // Wheel events must not be passive so a pinch on a trackpad doesn't zoom the browser.
+  // Wheel events must not be passive so a pinch on a trackpad doesn't zoom the browser, over the chrome too.
+  // Safari's trackpad pinch comes as gesture events instead; on a touch screen the pointers already pinch.
   useEffect(() => {
     const node = rootRef.current;
     if (!node) return undefined;
     const handler = (e) => {
-      if (e.target.closest?.(".chrome-layer, .switcher, .sheet-scrim")) return;
+      if (e.target.closest?.(".chrome-layer, .switcher, .sheet-scrim")) {
+        if (e.ctrlKey || e.metaKey) e.preventDefault();
+        return;
+      }
       e.preventDefault();
       onWheelRef.current(e);
     };
+    let pinch = null;
+    const touching = () => [...pointers.current.values()].some((p) => p.type === "touch");
+    const onGestureStart = (e) => {
+      e.preventDefault();
+      pinch = touching() || !viewRef.current ? null : { zoom: viewRef.current.zoom };
+    };
+    const onGestureChange = (e) => {
+      e.preventDefault();
+      if (!pinch || touching() || !(e.scale > 0)) return;
+      const root = node.getBoundingClientRect();
+      const x = Number.isFinite(e.clientX) ? e.clientX - root.left : root.width / 2;
+      const y = Number.isFinite(e.clientY) ? e.clientY - root.top : root.height / 2;
+      zoomRef.current(pinch.zoom * e.scale, x, y);
+    };
+    const onGestureEnd = (e) => {
+      e.preventDefault();
+      pinch = null;
+    };
     node.addEventListener("wheel", handler, { passive: false });
-    return () => node.removeEventListener("wheel", handler);
+    node.addEventListener("gesturestart", onGestureStart, { passive: false });
+    node.addEventListener("gesturechange", onGestureChange, { passive: false });
+    node.addEventListener("gestureend", onGestureEnd, { passive: false });
+    return () => {
+      node.removeEventListener("wheel", handler);
+      node.removeEventListener("gesturestart", onGestureStart);
+      node.removeEventListener("gesturechange", onGestureChange);
+      node.removeEventListener("gestureend", onGestureEnd);
+    };
   }, [rootRef]);
 
-  // Cmd/Ctrl-Z, Shift-Cmd/Ctrl-Z, Cmd-K, Cmd-0, Escape.
+  // Cmd/Ctrl-Z, Shift-Cmd/Ctrl-Z, Cmd-K, Shift-Cmd-0, Cmd-C/V/D, Delete, Escape.
   useEffect(() => {
     const onKey = (event) => {
       const action = shortcut(event);
       if (!action) return;
       const typing = event.target?.closest?.("input, textarea, select, [contenteditable]");
-      if ((action === "undo" || action === "redo") && typing) return;
+      if (typing && action !== "escape" && action !== "index" && action !== "quickNotes") return;
       if (action === "escape") {
+        // A stroke or a drag in progress is called off first.
+        if (keyActions.current.dropStroke?.("Escape")) return;
+        const dragging = [...pointers.current].find(([, p]) => p.role === "drag");
+        if (dragging) {
+          pointers.current.delete(dragging[0]);
+          gestures.cancelDrag();
+          return;
+        }
         if (menu) setMenu(null);
         else if (switcher && !typing) openSwitcher(false);
         else gestures.settle();
         return;
       }
+      const selected = !!gestures.getSnapshot().selection;
+      if ((action === "delete" || action === "copy") && !selected) return;
       event.preventDefault();
+      console.info("keyboard shortcut", { action, selected });
       if (action === "undo") undoRef.current();
       else if (action === "redo") redoRef.current();
       else if (action === "index") openSwitcher(!switcher, true);
       else if (action === "quickNotes") onQuickNotes?.();
+      else if (action === "delete") gestures.deleteSelection();
+      else if (action === "copy") gestures.copySelection();
+      else if (action === "paste") keyActions.current.paste?.();
+      else if (action === "duplicate" && selected) gestures.duplicateSelection();
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
@@ -814,13 +993,18 @@ export default function Editor({
         onPointerMove={onPointerMove}
         onPointerUp={(e) => onPointerUp(e)}
         onPointerCancel={(e) => onPointerUp(e, true)}
+        onLostPointerCapture={(e) => {
+          if (!pointers.current.has(e.pointerId)) return;
+          console.error("a pointer lost its capture before it lifted; finishing it", { pointerId: e.pointerId, type: e.pointerType });
+          onPointerUp(e, true);
+        }}
         onContextMenu={(e) => e.preventDefault()}
         role="application"
         aria-roledescription="notebook"
         aria-label={`${title}, page ${Math.max(1, frames.findIndex((f) => f.id === current?.id) + 1)} of ${frames.length}`}
       >
         {view && canvasMode && frames[0] && (
-          <CanvasSurface view={view} size={size} page={shownPages[0]} state={pageOf(frames[0].id)} session={session} hidden={hiddenByPage?.get(frames[0].id)} />
+          <CanvasSurface view={view} size={size} page={shownPages[0]} state={pageOf(frames[0].id)} session={session} hidden={hiddenByPage?.get(frames[0].id)} density={density} />
         )}
         {view && !canvasMode && (
           <div className="desk" style={{ transform: `translate(${view.tx}px, ${view.ty}px) scale(${view.zoom})`, width: layout.width, height: layout.height }}>
