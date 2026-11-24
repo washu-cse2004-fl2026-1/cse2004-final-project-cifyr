@@ -8,7 +8,8 @@ import { dpr as devicePixelRatio, toothedBackground } from "../graphite/texture.
 import { fanIndexAt, makeFan } from "../editor/fan.js";
 import { drawStroke, hitsStroke, placed, scratchFor } from "../editor/inkRender.js";
 import { markIsTap, pointerRole, shortcut, tapTravel, touchTap } from "../editor/input.js";
-import { loadTools, pressedSize, setting, strokeStyle, toolTitles, withInk, withTool, withWidth } from "../editor/tools.js";
+import { highlighterScale, loadTools, pressedSize, setting, strokeStyle, toolTitles, withInk, withTool, withWidth } from "../editor/tools.js";
+import { hexOf } from "../live.js";
 import {
   activePage, clampView, fitZoom, layoutPages, pageAt, recenterView, settleZoom, toContent, visibleFrames, zoomAbout, zoomLimits,
 } from "../editor/viewport.js";
@@ -16,7 +17,8 @@ import { animate } from "../ui/support.js";
 import { easings } from "../graphite/motion.js";
 import { Presence, SketchIn } from "../ui/graphite.jsx";
 import CanvasSurface from "./CanvasSurface.jsx";
-import { BinderTitle, DogEar, HandQuestion, InkFan, Island, StatusPill } from "./Chrome.jsx";
+import { BinderTitle, DogEar, HandQuestion, InkFan, Island, LivePresence, StatusPill } from "./Chrome.jsx";
+import LiveInk from "./LiveInk.jsx";
 import InkMenu from "./InkMenu.jsx";
 import PageView from "./PageView.jsx";
 import { PhoneComposer } from "./PhoneChrome.jsx";
@@ -61,7 +63,7 @@ function savedView(id) {
 export default function Editor({
   session, notebookID, title, section, readOnly = false, layoutMode = "pages", library, account,
   onOpenNotebook, onQuickNotes, onCreateNotebook, onCreateFolder, onUpdateNotebook, onUpdateFolder, onSignOut,
-  inkblot = null,
+  inkblot = null, liveWriting = null,
 }) {
   const snapshot = useSyncExternalStore(session.subscribe, session.getSnapshot);
   const { pages } = snapshot;
@@ -173,6 +175,10 @@ export default function Editor({
   const frameOf = (pageID) => frames.find((f) => f.id === pageID);
   const current = view && frames.length ? activePage(frames, view, size.height) : frames[0];
   const currentPage = shownPages.find((p) => p.id === current?.id) ?? shownPages[0];
+  const currentID = current?.id ?? null;
+  useEffect(() => {
+    if (currentID) liveWriting?.pageShown(currentID);
+  }, [liveWriting, currentID]);
 
   const undo = useCallback(() => {
     gestures.settle();
@@ -300,6 +306,13 @@ export default function Editor({
   const pointers = useRef(new Map());
   const nav = useRef(null);
 
+  // Ink from the others waits while a stroke is being written here, and goes on the page when it lifts.
+  useEffect(() => {
+    if (!liveWriting) return undefined;
+    liveWriting.setBusy(() => live.current !== null);
+    return () => liveWriting.setBusy(null);
+  }, [liveWriting]);
+
   const clearLive = () => {
     const c = liveRef.current;
     const ctx = c?.getContext?.("2d");
@@ -370,6 +383,8 @@ export default function Editor({
     const s = {
       id: event.pointerId, pageID, frame: hit.frame, start: event.timeStamp, pen: event.pointerType === "pen", type: event.pointerType,
       erasing, style: strokeStyle(tools), points: [], startX: event.clientX, startY: event.clientY, travel: 0, scratch: liveRef.current ? scratchFor(liveRef.current) : null,
+      // What the others see while it's drawn: the ink's color and the tool's width, as the iPad sends them.
+      liveStyle: { color: hexOf([tools.ink.red, tools.ink.green, tools.ink.blue]), width: tools.tool === "highlighter" ? tools.penWidth * highlighterScale : tools.penWidth },
     };
     live.current = s;
     // Whatever waits for a tap (an offer, the menu, a selection) waits until this is clearly a stroke, not a tap.
@@ -395,6 +410,7 @@ export default function Editor({
     const last = s.points[s.points.length - 1];
     if (last && Math.hypot(p.x - last.x, p.y - last.y) < 0.4) return;
     watchHold(s, event);
+    liveWriting?.points(s.pageID, [p], s.liveStyle);
     s.points.push({
       x: p.x,
       y: p.y,
@@ -444,6 +460,8 @@ export default function Editor({
     const s = live.current;
     live.current = null;
     if (!s) return;
+    if (!s.erasing) liveWriting?.endStroke();
+    liveWriting?.applyQueued();
     clearTimeout(s.holdTimer);
     if (s.erasing) {
       const before = session.undoName === "Erase" ? session.undoStack.length : -1;
@@ -526,8 +544,10 @@ export default function Editor({
     // A second finger while a finger was writing: that stroke goes, the fingers navigate.
     if (live.current && live.current.type === "touch" && event.pointerType === "touch") {
       if (live.current.erasing) session.endErase();
+      else liveWriting?.endStroke();
       live.current = null;
       clearLive();
+      liveWriting?.applyQueued();
       for (const p of pointers.current.values()) p.role = "navigate";
     }
     pointers.current.set(event.pointerId, { type: event.pointerType, role: "navigate", x: event.clientX, y: event.clientY, x0: event.clientX, y0: event.clientY });
@@ -833,6 +853,7 @@ export default function Editor({
           strokesOf={(pageID) => pageOf(pageID).strokes}
         />
         <canvas ref={liveRef} className="live-ink" aria-hidden="true" />
+        {liveWriting && view && <LiveInk room={liveWriting.room} view={view} frames={frames} size={size} canvasMode={canvasMode} />}
         {holdRing && <span key={holdRing.id} className="hold-ring" style={{ left: holdRing.x, top: holdRing.y }} onAnimationEnd={() => setHoldRing(null)} />}
       </div>
 
@@ -918,6 +939,7 @@ export default function Editor({
             </>
           )}
         </Presence>
+        {liveWriting && <LivePresence room={liveWriting.room} hidden={!!switcher} />}
         <DogEar indexOpen={!!switcher} onToggle={() => openSwitcher(!switcher)} />
         {!phone && !hand && <HandQuestion onPick={pickHand} />}
       </div>

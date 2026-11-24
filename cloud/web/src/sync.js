@@ -105,8 +105,27 @@ export class LibrarySync extends Store {
     }
   }
 
+  // One poll at a time: a poll asked for while one runs (a live "saved" during the timer's) runs once more after it.
+  poll() {
+    if (this.polling) {
+      this.pollAgain = true;
+      return this.polling;
+    }
+    this.polling = (async () => {
+      try {
+        do {
+          this.pollAgain = false;
+          await this.pollOnce();
+        } while (this.pollAgain);
+      } finally {
+        this.polling = null;
+      }
+    })();
+    return this.polling;
+  }
+
   // Cheap checks first: a file listing only when a version moved.
-  async poll() {
+  async pollOnce() {
     this.polls++;
     try {
       const version = await this.api.version();
@@ -288,6 +307,14 @@ export class NotebookSession extends Store {
     this.redoStack = [];
     this.disposed = false;
     this.assets = new Map();
+    this.localListeners = new Set();
+  }
+
+  // Hears every change made to a page here (pen, eraser, gestures, undo), with the strokes before and after; not ink
+  // that sync or live writing brought in.
+  onLocalChange(listener) {
+    this.localListeners.add(listener);
+    return () => this.localListeners.delete(listener);
   }
 
   page(pageID) {
@@ -389,10 +416,56 @@ export class NotebookSession extends Store {
 
   setStrokes(pageID, strokes) {
     const p = this.page(pageID);
+    const before = p.strokes;
     p.strokes = strokes;
     p.dirty = true;
     this.scheduleSave(pageID);
     this.publish(pageID);
+    for (const listener of this.localListeners) {
+      try {
+        listener(pageID, before, strokes);
+      } catch (err) {
+        console.error("a local change listener failed", { pageID, err });
+      }
+    }
+  }
+
+  // Strokes another device drew or erased, as live writing brings them: on the page by id, with no undo step and no
+  // save (the device that drew them saves them). A page not open here gets them by sync instead.
+  applyRemote(pageID, { added = [], erased = [] }) {
+    const p = this.pages.get(pageID);
+    if (!p || p.status !== "ready") {
+      console.info("live ink for a page not open here; sync brings it", { pageID, added: added.length, erased: erased.length });
+      return false;
+    }
+    const gone = new Set(erased);
+    const incoming = new Map(added.map((s) => [s.id, s]));
+    let changed = false;
+    const strokes = [];
+    for (const stroke of p.strokes) {
+      if (gone.has(stroke.id)) {
+        changed = true;
+        continue;
+      }
+      const replacement = incoming.get(stroke.id);
+      if (replacement) {
+        incoming.delete(stroke.id);
+        if (replacement !== stroke) changed = true;
+        strokes.push(replacement);
+      } else {
+        strokes.push(stroke);
+      }
+    }
+    for (const stroke of incoming.values()) {
+      if (gone.has(stroke.id)) continue;
+      strokes.push(stroke);
+      changed = true;
+    }
+    if (!changed) return false;
+    p.strokes = strokes;
+    this.publish(pageID);
+    console.info("took live ink", { pageID, added: added.length, erased: erased.length, strokes: strokes.length });
+    return true;
   }
 
   addStroke(pageID, stroke) {

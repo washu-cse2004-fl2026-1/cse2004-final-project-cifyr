@@ -10,6 +10,7 @@ import SignIn from "./components/SignIn.jsx";
 import { findTarget, launchTarget, markOpened, quickNotesName, switcherLibrary } from "./launch.js";
 import { loadSession, needsRenewal, saveSession } from "./session.js";
 import { LibrarySync, NotebookSession } from "./sync.js";
+import { LiveRoom, LiveWriting, liveURL, roomOwner } from "./live.js";
 
 const pollInterval = 5000;
 
@@ -30,7 +31,7 @@ function useHashRoute() {
   return [hash, go];
 }
 
-export default function App({ apiFactory = createApi, settings = config }) {
+export default function App({ apiFactory = createApi, settings = config, liveSocket = globalThis.WebSocket }) {
   const [session, setSession] = useState(() => loadSession());
   const [signInError, setSignInError] = useState(null);
   const [signingIn, setSigningIn] = useState(false);
@@ -93,7 +94,7 @@ export default function App({ apiFactory = createApi, settings = config }) {
   if (!session) {
     return <SignIn clientID={settings.googleClientID} onCredential={onCredential} busy={signingIn} error={signInError} />;
   }
-  return <SignedIn key={session.userID} api={api} account={session} onSignOut={() => signOut()} beforeSignOutRef={beforeSignOutRef} />;
+  return <SignedIn key={session.userID} api={api} account={session} onSignOut={() => signOut()} beforeSignOutRef={beforeSignOutRef} liveSocket={liveSocket} />;
 }
 
 // LibraryUnreadableView, for a library the web couldn't read.
@@ -110,7 +111,7 @@ function Unreadable({ error, onRetry }) {
   );
 }
 
-function SignedIn({ api, account, onSignOut, beforeSignOutRef }) {
+function SignedIn({ api, account, onSignOut, beforeSignOutRef, liveSocket }) {
   const library = useMemo(() => new LibrarySync({ api, email: account.email }), [api, account.email]);
   const state = useSyncExternalStore(library.subscribe, library.getSnapshot);
   const [hash, go] = useHashRoute();
@@ -192,16 +193,32 @@ function SignedIn({ api, account, onSignOut, beforeSignOutRef }) {
       listing: library.listing(target.scope),
       readOnly,
     });
-    console.info("opened a notebook", { notebookID: target.notebookID, scope: target.scope.kind, readOnly });
+    // Every own notebook has a live room too, so this account's iPad, phone and browser write together.
+    const owner = roomOwner(target.scope, account.userID);
+    const room = new LiveRoom({
+      url: liveURL(api.baseURL, owner, target.notebookID),
+      getToken: () => loadSession()?.token,
+      WebSocket: liveSocket,
+      probe: () => (target.scope.kind === "shared" ? api.listFiles(target.scope) : api.version()),
+    });
+    const live = new LiveWriting({
+      room,
+      session,
+      onSaved: () => (library.getSnapshot().status === "ready" ? library.poll() : null),
+    });
+    console.info("opened a notebook", { notebookID: target.notebookID, scope: target.scope.kind, readOnly, liveOwner: owner });
     markOpened(key);
+    openRef.current?.live.stop();
     openRef.current?.session.close();
-    openRef.current = { key, session, readOnly, sharedBy, target };
+    openRef.current = { key, session, live, readOnly, sharedBy, target };
+    live.start();
     setOpen(openRef.current);
-  }, [hash, state, library, api]);
+  }, [hash, state, library, api, account.userID, liveSocket]);
 
   useEffect(() => () => {
     const closing = openRef.current;
     openRef.current = null;
+    closing?.live.stop();
     closing?.session.close();
   }, []);
 
@@ -331,6 +348,7 @@ function OpenNotebook({ open, found, index, account, actions, inkblot, onSignOut
   return (
     <Editor
       session={open.session}
+      liveWriting={open.live}
       notebookID={open.target.notebookID}
       title={notebook.name}
       section={found?.section ?? null}

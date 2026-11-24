@@ -1,10 +1,11 @@
 // The iPad editor's chrome over the page: the throwable island (NotebookEditorView.minimalChrome), its ink fan
 // (IslandInkFan.swift), the binder title and dog-ear (BinderMarks.swift), the status pill and the hand question.
 
-import { useLayoutEffect, useRef, useState } from "react";
+import { useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import { cssOf, colorNamed } from "../graphite/palette.js";
 import { fanPosition, fanSwatch, islandCenter, revealEdge, throwIsland } from "../editor/fan.js";
 import { toolIcons, toolTitles } from "../editor/tools.js";
+import { initialOf } from "../live.js";
 import { ChromeButton, CircleMark, DogEarCorner, Floating, GraphiteIcon, PencilSwatch, Presence, SketchIn, SketchLine, SketchOutline } from "../ui/graphite.jsx";
 
 export function Island({ area, edge, along, onDock, tools, canUndo, canRedo, onUndo, onRedo, menuOpen, onToolTap, toolSlide, canvasMode, onRecenter, toolButtonRef, onType = null }) {
@@ -194,6 +195,32 @@ export function BinderTitle({ section, title, indexOpen, onOpen }) {
         {section && <span className="binder-section">{section}</span>}
         <span className="binder-name">{title}</span>
       </button>
+    </div>
+  );
+}
+
+// Who else has the notebook open, beside the dog-ear (LivePresenceBar): their initials in their colors, and a word
+// when live writing isn't carrying ink. Nothing at all when it's just this browser, writing live.
+const liveWords = { offline: "live offline", paused: "live paused" };
+export function LivePresence({ room, hidden = false }) {
+  const { status, peers, role, reason } = useSyncExternalStore(room.subscribe, room.getSnapshot);
+  const word = status === "closed" ? reason : status === "live" && role === "view" ? "view only" : liveWords[status] ?? null;
+  if (peers.length === 0 && !word) return null;
+  return (
+    <div className="live-presence" style={{ opacity: hidden ? 0 : 1 }} data-testid="live-presence">
+      {peers.map((peer) => (
+        <span
+          key={peer.id}
+          className="peer-badge"
+          style={{ background: peer.color }}
+          title={`${peer.name} is here${peer.role === "view" ? ", viewing" : ""}`}
+          aria-label={`${peer.name} is here${peer.role === "view" ? ", viewing" : ""}`}
+          role="img"
+        >
+          {initialOf(peer)}
+        </span>
+      ))}
+      {word && <span className="live-status" title={reason ?? undefined}>{word}</span>}
     </div>
   );
 }
