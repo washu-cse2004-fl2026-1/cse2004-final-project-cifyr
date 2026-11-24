@@ -36,7 +36,7 @@ export function checkWriter(writer: string | null): string | undefined {
 
 const safePath = /^[A-Za-z0-9][A-Za-z0-9._-]*(\/[A-Za-z0-9][A-Za-z0-9._-]*)*$/;
 // The folders a library is made of (SyncPaths, LearnerStore, HandwritingStore); anything else is storage nobody reads.
-const libraryRoots = new Set(["folders", "notebooks", "tombstones", "learner", "handwriting"]);
+const libraryRoots = new Set(["folders", "notebooks", "tombstones", "learner", "handwriting", "settings"]);
 // A long scanned PDF; one file past this is someone filling the bucket.
 export const maxFileBytes = 64 * 1024 * 1024;
 // Each account's share of the free bucket (about 9 GiB in all).

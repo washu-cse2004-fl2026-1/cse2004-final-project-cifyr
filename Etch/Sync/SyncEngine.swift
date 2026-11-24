@@ -37,14 +37,17 @@ actor SyncEngine {
     private let learner: (any LearnerSyncing)?
     // The learned hand travels the same way: each device's own file, everyone else's read.
     private let handwriting: (any LearnerSyncing)?
+    // And the account's general settings (SettingsSyncStore).
+    private let settings: (any LearnerSyncing)?
     private let logger = SyncLog.logger
     // The engine for notebooks shared with this account: every page there merges stroke by stroke.
     private let mergesAllInk: Bool
 
     init(local: any SyncLocal, remote: any SyncRemote, stateStore: SyncStateStore, deviceName: String,
-         learner: (any LearnerSyncing)? = nil, handwriting: (any LearnerSyncing)? = nil, mergesAllInk: Bool = false,
-         clock: @escaping @Sendable () -> Date = { .now }) {
+         learner: (any LearnerSyncing)? = nil, handwriting: (any LearnerSyncing)? = nil, settings: (any LearnerSyncing)? = nil,
+         mergesAllInk: Bool = false, clock: @escaping @Sendable () -> Date = { .now }) {
         self.handwriting = handwriting
+        self.settings = settings
         self.mergesAllInk = mergesAllInk
         self.local = local
         self.remote = remote
@@ -267,6 +270,7 @@ actor SyncEngine {
     private func exchangeLearner(listing: Listing, state: inout SyncState) async {
         if let learner { await exchange(learner, listing: listing, state: &state) }
         if let handwriting { await exchange(handwriting, listing: listing, state: &state) }
+        if let settings { await exchange(settings, listing: listing, state: &state) }
     }
 
     private func exchange(_ learner: any LearnerSyncing, listing: Listing, state: inout SyncState) async {

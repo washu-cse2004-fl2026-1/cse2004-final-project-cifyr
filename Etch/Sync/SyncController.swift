@@ -188,6 +188,7 @@ final class SyncController: ObservableObject {
             deviceName: UIDevice.current.name,
             learner: LearnerStore.shared,
             handwriting: HandwritingStore.shared,
+            settings: SettingsSyncStore.shared,
             // One person's devices edit a page together the way people do in a shared notebook: stroke by stroke.
             mergesAllInk: true
         )
