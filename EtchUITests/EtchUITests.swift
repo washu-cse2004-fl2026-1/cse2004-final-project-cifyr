@@ -231,6 +231,22 @@ final class EtchUITests: XCTestCase {
         XCTAssertTrue(selection.waitForNonExistence(timeout: 2), "tapping the selection lets it go")
     }
 
+    // In simulated first use (2026-11-23) everyone looking for help opened the notebook list.
+    @MainActor
+    func testHelpListsEveryWordFromTheNotebookList() throws {
+        XCUIDevice.shared.orientation = .portrait
+        let app = launchApp(hasCompletedInkGuide: true)
+        openIndex(in: app)
+        let help = app.buttons["switcher-help"]
+        XCTAssertTrue(help.waitForExistence(timeout: 3), "the index's footer offers help")
+        help.tap()
+        XCTAssertTrue(app.descendants(matching: .any)["command-list-sheet"].waitForExistence(timeout: 3))
+        XCTAssertTrue(app.staticTexts.containing(NSPredicate(format: "label CONTAINS[c] %@", "clear")).firstMatch.exists, "the words you can circle are listed")
+        keepScreenshot(of: app, named: "Etch Help From The Index")
+        app.buttons["command-list-done"].tap()
+        XCTAssertTrue(app.descendants(matching: .any)["command-list-sheet"].waitForNonExistence(timeout: 3))
+    }
+
     @MainActor
     func testHandwritingLessonOpensFromSettings() throws {
         XCUIDevice.shared.orientation = .portrait
@@ -593,6 +609,7 @@ final class EtchUITests: XCTestCase {
         XCTAssertTrue(ask.waitForExistence(timeout: 10), "circled math offers to solve")
         XCTAssertTrue(waitForValue("Tap to solve", of: ask), "offered \(ask.value ?? "nil")")
         XCTAssertTrue(app.descendants(matching: .any)["ink-selection"].exists, "the circle is a selection a finger can drag")
+        XCTAssertTrue(app.buttons["selection-ask-steps"].exists, "the steps are offered on their own scrap too, not only by sliding up")
         XCTAssertFalse(app.buttons["ink-proposal"].exists, "nothing was worked out by the circle alone")
         keepScreenshot(of: app, named: "Etch Circled Math Waits")
 

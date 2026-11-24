@@ -138,7 +138,7 @@ struct InkGestureOverlay: View {
                     let position = palettePosition(for: frame, width: width)
                     // Circled math waits here to be asked, so circling it never runs it and the ink can still be dragged.
                     if let ask = session.selectionAsk {
-                        AskScrap(label: ask == .solve ? "Tap to solve" : "Tap to answer", tint: GraphitePalette.pencilBlue, identifier: "selection-ask",
+                        AskScrap(label: ask == .solve ? "Tap to solve" : ask == .define ? "Tap to define" : "Tap to answer", tint: GraphitePalette.pencilBlue, identifier: "selection-ask",
                                  onTap: { session.askSelection() },
                                  onExplain: ask == .solve ? { session.askSelection(explains: true) } : nil)
                             .graphiteSketchIn(from: .leading, seed: "selection-ask")
@@ -426,9 +426,28 @@ private struct AskScrap: View {
     // A finger's width up: far enough that a wobbly tap never picks it.
     static let explainRise: CGFloat = 30
 
+    // Sliding up onto Explain was found by no one in simulated first use (2026-11-23), so the steps also wait on a
+    // scrap of their own beside the ask; the slide stays as the quick way.
     var body: some View {
+        HStack(spacing: 8) {
+            ask
+            if let onExplain {
+                ProposalScrap(label: "steps", tint: GraphitePalette.graphiteSoft)
+                    .padding(.vertical, 6)
+                    .contentShape(Rectangle())
+                    .opacity(rise == nil ? 1 : 0)
+                    .tappedByFingerOrPencil { onExplain() }
+                    .accessibilityElement(children: .ignore)
+                    .accessibilityAddTraits(.isButton)
+                    .accessibilityLabel("Show steps")
+                    .accessibilityIdentifier("\(identifier)-steps")
+            }
+        }
+    }
+
+    private var ask: some View {
         let picked = (rise ?? 0) >= Self.explainRise
-        ProposalScrap(label: label, tint: tint)
+        return ProposalScrap(label: label, tint: tint)
             // Looks 32 pt tall, takes a 44 pt tap.
             .padding(.vertical, 6)
             .contentShape(Rectangle())

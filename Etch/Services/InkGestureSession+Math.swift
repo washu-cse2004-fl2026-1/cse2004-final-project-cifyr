@@ -82,6 +82,9 @@ extension InkGestureSession {
         case solve
         // A question in words: a tap asks it.
         case answer
+        // One circled word: a tap asks what it means (asked for after simulated first use, 2026-11-23, where people
+        // looking up a word circled, held or tapped it and never wrote "define").
+        case define
     }
 
     // What the selected (or still waiting) loop can be asked: circling never asks by itself, so the ink can still be
@@ -93,7 +96,15 @@ extension InkGestureSession {
         // "half-life of C-14?" has digits, but it's asked as a question.
         if let text, Self.isQuestion(text) { return .answer }
         if selectionLooksLikeMath || circledEquals(shown, text: text) != nil { return .solve }
+        if let text, Self.isDefinableWord(text) { return .define }
         return nil
+    }
+
+    // A single word of three letters or more that isn't a command: "photosynthesis", "osmosis", "café".
+    nonisolated static func isDefinableWord(_ text: String) -> Bool {
+        let word = text.trimmingCharacters(in: .whitespacesAndNewlines.union(.punctuationCharacters))
+        guard word.count >= 3, !word.contains(" "), word.allSatisfy({ $0.isLetter || $0 == "-" || $0 == "'" }) else { return false }
+        return InkGestureSemanticParser.parse(word) == nil
     }
 
     // The tap (or slide onto Explain) on the selection's ask.
@@ -105,6 +116,8 @@ extension InkGestureSession {
         switch ask {
         case .answer:
             askQuestion(about: selected)
+        case .define:
+            askQuestion(about: selected, request: .define)
         case .solve:
             if let (first, second) = circledEquals(selected, text: selected.recognizedText), let job = mathJob(equalsBars: first, second, pageID: selected.pageID) {
                 logger.info("Solving the circled = at \(Self.describe(job.equals), privacy: .public)")

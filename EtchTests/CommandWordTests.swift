@@ -402,3 +402,30 @@ struct DefineWordTests {
         #expect(await hints.hints.isEmpty)
     }
 }
+
+// In simulated first use (2026-11-23) people looking up a word circled, held or tapped it; no one wrote "define".
+@MainActor
+struct CircledWordDefineTests {
+    @Test(arguments: [("osmosis", true), ("photosynthesis", true), ("café", true), ("red", false), ("hi", false), ("two words", false),
+                      ("x2", false), ("clear", false)])
+    func oneCircledWordCanBeDefined(_ text: String, _ definable: Bool) {
+        #expect(InkGestureSession.isDefinableWord(text) == definable)
+    }
+
+    @Test func aCircledWordOffersToDefineItAndWaitsForTheTap() async throws {
+        let hints = HintLog()
+        let answer = MathReading(readable: true, kind: .question, latex: "osmosis", variable: nil, expression: nil, equation: nil,
+                                 lower: nil, upper: nil, matrixOperation: nil, matrices: nil,
+                                 answer: MathReading.Answer(displayLines: ["water moving across a membrane"], values: [], expression: nil, matrix: nil))
+        let harness = GestureHarness(recognizer: DelayedRecognizer(text: "osmosis", delay: .milliseconds(5)))
+        harness.session.environment.mathReader = { { _, hint in await hints.add(hint); return answer } }
+        _ = await harness.writeAndCircleAt("osmosis")
+        #expect(harness.session.selectionAsk == .define)
+        #expect(harness.session.pendingSelection != nil, "still a selection a finger can drag")
+        try await Task.sleep(for: .milliseconds(100))
+        #expect(await hints.hints.isEmpty, "nothing asked until the tap")
+        harness.session.askSelection()
+        for _ in 0..<100 where await hints.hints.isEmpty { try await Task.sleep(for: .milliseconds(20)) }
+        #expect(await hints.hints == [.define])
+    }
+}

@@ -94,10 +94,10 @@ extension InkGestureSession {
     }
 
     // The circled question goes to the reader; the answer shows faintly under it and a tap writes it.
-    func askQuestion(about selected: InkGestureSelection) {
+    func askQuestion(about selected: InkGestureSelection, request: MathRegion.Region.Request = .question) {
         guard let reader = environment.mathReader() else {
-            logger.info("A question was asked, but no reader is set up to answer it")
-            environment.showStatus("Set up math in Settings to answer this")
+            logger.info("A \(String(describing: request), privacy: .public) was asked, but no reader is set up to answer it")
+            environment.showStatus(request == .define ? "Set up math in Settings to define words" : "Set up math in Settings to answer this")
             return
         }
         let drawing = environment.drawing(selected.pageID)
@@ -107,7 +107,7 @@ extension InkGestureSession {
         logger.info("Asking the selected question \(selected.recognizedText ?? "", privacy: .public) at \(Self.describe(bounds), privacy: .public)")
         trace.log("question", pageID: selected.pageID, fields: ["raw": selected.recognizedText ?? "", "bounds": Self.describe(bounds)])
         endSelection()
-        askInWords(records, request: .question, reader: reader, pageID: selected.pageID)
+        askInWords(records, request: request, reader: reader, pageID: selected.pageID)
     }
 
     // Writing asked about in words (a circled question, a word to define): the answer shows faintly under it, from its

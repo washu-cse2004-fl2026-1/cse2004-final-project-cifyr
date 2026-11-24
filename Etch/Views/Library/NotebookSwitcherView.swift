@@ -217,6 +217,8 @@ struct NotebookSwitcherView: View {
             footerButton(EtchDevice.isPhone ? "pdf" : "import pdf", icon: .importPage, id: "switcher-import-pdf") { importingPDF = true }
             footerButton(EtchDevice.isPhone ? "section" : "new section", icon: .newFolder, id: "switcher-new-folder") { sheet = .newFolder }
             footerButton("settings", icon: .settings, id: "switcher-settings") { sheet = .settings }
+            // In simulated first use (2026-11-23) everyone looking for help looked here, under the title.
+            footerButton("help", icon: .more, id: "switcher-help") { sheet = .help }
             Spacer(minLength: 0)
             if GCKeyboard.coalesced != nil {
                 // The hint gives way first: with three footer actions it only fits on one line, or not at all.
@@ -237,13 +239,15 @@ struct NotebookSwitcherView: View {
 
     private func footerButton(_ title: String, icon: GraphiteIconName, id: String, action: @escaping () -> Void) -> some View {
         Button(action: action) {
-            HStack(spacing: 6) {
+            // Four across a phone's card only fit with the word under the icon, as the selection bar captions do.
+            let layout = EtchDevice.isPhone ? AnyLayout(VStackLayout(spacing: 1)) : AnyLayout(HStackLayout(spacing: 6))
+            layout {
                 GraphiteIcon(icon, size: 22, ink: .graphiteSoft, seed: "footer-\(id)").frame(width: 26, height: 26)
-                Text(title).font(Font.graphiteLabel(size: 16)).foregroundStyle(GraphitePalette.graphiteSoft)
+                Text(title).font(Font.graphiteLabel(size: EtchDevice.isPhone ? 12 : 16)).foregroundStyle(GraphitePalette.graphiteSoft)
                     .lineLimit(1)
                     .fixedSize()
             }
-                .padding(.horizontal, 6)
+                .padding(.horizontal, EtchDevice.isPhone ? 4 : 6)
                 .frame(minHeight: 44)
                 .contentShape(Rectangle())
         }
@@ -463,6 +467,8 @@ struct NotebookSwitcherView: View {
             NameEntrySheet(title: "Rename Section", prompt: "Section name", initialValue: folder.name) { name in
                 await store.renameFolder(id: folder.id, name: name)
             }
+        case .help:
+            InkCommandListSheet()
         case .settings:
             // Page-sized, like turning to another page of the binder rather than a small card over it.
             SettingsNotebookView(onAddImagePage: onAddImagePage)
@@ -623,6 +629,7 @@ private enum SwitcherSheet: Identifiable {
     case export(Notebook)
     case share(Notebook)
     case settings
+    case help
 
     var id: String {
         switch self {
@@ -633,6 +640,7 @@ private enum SwitcherSheet: Identifiable {
         case .export(let notebook): "export-\(notebook.id.uuidString)"
         case .share(let notebook): "share-\(notebook.id.uuidString)"
         case .settings: "settings"
+        case .help: "help"
         }
     }
 }
