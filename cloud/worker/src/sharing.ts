@@ -65,9 +65,13 @@ const inkKinds = new Set(["pts", "end", "add", "remove", "saved"]);
 const viewerKinds = new Set(["page", "ping"]);
 // A stroke's portable ink runs to tens of KB; a batch of answer strokes stays under this.
 export const maxMessageBytes = 512 * 1024;
-// Per socket: a hand writing streams about 10 messages a second; a burst over this is dropped, not relayed.
-const burst = 40;
-const refillPerSecond = 20;
+// Per socket, in two allowances. Points of a stroke in progress stream about 20 a second from a hand writing; a burst
+// past theirs drops points, which the finished stroke makes up for. Finished strokes, erasures and the rest have their
+// own, so a fast writer's points never cost a whole stroke (found in review, 2026-11-23).
+const burst = 80;
+const refillPerSecond = 40;
+const inkBurst = 60;
+const inkRefillPerSecond = 30;
 // A socket that keeps sending past the rate isn't a hand; it's closed.
 const droppedBeforeClose = 200;
 // A page or stroke key is a UUID; anything much longer is junk to relay to everyone.
@@ -87,7 +91,7 @@ interface Attachment extends Peer {
 }
 
 export class NotebookRoom extends DurableObject<MeterEnv> {
-  private buckets = new Map<WebSocket, { tokens: number; at: number; dropped: number }>();
+  private buckets = new Map<WebSocket, { tokens: number; ink: number; at: number; dropped: number }>();
   private unreported = 0;
   private paused: string | null = null;
   // The pause is kept in storage with its day, so a room woken from hibernation still knows it.
@@ -204,13 +208,16 @@ export class NotebookRoom extends DurableObject<MeterEnv> {
     }
   }
 
-  private admitted(socket: WebSocket): boolean {
+  private admitted(socket: WebSocket, kind: string): boolean {
     const now = Date.now();
-    const bucket = this.buckets.get(socket) ?? { tokens: burst, at: now, dropped: 0 };
-    bucket.tokens = Math.min(burst, bucket.tokens + ((now - bucket.at) / 1000) * refillPerSecond);
+    const bucket = this.buckets.get(socket) ?? { tokens: burst, ink: inkBurst, at: now, dropped: 0 };
+    const elapsed = (now - bucket.at) / 1000;
+    bucket.tokens = Math.min(burst, bucket.tokens + elapsed * refillPerSecond);
+    bucket.ink = Math.min(inkBurst, bucket.ink + elapsed * inkRefillPerSecond);
     bucket.at = now;
     this.buckets.set(socket, bucket);
-    if (bucket.tokens < 1) {
+    const points = kind === "pts";
+    if ((points ? bucket.tokens : bucket.ink) < 1) {
       bucket.dropped++;
       if (bucket.dropped === 1) socket.send(JSON.stringify({ t: "error", reason: "Writing faster than live can carry; some ink waits for sync" }));
       if (bucket.dropped >= droppedBeforeClose) {
@@ -219,7 +226,8 @@ export class NotebookRoom extends DurableObject<MeterEnv> {
       }
       return false;
     }
-    bucket.tokens -= 1;
+    if (points) bucket.tokens -= 1;
+    else bucket.ink -= 1;
     return true;
   }
 
@@ -254,15 +262,16 @@ export class NotebookRoom extends DurableObject<MeterEnv> {
       socket.send(JSON.stringify({ t: "error", reason: `A live message of ${size} bytes is over ${maxMessageBytes}; it goes by sync instead` }));
       return;
     }
-    if (!this.admitted(socket)) return;
     let message: Record<string, unknown>;
     try {
       message = JSON.parse(typeof data === "string" ? data : new TextDecoder().decode(data));
     } catch {
+      if (!this.admitted(socket, "")) return;
       socket.send(JSON.stringify({ t: "error", reason: "Live messages are JSON" }));
       return;
     }
     const kind = typeof message.t === "string" ? message.t : "";
+    if (!this.admitted(socket, kind)) return;
     if (kind === "ping") {
       socket.send(JSON.stringify({ t: "pong" }));
       return;

@@ -227,6 +227,23 @@ describe("live writing", () => {
     expect(plain.status, "only a WebSocket upgrade reads it").toBe(401);
   });
 
+  it("never lets a flood of points cost a finished stroke", async () => {
+    const owner = await person();
+    const notebook = crypto.randomUUID().toUpperCase();
+    const ipad = (await connect(owner, owner, notebook)) as Socket;
+    await ipad.next("welcome");
+    const phone = (await connect(owner, owner, notebook)) as Socket;
+    await phone.next("welcome");
+    for (let i = 0; i < 150; i++) phone.ws.send(JSON.stringify({ t: "pts", page: "P", s: "k", p: [i, i] }));
+    phone.ws.send(JSON.stringify({ t: "end", s: "k" }));
+    phone.ws.send(JSON.stringify({ t: "add", page: "P", d: "S1" }));
+    expect((await ipad.next("end")).s).toBe("k");
+    expect((await ipad.next("add")).d, "the stroke itself gets through").toBe("S1");
+    const points = ipad.messages.filter((m) => m.t === "pts").length;
+    expect(points, "some points were dropped past the allowance").toBeLessThan(150);
+    for (const s of [ipad, phone]) s.ws.close(1000);
+  });
+
   it("lets the owner's own devices write together in a notebook shared with nobody", async () => {
     const owner = await person();
     const notebook = crypto.randomUUID().toUpperCase();
