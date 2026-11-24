@@ -53,6 +53,8 @@ enum InkGestureSemanticAction: Equatable, Sendable {
     case redo
     case newPage
     case deletePage
+    // Takes every stroke off the page; pictures and a PDF under it stay. One undo brings the writing back.
+    case clearPage
     case menu
     // "30 mph to km/h": written after the circled words, which stay.
     case convert(UnitConversion)
@@ -110,6 +112,9 @@ enum InkGestureSemanticParser {
         "new page": .newPage, "add page": .newPage, "next page": .newPage,
         // "delete" alone deletes the page too: the glow reads destructive and undo brings the page back.
         "delete": .deletePage, "delete page": .deletePage, "remove page": .deletePage, "delete this page": .deletePage,
+        // Asked for on 2026-11-23: "clear to clear all your text from the page".
+        "clear": .clearPage, "clear page": .clearPage, "clear all": .clearPage, "clear this page": .clearPage,
+        "erase all": .clearPage, "erase page": .clearPage,
         "menu": .menu, "tools": .menu,
         "dictate": .dictate, "dictation": .dictate, "listen": .dictate, "voice": .dictate, "speak": .dictate,
         "text": .typeText, "type": .typeText, "type text": .typeText,
@@ -129,7 +134,10 @@ enum InkGestureSemanticParser {
     static func choose(from readings: [String]) -> String? {
         guard let top = readings.first, !top.trimmingCharacters(in: .whitespaces).isEmpty else { return nil }
         if parse(top) != nil { return top }
-        let matches = readings.dropFirst().filter { parse($0) != nil && $0.count <= top.count * 2 + 1 }
+        let matches = readings.dropFirst().filter { reading in
+            guard let action = parse(reading), !exactOnly.contains(action) else { return false }
+            return reading.count <= top.count * 2 + 1
+        }
         let meanings = Set(matches.compactMap(parse).map(meaning))
         guard meanings.count == 1, let match = matches.max(by: { $0.count < $1.count }) else { return top.isEmpty ? nil : top }
         return match
@@ -220,11 +228,15 @@ enum InkGestureSemanticParser {
         return CGFloat(value)
     }
 
+    // Wiping a page is offered only for the word written as it's spelled: "clean" is one letter from "clear", and a
+    // second guess of the recognizer's isn't what was written.
+    static let exactOnly: [InkGestureSemanticAction] = [.clearPage]
+
     private static func fuzzyKeyword(_ token: String) -> InkGestureSemanticAction? {
         let compact = token.replacingOccurrences(of: "grey", with: "gray").filter { $0.isLetter }
         guard compact.count >= 5, compact.count == token.filter({ $0 != " " }).count else { return nil }
         var near: [InkGestureSemanticAction] = keywords
-            .filter { !$0.key.contains(" ") && $0.key.count >= 5 && editDistance(compact, $0.key) == 1 }
+            .filter { !$0.key.contains(" ") && $0.key.count >= 5 && !exactOnly.contains($0.value) && editDistance(compact, $0.key) == 1 }
             .map(\.value)
         near += InkColorCatalog.allKeys
             .filter { $0.count >= 5 && editDistance(compact, $0) == 1 }

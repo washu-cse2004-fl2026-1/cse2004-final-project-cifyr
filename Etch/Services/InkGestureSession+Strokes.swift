@@ -158,6 +158,7 @@ extension InkGestureSession {
         case .redo: "Tap to redo"
         case .newPage: "Tap for a new page"
         case .deletePage: "Tap to delete this page"
+        case .clearPage: "Tap to clear this page"
         case .menu: "Tap for menu"
         case .convert(let conversion): "\(conversion.summary) · tap to write"
         case .dictate: "Tap to dictate"

@@ -191,6 +191,19 @@ extension InkGestureSession {
         case .deletePage:
             recordDrawingChange(pageID: pageID, before: before, after: cleaned, name: "Write")
             environment.deletePage(pageID)
+        case .clearPage:
+            guard environment.isLoaded(pageID) else {
+                logger.notice("Clear asked for page \(pageID.uuidString, privacy: .public) before its ink loaded; clearing nothing")
+                environment.showStatus("The page is still loading")
+                return
+            }
+            let cleared = PKDrawing()
+            environment.applyDrawing(cleared, pageID)
+            // From the page as it was with the word on it, so one undo brings back everything, the word too.
+            recordDrawingChange(pageID: pageID, before: before, after: cleared, name: "Clear page")
+            logger.info("Cleared \(cleaned.strokes.count) strokes from page \(pageID.uuidString, privacy: .public)")
+            trace.log("clear-page", pageID: pageID, fields: ["strokes": "\(cleaned.strokes.count)"])
+            environment.showStatus("Page cleared")
         case .menu:
             openMenu(pageID: pageID, anchor: anchor)
         case .convert:

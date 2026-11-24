@@ -303,6 +303,40 @@ struct QuickWiggleEraseTests {
     }
 }
 
+// Asked for on 2026-11-23: "clear to clear all your text from the page".
+@MainActor
+struct ClearWordTests {
+    @Test(arguments: ["clear", "Clear", "clear.", "clear page", "clear all", "erase all"])
+    func clearAsksToClearThePage(_ text: String) {
+        #expect(InkGestureSemanticParser.parse(text) == .clearPage)
+    }
+
+    @Test(arguments: ["clean", "clever", "cleared up", "erase", "delete"])
+    func otherWordsDontClearIt(_ text: String) {
+        #expect(InkGestureSemanticParser.parse(text) != .clearPage)
+    }
+
+    @Test func clearIsNeverASecondGuess() {
+        #expect(InkGestureSemanticParser.choose(from: ["clean", "clear"]) == "clean")
+    }
+
+    @Test func circledClearGlowsDestructiveAndOneUndoBringsTheWritingBack() async throws {
+        let harness = GestureHarness(recognizer: DelayedRecognizer(text: "clear", delay: .milliseconds(10)))
+        let note = InkGestureSynthesizer.handwriting("keep this", origin: CGPoint(x: 120, y: 600))
+        harness.pencil(note)
+        harness.session.flushDeferred()
+        let proposal = await harness.writeAndCircle("clear")
+        #expect(proposal?.proposal.kind == .semantic(.clearPage))
+        #expect(proposal?.proposal.glow == .destructive)
+        #expect(proposal?.label == "Tap to clear this page")
+        await harness.tapProposal()
+        #expect(harness.drawing.strokes.isEmpty, "every stroke is gone")
+        harness.history.undo()
+        #expect(harness.drawing.strokes.count >= note.count, "the writing is back")
+        #expect(Set(note.map(\.id)).isSubset(of: Set(harness.drawing.strokes.map(\.id))))
+    }
+}
+
 // "Way to delete pages? (delete) can undo it".
 @MainActor
 struct DeleteWordTests {

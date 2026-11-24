@@ -265,7 +265,7 @@ extension InkGestureSession {
                 kind: .semantic(action),
                 bounds: current.proposal.bounds,
                 triggerStrokeIDs: current.proposal.triggerStrokeIDs,
-                glow: action == .deletePage ? .destructive : .action
+                glow: action == .deletePage || action == .clearPage ? .destructive : .action
             )
             current.label = Self.label(for: action)
             setRejection(nil)
