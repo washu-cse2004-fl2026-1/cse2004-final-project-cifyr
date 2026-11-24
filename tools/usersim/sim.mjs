@@ -168,14 +168,14 @@ function describe(s) {
   if (s.tour) lines.push(`A card at the bottom: "Step ${s.tour + 1} of 11 — ${TOUR[s.tour][0]}" / "${TOUR[s.tour][1]}", with "skip" at (600,1150) and "×" at (660,1100).`);
   if (s.proposal) {
     const p = s.proposal;
-    lines.push(`The marks ${p.marks} now show as moving dashes, and a small paper scrap at (${R(p.scrap[0] - 70)},${R(p.scrap[1] - 16)})-(${R(p.scrap[0] + 70)},${R(p.scrap[1] + 16)}) reads "${p.label}"${p.destructive ? " in red" : ""}.`);
+    lines.push(`The marks ${p.marks} now show as moving dashes, and a small paper scrap at (${R(p.scrap[0] - 70)},${R(p.scrap[1] - 16)})-(${R(p.scrap[0] + 70)},${R(p.scrap[1] + 16)}) reads "${p.label}"${p.destructive ? " in red" : ""}.${p.math && !p.shown ? ` Beside it, a smaller scrap "steps" at (${R(p.scrap[0] + 120)},${R(p.scrap[1])}).` : ""}`);
     if (p.ghost) lines.push(`Faint gray handwriting shows "${p.ghost}" at (${R(p.ghostAt[0])},${R(p.ghostAt[1])}).`);
   }
   if (s.selection) {
     const b = s.selection.bounds;
     const by = R(b[1] - 58), bx = (d) => R(b[0] + d);
     lines.push(`A dashed outline surrounds (${R(b[0])},${R(b[1])})-(${R(b[2])},${R(b[3])}). Above it, a rounded bar at y ${by}: icon "copy" (${bx(20)},${by}), icon "duplicate" (${bx(80)},${by}), icon "delete" in red (${bx(140)},${by}), a black dot (${bx(200)},${by}), a blue dot (${bx(230)},${by}), a red dot (${bx(260)},${by}), a green dot (${bx(290)},${by}), a thin line (${bx(330)},${by}), a thick line (${bx(370)},${by}).`);
-    if (s.selection.ask) lines.push(`Under it a small paper scrap at (${R((b[0] + b[2]) / 2)},${R(b[3] + 26)}) reads "${s.selection.ask}".`);
+    if (s.selection.ask) lines.push(`Under it a small paper scrap at (${R((b[0] + b[2]) / 2)},${R(b[3] + 26)}) reads "${s.selection.ask}"${s.selection.ask === "Tap to solve" ? `, and beside it a smaller scrap "steps" at (${R((b[0] + b[2]) / 2 + 120)},${R(b[3] + 26)})` : ""}.`);
   }
   if (s.overlay?.kind === "menu") {
     lines.push("A tall panel of small hand-drawn icons opened beside the pill (no words): " +
@@ -196,7 +196,7 @@ function describe(s) {
       lines.push(`  - "sections"; "Loose sheets — ${s.notebooks.filter((n) => n.section === "Loose sheets").length} notebooks →" (330,223)`);
       lines.push(`  - "+ New notebook" (330,273)`);
     }
-    lines.push(`  - along the bottom: "import pdf" (330,333), "new section" (465,333), "settings" (590,333)`);
+    lines.push(`  - along the bottom: "import pdf" (330,333), "new section" (465,333), "settings" (590,333), "help" (700,333)`);
     if (ix.context) lines.push(`  A menu popped up beside "${ix.context}": "Rename" (560,300), "Share…" (560,340), "Move to Section" (560,380), "Export" (560,420), "Delete" in red (560,460).`);
   }
   if (s.overlay?.kind === "sheet") lines.push(s.overlay.text);
@@ -214,7 +214,7 @@ const TOUR = [
   ["Scratch out", "Scribble loops or a zigzag over some ink and lift."], ["Draw the menu", "Draw a long, flat line in open space, then tap it. Tap the page to close the menu."],
   ["Favorite colors", "In open space, draw two short lines, ||, then tap them to cycle black, red, and blue."],
   ["Solve math", "Write 12+7=, then tap the = to see the answer and tap again to write it. Keep writing to ignore it."],
-  ["Undo", "Tap the page with three fingers, or use undo on the island. Four fingers redo."], ["Switch notebooks", "Swipe in from the left edge with one finger to see every notebook."],
+  ["Undo", "Tap the page with two fingers, or use undo on the island. Three fingers redo."], ["Switch notebooks", "Swipe in from the left edge with one finger to see every notebook."],
 ];
 
 function addInk(s, it) {
@@ -258,7 +258,7 @@ function write(s, text, x, y) {
     return `Ink appeared. After a moment's pause, the "=" changed.`;
   }
   if (text.trim() === "||") { propose(s, `"||"`, `Tap for ${s.color === "red" ? "blue" : s.color === "black" ? "red" : "black"}`, [x + 10, y - 24], null, { cycle: it.id }); return "Ink appeared, then it changed."; }
-  return "Ink appeared where your finger wrote.";
+  return "Ink appeared where you wrote.";
 }
 
 function runCommand(s, cmd, ids, at) {
@@ -320,9 +320,9 @@ function confirmProposal(s) {
 
 function tap(s, x, y, fingers = 1) {
   s.statusLine = null;
-  if (fingers === 3) return undo(s);
-  if (fingers === 4) return redo(s);
-  if (fingers === 2) return "Nothing happened.";
+  if (fingers === 2) return undo(s);
+  if (fingers === 3) return redo(s);
+  if (fingers > 3) return "Nothing happened.";
   if (s.field) {
     if (near(x, y, [900, 700], 60)) return finishField(s, true);
     if (near(x, y, [130, 700], 60)) { s.field = null; return "The text field closed."; }
@@ -367,6 +367,7 @@ function tap(s, x, y, fingers = 1) {
   if (s.overlay?.kind === "fan") { s.overlay = null; return "The fan closed."; }
   if (s.proposal) {
     const p = s.proposal;
+    if (p.math && !p.shown && Math.abs(x - (p.scrap[0] + 120)) <= 40 && Math.abs(y - p.scrap[1]) <= 24) { p.explain = true; s.proposal = p; return confirmProposal(s); }
     const onScrap = Math.abs(x - p.scrap[0]) <= 80 && Math.abs(y - p.scrap[1]) <= 24;
     const onMarks = p.bounds && inRect(x, y, [p.bounds[0] - 24, p.bounds[1] - 24, p.bounds[2] + 24, p.bounds[3] + 24]);
     const onGhost = p.ghostAt && inRect(x, y, [p.ghostAt[0] - 24, p.ghostAt[1] - 24, p.ghostAt[0] + 260, p.ghostAt[1] + 50]);
@@ -376,10 +377,17 @@ function tap(s, x, y, fingers = 1) {
   if (s.selection) {
     const b = s.selection.bounds, barY = b[1] - 58;
     if (Math.abs(y - barY) <= 22 && x >= b[0] && x <= b[0] + 390) return tapToolbar(s, x - b[0]);
+    if (s.selection.ask === "Tap to solve" && Math.abs(y - (b[3] + 26)) <= 24 && Math.abs(x - ((b[0] + b[2]) / 2 + 120)) <= 40) return askSelection(s, true);
     if (s.selection.ask && Math.abs(y - (b[3] + 26)) <= 24 && Math.abs(x - (b[0] + b[2]) / 2) <= 90) return askSelection(s, false);
     s.selection = null; return "The dashed outline went away.";
   }
-  // Nothing waiting: the finger is the pen, so a tap is a dot.
+  // On an iPad with a Pencil a finger tap leaves no ink: it picks up a drawn shape under it, or does nothing.
+  if (s.device === "pencil" && !s.pencilTap) {
+    const shape = [...items(s)].reverse().find((it) => it.type !== "text" && it.type !== "answer" && inRect(x, y, [it.x - 12, it.y - 12, it.x + it.w + 12, it.y + it.h + 12]));
+    if (shape) { select(s, [shape.id]); return "The drawing under your finger got a dashed outline and a bar of buttons."; }
+    return "Nothing happened.";
+  }
+  // Nothing waiting: the finger (or the Pencil tip) is the pen, so a tap is a dot.
   const now = Date.now();
   const repeat = s.lastTap && near(x, y, s.lastTap.at, 16) && now - s.lastTap.t < 600 ? s.lastTap.n + 1 : 1;
   s.lastTap = { at: [x, y], t: now, n: repeat };
@@ -428,6 +436,7 @@ function tapIndex(s, x, y) {
   if (Math.abs(y - 333) < 20) {
     if (x < 400) return "A file picker opened and closed (no files on this test tablet).";
     if (x < 530) { s.field = { kind: "section", prompt: "Section name", text: "" }; return "A form for a section name appeared."; }
+    if (x > 650) { s.overlay = null; return runCommand(s, ["help"], [], [x, y]); }
     s.overlay = { kind: "sheet", text: "A Settings sheet: Writing hand (Right/Left), Worked out by (Gemini/Claude/Ollama) with a key field, Sync (signed out), Record gesture diagnostics. \"Done\" (980,40)." };
     return "Settings opened.";
   }
@@ -466,11 +475,13 @@ function circle(s, x1, y1, x2, y2, hold) {
   }
   if (text && isMath(text)) { select(s, ids, "Tap to solve"); s.selection.mathText = text; return "The loop became a dashed outline with a bar of buttons, and a scrap appeared under it."; }
   if (text && isQuestion(text)) { select(s, ids, "Tap to answer"); s.selection.question = text; return "The loop became a dashed outline with a bar of buttons, and a scrap appeared under it."; }
+  if (text && /^[a-z'-]{3,}$/i.test(text.trim())) { select(s, ids, "Tap to define"); s.selection.define = text.trim(); return "The loop became a dashed outline with a bar of buttons, and a scrap appeared under it."; }
   select(s, ids); return "The loop became a dashed outline with a bar of buttons.";
 }
 
 function askSelection(s, explain) {
   const sel = s.selection; s.selection = null;
+  if (sel.define) { record(s); const b = sel.bounds; items(s).push({ id: newID(s), type: "answer", text: `${sel.define}: (a short definition)`, x: b[0], y: b[3] + 10, w: 320, h: 30, color: s.color }); return "After a moment, a short definition was written under it in handwriting like yours."; }
   if (sel.question) { record(s); const b = sel.bounds; items(s).push({ id: newID(s), type: "answer", text: "(a short answer)", x: b[0], y: b[3] + 10, w: 300, h: 30, color: s.color }); return "After a moment, an answer was written under it in handwriting like yours."; }
   const ans = answerFor(sel.mathText);
   const b = sel.bounds;
@@ -508,7 +519,7 @@ function shape(s, kind, x1, y1, x2, y2, hold) {
   const it = { type: kind, x: area[0], y: area[1], w: Math.max(8, area[2] - area[0]), h: Math.max(8, area[3] - area[1]), clean: !!hold, what: kind };
   const erased = addInk(s, it); if (erased) return erased;
   if (hold && (kind === "box" || kind === "circle")) return `The ${kind === "box" ? "rectangle" : "circle"} snapped clean; small round handles show at its corners for a few seconds.`;
-  return "Ink appeared where your finger drew.";
+  return "Ink appeared where you drew.";
 }
 
 function drag(s, x1, y1, x2, y2) {
@@ -522,6 +533,7 @@ function drag(s, x1, y1, x2, y2) {
   const onPart = itemAt(s, x1, y1, 0);
   if (near(x1, y1, ISLAND.pencil, 26)) return pressSlide(s, x1, y1, x2 - x1, y2 - y1);
   if (s.overlay?.kind === "menu" || s.overlay?.kind === "index") { s.overlay = null; }
+  if (s.device === "pencil" && !(s.proposal?.math && Math.abs(x1 - s.proposal.scrap[0]) < 80)) return scroll(s, x2 - x1, y2 - y1);
   if (s.proposal && s.proposal.math && Math.abs(x1 - s.proposal.scrap[0]) < 80 && Math.abs(y1 - s.proposal.scrap[1]) < 24) return pressSlide(s, x1, y1, x2 - x1, y2 - y1);
   return line(s, x1, y1, x2, y2, false) + (onPart ? " (Your finger started on existing ink; it drew a new stroke rather than moving it.)" : "");
 }
@@ -546,9 +558,14 @@ function pressSlide(s, x, y, dx, dy) {
 }
 
 function hold(s, x, y) {
+  if (s.device === "pencil" && !(near(x, y, ISLAND.pencil, 26) || near(x, y, ISLAND.undo, 24) || s.overlay)) return "Nothing happened.";
   if (near(x, y, ISLAND.pencil, 26)) return "A small label \"Pens and paper\" appeared above the pencil while you held.";
   if (near(x, y, ISLAND.undo, 24)) return "A small label \"Undo\" appeared while you held.";
-  if (s.overlay?.kind === "menu") { const hit = Object.entries(MENU).find(([, p]) => near(x, y, p, 22)); return hit ? "Nothing new appeared." : "Nothing happened."; }
+  if (s.overlay?.kind === "menu") {
+    const hit = Object.entries(MENU).find(([, p]) => near(x, y, p, 22));
+    const names = { pen: "Pen", highlighter: "Highlighter", eraser: "Eraser", black: "Black", red: "Red", blue: "Blue", more: "More inks", thin: "Fine", medium: "Medium", thick: "Bold", thickest: "Heavy", blank: "Blank paper", lined: "Lined paper", grid: "Grid paper", dotted: "Dotted paper", "new page": "New page", pages: "Pages" };
+    return hit ? `A small label "${names[hit[0]]}" appeared above it while you held.` : "Nothing happened.";
+  }
   if (s.overlay?.kind === "index") {
     if (Math.abs(y - 137) < 20) { s.overlay.context = "Quick Notes"; return "A popup menu appeared."; }
     if (s.overlay.section) { const list = s.notebooks.filter((n) => n.section === s.overlay.section); const i = Math.round((y - 165) / 45); if (list[i]) { s.overlay.context = list[i].name; return "A popup menu appeared."; } }
@@ -621,6 +638,10 @@ const ACTIONS = `Actions (screen points; the finger is the pen):
   key backspace [N] | key select-all | key return
   done | give-up "WHY"`;
 
+const PENCIL_ACTIONS = `You hold an Apple Pencil in one hand; your other hand's fingers touch the glass too.
+${ACTIONS.replace("(screen points; the finger is the pen)", "(screen points)").replace("  look ", "  pencil-tap X Y                          tap with the Pencil tip\n  look ")}
+  write and draw use the Pencil; tap, hold, drag, scroll, pinch and swipe-edge use your finger.`;
+
 function act(s, args) {
   const [cmd, ...rest] = args;
   const n = (i) => Number(rest[i]);
@@ -649,7 +670,11 @@ function act(s, args) {
     case "press-slide": return pressSlide(s, n(0), n(1), n(2), n(3));
     case "scroll": return scroll(s, n(0), n(1));
     case "pinch": s.zoom = rest[0] === "out" ? Math.min(3, s.zoom * 1.5) : Math.max(0.5, s.zoom / 1.5); return `The page ${rest[0] === "out" ? "grew larger" : "got smaller"}.`;
-    case "swipe-edge": return rest[0] === "left" ? line(s, 2, 600, 220, 610, false) + " (It drew from the edge.)" : "Nothing happened.";
+    case "swipe-edge":
+      if (rest[0] !== "left") return "Nothing happened.";
+      if (s.device === "pencil") { settleWaiting(s); s.overlay = { kind: "index" }; return "A paper card dropped down from the top."; }
+      return line(s, 2, 600, 220, 610, false) + " (It drew from the edge.)";
+    case "pencil-tap": { s.pencilTap = true; try { return tap(s, n(0), n(1)); } finally { s.pencilTap = false; } }
     case "type": {
       if (!s.field) return "There's no keyboard on screen; nothing happened.";
       if (s.field.selected) { s.field.text = ""; s.field.selected = false; }
@@ -675,10 +700,11 @@ function main() {
   const file = path.join(dir, "state.json");
   if (args[0] === "start") {
     const s = fresh();
+    s.device = args[2] === "pencil" ? "pencil" : "finger";
     s.goals = fs.readFileSync(args[1], "utf8").split(/\s+/).filter((g) => GOALS[g]);
     fs.writeFileSync(file, JSON.stringify(s));
     log(dir, { kind: "start", goals: s.goals });
-    console.log(describe(s) + goalLine(s) + "\n\n" + ACTIONS);
+    console.log(describe(s) + goalLine(s) + "\n\n" + (s.device === "pencil" ? PENCIL_ACTIONS : ACTIONS));
     return;
   }
   if (args[0] === "help-actions") { console.log(ACTIONS); return; }
