@@ -72,6 +72,8 @@ final class InkGestureSession: ObservableObject {
         var showCommands: () -> Void = {}
         // A circled "rename": nil asks for the new name, a name renames the notebook to it.
         var renameNotebook: (String?) -> Void = { _ in }
+        // The open notebook's name, so a rename can be undone.
+        var notebookName: () -> String? = { nil }
         // A circled "new notebook": makes one and opens it.
         var newNotebook: () -> Void = {}
     }
@@ -295,6 +297,18 @@ final class InkGestureSession: ObservableObject {
     private var boundsCache = StrokeBoundsCache()
     // The stroke each page was last written with, so an "=" finds the stroke before it without reading every date.
     private var lastWritten: [UUID: PKStroke] = [:]
+
+    // The point width the writer's pen ink actually comes out at. PencilKit records a stroke thinner than the tool's
+    // width (about 3.3 points with the pen set to 6), so ink Etch writes at the setting looked twice as heavy as theirs
+    // (reported 2026-11-24). This page's last pen stroke first, then any page's; nil before anything is written.
+    func writtenWidth(on pageID: UUID) -> CGFloat? {
+        let pen = DrawingToolConfiguration.penInk
+        let stroke = lastWritten[pageID].flatMap { $0.ink.inkType == pen ? $0 : nil }
+            ?? lastWritten.values.first { $0.ink.inkType == pen }
+        guard let stroke else { return nil }
+        let widths = Array(stroke.path).map(\.size.width).sorted()
+        return widths.isEmpty ? nil : widths[widths.count / 2]
+    }
     // Off only in tests, which run every cached path against the plain one it replaces.
     var usesStrokeCaches = true
     var pendingImagePick: ImagePick?
@@ -850,7 +864,7 @@ final class InkGestureSession: ObservableObject {
             let equals = drawing.strokes.first { current.proposal.triggerStrokeIDs.contains($0.id) }
             let widths = equals.map { Array($0.path).map(\.size.width).sorted() } ?? []
             let ink = equals?.ink ?? PKInk(DrawingToolConfiguration.penInk, color: tools.color)
-            let width = widths.isEmpty ? CGFloat(tools.penWidth) : widths[widths.count / 2]
+            let width = widths.isEmpty ? writtenWidth(on: current.pageID) ?? CGFloat(tools.penWidth) : widths[widths.count / 2]
             // The hand the preview was drawn in, so the ink lands exactly where and how it was shown.
             let hand = current.mathStage == nil ? environment.handwriting?.hand : current.mathHand
             let strokes = MathAnswerWriter.strokes(lines: lines, origin: origin, xHeight: xHeight, ink: ink, width: width, hand: hand)

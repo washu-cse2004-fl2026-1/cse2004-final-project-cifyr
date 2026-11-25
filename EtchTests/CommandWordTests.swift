@@ -151,6 +151,46 @@ struct RenameWordTests {
         #expect(asked == ["Biology"])
     }
 
+    // A beta note (2026-11-24): undo after a rename put the word back but left the new name. One undo does both now.
+    @Test func undoingAWrittenRenamePutsTheOldNameBack() async throws {
+        let harness = GestureHarness(recognizer: DelayedRecognizer(text: "rename Biology", delay: .milliseconds(10)))
+        var renamed: [String?] = []
+        harness.session.environment.notebookName = { "Notes" }
+        harness.session.environment.renameNotebook = { renamed.append($0) }
+        _ = await circleCommand(harness, "rename biology", expect: .rename("Biology"), label: "Tap to rename to Biology")
+        await harness.tapProposal()
+        #expect(renamed == ["Biology"])
+        harness.history.undo()
+        #expect(renamed == ["Biology", "Notes"])
+        #expect(!harness.drawing.strokes.isEmpty, "the circled word is back too")
+        harness.history.redo()
+        #expect(renamed == ["Biology", "Notes", "Biology"])
+        #expect(harness.drawing.strokes.isEmpty)
+    }
+
+    // A beta note (2026-11-24): an answer with no "=" to copy was written at the pen's setting, which PencilKit draws
+    // the writer's own ink far thinner than, so it looked bold. It takes the width of what they last wrote now.
+    @Test func anAnswerWithNoEqualsIsWrittenAtTheWritersWidth() async throws {
+        let answer = reading(["how plants make sugar from light"])
+        let harness = GestureHarness(recognizer: DelayedRecognizer(text: "define photosynthesis", delay: .milliseconds(5)))
+        harness.session.environment.mathReader = { { _, _ in answer } }
+        harness.tools.penWidth = 9
+        let written = InkGestureSynthesizer.handwriting("define photosynthesis", origin: CGPoint(x: 120, y: 200), width: 3.3)
+        harness.pencil(written)
+        harness.session.flushDeferred()
+        harness.pencil([InkGestureSynthesizer.loop(around: InkGestureSynthesizer.bounds(of: written), width: 3.3)])
+        await harness.waitForRecognition()
+        harness.session.askSelection()
+        await waitUntil { harness.session.proposal?.mathStage == .ready }
+        let before = Set(harness.drawing.strokes.map(\.id))
+        await harness.tapProposal()
+        await waitUntil { harness.drawing.strokes.contains { !before.contains($0.id) } }
+        let added = harness.drawing.strokes.filter { !before.contains($0.id) }
+        #expect(!added.isEmpty)
+        let widths = added.flatMap { Array($0.path).map(\.size.width) }
+        #expect(widths.allSatisfy { abs($0 - 3.3) < 0.01 }, "written at 3.3 like the writing, not the pen's 9: \(Set(widths))")
+    }
+
     // What a circled "new notebook" or "rename" ends in, in the store.
     @Test func theStoreRenamesAndMakesNotebooksBesideTheOpenOne() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)

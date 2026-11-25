@@ -1,8 +1,8 @@
 import OSLog
 import PencilKit
 
-// The iPhone has no Pencil and a small screen. Typed text is written in the writer's hand on the next empty line in
-// view and comes up selected, so a finger can drag it; a tap on writing later picks up its line (or a typed block whole).
+// The iPhone has no Pencil and a small screen. Typed text is written in the writer's hand in the middle of the view
+// and comes up selected, so a finger can drag it; a tap on writing later picks up its line (or a typed block whole).
 extension InkGestureSession {
     struct TypedInk {
         let pageID: UUID
@@ -42,11 +42,23 @@ extension InkGestureSession {
         }
         var area = page.map { view.intersection($0) } ?? view
         if area.isNull || area.height < 40 { area = page ?? view }
+        // In the width the writer's own ink comes out at, not the tool's setting (writtenWidth).
+        let width = writtenWidth(on: pageID) ?? width
         let xHeight = Self.typedXHeight(zoom: environment.zoomScale())
-        let occupied = environment.drawing(pageID).strokes.map(\.renderBounds) + environment.images(pageID).map(\.frame)
         let bottom = page.map { $0.maxY - max(24, xHeight * 2) } ?? area.maxY + 2000
-        let cursor = Self.typingCursor(in: area, occupied: occupied, xHeight: xHeight, bottom: bottom)
-        return lay(words, at: cursor, pageID: pageID, ink: ink, width: width)
+        // Laid once from the top of the view to measure it, then again moved so the block sits in the middle of the
+        // screen, where it's picked up ready to drag or pinch to size (asked for 2026-11-24).
+        let top = Self.typingCursor(in: area, occupied: [], xHeight: xHeight, bottom: bottom)
+        guard let measured = lay(words, at: top, pageID: pageID, ink: ink, width: width) else { return nil }
+        let block = measured.strokes.map(\.renderBounds).reduce(CGRect.null) { $0.union($1) }
+        guard !block.isNull else { return measured }
+        let dx = area.midX - block.midX
+        let dy = max(min(area.midY - block.midY, bottom - block.maxY), 0)
+        guard abs(dx) > 0.5 || dy > 0.5 else { return measured }
+        let centered = HandwrittenText.Cursor(left: top.left + dx, x: top.x + dx, baseline: top.baseline + dy, right: top.right + dx,
+                                              bottom: bottom, xHeight: xHeight)
+        logger.info("Centering typed text in view \(Self.describe(area), privacy: .public): moved \(Self.describe(CGPoint(x: dx, y: dy)), privacy: .public)")
+        return lay(words, at: centered, pageID: pageID, ink: ink, width: width) ?? measured
     }
 
     private func lay(_ words: String, at cursor: HandwrittenText.Cursor, pageID: UUID, ink: PKInk, width: CGFloat, replacing: TypedBlock? = nil) -> TypedInk? {

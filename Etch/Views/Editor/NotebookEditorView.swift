@@ -474,7 +474,7 @@ struct NotebookEditorView: View {
         .onChange(of: isReadOnly) { _, readOnly in if readOnly { phoneMode = .read } }
     }
 
-    // Lays the text out on the next empty line in view, draws it on, then writes it and leaves it picked up to drag.
+    // Lays the text out in the middle of the view, writes it and leaves it picked up to drag or pinch to size.
     private func writeTypedText() {
         let text = phoneText
         guard let pageID = activePageID ?? orderedPages.first?.id else {
@@ -496,20 +496,9 @@ struct NotebookEditorView: View {
         phoneText = ""
         editingTyped = nil
         phoneMode = .read
-        let writing = WriteOnInk(typed: typed, color: typed.strokes.first?.ink.color ?? tools.color,
-                                 width: editing?.block.width ?? CGFloat(tools.penWidth))
-        guard !reduceMotion else {
-            session.placeTyped(typed)
-            showStatus("Drag it where you want it")
-            return
-        }
-        writeOn = (writing, .now)
-        Task { @MainActor in
-            try? await Task.sleep(for: .seconds(writing.duration))
-            session.placeTyped(typed)
-            if writeOn?.ink.id == writing.id { writeOn = nil }
-            showStatus("Drag it where you want it")
-        }
+        // Placed and picked up at once, not after drawing it on, so it can be dragged or pinched straight away.
+        session.placeTyped(typed)
+        showStatus("Drag it where you want it")
     }
 
     // Who's here and the share button: shown for a shared notebook, and for one's own when signed in to sync.
@@ -904,6 +893,7 @@ struct NotebookEditorView: View {
             openPageEditor: { openPageEditor() },
             showCommands: { showCommandList() },
             renameNotebook: { name in renameNotebook(to: name) },
+            notebookName: { notebook?.name },
             newNotebook: { makeNotebookFromInk() }
         )
         canvasController.viewport.isWatched = { [weak session, weak liveWriting] in

@@ -214,10 +214,10 @@ extension InkGestureSession {
             logger.notice("A conversion reached apply(); nothing to do without the circled words")
         case .dictate:
             startDictation(pageID: pageID, at: anchor, xHeight: 14, ink: PKInk(DrawingToolConfiguration.penInk, color: tools.color),
-                           width: CGFloat(tools.penWidth))
+                           width: writtenWidth(on: pageID) ?? CGFloat(tools.penWidth))
         case .typeText:
             askForTyping(pageID: pageID, at: anchor, xHeight: 14, ink: PKInk(DrawingToolConfiguration.penInk, color: tools.color),
-                         width: CGFloat(tools.penWidth))
+                         width: writtenWidth(on: pageID) ?? CGFloat(tools.penWidth))
         case .image:
             // Recorded once the photo is placed or the picker is closed, so the word and the photo are one undo step.
             pendingImagePick = ImagePick(pageID: pageID, area: anchor, before: before, after: cleaned)
@@ -232,10 +232,16 @@ extension InkGestureSession {
             trace.log("help", pageID: pageID, fields: [:])
             environment.showCommands()
         case .rename(let name):
-            recordDrawingChange(pageID: pageID, before: before, after: cleaned, name: "Write")
             if let name {
-                logger.info("Renaming the notebook to \(name, privacy: .public), as written")
+                // One undo step puts back both the circled word and the old name (asked for 2026-11-24).
+                let oldName = environment.notebookName()
+                logger.info("Renaming the notebook from \(oldName ?? "?", privacy: .public) to \(name, privacy: .public), as written")
+                recordStateChange(name: "Rename", pageID: pageID, before: before, after: cleaned) { [weak self] undo in
+                    guard let self else { return }
+                    if undo, let oldName { environment.renameNotebook(oldName) } else if !undo { environment.renameNotebook(name) }
+                }
             } else {
+                recordDrawingChange(pageID: pageID, before: before, after: cleaned, name: "Write")
                 logger.info("Asking for the notebook's new name")
             }
             trace.log("rename", pageID: pageID, fields: ["name": name ?? "<ask>"])
