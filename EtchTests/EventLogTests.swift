@@ -71,6 +71,13 @@ struct EventLogTests {
         #expect(JSONSerialization.isValidJSONObject(payload))
     }
 
+    @MainActor @Test func theLaunchRecordNamesTheBuildAndTheHand() {
+        let info = EventLog.deviceInfo()
+        #expect(!(info["built"] as? String ?? "").isEmpty, "the project has no version, so the build time tells installs apart")
+        #expect(!(info["writingHand"] as? String ?? "").isEmpty)
+        #expect(JSONSerialization.isValidJSONObject(info))
+    }
+
     @Test func aDisabledLogRecordsNothing() throws {
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent("eventlog-off-\(UUID().uuidString)", isDirectory: true)
         let log = EventLog(directory: folder, device: "x", enabled: false)

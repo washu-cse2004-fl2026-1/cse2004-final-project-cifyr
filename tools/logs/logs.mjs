@@ -111,7 +111,7 @@ function brief(e, all) {
     if (!all && (key === "png" || key === "points")) continue;
     if (!all && Array.isArray(value) && value.length && typeof value[0] === "object") { parts.push(`${key}=[${value.length}]`); continue; }
     if (!all && typeof value === "object" && value && !Array.isArray(value) && value.points) { parts.push(`${key}={stroke}`); continue; }
-    parts.push(`${key}=${typeof value === "string" ? value : JSON.stringify(value)}`);
+    parts.push(`${key}=${typeof value === "string" ? value.replace(/\n/g, "\\n") : JSON.stringify(value)}`);
   }
   return parts.join(" ");
 }
@@ -120,6 +120,14 @@ export function timeline(events, session, all = false) {
   const own = events.filter((e) => e.session === session || e.session?.startsWith(session));
   const start = own[0]?.up ?? 0;
   return own.map((e) => `${(e.up - start).toFixed(2).padStart(9)}s  ${e.kind.padEnd(22)} ${brief(e, all)}`);
+}
+
+// Area shared by two [x, y, w, h] boxes, over the smaller one's area.
+function overlap(a, b) {
+  const w = Math.min(a[0] + a[2], b[0] + b[2]) - Math.max(a[0], b[0]);
+  const h = Math.min(a[1] + a[3], b[1] + b[3]) - Math.max(a[1], b[1]);
+  if (w <= 0 || h <= 0) return 0;
+  return (w * h) / Math.max(1, Math.min(a[2] * a[3], b[2] * b[3]));
 }
 
 // Each finding names its session and the uptime it happened at, so `replay` can show what led up to it.
@@ -131,18 +139,24 @@ export function problems(events) {
   for (const own of bySession.values()) {
     let tool = "pen";
     let lastAppAction = null;
-    let lastMiss = null;
+    let misses = [];
+    let lastStrokeBounds = null;
     for (let i = 0; i < own.length; i++) {
       const e = own[i];
       if (e.kind === "tool.change") tool = e.tool;
       if (e.kind === "error" || e.kind === "sync.error") add(e, e.kind, e.message ?? e.error ?? brief(e, false));
-      // A circle (or other enclosure) the app turned down, then another try within 10 s: the first one should have taken.
-      if (e.kind === "gesture.enclosure" && e.rejection) {
-        if (lastMiss && e.up - lastMiss.up <= 10) add(e, "circled again", `rejected twice: ${lastMiss.rejection}, then ${e.rejection}`);
-        lastMiss = e;
-      } else if (e.kind === "gesture.enclosure") {
-        if (lastMiss && e.up - lastMiss.up <= 10) add(e, "circled again", `took a second try after: ${lastMiss.rejection}`);
-        lastMiss = null;
+      // A circle turned down, then one that took over the same spot within 10 s: the first should have taken. Every
+      // stroke is checked for a loop (an open e or a is "loop open" too), so only a later success over it counts.
+      if (e.kind === "gesture.stroke") lastStrokeBounds = e.strokes?.[0]?.bounds ?? null;
+      if (e.kind === "gesture.enclosure" && lastStrokeBounds) {
+        if (e.rejection) {
+          misses.push({ up: e.up, bounds: lastStrokeBounds, rejection: e.rejection });
+        } else {
+          const missed = misses.filter((m) => e.up - m.up <= 10 && overlap(m.bounds, lastStrokeBounds) >= 0.4);
+          if (missed.length) add(e, "circled again", `took ${missed.length + 1} tries; missed: ${missed.map((m) => m.rejection).join("; ")}`);
+          misses = [];
+        }
+        misses = misses.filter((m) => e.up - m.up <= 10);
       }
       if (e.kind === "gesture.confirm" || e.kind === "ink.applied") lastAppAction = e;
       if (e.kind === "history.undo" && lastAppAction && e.up - lastAppAction.up <= 5) {

@@ -71,7 +71,12 @@ extension InkGestureSession {
         guard added.count == 1, let line = added.first, let note = Self.underlineNote(line: line, in: after) else { return }
         let id = UUID().uuidString
         let area = note.bounds.insetBy(dx: -12, dy: -12)
-        let picture = PKDrawing(strokes: note.block + [note.line]).image(from: area, scale: 2).pngData()?.base64EncodedString() ?? ""
+        // Drawn as on light paper, so white ink from dark mode doesn't vanish on the picture's clear background.
+        var image = UIImage()
+        UITraitCollection(userInterfaceStyle: .light).performAsCurrent {
+            image = PKDrawing(strokes: note.block + [note.line]).image(from: area, scale: 2)
+        }
+        let picture = image.pngData()?.base64EncodedString() ?? ""
         let blockIDs = Set(note.block.map(\.id))
         let strokes = note.block.map(EventLog.stroke)
         let lineStroke = EventLog.stroke(note.line)

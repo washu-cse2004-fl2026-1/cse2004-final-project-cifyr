@@ -34,7 +34,11 @@ test("reads chunks back in order with the device they came from", () => {
 test("finds a second circle, an undo right after the app acted, and an eraser that missed", () => {
   seq = 0;
   const events = readEvents(folderWith([
-    at(10, "gesture.enclosure", { rejection: "gap too wide" }),
+    at(5, "gesture.stroke", { strokes: [{ bounds: [500, 500, 10, 12] }] }),
+    at(5, "gesture.enclosure", { rejection: "loop open (gap 9 > 6)" }),
+    at(10, "gesture.stroke", { strokes: [{ bounds: [100, 100, 80, 60] }] }),
+    at(10, "gesture.enclosure", { rejection: "loop open (gap 30 > 20)" }),
+    at(14, "gesture.stroke", { strokes: [{ bounds: [95, 98, 85, 64] }] }),
     at(14, "gesture.enclosure", { rejection: "" }),
     at(20, "gesture.confirm", { _kind: "selection" }),
     at(22, "history.undo", { name: "Move" }),

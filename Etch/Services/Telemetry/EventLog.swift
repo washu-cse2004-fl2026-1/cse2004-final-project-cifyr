@@ -282,10 +282,13 @@ extension EventLog {
             "os": UIDevice.current.systemVersion,
             "app": info["CFBundleShortVersionString"] as? String ?? "",
             "build": info["CFBundleVersion"] as? String ?? "",
+            // The project sets no version yet; when the binary was built tells installs apart.
+            "built": (Bundle.main.executableURL.flatMap { try? $0.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate })
+                .map { iso.string(from: $0) } ?? "",
             "screen": [Double(screen.bounds.width), Double(screen.bounds.height), Double(screen.scale)],
             "locale": Locale.current.identifier,
             "timeZone": TimeZone.current.identifier,
-            "writingHand": UserDefaults.standard.string(forKey: WritingHand.storageKey) ?? "",
+            "writingHand": UserDefaults.standard.string(forKey: WritingHand.storageKey) ?? WritingHand.right.rawValue,
             "mathEngine": UserDefaults.standard.string(forKey: MathEngine.storageKey) ?? "",
             "lowPower": ProcessInfo.processInfo.isLowPowerModeEnabled,
         ]
