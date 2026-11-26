@@ -1,6 +1,7 @@
 import CoreGraphics
 import Foundation
 import OSLog
+import Synchronization
 
 private let handLog = Logger(subsystem: "com.cadenwarren.etch", category: "handwriting")
 
@@ -19,11 +20,16 @@ struct HandwritingGlyph: Sendable, Equatable {
 // proportions elsewhere. Nil-able at every call site so an empty profile leaves the stock hand exactly as it was.
 struct HandwritingHand: Sendable, Equatable {
     let profile: HandwritingProfile
+    private let shapes: HandwritingShapeCache
 
-    init?(_ profile: HandwritingProfile) {
+    // `shapes` must belong to this profile: HandwritingStore keeps one beside its combined profile.
+    init?(_ profile: HandwritingProfile, shapes: HandwritingShapeCache = HandwritingShapeCache()) {
         guard !profile.isEmpty else { return nil }
         self.profile = profile
+        self.shapes = shapes
     }
+
+    static func == (lhs: HandwritingHand, rhs: HandwritingHand) -> Bool { lhs.profile == rhs.profile }
 
     var slant: CGFloat { profile.currentSlant }
     var letterSpacing: CGFloat { profile.letterSpacing.map { CGFloat($0.value) } ?? HandwritingProfile.stockLetterSpacing }
@@ -49,14 +55,7 @@ struct HandwritingHand: Sendable, Equatable {
     func glyph(for character: Character, occurrence: Int) -> HandwritingGlyph? {
         var random = HandwritingRandom(character: character, occurrence: occurrence)
         let shift = wobble == 0 ? 0 : (random.unit() * 2 - 1) * wobble
-        // Every sample that passes, so the shape is the writer's over time and not their latest few.
-        let samples = trusted(profile.samples(for: character), for: character, limit: nil)
-        let stockScale = HandwritingMath.stockScale(for: character, digitRatio: profile.currentDigitRatio)
-        let stockStrokes = Self.stock(character)?.strokes.map { $0.map { CGPoint(x: $0.x * stockScale, y: $0.y * stockScale) } }
-        // The writer's samples averaged and drawn partway toward the stock letter: their style, not a copy of one
-        // time they wrote it (HandwritingBlend).
-        if !samples.isEmpty,
-           let shape = HandwritingBlend.blended(samples: samples.map { Self.seated($0.strokes, character: character) }, stock: stockStrokes) {
+        if let shape = shapes.shape(for: character, resolve: { resolvedShape(for: character) }) {
             // A few percent of size and lean, so a repeated letter isn't a photocopy.
             let sx = 1 + (random.unit() - 0.5) * 0.06
             let sy = 1 + (random.unit() - 0.5) * 0.05
@@ -75,7 +74,7 @@ struct HandwritingHand: Sendable, Equatable {
         }
         // No samples, or one that doesn't line up with the stock letter: the stock letter in the writer's proportions.
         guard var stock = Self.stock(character) else { return nil }
-        let scale = stockScale
+        let scale = HandwritingMath.stockScale(for: character, digitRatio: profile.currentDigitRatio)
         if scale != 1 {
             stock.strokes = stock.strokes.map { $0.map { CGPoint(x: $0.x * scale, y: $0.y * scale) } }
             stock.advance *= scale
@@ -86,23 +85,38 @@ struct HandwritingHand: Sendable, Equatable {
         return stock
     }
 
+    // The writer's samples averaged and drawn partway toward the stock letter: their style, not a copy of one time they
+    // wrote it (HandwritingBlend). Every sample that passes counts, so the shape is the writer's over time. Nil when
+    // there are none, or they don't line up with the stock letter.
+    func resolvedShape(for character: Character) -> [[CGPoint]]? {
+        let samples = trusted(profile.samples(for: character), for: character, limit: nil)
+        guard !samples.isEmpty else { return nil }
+        let stockScale = HandwritingMath.stockScale(for: character, digitRatio: profile.currentDigitRatio)
+        let stockStrokes = Self.stock(character)?.strokes.map { $0.map { CGPoint(x: $0.x * stockScale, y: $0.y * stockScale) } }
+        return HandwritingBlend.blended(samples: samples.map { Self.seated($0.strokes, character: character) }, stock: stockStrokes)
+    }
+
     // A mislabeled sample (Vision once read an arrow as "f") must not be written. Among three or more samples the ones
     // that resemble each other are kept, most typical first; one or two must stay recognisably near the stock shape.
     // `limit` caps how many come back, most typical first; nil returns every sample that passes.
     func trusted(_ samples: [HandwritingProfile.GlyphSample], for character: Character, limit: Int? = writtenSamples) -> [HandwritingProfile.GlyphSample] {
         // Profiles learned before misreadings were caught still hold them, and repeats of one sample: both go first, or
         // two copies of a misread M outvote the writer's real H.
+        let shapesOf = { (key: String) in self.shapes.sampleShapes(key) { profile.sampleShapes(key) } }
         var unique: [HandwritingProfile.GlyphSample] = []
+        var shapes: [[CGPoint]] = []
         for sample in samples where !unique.contains(where: { $0.strokes == sample.strokes }) {
-            if sample.source == .transcription, let other = profile.looksLikeAnother(sample, not: character) {
+            let shape = profile.shape(of: sample, as: String(character), shapes: shapesOf)
+            if sample.source == .transcription,
+               let other = profile.looksLikeAnother(sample, not: character, shape: shape, shapes: shapesOf) {
                 handLog.debug("Leaving out a \(String(character), privacy: .private) sample that looks like \(String(other), privacy: .private)")
                 continue
             }
             unique.append(sample)
+            shapes.append(shape)
         }
         let samples = unique
         guard !samples.isEmpty else { return [] }
-        let shapes = samples.map { HandwritingMath.shapePoints($0.strokes) }
         if samples.count >= 3 {
             let typicality = shapes.indices.map { index in
                 HandwritingMath.median(shapes.indices.filter { $0 != index }.map { HandwritingMath.sampleDistance(shapes[index], shapes[$0]) }) ?? .infinity
@@ -152,6 +166,29 @@ struct HandwritingHand: Sendable, Equatable {
     func describe() -> String {
         "slant \(String(format: "%.2f", slant)), digit ratio \(String(format: "%.2f", profile.currentDigitRatio)), "
             + "spacing \(String(format: "%.2f", letterSpacing)), \(profile.sampleCount) samples of \(profile.glyphs.count) characters"
+    }
+}
+
+// What a hand works out per character before any occurrence's variation, kept as long as its profile is: the store drops
+// it with its combined profile, so layout passes stop rebuilding the same shapes for every character.
+final class HandwritingShapeCache: Sendable {
+    private struct Resolved { let strokes: [[CGPoint]]? }
+    private let glyphs = Mutex<[Character: Resolved]>([:])
+    private let samples = Mutex<[String: [[CGPoint]]]>([:])
+
+    // Resolved outside the lock: resolving reads `sampleShapes`, and two threads at worst work one shape out twice.
+    func shape(for character: Character, resolve: () -> [[CGPoint]]?) -> [[CGPoint]]? {
+        if let known = glyphs.withLock({ $0[character] }) { return known.strokes }
+        let strokes = resolve()
+        glyphs.withLock { $0[character] = Resolved(strokes: strokes) }
+        return strokes
+    }
+
+    func sampleShapes(_ key: String, build: () -> [[CGPoint]]) -> [[CGPoint]] {
+        if let known = samples.withLock({ $0[key] }) { return known }
+        let shapes = build()
+        samples.withLock { $0[key] = shapes }
+        return shapes
     }
 }
 

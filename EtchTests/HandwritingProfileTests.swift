@@ -210,6 +210,35 @@ struct HandwritingProfileTests {
         #expect(abs(learned - SyntheticHand.slant) < 0.08 && abs(stock - HandwritingProfile.stockSlant) < 0.05, "stock \(stock), learned \(learned)")
     }
 
+    @Test func cachedGlyphsMatchOnesWorkedOutFresh() throws {
+        let profile = SyntheticHand.taughtProfile()
+        let hand = try #require(HandwritingHand(profile))
+        for character in "0123456789x+=H" {
+            for occurrence in 0..<3 {
+                let first = hand.glyph(for: character, occurrence: occurrence)
+                let cached = hand.glyph(for: character, occurrence: occurrence)
+                // A hand with its own empty cache works every shape out again.
+                let fresh = HandwritingHand(profile)?.glyph(for: character, occurrence: occurrence)
+                #expect(first == fresh && cached == fresh, "\(character) #\(occurrence)")
+            }
+        }
+    }
+
+    @Test func aStoresCachedShapesFollowWhatItLearns() throws {
+        let store = HandwritingStore(url: nil)
+        let first = SyntheticHand.write("2147", origin: origin, seed: 3)
+        store.learn([try #require(HandwritingSegmenter.align(first.map(HandwritingInk.init), text: "2147", source: .explicit))])
+        let before = try #require(store.hand?.glyph(for: "2", occurrence: 0))
+        #expect(store.hand?.glyph(for: "2", occurrence: 0) == before)
+        for seed in 4...6 {
+            let more = SyntheticHand.write("2706", origin: origin, seed: UInt64(seed))
+            store.learn([try #require(HandwritingSegmenter.align(more.map(HandwritingInk.init), text: "2706", source: .explicit))])
+        }
+        let after = store.hand?.glyph(for: "2", occurrence: 0)
+        #expect(after == HandwritingHand(store.profile)?.glyph(for: "2", occurrence: 0))
+        #expect(after != before, "new samples of 2 change its shape")
+    }
+
     @Test func anEmptyProfileWritesTheStockHandExactly() {
         #expect(HandwritingHand(HandwritingProfile()) == nil)
         #expect(HandwritingStore(url: nil).hand == nil)
@@ -691,6 +720,14 @@ struct HandwritingMisreadTests {
         #expect(profile.looksLikeAnother(misread, not: "H") == "M")
         #expect(profile.looksLikeAnother(try sample("H", wobble: 0.025, source: .transcription), not: "H") == nil)
         #expect(profile.looksLikeAnother(try sample("O", wobble: 0.01, source: .transcription), not: "O") == nil, "an O may look like an o")
+        let cache = HandwritingShapeCache()
+        let shapes = { (key: String) in cache.sampleShapes(key) { profile.sampleShapes(key) } }
+        for (key, list) in profile.glyphs {
+            for sample in list {
+                #expect(profile.looksLikeAnother(sample, not: key.first!, shapes: shapes) == profile.looksLikeAnother(sample, not: key.first!),
+                        "shapes worked out once give the same answer for \(key)")
+            }
+        }
     }
 
     @Test func typedHIsWrittenAsAnHEvenWhenMisreadsOutnumberIt() throws {

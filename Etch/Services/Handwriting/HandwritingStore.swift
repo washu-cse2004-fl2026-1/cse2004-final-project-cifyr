@@ -25,8 +25,9 @@ final class HandwritingStore: Sendable {
     let device: String
     private let state: Mutex<HandwritingProfile>
     private let others: Mutex<[String: HandwritingProfile]>
-    // All the hands put together, rebuilt after a lesson or a pull rather than on every tap.
-    private let combined = Mutex<HandwritingProfile?>(nil)
+    // All the hands put together, rebuilt after a lesson or a pull rather than on every tap, with the glyph shapes
+    // worked out from them.
+    private let combined = Mutex<(profile: HandwritingProfile, shapes: HandwritingShapeCache)?>(nil)
     // Saves happen one at a time and always write the newest profile, so a slow save can't land after a newer one.
     private let saving = Mutex(())
     private let observer: HandwritingObserver
@@ -51,17 +52,22 @@ final class HandwritingStore: Sendable {
     enum LoadOutcome { case loaded, none, setAside, readFailed }
 
     // Every device's hand together: what writes typed text and answers.
-    var profile: HandwritingProfile {
+    var profile: HandwritingProfile { combinedHand().profile }
+    // What this device learned itself, the part it uploads.
+    var ownProfile: HandwritingProfile { state.withLock { $0 } }
+    var hand: HandwritingHand? {
+        let combined = combinedHand()
+        return HandwritingHand(combined.profile, shapes: combined.shapes)
+    }
+
+    private func combinedHand() -> (profile: HandwritingProfile, shapes: HandwritingShapeCache) {
         if let cached = combined.withLock({ $0 }) { return cached }
         let own = ownProfile
         let theirs = others.withLock { $0 }.sorted { $0.key < $1.key }.map(\.value)
-        let merged = HandwritingProfile.merged([own] + theirs)
+        let merged = (profile: HandwritingProfile.merged([own] + theirs), shapes: HandwritingShapeCache())
         combined.withLock { $0 = merged }
         return merged
     }
-    // What this device learned itself, the part it uploads.
-    var ownProfile: HandwritingProfile { state.withLock { $0 } }
-    var hand: HandwritingHand? { HandwritingHand(profile) }
 
     @discardableResult
     func learn(_ lines: [HandwritingLine]) -> [HandwritingLearnReport] {

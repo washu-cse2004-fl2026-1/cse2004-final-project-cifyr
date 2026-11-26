@@ -1,24 +1,9 @@
 import OSLog
 import PencilKit
 
-// How Etch learns to write like the writer.
-//
-// Options weighed: a Graves-style RNN (mixture-density LSTM primed on the writer's strokes) or a diffusion model
-// (DiffusionPen, WordStylist) imitate a hand best, but need a trained network of several MB, a training set, and
-// enough compute to sample point by point; none of that fits a notebook app that has to answer in milliseconds
-// without shipping a model. Template harvesting, as in "My Text in Your Handwriting" (Haines et al., 2016), works
-// with no training: segment the writer's ink into labeled characters, keep a few samples of each, and lay out new
-// text from those samples with the writer's measured slant, spacing and baseline. It's cheap, explainable and
-// improves with every labeled sample, so that's what this does:
-//
-// - Samples come from lines whose text is known: a math reading the writer confirmed by tapping its answer, or a
-//   Vision transcription read with high confidence. HandwritingSegmenter splits each line into characters.
-// - Each character is normalized into the synthesizer's units (y up from the baseline, unit = digit height / 1.4,
-//   so a learned "4" drops into answer layouts sized by the writer's own digits) and deslanted.
-// - Global style (slant, digit-to-letter ratio, letter and word gaps, baseline wobble, pen width, pressure, speed)
-//   is a running mean that keeps adapting; characters keep their newest few samples.
-// - HandwritingHand writes from this: a learned sample when there is one (rotating, with small variation),
-//   otherwise the stock glyph resized and slanted like the writer's hand.
+// How Etch learns to write like the writer: template harvesting ("My Text in Your Handwriting", Haines et al. 2016)
+// rather than a trained model. Lines with known text are split into labeled characters in synthesizer units, and the
+// writer's slant, proportions and spacing are running means; HandwritingHand writes from these samples.
 
 private let profileLog = Logger(subsystem: "com.cadenwarren.etch", category: "handwriting")
 
@@ -586,14 +571,19 @@ extension HandwritingProfile {
 
     // A sample read from plain writing that looks more like another character the writer has written than like this
     // one is a misreading: on Caden's iPad, M's filed as "H" outvoted the lesson's H and typed H's came out as M's.
-    // Measured against the lesson's samples when there are any, since those are labeled for certain.
-    func looksLikeAnother(_ sample: GlyphSample, not character: Character) -> Character? {
-        let shape = HandwritingMath.shapePoints(sample.strokes)
-        let own = samples(for: character).filter { $0.strokes != sample.strokes }
-        let lessons = own.filter { $0.source == .lesson }
+    // Measured against the lesson's samples when there are any, since those are labeled for certain. `shapes` gives a
+    // character's sample shapes in `glyphs` order, so a caller asking about many samples works each one out once.
+    func looksLikeAnother(_ sample: GlyphSample, not character: Character, shape: [CGPoint]? = nil,
+                          shapes: ((String) -> [[CGPoint]])? = nil) -> Character? {
+        let shapesOf = shapes ?? sampleShapes
+        let shape = shape ?? HandwritingMath.shapePoints(sample.strokes)
+        let list = samples(for: character)
+        let ownShapes = list.isEmpty ? [] : shapesOf(String(character))
+        let own = list.indices.filter { list[$0].strokes != sample.strokes }
+        let lessons = own.filter { list[$0].source == .lesson }
         let reference = lessons.isEmpty ? own : lessons
         let ownDistance: CGFloat
-        if let distance = HandwritingMath.median(reference.map { HandwritingMath.sampleDistance(shape, HandwritingMath.shapePoints($0.strokes)) }) {
+        if let distance = HandwritingMath.median(reference.map { HandwritingMath.sampleDistance(shape, ownShapes[$0]) }) {
             ownDistance = distance
         } else if let stock = InkGestureSynthesizer.glyphStrokes(character) {
             ownDistance = HandwritingMath.shapeDistance(shape, HandwritingMath.shapePoints(stock))
@@ -605,12 +595,25 @@ extension HandwritingProfile {
         for (key, list) in glyphs {
             guard let other = key.first, key.count == 1, other != character, other.lowercased() != character.lowercased(),
                   !group.contains(other), list.count >= 3 else { continue }
-            guard let distance = HandwritingMath.median(list.map { HandwritingMath.sampleDistance(shape, HandwritingMath.shapePoints($0.strokes)) })
+            guard let distance = HandwritingMath.median(shapesOf(key).map { HandwritingMath.sampleDistance(shape, $0) })
             else { continue }
             if distance < (closest?.1 ?? .infinity) { closest = (other, distance) }
         }
         guard let closest, closest.1 < ownDistance * Self.misreadMargin else { return nil }
         return closest.0
+    }
+
+    // Each of a character's sample shapes, in `glyphs` order.
+    func sampleShapes(_ key: String) -> [[CGPoint]] {
+        (glyphs[key] ?? []).map { HandwritingMath.shapePoints($0.strokes) }
+    }
+
+    // A sample's comparison shape, from `shapes` when the profile holds that sample.
+    func shape(of sample: GlyphSample, as key: String, shapes: (String) -> [[CGPoint]]) -> [CGPoint] {
+        guard let index = glyphs[key]?.firstIndex(where: { $0.strokes == sample.strokes }) else {
+            return HandwritingMath.shapePoints(sample.strokes)
+        }
+        return shapes(key)[index]
     }
 
     // How much nearer another character must be: well inside, so a letter merely written loosely isn't thrown out.
