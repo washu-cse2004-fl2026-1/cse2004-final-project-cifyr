@@ -39,6 +39,7 @@ import { getLog, isAdmin, listLogs, LogsError, putLog, type LogsEnv } from "./lo
 //   POST   /v1/auth/renew           (with a valid session) -> {token, userID}
 //   GET    /v1/account              -> {userID}
 //   GET    /v1/version              -> {version}: goes up with every change to the library
+//          ?shared=1                -> {version, shared: {"<owner>": n}}: /v1/shared/versions in the same request
 //   GET    /v1/files                -> {files: [{path, size, modified, etag, conflicts, writer?}]}
 //   GET    /v1/files/<path>         -> the file, with its ETag
 //   PUT    /v1/files/<path>         body, optional If-Match and X-Etch-Writer -> {etag, size, modified, conflicted}
@@ -131,43 +132,77 @@ async function route(request: Request, env: Env, ctx?: ExecutionContext): Promis
     console.log("Renewed a session", { userID: user });
     return json({ token: await issueSession(user, env, undefined, identity.email), userID: user, email: identity.email ?? null });
   }
-  // Polled every few seconds by open devices; costs no R2 operations.
-  if (path === "/v1/version" && request.method === "GET") return json({ version: await clock(env, user).current() });
+  // Polled every few seconds by open devices; costs no R2 operations. Only a caller that asks pays for the shared
+  // versions' inbox and clock lookups, since the iPad polls /v1/shared/versions on its own.
+  if (path === "/v1/version" && request.method === "GET") {
+    if (!url.searchParams.has("shared") || !identity.email) return json({ version: await clock(env, user).current() });
+    const [version, shared] = await Promise.all([clock(env, user).current(), sharedVersions(env, identity.email)]);
+    return json({ version, shared });
+  }
   if (path === "/v1/usage" && request.method === "GET") {
     return json({ usage: await meter(env).current(), live: (await meter(env).spendLive(0)).usage, budgets: { ...budgets, live: liveBudget } });
   }
 
   if (path === "/v1/files" && request.method === "GET") return json({ files: await listFiles(env, user) });
-  if (path.startsWith("/v1/files/")) {
-    const file = path.slice("/v1/files/".length);
-    switch (request.method) {
-      case "GET": {
-        const object = await readFile(env, user, file);
-        return new Response(object.body, { headers: { etag: object.httpEtag, "content-length": String(object.size) } });
-      }
-      case "PUT": {
-        const written = await writeFile(env, user, file, await request.arrayBuffer(), request.headers.get("if-match"), checkWriter(request.headers.get("x-etch-writer")));
-        announceSaved(env, ctx, user, file);
-        return json(written);
-      }
-      case "DELETE":
-        await deleteTombstone(env, user, file);
-        return new Response(null, { status: 204 });
-    }
-  }
-  if (path.startsWith("/v1/conflicts/")) {
-    const file = path.slice("/v1/conflicts/".length);
-    const version = url.searchParams.get("version");
-    if (request.method === "GET" && version) return new Response((await readConflict(env, user, file, version)).body);
-    if (request.method === "GET") return json({ versions: await conflictVersions(env, user, file) });
-    if (request.method === "DELETE") {
-      const only = url.searchParams.get("versions");
-      return json({ resolved: await resolveConflicts(env, user, file, only === null ? undefined : only.split(",").filter(Boolean)) });
-    }
+  const own = /^\/v1\/(files|conflicts)\/([\s\S]*)$/.exec(path);
+  if (own) {
+    const library: Library = { owner: user, shared: false, path: (file) => file, checkEdit: () => {} };
+    const answer = await fileRoute(request, env, url, ctx, library, own[1] as "files" | "conflicts", own[2]);
+    if (answer) return answer;
   }
   const sharing = await routeSharing(request, env, identity, path, url, ctx);
   if (sharing) return sharing;
   return json({ error: `No route for ${request.method} ${url.pathname}` }, 404);
+}
+
+// Where a file route reads and writes: the writer's own library, or one notebook shared from someone else's.
+interface Library {
+  owner: string;
+  shared: boolean;
+  // The stored path a request names; a shared notebook keeps it to that notebook's files.
+  path(file: string, writing: boolean): string;
+  checkEdit(): void;
+}
+
+// A stored file as it was written. JSON says so, which lets Cloudflare compress it on the way out.
+function fileResponse(object: R2ObjectBody, path: string, headers: Record<string, string> = {}): Response {
+  if (path.endsWith(".json")) headers["content-type"] = "application/json";
+  return new Response(object.body, { headers });
+}
+
+async function fileRoute(request: Request, env: Env, url: URL, ctx: ExecutionContext | undefined, library: Library, kind: "files" | "conflicts",
+  file: string): Promise<Response | null> {
+  const { owner } = library;
+  if (kind === "files") {
+    if (request.method === "GET") {
+      const target = library.path(file, false);
+      const object = await readFile(env, owner, target);
+      return fileResponse(object, target, { etag: object.httpEtag, "content-length": String(object.size) });
+    }
+    if (request.method === "PUT") {
+      library.checkEdit();
+      const target = library.path(file, true);
+      const written = await writeFile(env, owner, target, await request.arrayBuffer(), request.headers.get("if-match"),
+        checkWriter(request.headers.get("x-etch-writer")), library.shared);
+      announceSaved(env, ctx, owner, target);
+      return json(written);
+    }
+    if (request.method === "DELETE" && !library.shared) {
+      await deleteTombstone(env, owner, file);
+      return new Response(null, { status: 204 });
+    }
+    return null;
+  }
+  const target = library.path(file, request.method !== "GET");
+  const version = url.searchParams.get("version");
+  if (request.method === "GET" && version) return fileResponse(await readConflict(env, owner, target, version), target);
+  if (request.method === "GET") return json({ versions: await conflictVersions(env, owner, target) });
+  if (request.method === "DELETE") {
+    library.checkEdit();
+    const only = url.searchParams.get("versions");
+    return json({ resolved: await resolveConflicts(env, owner, target, only === null ? undefined : only.split(",").filter(Boolean)) });
+  }
+  return null;
 }
 
 function needEmail(identity: Identity): string {
@@ -181,6 +216,14 @@ async function access(env: Env, identity: Identity, owner: string, notebookID: s
   const role = await room(env, owner, notebookID).roleOf(identity.email);
   if (!role) throw new ShareError("This notebook isn't shared with you", 403);
   return role;
+}
+
+// The library version of each owner whose notebooks are shared with this address.
+async function sharedVersions(env: Env, email: string): Promise<Record<string, number>> {
+  const owners = [...new Set((await inbox(env, email).list()).map((entry) => entry.owner))];
+  const versions: Record<string, number> = {};
+  await Promise.all(owners.map(async (owner) => { versions[owner] = await clock(env, owner).current(); }));
+  return versions;
 }
 
 async function routeSharing(request: Request, env: Env, identity: Identity, path: string, url: URL, ctx?: ExecutionContext): Promise<Response | null> {
@@ -218,12 +261,7 @@ async function routeSharing(request: Request, env: Env, identity: Identity, path
   }
 
   if (path === "/v1/shared" && request.method === "GET") return json({ notebooks: await inbox(env, needEmail(identity)).list() });
-  if (path === "/v1/shared/versions" && request.method === "GET") {
-    const owners = [...new Set((await inbox(env, needEmail(identity)).list()).map((entry) => entry.owner))];
-    const versions: Record<string, number> = {};
-    await Promise.all(owners.map(async (owner) => { versions[owner] = await clock(env, owner).current(); }));
-    return json({ versions });
-  }
+  if (path === "/v1/shared/versions" && request.method === "GET") return json({ versions: await sharedVersions(env, needEmail(identity)) });
 
   const shared = /^\/v1\/shared\/([^/]+)\/([^/]+)(?:\/(files|conflicts)(?:\/(.+))?)?$/.exec(path);
   if (shared) {
@@ -242,30 +280,17 @@ async function routeSharing(request: Request, env: Env, identity: Identity, path
       const tombstone = await fileExists(env, owner, `tombstones/notebook-${notebookID}.json`);
       return json({ files: tombstone ? [...files, tombstone] : files });
     }
-    if (kind === "files" && file) {
-      if (request.method === "GET") {
-        const object = await readFile(env, owner, sharedPath(notebookID, file, false));
-        return new Response(object.body, { headers: { etag: object.httpEtag, "content-length": String(object.size) } });
-      }
-      if (request.method === "PUT") {
-        if (role === "view") throw new ShareError("This notebook is shared with you to view, not to edit", 403);
-        const target = sharedPath(notebookID, file, true);
-        const written = await writeFile(env, owner, target, await request.arrayBuffer(), request.headers.get("if-match"),
-          checkWriter(request.headers.get("x-etch-writer")), true);
-        announceSaved(env, ctx, owner, target);
-        return json(written);
-      }
-    }
-    if (kind === "conflicts" && file) {
-      const target = sharedPath(notebookID, file, request.method !== "GET");
-      const version = url.searchParams.get("version");
-      if (request.method === "GET" && version) return new Response((await readConflict(env, owner, target, version)).body);
-      if (request.method === "GET") return json({ versions: await conflictVersions(env, owner, target) });
-      if (request.method === "DELETE") {
-        if (role === "view") throw new ShareError("This notebook is shared with you to view, not to edit", 403);
-        const only = url.searchParams.get("versions");
-        return json({ resolved: await resolveConflicts(env, owner, target, only === null ? undefined : only.split(",").filter(Boolean)) });
-      }
+    if (kind && file) {
+      const library: Library = {
+        owner,
+        shared: true,
+        path: (named, writing) => sharedPath(notebookID, named, writing),
+        checkEdit: () => {
+          if (role === "view") throw new ShareError("This notebook is shared with you to view, not to edit", 403);
+        },
+      };
+      const answer = await fileRoute(request, env, url, ctx, library, kind as "files" | "conflicts", file);
+      if (answer) return answer;
     }
   }
 

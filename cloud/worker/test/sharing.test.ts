@@ -114,6 +114,32 @@ describe("a shared notebook's files", () => {
     expect((await call(`${shared}/files/${page}`, { token: stranger.token })).status).toBe(403);
   });
 
+  it("lets an editor resolve a shared page's conflicts and a viewer only read them, and deletes nothing through a share", async () => {
+    const [owner, editor, viewer] = [await person(), await person(), await person()];
+    const notebook = crypto.randomUUID().toUpperCase();
+    const page = `notebooks/${notebook}/pages/${crypto.randomUUID().toUpperCase()}.ink.json`;
+    await put(owner.token, `/v1/files/${page}`, "{\"by\":\"owner\"}");
+    await share(owner, notebook, editor.email, "edit");
+    await share(owner, notebook, viewer.email, "view");
+    const shared = `/v1/shared/${owner.userID}/${notebook}`;
+    expect((await put(editor.token, `${shared}/files/${page}`, "{\"by\":\"editor\"}")).status).toBe(200);
+
+    const read = await call(`${shared}/files/${page}`, { token: viewer.token });
+    expect(read.headers.get("content-type")).toBe("application/json");
+    expect(await read.json()).toEqual({ by: "editor" });
+    const versions = ((await (await call(`${shared}/conflicts/${page}`, { token: viewer.token })).json()) as { versions: string[] }).versions;
+    expect(versions).toHaveLength(1);
+    const kept = await call(`${shared}/conflicts/${page}?version=${versions[0]}`, { token: viewer.token });
+    expect(kept.headers.get("content-type")).toBe("application/json");
+    expect(await kept.json()).toEqual({ by: "owner" });
+
+    expect((await call(`${shared}/conflicts/${page}`, { method: "DELETE", token: viewer.token })).status).toBe(403);
+    expect((await call(`${shared}/conflicts/folders/x.json`, { method: "DELETE", token: editor.token })).status).toBe(403);
+    expect(await (await call(`${shared}/conflicts/${page}`, { method: "DELETE", token: editor.token })).json()).toEqual({ resolved: 1 });
+    expect((await call(`${shared}/files/${page}`, { method: "DELETE", token: editor.token })).status).toBe(404);
+    expect((await call(`/v1/files/${page}`, { token: owner.token })).status).toBe(200);
+  });
+
   it("shows the notebook's tombstone once its owner deletes it", async () => {
     const [owner, friend] = [await person(), await person()];
     const notebook = crypto.randomUUID().toUpperCase();
@@ -132,6 +158,13 @@ describe("a shared notebook's files", () => {
     const before = await versions();
     await put(editor.token, `/v1/shared/${owner.userID}/${notebook}/files/notebooks/${notebook}/notebook.json`, "{}");
     expect(await versions()).toBeGreaterThan(before);
+
+    // The web asks for its own version and the shared ones in one poll; the plain poll stays as it was.
+    const both = (await (await call("/v1/version?shared=1", { token: editor.token })).json()) as { version: number; shared: Record<string, number> };
+    expect(both).toEqual({ version: 0, shared: { [owner.userID]: await versions() } });
+    expect(await (await call("/v1/version", { token: editor.token })).json()).toEqual({ version: 0 });
+    const old = await issueSession(`apple.old-${crypto.randomUUID()}`, testEnv);
+    expect(await (await call("/v1/version?shared=1", { token: old })).json(), "a session with no email has nothing shared").toEqual({ version: 0 });
   });
 
   it("lets someone leave a notebook shared with them", async () => {

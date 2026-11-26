@@ -6,7 +6,7 @@
 // is ever deleted.
 
 import { clock, type ClockEnv } from "./clock";
-import { meter, type MeterEnv } from "./meter";
+import { meter, type Admission, type MeterEnv } from "./meter";
 
 export interface FilesEnv extends MeterEnv, ClockEnv {
   FILES: R2Bucket;
@@ -52,8 +52,12 @@ export function checkPath(path: string): string {
 
 // Counts what a request will cost against the free tier first, and refuses it when that would pass a budget.
 async function admit(env: FilesEnv, request: { classA?: number; classB?: number; addedBytes?: number }): Promise<void> {
-  const admission = await meter(env).admit({ classA: request.classA ?? 0, classB: request.classB ?? 0, addedBytes: request.addedBytes ?? 0 });
-  if (!admission.allowed) throw new FilesError(admission.reason ?? "Etch is at its free limit", (request.addedBytes ?? 0) > 0 ? 507 : 429);
+  const addedBytes = request.addedBytes ?? 0;
+  refuseUnless(await meter(env).admit({ classA: request.classA ?? 0, classB: request.classB ?? 0, addedBytes }), addedBytes);
+}
+
+function refuseUnless(admission: Admission, addedBytes: number): void {
+  if (!admission.allowed) throw new FilesError(admission.reason ?? "Etch is at its free limit", addedBytes > 0 ? 507 : 429);
 }
 
 const filesKey = (user: string, path: string) => `users/${user}/files/${path}`;
@@ -121,14 +125,17 @@ export async function writeFile(env: FilesEnv, user: string, path: string, body:
   keepUnmatched = false): Promise<WriteResult> {
   const key = filesKey(user, checkPath(path));
   if (body.byteLength > maxFileBytes) throw new FilesError(`${path} is ${body.byteLength} bytes, over the ${maxFileBytes}-byte limit for one file`, 413);
-  const used = await clock(env, user).bytes();
+  // At most the whole body is new; the size it replaces is taken off once known.
+  const [used, admission] = await Promise.all([
+    clock(env, user).bytes(),
+    meter(env).admit({ classA: 1, classB: 1, addedBytes: body.byteLength }),
+  ]);
   if (used + body.byteLength > accountBytes) {
     throw new FilesError(`This library holds ${used} bytes; ${body.byteLength} more would pass its ${accountBytes}-byte share`, 507);
   }
+  refuseUnless(admission, body.byteLength);
   // Always set, so a write from the iPad clears the web's mark on the file it replaces.
   const options: R2PutOptions = { customMetadata: writer ? { writer } : {} };
-  // At most the whole body is new; the size it replaces is taken off once known.
-  await admit(env, { classA: 1, classB: 1, addedBytes: body.byteLength });
   let conflicted = false, extraA = 0, extraB = 0, keptBytes = 0;
   // The current file is read, then replaced only if it's still that file; a write that landed in between is
   // checked again, so every replaced version that wasn't the writer's base is kept.
@@ -147,18 +154,13 @@ export async function writeFile(env: FilesEnv, user: string, path: string, body:
     if (written) {
       // The file is written; a failure to count it or announce it mustn't turn into an error the device retries,
       // or its retry (with the old If-Match) keeps its own write as a conflict.
-      try {
-        await meter(env).record({ bytes: written.size - (current?.size ?? 0) + keptBytes, classA: extraA, classB: extraB });
-      } catch (err) {
-        console.error("Couldn't count a write; the hourly recount will", { user, path, err });
-      }
-      try {
-        const library = clock(env, user);
-        await library.bump();
-        await library.addBytes(written.size - (current?.size ?? 0) + keptBytes);
-      } catch (err) {
-        console.error("Couldn't move the library version after a write; other devices see it at their next listing", { user, path, err });
-      }
+      const grew = written.size - (current?.size ?? 0) + keptBytes;
+      const settle = (what: string, work: () => Promise<unknown>) =>
+        Promise.resolve().then(work).catch((err: unknown) => console.error(what, { user, path, err }));
+      await Promise.all([
+        settle("Couldn't count a write; the hourly recount will", () => meter(env).record({ bytes: grew, classA: extraA, classB: extraB })),
+        settle("Couldn't move the library version after a write; other devices see it at their next listing", () => clock(env, user).bump(grew)),
+      ]);
       console.log("Wrote file", { user, path, size: written.size, conflicted, attempt, writer: writer ?? null });
       return { etag: written.httpEtag, size: written.size, modified: written.uploaded.toISOString(), conflicted };
     }

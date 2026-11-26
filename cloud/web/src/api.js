@@ -119,6 +119,14 @@ export function createApi({ baseURL = defaultBaseURL, getToken = () => null, onS
       return (await json(await send("GET", "/v1/version", { what: "the library version" }), "the library version")).version;
     },
 
+    // The library version and, when asked, each sharing owner's in the same request; `shared` is null from a server
+    // that doesn't send it yet.
+    async versions({ shared = false } = {}) {
+      const what = "the library version";
+      const body = await json(await send("GET", shared ? "/v1/version?shared=1" : "/v1/version", { what }), what);
+      return { version: body.version, shared: body.shared ?? null };
+    },
+
     async sharedVersions() {
       return (await json(await send("GET", "/v1/shared/versions", { what: "shared versions" }), "shared versions")).versions ?? {};
     },

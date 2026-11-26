@@ -1,7 +1,8 @@
 // An in-memory stand-in for cloud/worker with the same file semantics (files.ts): a PUT whose If-Match isn't the
 // current version still lands, and the version it replaced is kept as a conflict. Requests are recorded.
 
-export function fakeServer({ token = "session-token", email = "me@example.com" } = {}) {
+// `sharedInVersion: false` stands in for a worker from before /v1/version?shared=1.
+export function fakeServer({ token = "session-token", email = "me@example.com", sharedInVersion = true } = {}) {
   const files = new Map();
   const conflicts = new Map();
   const shared = new Map();
@@ -39,9 +40,10 @@ export function fakeServer({ token = "session-token", email = "me@example.com" }
     if (path === "/v1/auth/google" && method === "POST") return json({ token, userID: "google.1", email });
     if (headers.authorization !== `Bearer ${token}`) return json({ error: "The session has expired; sign in again" }, 401);
     if (path === "/v1/auth/renew") return json({ token, userID: "google.1", email });
-    if (path === "/v1/version") return json({ version });
+    const sharedVersions = () => Object.fromEntries([...shared.values()].map((s) => [s.entry.owner, s.version]));
+    if (path === "/v1/version") return json(sharedInVersion && parsed.searchParams.has("shared") ? { version, shared: sharedVersions() } : { version });
     if (path === "/v1/shared") return json({ notebooks: [...shared.values()].map((s) => s.entry) });
-    if (path === "/v1/shared/versions") return json({ versions: Object.fromEntries([...shared.values()].map((s) => [s.entry.owner, s.version])) });
+    if (path === "/v1/shared/versions") return json({ versions: sharedVersions() });
 
     let filePath = null, kind = null, within = "";
     let m = /^\/v1\/(files|conflicts)(?:\/(.+))?$/.exec(path);

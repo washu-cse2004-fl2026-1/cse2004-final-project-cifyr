@@ -210,18 +210,3 @@ export function toothedBackground(base = graphite.shell, grain = defaultGrain) {
   toothed.set(key, css);
   return css;
 }
-
-// The grain alone as a CSS image (for sheets drawn in SVG/CSS), 512 px laid at `cssSize`.
-let grainURL;
-export function grainImageURL() {
-  if (grainURL === undefined) {
-    const tile = paperGrainTile();
-    try {
-      grainURL = tile ? `url("${tile.toDataURL("image/png")}")` : null;
-    } catch (err) {
-      console.error("couldn't encode the grain tile", { err });
-      grainURL = null;
-    }
-  }
-  return grainURL;
-}

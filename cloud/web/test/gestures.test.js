@@ -77,6 +77,19 @@ describe("the classifiers", () => {
     expect(gestureScale(2)).toBe(4);
     expect(gestureScale(100)).toBe(8);
   });
+
+  it("works out a stroke's untimed record once, and a timed one fresh each time", () => {
+    const word = writing(200, 300, 120);
+    const once = strokeRecord(word);
+    expect(strokeRecord(word)).toBe(once);
+    expect([once.beganAt, once.endedAt]).toEqual([0, 0]);
+    expect(once.points).toEqual(rec(word).points);
+    const timed = strokeRecord(word, 2, 3);
+    expect(timed).not.toBe(once);
+    expect([timed.beganAt, timed.endedAt]).toEqual([2, 3]);
+    expect(strokeRecord(word, 2, 3)).not.toBe(timed);
+    expect(strokeRecord({ ...word }), "a changed stroke is a new object, read anew").not.toBe(once);
+  });
 });
 
 // A stand-in NotebookSession: one page, the same edit calls.

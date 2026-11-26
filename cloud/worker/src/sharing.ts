@@ -11,7 +11,6 @@ import { meter, type MeterEnv } from "./meter";
 // the meter's daily live budget in batches, and past it the room pauses live writing for the day.
 
 export type Role = "edit" | "view";
-export const roles: Role[] = ["edit", "view"];
 
 export interface RoomInfo {
   owner: string;
@@ -149,11 +148,6 @@ export class NotebookRoom extends DurableObject<MeterEnv> {
   async roleOf(email: string | undefined): Promise<Role | null> {
     if (!email) return null;
     return (await this.memberMap())[email]?.role ?? null;
-  }
-
-  async rename(name: string): Promise<void> {
-    const info = await this.info();
-    if (info && info.name !== name) await this.ctx.storage.put("info", { ...info, name });
   }
 
   // The live socket. The worker has checked the session and the role and says who's connecting in headers.

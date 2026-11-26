@@ -130,8 +130,6 @@ export async function verifyIdentityToken(provider: Provider, token: string, env
   return { userID: `${provider.name}.${claims.sub}`, email };
 }
 
-export const verifyAppleToken = (token: string, env: AuthEnv, now?: number) => verifyIdentityToken(providers.apple, token, env, now);
-
 async function hmacKey(secret: string): Promise<CryptoKey> {
   if (!secret || secret.length < 32) throw new AuthError("SESSION_SECRET is missing or shorter than 32 characters", 500);
   return crypto.subtle.importKey("raw", new TextEncoder().encode(secret), { name: "HMAC", hash: "SHA-256" }, false, ["sign", "verify"]);
@@ -142,11 +140,6 @@ export async function issueSession(userID: string, env: AuthEnv, now = Math.floo
   const claims = base64urlEncode(JSON.stringify({ sub: userID, iat: now, exp: now + sessionLifetimeSeconds, ...(email ? { email } : {}) }));
   const signature = await crypto.subtle.sign("HMAC", await hmacKey(env.SESSION_SECRET), new TextEncoder().encode(`${header}.${claims}`));
   return `${header}.${claims}.${base64urlEncode(new Uint8Array(signature))}`;
-}
-
-// The user a request's `Authorization: Bearer` session token belongs to.
-export async function sessionUser(request: Request, env: AuthEnv, now = Date.now() / 1000): Promise<string> {
-  return (await sessionIdentity(request, env, now)).userID;
 }
 
 // Sessions from before sharing carry no email; signing in again adds it.

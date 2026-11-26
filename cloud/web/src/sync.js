@@ -20,30 +20,11 @@ import {
   sortedJSON,
 } from "./library.js";
 import { fingerprints, mergeInk, replay, sameInk } from "./merge.js";
+import { Store } from "./store.js";
 
 const stashKey = (scope, notebookID, pageID) => `etch.unsaved.${scopeKey(scope)}.${notebookID}.${pageID}`;
 
 export const scopeKey = (scope) => (scope.kind === "shared" ? `shared:${scope.owner}/${scope.notebookID}` : "own");
-
-class Store {
-  constructor(state) {
-    this.state = state;
-    this.listeners = new Set();
-    this.subscribe = this.subscribe.bind(this);
-    this.getSnapshot = this.getSnapshot.bind(this);
-  }
-  subscribe(listener) {
-    this.listeners.add(listener);
-    return () => this.listeners.delete(listener);
-  }
-  getSnapshot() {
-    return this.state;
-  }
-  set(patch) {
-    this.state = { ...this.state, ...patch };
-    for (const listener of this.listeners) listener();
-  }
-}
 
 // Runs `work` over `items`, at most `limit` at once.
 async function mapLimit(items, limit, work) {
@@ -94,9 +75,10 @@ export class LibrarySync extends Store {
     console.info("loading the library");
     this.set({ status: this.state.loadedAt ? "ready" : "loading", error: null });
     try {
-      this.ownVersion = await this.api.version();
+      const { version, shared } = await this.versions();
+      this.ownVersion = version;
       await this.refreshOwn();
-      await this.refreshShared(true);
+      await this.refreshShared(shared, { inbox: true, all: true });
       this.set({ status: "ready", loadedAt: Date.now() });
     } catch (err) {
       console.error("library load failed", { err });
@@ -124,18 +106,25 @@ export class LibrarySync extends Store {
     return this.polling;
   }
 
+  // This library's version and each sharing owner's, in one request from a server that answers both.
+  async versions() {
+    const { version, shared } = await this.api.versions({ shared: !!this.email });
+    if (!this.email) return { version, shared: {} };
+    return { version, shared: shared ?? (await this.api.sharedVersions()) };
+  }
+
   // Cheap checks first: a file listing only when a version moved.
   async pollOnce() {
     this.polls++;
     try {
-      const version = await this.api.version();
+      const { version, shared } = await this.versions();
       if (version !== this.ownVersion) {
         console.info("library version moved", { from: this.ownVersion, to: version });
         this.ownVersion = version;
         await this.refreshOwn();
       }
-      // A new share writes no file, so the shared list is re-read now and then as well.
-      await this.refreshShared(this.polls % 6 === 0);
+      // A new share writes no file, so the inbox is re-read now and then as well.
+      await this.refreshShared(shared, { inbox: this.polls % 6 === 0 });
       if (this.state.error) this.set({ error: null });
     } catch (err) {
       if (err?.name === "SignedOutError") throw err;
@@ -176,19 +165,23 @@ export class LibrarySync extends Store {
     this.announce(ownScope, files);
   }
 
-  async refreshShared(rereadList) {
+  // `inbox`: read the list of what's shared again. `all`: list every shared notebook's files, not only those whose
+  // owner's version moved.
+  async refreshShared(versions, { inbox = false, all = false } = {}) {
     if (!this.email) return;
-    const versions = await this.api.sharedVersions();
-    const moved = Object.keys(versions).filter((owner) => versions[owner] !== this.sharedVersions[owner]);
+    const moved = new Set(Object.keys(versions).filter((owner) => versions[owner] !== this.sharedVersions[owner]));
     const ownersGone = Object.keys(this.sharedVersions).some((owner) => !(owner in versions));
-    if (!rereadList && moved.length === 0 && !ownersGone && this.sharedLoaded) return;
+    if (!inbox && !all && moved.size === 0 && !ownersGone && this.sharedLoaded) return;
     this.sharedVersions = versions;
     this.sharedList = await this.api.sharedNotebooks();
     this.sharedLoaded = true;
     const refreshed = await mapLimit(this.sharedList, 4, async (entry) => {
       const scope = { kind: "shared", owner: entry.owner, notebookID: entry.notebookID.toUpperCase() };
       const previous = this.state.shared.find((s) => scopeKey(s.scope) === scopeKey(scope));
-      if (previous && !moved.includes(entry.owner) && !rereadList) return previous;
+      // The inbox entry is fresh either way: a role or a name can change without the owner's library moving.
+      if (previous && !all && !previous.error && !moved.has(entry.owner)) {
+        return JSON.stringify(previous.entry) === JSON.stringify(entry) ? previous : { ...previous, entry };
+      }
       try {
         const files = await this.api.listFiles(scope);
         this.listings.set(scopeKey(scope), files);
@@ -204,7 +197,9 @@ export class LibrarySync extends Store {
       }
     });
     // A notebook its owner deleted carries a tombstone; one not synced up yet still shows, unopenable.
-    this.set({ shared: refreshed.filter((s) => !s.deleted) });
+    const shared = refreshed.filter((s) => !s.deleted);
+    const same = shared.length === this.state.shared.length && shared.every((s, i) => s === this.state.shared[i]);
+    if (!same) this.set({ shared });
   }
 
   announce(scope, files) {
@@ -778,7 +773,6 @@ export class NotebookSession extends Store {
     return this.assets.get(filename);
   }
 
-  // Leaving the notebook: whatever is waiting to save goes now.
   // The session was refused (or is ending) with ink still unsaved: it's kept in this browser and merged back the
   // next time the page is read, instead of being dropped with the token.
   stashUnsaved() {

@@ -5,8 +5,11 @@ import sample from "../../fixtures/sample.ink.json";
 import { createApi, ownScope } from "../src/api.js";
 import App from "../src/App.jsx";
 import Editor from "../src/components/Editor.jsx";
+import { LiftedInk } from "../src/components/GestureLayer.jsx";
+import LiveInk from "../src/components/LiveInk.jsx";
+import { Store } from "../src/store.js";
 import SignIn from "../src/components/SignIn.jsx";
-import { inkPage, parseInk } from "../src/ink.js";
+import { inkPage, makeStroke, parseInk } from "../src/ink.js";
 import { encodeNotebookDocument, makeNotebookDocument, paths } from "../src/library.js";
 import { storageKey } from "../src/session.js";
 import { NotebookSession } from "../src/sync.js";
@@ -398,5 +401,75 @@ describe("writing in a notebook", () => {
     expect(screen.queryByRole("dialog", { name: "Which hand do you write with?" })).toBeNull();
     expect(screen.getByTestId("tool-rail").dataset.edge).toBe("right");
     expect(localStorage.getItem("etch.writingHand")).toBe("left");
+  });
+});
+
+describe("ink lifted by a drag", () => {
+  const line = (x0, x1) => makeStroke({ ink: "pen", color: [0, 0, 0, 1], points: [{ x: x0, y: 100, t: 0, width: 3, force: 1 }, { x: x1, y: 120, t: 0.1, width: 3, force: 1 }] });
+  const view = { zoom: 2, tx: 0, ty: 0 }, frame = { x: 0, y: 0 }, size = { width: 800, height: 600 };
+
+  // A 2D context that counts how often the canvas is wiped for a redraw, and a width setter that counts reallocations.
+  function countingCanvas() {
+    const counts = { clears: 0, resizes: 0 };
+    const width = Object.getOwnPropertyDescriptor(HTMLCanvasElement.prototype, "width");
+    const getContext = HTMLCanvasElement.prototype.getContext;
+    const ctx = new Proxy({ clearRect: () => counts.clears++ }, { get: (target, key) => target[key] ?? (() => {}) });
+    HTMLCanvasElement.prototype.getContext = () => ctx;
+    Object.defineProperty(HTMLCanvasElement.prototype, "width", { ...width, set(v) { counts.resizes++; width.set.call(this, v); } });
+    const restore = () => {
+      HTMLCanvasElement.prototype.getContext = getContext;
+      Object.defineProperty(HTMLCanvasElement.prototype, "width", width);
+    };
+    return { counts, restore };
+  }
+
+  it("draws ink that's on screen once and slides it, without resizing the canvas each move", () => {
+    const { counts, restore } = countingCanvas();
+    try {
+      const strokes = [line(100, 200)];
+      const { container, rerender } = render(<LiftedInk view={view} frame={frame} strokes={strokes} drag={{ dx: 0, dy: 0 }} size={size} />);
+      for (let i = 1; i <= 5; i++) rerender(<LiftedInk view={view} frame={frame} strokes={[...strokes]} drag={{ dx: i * 10, dy: i * 5 }} size={size} />);
+      expect(counts).toEqual({ clears: 1, resizes: 1 });
+      expect(container.querySelector("canvas").style.transform).toBe("translate(100px, 50px)");
+    } finally {
+      restore();
+    }
+  });
+
+  it("leaves the others' ink canvas alone while nobody writes, and redraws it only when something it shows changes", () => {
+    const { counts, restore } = countingCanvas();
+    try {
+      const room = new Store({ drawing: {}, peers: [] });
+      room.settle = () => {};
+      const frames = [{ id: "P", x: 0, y: 0 }];
+      const { rerender } = render(<LiveInk room={room} view={view} frames={frames} size={size} />);
+      for (let i = 0; i < 3; i++) rerender(<LiveInk room={room} view={view} frames={frames} size={size} />);
+      expect(counts.clears, "nothing drawn, nothing to clear").toBe(0);
+      const stroke = { key: "k", peerID: "x", pageID: "P", color: "#000", width: 2, points: [{ x: 1, y: 1 }, { x: 5, y: 5 }], ended: false, fadeFrom: null };
+      act(() => room.set({ drawing: { k: stroke } }));
+      expect(counts.clears).toBe(1);
+      for (let i = 0; i < 3; i++) rerender(<LiveInk room={room} view={view} frames={frames} size={size} />);
+      expect(counts.clears, "a parent's re-render with the same props draws nothing").toBe(1);
+      act(() => room.set({ drawing: {} }));
+      expect(counts.clears, "the last stroke gone: cleared once").toBe(2);
+      rerender(<LiveInk room={room} view={{ ...view, tx: 5 }} frames={frames} size={size} />);
+      expect(counts.clears).toBe(2);
+    } finally {
+      restore();
+    }
+  });
+
+  it("redraws ink that started off screen as it moves, still without resizing", () => {
+    const { counts, restore } = countingCanvas();
+    try {
+      // At zoom 2 this line's right end lands past the 800-point-wide screen.
+      const strokes = [line(300, 420)];
+      const { container, rerender } = render(<LiftedInk view={view} frame={frame} strokes={strokes} drag={{ dx: 0, dy: 0 }} size={size} />);
+      for (let i = 1; i <= 5; i++) rerender(<LiftedInk view={view} frame={frame} strokes={strokes} drag={{ dx: -i * 10, dy: 0 }} size={size} />);
+      expect(counts).toEqual({ clears: 6, resizes: 1 });
+      expect(container.querySelector("canvas").style.transform).toBe("");
+    } finally {
+      restore();
+    }
   });
 });
