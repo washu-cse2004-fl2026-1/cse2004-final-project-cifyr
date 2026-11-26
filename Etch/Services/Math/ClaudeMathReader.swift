@@ -143,7 +143,7 @@ struct ClaudeMathReader: Sendable {
     func read(image: Data, hint: MathHint) async throws -> MathReading {
         let started = ContinuousClock.now
         Self.logger.info("Math read starting: hint \(String(describing: hint), privacy: .public), \(image.count) PNG bytes")
-        try Self.validatePNG(image)
+        try MathPicture.validate(image, as: ClaudeMathError.self)
         guard let key = try keyProvider()?.trimmingCharacters(in: .whitespacesAndNewlines), !key.isEmpty else {
             Self.logger.error("Math read stopped: no Anthropic API key saved")
             throw ClaudeMathError.missingKey
@@ -231,32 +231,12 @@ struct ClaudeMathReader: Sendable {
         ])
     }
 
-    static func validatePNG(_ image: Data) throws {
-        let signature: [UInt8] = [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]
-        guard image.count > signature.count else {
-            throw ClaudeMathError.invalidImage("\(image.count) bytes is too small to be a PNG")
-        }
-        guard Array(image.prefix(signature.count)) == signature else {
-            throw ClaudeMathError.invalidImage("the data doesn't start with a PNG signature")
-        }
-    }
-
     // MARK: Response
 
     private func send(_ request: URLRequest, attempt: Int) async throws -> MathReading {
         let sent = ContinuousClock.now
         Self.logger.info("POST \(request.url?.absoluteString ?? "?", privacy: .public) attempt \(attempt + 1), model \(Self.model, privacy: .public), effort \(Self.effort, privacy: .public)")
-        let data: Data
-        let response: URLResponse
-        do {
-            (data, response) = try await session.data(for: request)
-        } catch let error as URLError {
-            Self.logger.error("Network failure talking to Claude: URLError \(error.code.rawValue) \(error.localizedDescription, privacy: .public)")
-            throw ClaudeMathError.network(code: error.code.rawValue, message: error.localizedDescription)
-        }
-        guard let http = response as? HTTPURLResponse else {
-            throw ClaudeMathError.decoding(reason: "the response wasn't HTTP", raw: String(decoding: data, as: UTF8.self))
-        }
+        let (data, http) = try await MathHTTP.send(request, session: session, as: ClaudeMathError.self)
         let requestID = http.value(forHTTPHeaderField: "request-id")
         Self.logger.info("Claude answered HTTP \(http.statusCode) in \(String(describing: ContinuousClock.now - sent), privacy: .public), \(data.count) bytes, request \(requestID ?? "none", privacy: .public)")
         guard http.statusCode == 200 else {

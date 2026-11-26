@@ -209,22 +209,22 @@ struct OllamaMathReaderTests {
         let reading = MathReading(readable: true, kind: .derivative, latex: "", variable: "x", expression: "x^3", equation: nil,
                                   lower: nil, upper: nil, matrixOperation: nil, matrices: nil,
                                   answer: .init(displayLines: ["3x^2"], values: [], expression: nil, matrix: nil))
-        #expect(OllamaMathReader.filledIn(reading).answer?.expression == "3x^2")
-        #expect(MathVerifier.verify(OllamaMathReader.filledIn(reading)) == .verified(display: ["3x^2"]))
+        #expect(MathReading.filledIn(reading).answer?.expression == "3x^2")
+        #expect(MathVerifier.verify(MathReading.filledIn(reading)) == .verified(display: ["3x^2"]))
     }
 
     @Test func anAntiderivativeLosesItsConstantWhenFilledIn() {
         let reading = MathReading(readable: true, kind: .indefiniteIntegral, latex: "", variable: "x", expression: "2x", equation: nil,
                                   lower: nil, upper: nil, matrixOperation: nil, matrices: nil,
                                   answer: .init(displayLines: ["x^2 + C"], values: [], expression: nil, matrix: nil))
-        #expect(OllamaMathReader.filledIn(reading).answer?.expression == "x^2")
+        #expect(MathReading.filledIn(reading).answer?.expression == "x^2")
     }
 
     @Test func aWrongDisplayOnlyDerivativeIsStillRejected() {
         let reading = MathReading(readable: true, kind: .derivative, latex: "", variable: "x", expression: "x^3", equation: nil,
                                   lower: nil, upper: nil, matrixOperation: nil, matrices: nil,
                                   answer: .init(displayLines: ["3x"], values: [], expression: nil, matrix: nil))
-        guard case .rejected = MathVerifier.verify(OllamaMathReader.filledIn(reading)) else {
+        guard case .rejected = MathVerifier.verify(MathReading.filledIn(reading)) else {
             Issue.record("a wrong derivative filled in from its display line was not rejected")
             return
         }
@@ -235,7 +235,7 @@ struct OllamaMathReaderTests {
                                   lower: nil, upper: nil, matrixOperation: .multiply,
                                   matrices: [[["1", "2"], ["3", "4"]], [["5", "6"], ["7", "8"]]],
                                   answer: .init(displayLines: [], values: [], expression: nil, matrix: [["19", "22"], ["43", "50"]]))
-        #expect(MathVerifier.verify(OllamaMathReader.filledIn(reading)) == .verified(display: ["[19 22]", "[43 50]"]))
+        #expect(MathVerifier.verify(MathReading.filledIn(reading)) == .verified(display: ["[19 22]", "[43 50]"]))
     }
 
     @Test func aMatrixProductWithASlipIsRedoneOnTheDevice() {
@@ -290,24 +290,24 @@ struct OllamaMathReaderTests {
     }
 
     @Test func aSumWithItsProblemOnlyInLatexIsStillChecked() {
-        let reading = OllamaMathReader.reclassified(Self.loose(.arithmetic, latex: "\\frac{144}{12}", expression: nil, display: ["12"], values: ["12"]), hint: .equals)
+        let reading = MathReading.reclassified(Self.loose(.arithmetic, latex: "\\frac{144}{12}", expression: nil, display: ["12"], values: ["12"]), hint: .equals)
         #expect(reading.expression == "(144)/(12)")
         #expect(MathVerifier.verify(reading.recomputingOnDevice()) == .verified(display: ["12"]))
     }
 
     @Test func anExpressionBeforeTheEqualsIsNeverAnEquation() {
         let read = Self.loose(.solve, latex: "\\frac{x^2-1}{x-1} =", expression: nil, equation: .init(left: "(x^2 - 1)/(x - 1)", right: ""), display: ["x + 1"])
-        let reading = OllamaMathReader.filledIn(OllamaMathReader.reclassified(read, hint: .equals))
+        let reading = MathReading.filledIn(MathReading.reclassified(read, hint: .equals))
         #expect(reading.kind == .simplify)
         #expect(MathVerifier.verify(reading) == .verified(display: ["x + 1"]))
     }
 
     @Test func anEvaluationWithLettersIsASimplification() {
         let read = Self.loose(.evaluate, latex: "(x+2)^2", expression: "(x + 2)^2", display: ["x^2 + 4x + 4"])
-        let reading = OllamaMathReader.filledIn(OllamaMathReader.reclassified(read, hint: .equals))
+        let reading = MathReading.filledIn(MathReading.reclassified(read, hint: .equals))
         #expect(reading.kind == .simplify)
         #expect(MathVerifier.verify(reading) == .verified(display: ["x^2 + 4x + 4"]))
-        let wrong = OllamaMathReader.filledIn(OllamaMathReader.reclassified(Self.loose(.evaluate, latex: "", expression: "(x + 2)^2", display: ["x^2 + 4"]), hint: .equals))
+        let wrong = MathReading.filledIn(MathReading.reclassified(Self.loose(.evaluate, latex: "", expression: "(x + 2)^2", display: ["x^2 + 4"]), hint: .equals))
         guard case .rejected = MathVerifier.verify(wrong) else {
             Issue.record("a wrong expansion was not rejected")
             return
@@ -403,14 +403,14 @@ struct OllamaMathReaderTests {
                         equation: MathReading.Equation(left: left, right: "="), lower: nil, upper: nil,
                         matrixOperation: nil, matrices: nil, answer: nil)
         }
-        let root = OllamaMathReader.reclassified(read(.solve, latex: "\\sqrt{10} =", left: "sqrt(10)"), hint: .equals)
+        let root = MathReading.reclassified(read(.solve, latex: "\\sqrt{10} =", left: "sqrt(10)"), hint: .equals)
         #expect(root.kind == .simplify && root.expression == "sqrt(10)")
-        let constant = OllamaMathReader.reclassified(read(.differentialEquation, latex: "\\frac{d}{dx}7 =", left: "d/dx 7"), hint: .equals)
+        let constant = MathReading.reclassified(read(.differentialEquation, latex: "\\frac{d}{dx}7 =", left: "d/dx 7"), hint: .equals)
         #expect(constant.kind == .derivative && constant.expression == "7" && constant.variable == "x")
         let worked = constant.recomputingOnDevice()
         #expect(worked.answer?.displayLines == ["0"])
         guard case .verified = MathVerifier.verify(worked) else { Issue.record("d/dx 7 = 0 didn't verify"); return }
-        let otherLetter = OllamaMathReader.reclassified(read(.differentialEquation, latex: "\\frac{d}{dx} u =", left: "d/dx u"), hint: .equals)
+        let otherLetter = MathReading.reclassified(read(.differentialEquation, latex: "\\frac{d}{dx} u =", left: "d/dx u"), hint: .equals)
         #expect(otherLetter.kind == .differentialEquation, "d/dx u more likely misread an x than asks for 0")
     }
 
@@ -418,7 +418,7 @@ struct OllamaMathReaderTests {
     // Seen in the live catalog: each was read right and then refused.
     @Test func catalogReadingsThatWereRightAreNowWorkedOut() {
         func worked(_ reading: MathReading) -> MathReading {
-            OllamaMathReader.filledIn(OllamaMathReader.reclassified(reading, hint: .equals)).recomputingOnDevice()
+            MathReading.filledIn(MathReading.reclassified(reading, hint: .equals)).recomputingOnDevice()
         }
         let pH = worked(Self.loose(.quantity, latex: "pH\\ of\\ 0.001\\ M\\ HCl =", expression: "pH of 0.001 M HCl", display: ["3"], values: ["3"]))
         #expect(pH.expression == "pH(0.001)")
@@ -427,12 +427,12 @@ struct OllamaMathReaderTests {
         guard case .verified = MathVerifier.verify(moles) else { Issue.record("36 g of water in mol: \(MathVerifier.verify(moles))"); return }
         let gradient = worked(Self.loose(.gradient, latex: "\\nabla(x^2 + y^2)", expression: "x^2 + y^2", display: ["2x, 2y"]))
         #expect(gradient.answer?.displayLines == ["(2x, 2y)"])
-        let growth = OllamaMathReader.reclassified(Self.loose(.differentialEquation, latex: "\\frac{dy}{dx} = 2y", expression: nil, display: ["y = Ce^{2x}"]), hint: .equals)
+        let growth = MathReading.reclassified(Self.loose(.differentialEquation, latex: "\\frac{dy}{dx} = 2y", expression: nil, display: ["y = Ce^{2x}"]), hint: .equals)
         #expect(growth.equation != nil, "the equation is in the LaTeX")
-        #expect(OllamaMathReader.matrixExponent("[[1, 1], [0, 1]]^3") == "3")
-        #expect(OllamaMathReader.matrixExponent("[[4, 0], [0, 9]]^{1/2}") == nil)
-        #expect(OllamaMathReader.matrixExponent("[[4, 0], [0, 9]]^2.5") == nil)
-        let triple = OllamaMathReader.reclassified(Self.loose(.definiteIntegral, latex: "\\int_0^1\\int_0^1\\int_0^1 xyz\\,dz\\,dy\\,dx",
+        #expect(MathReading.matrixExponent("[[1, 1], [0, 1]]^3") == "3")
+        #expect(MathReading.matrixExponent("[[4, 0], [0, 9]]^{1/2}") == nil)
+        #expect(MathReading.matrixExponent("[[4, 0], [0, 9]]^2.5") == nil)
+        let triple = MathReading.reclassified(Self.loose(.definiteIntegral, latex: "\\int_0^1\\int_0^1\\int_0^1 xyz\\,dz\\,dy\\,dx",
                                                               expression: "int(int(int(x*y*z, z, 0, 1), y, 0, 1), x, 0, 1)", display: ["1/8"]), hint: .equals)
         #expect(triple.kind == .evaluate)
         #expect(MathVerifier.verify(triple.recomputingOnDevice()) == .verified(display: ["1/8"]))
@@ -539,6 +539,28 @@ struct MathWarmupTests {
         #expect(!warmup.warmIfIdle(now: 0) { lookups += 1; return nil })
         #expect(!warmup.warmIfIdle(now: 60) { lookups += 1; return nil })
         #expect(lookups == 1)
+    }
+}
+
+// The "=" asked the Keychain for a new reader every time; it's kept until a setting or a saved key changes.
+@MainActor
+struct MathReaderCacheTests {
+    @Test func aReaderIsBuiltOnceUntilASettingChanges() throws {
+        let defaults = try #require(UserDefaults(suiteName: "MathReaderCacheTests-\(UUID().uuidString)"))
+        defaults.set(MathEngine.ollama.rawValue, forKey: MathEngine.storageKey)
+        defaults.set("https://mac.example.ts.net", forKey: MathEngine.ollamaURLKey)
+        let readers = MathReaders(defaults: defaults)
+        #expect(readers.reader(explains: false) != nil)
+        _ = readers.reader(explains: false)
+        #expect(readers.builds == 1, "the second = reuses the reader")
+
+        defaults.set("other-model", forKey: MathEngine.ollamaModelKey)
+        _ = readers.reader(explains: false)
+        #expect(readers.builds == 2, "a changed setting builds a new one")
+
+        NotificationCenter.default.post(name: MathKeyStore.didChange, object: nil, userInfo: ["service": MathEngine.tokenStore.service])
+        _ = readers.reader(explains: false)
+        #expect(readers.builds == 3, "so does a saved or deleted key")
     }
 }
 

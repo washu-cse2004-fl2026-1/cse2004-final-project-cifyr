@@ -269,19 +269,20 @@ enum MathRegion {
         let area = drawing.bounds.insetBy(dx: -margin, dy: -margin)
         guard !strokes.isEmpty, area.width > 0, area.height > 0 else { return nil }
         let scale = min(2, longestSide / max(area.width, area.height))
-        var ink = UIImage()
-        UITraitCollection(userInterfaceStyle: .light).performAsCurrent {
-            ink = drawing.image(from: area, scale: scale)
-        }
         let format = UIGraphicsImageRendererFormat()
         format.scale = scale
         format.opaque = true
-        let image = UIGraphicsImageRenderer(size: area.size, format: format).image { context in
-            UIColor.white.setFill()
-            context.fill(CGRect(origin: .zero, size: area.size))
-            ink.draw(in: CGRect(origin: .zero, size: area.size))
+        // 8-bit sRGB: on a wide-color iPad the default is 16-bit Display P3, twice the bytes for black ink on white.
+        format.preferredRange = .standard
+        // Drawn and encoded in one pass, onto white: no intermediate image to draw and encode again.
+        var data: Data?
+        UITraitCollection(userInterfaceStyle: .light).performAsCurrent {
+            data = UIGraphicsImageRenderer(size: area.size, format: format).pngData { context in
+                UIColor.white.setFill()
+                context.fill(CGRect(origin: .zero, size: area.size))
+                drawing.image(from: area, scale: scale).draw(in: CGRect(origin: .zero, size: area.size))
+            }
         }
-        let data = image.pngData()
         logger.debug("Drew \(strokes.count) strokes over \(Int(area.width))x\(Int(area.height)) pt at \(scale)x: \(data?.count ?? 0) PNG bytes")
         return data
     }
@@ -315,7 +316,12 @@ enum MathRegion {
             .map(\.bounds.height)
             .sorted()
         guard !heights.isEmpty else { return min(40, max(8, equals.width / 0.6)) }
-        return min(40, max(8, heights[heights.count / 2] / 1.2))
+        return answerXHeight(markHeight: heights[heights.count / 2])
+    }
+
+    // A typical mark's height as the answer's x-height, kept between 8 and 40 pt.
+    static func answerXHeight(markHeight: CGFloat) -> CGFloat {
+        min(40, max(8, markHeight / 1.2))
     }
 
     // After a written "x =", the answer continues the writer's line: "x = 2, x = -3" is written as "2, -3", and a

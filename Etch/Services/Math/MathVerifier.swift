@@ -1,7 +1,7 @@
 import Foundation
 import OSLog
 
-// Checks Claude's proposed answer numerically on the device. Only a verified answer is ever offered to the writer;
+// Checks the reader's proposed answer numerically on the device. Only a verified answer is ever offered to the writer;
 // "rejected" means the check found it wrong, "unverifiable" means the check couldn't decide either way.
 enum MathVerifier {
     enum Verdict: Equatable, Sendable {

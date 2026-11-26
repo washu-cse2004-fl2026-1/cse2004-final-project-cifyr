@@ -293,7 +293,7 @@ enum MathQuantity {
         text = text.replacingOccurrences(of: #"\\[,;: !]|~"#, with: " ", options: .regularExpression)
         text = text.replacingOccurrences(of: #"_\{?(\d+)\}?"#, with: "$1", options: .regularExpression)
         text = text.replacingOccurrences(of: #"\s+"#, with: " ", options: .regularExpression).trimmingCharacters(in: .whitespaces)
-        while text.hasSuffix("=") { text = String(text.dropLast()).trimmingCharacters(in: .whitespaces) }
+        text = text.droppingTrailingEquals
         let number = #"(\d*\.?\d+(?:[eE][+\-−]?\d+)?)"#, formula = #"([A-Z][A-Za-z0-9()]*)"#
         func match(_ pattern: String) -> [String]? {
             guard let regex = try? NSRegularExpression(pattern: "^" + pattern + "$", options: .caseInsensitive),

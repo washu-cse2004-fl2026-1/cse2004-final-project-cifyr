@@ -2,11 +2,9 @@ import OSLog
 import PencilKit
 
 extension InkGestureSession {
-    // "12+7=": once the writer pauses after an "=" that follows writing, the "=" is offered with still dashes and "Tap
-    // to solve". Nothing is shown working until that tap. Sums are worked out on the iPad at once, and when the reader
-    // is the writer's own Ollama the picture is read ahead, so the answer is often there by the tap; Claude is asked
-    // only after it. A tap shows the answer faintly in place, after "Working it out…" while it isn't back; a second tap
-    // writes it. Remote answers are offered only once MathVerifier has checked them.
+    // "12+7=": once the writer pauses after an "=" that follows writing, it's offered with "Tap to solve". Sums are
+    // worked out on the iPad at once; a reader that costs nothing per read (MathEngine.readsAhead) reads the picture
+    // ahead, and Claude is asked only at the tap. The tap shows the answer faintly, a second tap writes it.
     func checkForEquation(_ record: InkGestureStrokeRecord, pageID: UUID, before: PKDrawing, written: PKStroke?) {
         // Most strokes aren't a bar, so the page isn't searched for the stroke before them.
         let zoom = environment.zoomScale()
@@ -20,9 +18,7 @@ extension InkGestureSession {
         guard let job = mathJob(equalsBars: previous, record, pageID: pageID) else { return }
         flushDeferred()
         let serial = strokeSerial
-        mathOfferTask?.cancel()
-        mathJob?.task?.cancel()
-        mathJob = nil
+        cancelPendingMath()
         // A reader that reads ahead starts now, during the pause, rather than after it: the pause is most of a second
         // of the writer's wait. Writing on cancels it.
         if environment.prefetchesMath(), job.region != nil {
@@ -125,10 +121,7 @@ extension InkGestureSession {
                                                                            "explains": "\(explains)"])
                 endSelection()
                 flushDeferred()
-                mathOfferTask?.cancel()
-                mathOfferTask = nil
-                mathJob?.task?.cancel()
-                mathJob = nil
+                cancelPendingMath()
                 offerMath(job)
                 if let offered = proposal, offered.mathStage == .offered { requestMath(offered, explains: explains) }
             } else {
@@ -137,9 +130,6 @@ extension InkGestureSession {
         }
     }
 
-    // The selection's Solve: the selected ink is the problem, whatever it is ("3x^2 = x + 3", "∫x dx", "12 x 7"),
-    // with no "=" written after it. The answer is worked out at once and shows faintly right of the selection; a tap
-    // writes it there.
     // What the selected (or still waiting) loop read as, when the recognizer read it.
     var selectionText: String? {
         selection?.recognizedText ?? (pendingSelection != nil ? proposal?.recognizedText : nil)
@@ -155,14 +145,16 @@ extension InkGestureSession {
     // Plain arithmetic the device can do itself ("3+2", "12 x 7 ="), from the recognizer's reading: digits, the four
     // operations, decimal points, brackets and a trailing "=", with x only between digits as a times sign.
     nonisolated static func deviceArithmetic(_ text: String) -> InkMath.Solution? {
-        var plain = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        while plain.hasSuffix("=") { plain = String(plain.dropLast()).trimmingCharacters(in: .whitespaces) }
+        let plain = text.trimmingCharacters(in: .whitespacesAndNewlines).droppingTrailingEquals
         guard plain.contains(where: \.isNumber), plain.contains(where: { "+-−×÷*/x".contains($0) }),
               plain.allSatisfy({ $0.isNumber || " +-−×÷*/().x".contains($0) }),
               plain.range(of: #"(^|[^0-9 ])\s*x|x\s*($|[^0-9 ])"#, options: .regularExpression) == nil else { return nil }
         return InkMath.solve(plain)
     }
 
+    // The selection's Solve: the selected ink is the problem, whatever it is ("3x^2 = x + 3", "∫x dx", "12 x 7"),
+    // with no "=" written after it. The answer is worked out at once and shows faintly right of the selection; a tap
+    // writes it there.
     func solveSelection(explains: Bool = false) {
         guard let selection, !selection.strokeIDs.isEmpty else { return }
         let drawing = environment.drawing(selection.pageID)
@@ -184,7 +176,7 @@ extension InkGestureSession {
         }
         let bounds = records.reduce(CGRect.null) { $0.union($1.bounds) }
         let heights = records.map(\.bounds.height).filter { $0 >= 4 }.sorted()
-        let xHeight = min(40, max(8, (heights.isEmpty ? 24 : heights[heights.count / 2]) / 1.2))
+        let xHeight = MathRegion.answerXHeight(markHeight: heights.isEmpty ? 24 : heights[heights.count / 2])
         // Where an "=" would have ended: the answer starts a little right of the ink, level with its middle.
         let anchor = CGRect(x: bounds.maxX + xHeight * 0.6, y: bounds.midY, width: 0, height: 0)
         let region = MathRegion.Region(request: .circled, strokes: records, problem: records)
@@ -203,12 +195,17 @@ extension InkGestureSession {
         trace.log("math-solve-selection", pageID: selection.pageID, fields: ["strokes": "\(records.count)", "bounds": Self.describe(bounds)])
         endSelection()
         flushDeferred()
+        cancelPendingMath()
+        offerMath(job)
+        if let offered = proposal, offered.mathStage == .offered { requestMath(offered, explains: explains) }
+    }
+
+    // A waiting offer and any read under way give way to a new "=" or a solve.
+    private func cancelPendingMath() {
         mathOfferTask?.cancel()
         mathOfferTask = nil
         mathJob?.task?.cancel()
         mathJob = nil
-        offerMath(job)
-        if let offered = proposal, offered.mathStage == .offered { requestMath(offered, explains: explains) }
     }
 
     // What the "=" made of these two bars asks: the writing before it, read on the iPad when it's a plain sum and by
@@ -431,33 +428,32 @@ extension InkGestureSession {
         if let local = job.local, !job.localTried {
             let drawing = environment.drawing(job.pageID)
             let reading = await InkMath.read(local, in: drawing, with: recognizer)
+            let answer: String, lesson: MathLesson?
             if let solution = reading.solution {
                 logger.info("Read \(reading.raw, privacy: .public) as \(solution.expression, privacy: .public) = \(solution.answer, privacy: .public)")
                 trace.log("math", pageID: job.pageID, fields: ["raw": reading.raw, "answer": solution.answer])
-                let origin = CGPoint(x: job.equals.maxX + job.xHeight * 0.45, y: local.answerLine.maxY)
-                let lesson = local.bar == nil ? MathLesson(strokeIDs: Set(local.numerator.map(\.id)), text: reading.raw) : nil
-                return .answer(lines: [solution.answer], origin: origin, xHeight: job.xHeight, problem: nil, lesson: lesson,
-                               hand: environment.handwriting?.hand, problemIDs: Set(local.strokes.map(\.id)))
-            }
-            if local.bar == nil, let conversion = UnitConversion.parse(reading.raw),
-               InkMath.accountsForMarks(reading.raw, strokes: local.numerator) {
-                let answer = "\(conversion.result) \(conversion.to)"
+                answer = solution.answer
+                lesson = local.bar == nil ? MathLesson(strokeIDs: Set(local.numerator.map(\.id)), text: reading.raw) : nil
+            } else if local.bar == nil, let conversion = UnitConversion.parse(reading.raw),
+                      InkMath.accountsForMarks(reading.raw, strokes: local.numerator) {
+                answer = "\(conversion.result) \(conversion.to)"
+                lesson = nil
                 logger.info("Read \(reading.raw, privacy: .public) as a unit conversion: \(conversion.summary, privacy: .public)")
                 trace.log("math", pageID: job.pageID, fields: ["raw": reading.raw, "answer": answer, "via": "conversion"])
-                return .answer(lines: [answer], origin: CGPoint(x: job.equals.maxX + job.xHeight * 0.45, y: local.answerLine.maxY),
-                               xHeight: job.xHeight, problem: nil, lesson: nil, hand: environment.handwriting?.hand,
-                               problemIDs: Set(local.strokes.map(\.id)))
-            }
-            if local.bar == nil, let asked = NumberForm.requested(in: reading.raw), let answer = NumberForm.write(asked.value, as: asked.form),
-               InkMath.accountsForMarks(reading.raw, strokes: local.numerator) {
+            } else if local.bar == nil, let asked = NumberForm.requested(in: reading.raw), let written = NumberForm.write(asked.value, as: asked.form),
+                      InkMath.accountsForMarks(reading.raw, strokes: local.numerator) {
+                answer = written
+                lesson = nil
                 logger.info("Read \(reading.raw, privacy: .public) as a request for a \(asked.form.rawValue, privacy: .public): \(answer, privacy: .public)")
                 trace.log("math", pageID: job.pageID, fields: ["raw": reading.raw, "answer": answer, "via": "number form"])
-                return .answer(lines: [answer], origin: CGPoint(x: job.equals.maxX + job.xHeight * 0.45, y: local.answerLine.maxY),
-                               xHeight: job.xHeight, problem: nil, lesson: nil, hand: environment.handwriting?.hand,
-                               problemIDs: Set(local.strokes.map(\.id)))
+            } else {
+                logger.info("Read \(reading.raw, privacy: .public) before the =; no arithmetic answer: \(reading.outcome, privacy: .public)")
+                trace.log("math", pageID: job.pageID, fields: ["raw": reading.raw, "outcome": reading.outcome])
+                return nil
             }
-            logger.info("Read \(reading.raw, privacy: .public) before the =; no arithmetic answer: \(reading.outcome, privacy: .public)")
-            trace.log("math", pageID: job.pageID, fields: ["raw": reading.raw, "outcome": reading.outcome])
+            return .answer(lines: [answer], origin: CGPoint(x: job.equals.maxX + job.xHeight * 0.45, y: local.answerLine.maxY),
+                           xHeight: job.xHeight, problem: nil, lesson: lesson, hand: environment.handwriting?.hand,
+                           problemIDs: Set(local.strokes.map(\.id)))
         }
         return nil
     }

@@ -1,6 +1,6 @@
-#if DEBUG
 import Foundation
 import OSLog
+@testable import Etch
 
 // One live Claude read from a PNG on disk, for checking the prompt against real handwriting. From the command line,
 // through the skipped-by-default test in ClaudeMathReaderTests (the simulator can read Mac paths):
@@ -42,4 +42,3 @@ enum ClaudeMathDebug {
         return .solveFor(variable: variable?.isEmpty == false ? variable : nil)
     }
 }
-#endif

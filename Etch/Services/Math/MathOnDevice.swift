@@ -41,13 +41,10 @@ extension MathReading {
 
     // The reader's worked steps and skills stay with a reading whose answer the device rewrote.
     func replacingAnswer(_ answer: Answer?) -> MathReading {
-        var replacement = answer
-        if replacement != nil, replacement?.work == nil { replacement?.work = self.answer?.work }
-        return MathReading(
-            readable: readable, kind: kind, latex: latex, variable: variable, variables: variables, expression: expression,
-            equation: equation, equations: equations, lower: lower, upper: upper, matrixOperation: matrixOperation,
-            matrices: matrices, answer: replacement, skills: skills
-        )
+        var replaced = self
+        replaced.answer = answer
+        if answer != nil, answer?.work == nil { replaced.answer?.work = self.answer?.work }
+        return replaced
     }
 
     // The answer worked out on the device, or nil when the device can't do this problem exactly enough.
@@ -431,9 +428,7 @@ enum MathFormat {
             mantissa /= 10
             exponent += 1
         }
-        var text = String(format: "%.\(figures - 1)f", mantissa)
-        while text.hasSuffix("0") { text.removeLast() }
-        if text.hasSuffix(".") { text.removeLast() }
+        let text = String(format: "%.\(figures - 1)f", mantissa).droppingTrailingZeros
         return "\(text)×10^\(exponent)"
     }
 

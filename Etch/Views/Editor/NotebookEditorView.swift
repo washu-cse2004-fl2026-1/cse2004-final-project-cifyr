@@ -934,78 +934,12 @@ struct NotebookEditorView: View {
     }
 
     private func warmMath() {
-        if MathEngine.current() == .gemini {
-            MathWarmup.gemini.warmIfIdle {
-                let key: String?
-                do {
-                    key = try GeminiMathReader.keyStore.load()
-                } catch {
-                    logger.error("Couldn't read the Gemini key from the Keychain to warm the connection: \(error.localizedDescription, privacy: .public)")
-                    return nil
-                }
-                guard let key, !key.isEmpty else { return nil }
-                let reader = GeminiMathReader(model: MathEngine.geminiModel(), key: key)
-                return { try await reader.warm() }
-            }
-            return
-        }
-        MathWarmup.shared.warmIfIdle {
-            guard MathEngine.current() == .ollama else { return nil }
-            let token: String?
-            do {
-                token = try MathEngine.tokenStore.load()
-            } catch {
-                logger.error("Couldn't read the Ollama token from the Keychain to warm the model: \(error.localizedDescription, privacy: .public)")
-                return nil
-            }
-            guard let server = MathEngine.ollamaServer(token: token) else { return nil }
-            return { try await OllamaMathReader(server: server).warm() }
-        }
+        let engine = MathEngine.current()
+        (engine == .gemini ? MathWarmup.gemini : MathWarmup.shared).warmIfIdle { MathReaders.warmer(engine) }
     }
 
-    // Nil when the chosen engine isn't set up, so the "=" falls back to sums the iPad can do itself. `explains` asks for
-    // the worked steps too, pitched by what the iPad has learned about the writer.
     private func mathReader(explains: Bool) -> InkGestureSession.MathRemoteReader? {
-        let note = explains ? LearnerStore.shared.note + "\n" + ClaudeMathPrompt.explainNote : ClaudeMathPrompt.answerOnlyNote
-        switch MathEngine.current() {
-        case .claude:
-            do {
-                guard try MathKeyStore().hasKey() else { return nil }
-            } catch {
-                logger.error("Couldn't read the Anthropic key from the Keychain: \(error.localizedDescription, privacy: .public)")
-                return nil
-            }
-            let reader = ClaudeMathReader(learner: note)
-            return { image, hint in try await reader.read(image: image, hint: hint) }
-        case .ollama:
-            let token: String?
-            do {
-                token = try MathEngine.tokenStore.load()
-            } catch {
-                logger.error("Couldn't read the Ollama token from the Keychain: \(error.localizedDescription, privacy: .public)")
-                return nil
-            }
-            guard let server = MathEngine.ollamaServer(token: token) else {
-                logger.info("Math engine is Ollama but no https address is saved")
-                return nil
-            }
-            let reader = OllamaMathReader(server: server, learner: note)
-            return { image, hint in try await reader.read(image: image, hint: hint) }
-        case .gemini:
-            let key: String?
-            do {
-                key = try GeminiMathReader.keyStore.load()
-            } catch {
-                logger.error("Couldn't read the Gemini key from the Keychain: \(error.localizedDescription, privacy: .public)")
-                return nil
-            }
-            guard let key, !key.isEmpty else {
-                logger.info("Math engine is Gemini but no key is saved")
-                return nil
-            }
-            let reader = GeminiMathReader(model: MathEngine.geminiModel(), key: key, learner: note)
-            return { image, hint in try await reader.read(image: image, hint: hint) }
-        }
+        MathReaders.shared.reader(explains: explains)
     }
 
     // Picked by holding the Pencil still and sliding onto an ink; one undo step, like a menu pick.

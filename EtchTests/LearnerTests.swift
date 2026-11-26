@@ -283,7 +283,7 @@ struct LearnerPromptTests {
         let decoded = try GeminiMathReader.decodeReading(from: JSONSerialization.data(withJSONObject: envelope))
         #expect(decoded.answer?.work?.map(\.why) == ["chain rule", ""])
         #expect(decoded.skills == ["chain rule", "power rule"])
-        #expect(OllamaMathReader.splittingLetterProducts(decoded).answer?.work?.count == 2)
+        #expect(MathReading.splittingLetterProducts(decoded).answer?.work?.count == 2)
     }
 
     @Test func circledWordsThatAskSomethingAreQuestions() {
