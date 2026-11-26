@@ -51,10 +51,10 @@ targets:
           DEPLOYMENT_POSTPROCESSING: YES
           STRIP_INSTALLED_PRODUCT: YES
           STRIP_STYLE: all
+    # Unit tests only; the iPad UI tests take about 20 minutes and run from the EtchUI scheme.
     scheme:
       testTargets:
         - EtchTests
-        - EtchUITests
   EtchTests:
     type: bundle.unit-test
     platform: iOS
@@ -79,3 +79,13 @@ targets:
         PRODUCT_BUNDLE_IDENTIFIER: com.cadenwarren.etch.ui-tests
         TARGETED_DEVICE_FAMILY: "1,2"
         GENERATE_INFOPLIST_FILE: YES
+schemes:
+  EtchUI:
+    build:
+      targets:
+        Etch: all
+        EtchUITests: [test]
+    test:
+      config: Debug
+      targets:
+        - EtchUITests
