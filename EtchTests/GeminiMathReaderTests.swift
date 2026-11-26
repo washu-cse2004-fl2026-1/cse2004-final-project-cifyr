@@ -63,16 +63,16 @@ struct GeminiMathReaderTests {
         let badKey = Data(#"{"error":{"code":400,"message":"API key not valid. Please pass a valid API key.","status":"INVALID_ARGUMENT","details":[{"@type":"type.googleapis.com/google.rpc.ErrorInfo","reason":"API_KEY_INVALID"}]}}"#.utf8)
         let error = GeminiMathReader.httpError(status: 400, body: badKey)
         #expect(error == .badKey(status: 400, message: "API key not valid. Please pass a valid API key."))
-        #expect(MathSolver.status(for: error) == "Math: Gemini key rejected")
+        #expect((error).writerStatus == "Math: Gemini key rejected")
 
         let quota = Data(#"{"error":{"code":429,"message":"You exceeded your current quota.","status":"RESOURCE_EXHAUSTED"}}"#.utf8)
-        #expect(MathSolver.status(for: GeminiMathReader.httpError(status: 429, body: quota)) == "Gemini's free limit is reached; try again in a minute")
+        #expect((GeminiMathReader.httpError(status: 429, body: quota)).writerStatus == "Gemini's free limit is reached; try again in a minute")
         let daily = Data(#"{"error":{"code":429,"message":"Quota exceeded for quota metric 'GenerateRequestsPerDayPerProjectPerModel-FreeTier'","status":"RESOURCE_EXHAUSTED"}}"#.utf8)
-        #expect(MathSolver.status(for: GeminiMathReader.httpError(status: 429, body: daily)) == "Gemini's free limit is used up for today")
-        #expect(MathSolver.status(for: GeminiMathError.network(code: URLError.timedOut.rawValue, message: "timed out")) == "Gemini didn't answer in time; try again")
-        #expect(MathSolver.status(for: ClaudeMathError.network(code: URLError.timedOut.rawValue, message: "timed out")) == "Claude didn't answer in time; try again",
+        #expect((GeminiMathReader.httpError(status: 429, body: daily)).writerStatus == "Gemini's free limit is used up for today")
+        #expect((GeminiMathError.network(code: URLError.timedOut.rawValue, message: "timed out")).writerStatus == "Gemini didn't answer in time; try again")
+        #expect((ClaudeMathError.network(code: URLError.timedOut.rawValue, message: "timed out")).writerStatus == "Claude didn't answer in time; try again",
                 "a slow answer isn't a missing connection")
-        #expect(MathSolver.status(for: GeminiMathError.network(code: URLError.notConnectedToInternet.rawValue, message: "offline")) == "Math needs a connection")
+        #expect((GeminiMathError.network(code: URLError.notConnectedToInternet.rawValue, message: "offline")).writerStatus == "Math needs a connection")
 
         let other = GeminiMathReader.httpError(status: 400, body: Data(#"{"error":{"code":400,"message":"Invalid JSON payload","status":"INVALID_ARGUMENT"}}"#.utf8))
         #expect(other == .http(status: 400, code: "INVALID_ARGUMENT", message: "Invalid JSON payload"))

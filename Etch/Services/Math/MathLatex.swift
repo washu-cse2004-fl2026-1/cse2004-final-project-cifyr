@@ -98,27 +98,43 @@ extension MathReading {
         let integrand = MathLatex.calculatorSyntax(text).trimmingCharacters(in: .whitespaces)
         guard !integrand.isEmpty, let parsed = try? MathExpression(integrand), parsed.variables.isSubset(of: [v]) else { return self }
         Logger(subsystem: "com.cadenwarren.etch", category: "math").notice("The integrand field held the answer \(expression, privacy: .public); using \(integrand, privacy: .public) from \(self.latex, privacy: .public)")
-        return MathReading(
-            readable: readable, kind: kind, latex: latex, variable: variable, variables: variables, expression: integrand,
-            equation: equation, equations: equations, lower: lower, upper: upper, matrixOperation: matrixOperation,
-            matrices: matrices, answer: answer, skills: skills
-        )
+        var repaired = self
+        repaired.expression = integrand
+        return repaired
     }
 
     // Every calculator-syntax field passed through MathLatex; latex itself is left alone.
     func normalizingLatex() -> MathReading {
         let fix = MathLatex.calculatorSyntax
-        return MathReading(
-            readable: readable, kind: kind, latex: latex, variable: variable.map(fix), variables: variables,
-            expression: expression.map(fix), equation: equation.map { Equation(left: fix($0.left), right: fix($0.right)) },
-            equations: equations?.map { Equation(left: fix($0.left), right: fix($0.right)) },
-            lower: lower.map(fix), upper: upper.map(fix), matrixOperation: matrixOperation,
-            matrices: matrices?.map { $0.map { $0.map(fix) } },
-            answer: answer.map {
-                Answer(displayLines: $0.displayLines.map(fix), values: $0.values.map(fix), expression: $0.expression.map(fix),
-                       matrix: $0.matrix?.map { $0.map(fix) }, work: $0.work)
-            },
-            skills: skills
-        )
+        var normal = self
+        normal.variable = variable.map(fix)
+        normal.expression = expression.map(fix)
+        normal.equation = equation.map { Equation(left: fix($0.left), right: fix($0.right)) }
+        normal.equations = equations?.map { Equation(left: fix($0.left), right: fix($0.right)) }
+        normal.lower = lower.map(fix)
+        normal.upper = upper.map(fix)
+        normal.matrices = matrices?.map { $0.map { $0.map(fix) } }
+        normal.answer = answer.map {
+            Answer(displayLines: $0.displayLines.map(fix), values: $0.values.map(fix), expression: $0.expression.map(fix),
+                   matrix: $0.matrix?.map { $0.map(fix) }, work: $0.work)
+        }
+        return normal
+    }
+}
+
+extension String {
+    // Without the "=" the writer put after a problem (or several), and the spaces around it.
+    var droppingTrailingEquals: String {
+        var text = trimmingCharacters(in: .whitespaces)
+        while text.hasSuffix("=") { text = String(text.dropLast()).trimmingCharacters(in: .whitespaces) }
+        return text
+    }
+
+    // "2.500" as "2.5" and "3.000" as "3"; only for a number written with a decimal point.
+    var droppingTrailingZeros: String {
+        var text = self
+        while text.hasSuffix("0") { text.removeLast() }
+        if text.hasSuffix(".") { text.removeLast() }
+        return text
     }
 }

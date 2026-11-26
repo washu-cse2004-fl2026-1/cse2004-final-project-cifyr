@@ -115,12 +115,8 @@ enum NumberForm: String, Sendable {
         }
         // At least one place: 2000000/3 cut to six figures read as the whole number 666667.
         let places = min(30, max(1, 5 - Int(Foundation.log10(abs(x)).rounded(.down))))
-        var text = String(format: "%.\(places)f", x)
-        if text.contains(".") {
-            while text.hasSuffix("0") { text.removeLast() }
-            if text.hasSuffix(".") { text.removeLast() }
-        }
-        return text
+        let text = String(format: "%.\(places)f", x)
+        return text.contains(".") ? text.droppingTrailingZeros : text
     }
 
     // "1.204e24" is how a calculator shows it; on paper it's 1.204×10^24.

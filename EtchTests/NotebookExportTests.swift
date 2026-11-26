@@ -33,6 +33,41 @@ struct NotebookExportTests {
         #expect(url.lastPathComponent == "Lab Notes.pdf")
     }
 
+    // A blank page carries no ink bitmap, and a written one carries one only as large as its ink.
+    @Test func onlyWrittenPagesCarryInkAndOnlyWhereItIs() async throws {
+        let store = await makeStore()
+        let notebook = try await notebook(pages: 2, in: store)
+        let written = notebook.pages.sorted { $0.order < $1.order }[1]
+        let strokes = InkGestureSynthesizer.handwriting("ink", origin: CGPoint(x: 100, y: 120))
+        await store.saveDrawingImmediately(notebookID: notebook.id, pageID: written.id, drawing: PKDrawing(strokes: strokes))
+        let url = try await ExportService.notebookPDF(notebook: notebook, store: store)
+        let document = try #require(CGPDFDocument(url as CFURL))
+
+        func images(onPage number: Int) -> [CGSize] {
+            guard let page = document.page(at: number)?.dictionary else { return [] }
+            var resources: CGPDFDictionaryRef?, xobjects: CGPDFDictionaryRef?
+            guard CGPDFDictionaryGetDictionary(page, "Resources", &resources), let resources,
+                  CGPDFDictionaryGetDictionary(resources, "XObject", &xobjects), let xobjects else { return [] }
+            final class Found { var sizes: [CGSize] = [] }
+            let found = Found()
+            CGPDFDictionaryApplyBlock(xobjects, { _, object, _ in
+                var stream: CGPDFStreamRef?
+                if CGPDFObjectGetValue(object, .stream, &stream), let stream, let info = CGPDFStreamGetDictionary(stream) {
+                    var width: CGPDFInteger = 0, height: CGPDFInteger = 0
+                    if CGPDFDictionaryGetInteger(info, "Width", &width), CGPDFDictionaryGetInteger(info, "Height", &height) {
+                        found.sizes.append(CGSize(width: width, height: height))
+                    }
+                }
+                return true
+            }, nil)
+            return found.sizes
+        }
+        #expect(images(onPage: 1).isEmpty, "the blank page has no ink bitmap")
+        let ink = images(onPage: 2)
+        #expect(!ink.isEmpty)
+        #expect(ink.allSatisfy { $0.width < written.size.width * 0.6 && $0.height < written.size.height * 0.3 }, "\(ink)")
+    }
+
     @Test func exportsOneChosenPage() async throws {
         let store = await makeStore()
         let notebook = try await notebook(pages: 5, in: store)

@@ -2,11 +2,11 @@ import Foundation
 import OSLog
 import PencilKit
 
-// The library on Etch's own server (a Cloudflare Worker over R2, cloud/worker), in place of iCloud, so it can be read
-// and edited from a browser on any device. The same file tree and the same promises as FileSyncRemote: listings are
-// complete, nothing but tombstones is deleted, and a write over a version this iPad hadn't seen keeps that version as
-// a conflict for the engine to merge. Each page's PencilKit file is mirrored as portable ink for the web, and a page the
-// web edited (its portable ink written by "web" after the PencilKit file) is read back as that page's ink.
+// The library on Etch's own server (a Cloudflare Worker over R2, cloud/worker), so it can be read and edited from a
+// browser on any device. Listings are complete, nothing but tombstones is deleted, and a write over a version this iPad
+// hadn't seen keeps that version as a conflict for the engine to merge. Each page's PencilKit file is mirrored as
+// portable ink for the web, and a page the web edited (its portable ink written by "web" after the PencilKit file) is
+// read back as that page's ink.
 actor WorkerSyncRemote: SyncRemote {
     enum Failure: Error, LocalizedError, Equatable {
         case signedOut
@@ -62,16 +62,10 @@ actor WorkerSyncRemote: SyncRemote {
         path.hasSuffix(".drawing") ? String(path.dropLast(".drawing".count)) + ".ink.json" : nil
     }
 
+    // No request: a session the server no longer takes shows as `signedOut` from the round's listing, so asking first
+    // only cost every round a GET.
     func accountStatus() async -> SyncAccountStatus {
-        guard token() != nil else { return .noAccount }
-        do {
-            _ = try await send("GET", "v1/account", path: "account")
-            return .available
-        } catch Failure.signedOut {
-            return .noAccount
-        } catch {
-            return .unavailable(error.localizedDescription)
-        }
+        token() == nil ? .noAccount : .available
     }
 
     private struct Listing: Decodable {

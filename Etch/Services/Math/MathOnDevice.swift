@@ -5,18 +5,28 @@ import OSLog
 // the reading it does, and the reader's answer is kept only when MathVerifier already confirms it (it may be a nicer
 // exact form, such as sqrt(2) or pi/4). The result still goes through MathVerifier like any other answer.
 extension MathReading {
-    func recomputingOnDevice() -> MathReading {
-        guard readable, let device = deviceAnswer() else { return self }
+    func recomputingOnDevice() -> MathReading { recomputed().reading }
+
+    // The reading with the device's answer, and MathVerifier's verdict on it. Keeping the reader's answer has already
+    // verified it, so that verdict is reused rather than worked out a second time.
+    func recomputedAndVerified() -> (reading: MathReading, verdict: MathVerifier.Verdict) {
+        let result = recomputed()
+        return (result.reading, result.verdict ?? MathVerifier.verify(result.reading))
+    }
+
+    private func recomputed() -> (reading: MathReading, verdict: MathVerifier.Verdict?) {
+        guard readable, let device = deviceAnswer() else { return (self, nil) }
         if let answer {
-            if answer == device { return self }
-            if case .verified = MathVerifier.verify(self), !(kind == .quantity && Self.leftoverUnit(in: answer)) {
+            if answer == device { return (self, nil) }
+            let verdict = MathVerifier.verify(self)
+            if case .verified = verdict, !(kind == .quantity && Self.leftoverUnit(in: answer)) {
                 MathReadingLog.logger.debug("Kept the reader's verified \(kind.rawValue, privacy: .public) answer over the device's \(device.displayLines.joined(separator: " | "))")
-                return self
+                return (self, verdict)
             }
         }
         let had = answer.map { $0.displayLines.isEmpty ? $0.values.joined(separator: ", ") : $0.displayLines.joined(separator: " | ") }
         MathReadingLog.logger.info("Recomputed \(kind.rawValue, privacy: .public) on the device: \(device.displayLines.joined(separator: " | ")) (reader had \(had ?? "no answer"))")
-        return replacingAnswer(device)
+        return (replacingAnswer(device), nil)
     }
 
     // A unit the arithmetic left behind ("m*Hz" for a wave's speed, "N*m/C" for a potential): the named unit (m/s, V)
@@ -31,13 +41,10 @@ extension MathReading {
 
     // The reader's worked steps and skills stay with a reading whose answer the device rewrote.
     func replacingAnswer(_ answer: Answer?) -> MathReading {
-        var replacement = answer
-        if replacement != nil, replacement?.work == nil { replacement?.work = self.answer?.work }
-        return MathReading(
-            readable: readable, kind: kind, latex: latex, variable: variable, variables: variables, expression: expression,
-            equation: equation, equations: equations, lower: lower, upper: upper, matrixOperation: matrixOperation,
-            matrices: matrices, answer: replacement, skills: skills
-        )
+        var replaced = self
+        replaced.answer = answer
+        if answer != nil, answer?.work == nil { replaced.answer?.work = self.answer?.work }
+        return replaced
     }
 
     // The answer worked out on the device, or nil when the device can't do this problem exactly enough.
@@ -421,9 +428,7 @@ enum MathFormat {
             mantissa /= 10
             exponent += 1
         }
-        var text = String(format: "%.\(figures - 1)f", mantissa)
-        while text.hasSuffix("0") { text.removeLast() }
-        if text.hasSuffix(".") { text.removeLast() }
+        let text = String(format: "%.\(figures - 1)f", mantissa).droppingTrailingZeros
         return "\(text)×10^\(exponent)"
     }
 

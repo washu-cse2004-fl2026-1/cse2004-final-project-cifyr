@@ -19,6 +19,34 @@ struct AppStoreTests {
         #expect(store.selectedNotebook?.lastOpenedAt != nil)
     }
 
+    // Each library write used to wake sync, so applying a round's merge, or opening a notebook, scheduled a round that
+    // found nothing; and opening wrote library.json twice when ink was waiting.
+    @Test func onlyChangesSyncCanSendWakeIt() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        let store = AppStore(repository: NoteRepository(rootURL: root))
+        await store.load()
+        var changes = 0
+        store.onLocalChange = { changes += 1 }
+        let id = try #require(await store.createNotebook(name: "Biology"))
+        #expect(changes == 1)
+        await store.openNotebook(id: id)
+        #expect(changes == 1, "the open time never syncs")
+
+        var merged = store.library
+        let index = try #require(merged.notebooks.firstIndex { $0.id == id })
+        merged.notebooks[index].name = "Cells"
+        _ = try await store.applySyncedLibrary(expected: store.library, merged: merged, touched: [], reloadOpenNotebook: false)
+        #expect(store.selectedNotebook?.name == "Cells")
+        #expect(changes == 1, "sync's own merge has nothing to send back")
+
+        let page = try #require(store.selectedNotebook?.pages.first?.id)
+        store.scheduleDrawingSave(notebookID: id, pageID: page, drawing: PKDrawing(strokes: InkGestureSynthesizer.handwriting("hi", origin: CGPoint(x: 80, y: 120))))
+        let quickNotes = try #require(store.library.notebooks.first(where: \.isQuickNote)?.id)
+        changes = 0
+        await store.openNotebook(id: quickNotes)
+        #expect(changes == 2, "the page's save and one library write recording it with the open time")
+    }
+
     // No home screen: a launch goes back to the notebook open last, never a second Quick Notes.
     @Test func aLaunchReopensTheLastNotebookAndMakesNoSecondQuickNotes() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
@@ -84,7 +112,7 @@ struct AppStoreTests {
 
         #expect(reloaded.folders.first { $0.id == folderID }?.name == "Fall term")
         #expect(reloaded.notebooks.first { $0.id == notebookID }?.folderID == folderID)
-        #expect(store.notebookCount(inFolder: folderID) == 1)
+        #expect(store.library.notebooks.filter { $0.folderID == folderID }.count == 1)
     }
 
     @Test func deletingAFolderKeepsEverythingInsideIt() async throws {
@@ -649,77 +677,6 @@ struct AppStoreTests {
 
         #expect(store.lastPageID(for: notebookID) == pageID)
     }
-}
-
-// Serialized: both tests share the practice notebook keys in UserDefaults.standard.
-@MainActor
-@Suite(.serialized)
-struct PracticeNotebookTests {
-    @Test func practiceNotebookIsCreatedOnceAndReopened() async throws {
-        UserDefaults.standard.removeObject(forKey: AppStore.practiceNotebookKey)
-        UserDefaults.standard.removeObject(forKey: AppStore.practiceVersionKey)
-        defer {
-            UserDefaults.standard.removeObject(forKey: AppStore.practiceNotebookKey)
-            UserDefaults.standard.removeObject(forKey: AppStore.practiceVersionKey)
-        }
-        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
-        let repository = NoteRepository(rootURL: root)
-        let store = AppStore(repository: repository)
-        await store.load()
-
-        await store.openPracticeNotebook()
-        let practice = try #require(store.selectedNotebook)
-        #expect(practice.name == "Practice")
-        #expect(practice.pages.count == PracticeSheet.sheets.count)
-        #expect(practice.pages.allSatisfy { $0.backgroundAsset?.kind == .image })
-        let asset = try #require(practice.pages.first?.backgroundAsset)
-        #expect(asset.kind == .image)
-        let url = try await repository.assetURL(notebookID: practice.id, filename: asset.filename)
-        #expect(UIImage(contentsOfFile: url.path) != nil)
-
-        store.closeNotebook()
-        await store.openPracticeNotebook()
-        #expect(store.selectedNotebookID == practice.id)
-        #expect(store.library.notebooks.filter { $0.name == "Practice" }.count == 1)
-        #expect(try await repository.loadLibrary().notebooks.contains { $0.id == practice.id })
-
-        // An older practice notebook gains the new sheets and keeps its ink pages.
-        UserDefaults.standard.set(PracticeSheet.version - 1, forKey: AppStore.practiceVersionKey)
-        store.closeNotebook()
-        await store.openPracticeNotebook()
-        #expect(store.selectedNotebook?.pages.map(\.id) == practice.pages.map(\.id))
-        #expect(store.selectedNotebook?.pages.first?.backgroundAsset != practice.pages.first?.backgroundAsset, "sheet redrawn")
-    }
-
-    // Found in review: redrawing the sheets held the notebook's index across each image save.
-    @Test func redrawingSheetsSurvivesAnotherNotebookBeingDeleted() async throws {
-        UserDefaults.standard.removeObject(forKey: AppStore.practiceNotebookKey)
-        UserDefaults.standard.removeObject(forKey: AppStore.practiceVersionKey)
-        defer {
-            UserDefaults.standard.removeObject(forKey: AppStore.practiceNotebookKey)
-            UserDefaults.standard.removeObject(forKey: AppStore.practiceVersionKey)
-        }
-        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
-        let store = AppStore(repository: NoteRepository(rootURL: root))
-        await store.load()
-        let doomed = try #require(await store.createNotebook(name: "Doomed", paper: .ruled))
-        await store.openPracticeNotebook()
-        let practice = try #require(store.selectedNotebook)
-        UserDefaults.standard.set(PracticeSheet.version - 1, forKey: AppStore.practiceVersionKey)
-        store.closeNotebook()
-
-        let open = Task { await store.openPracticeNotebook() }
-        let delete = Task { await store.deleteNotebook(id: doomed) }
-        await open.value
-        await delete.value
-
-        let redrawn = try #require(store.library.notebooks.first { $0.id == practice.id })
-        #expect(store.selectedNotebookID == practice.id)
-        #expect(redrawn.pages.map(\.id) == practice.pages.map(\.id))
-        #expect(redrawn.pages.first?.backgroundAsset != practice.pages.first?.backgroundAsset, "sheet redrawn")
-        #expect(!store.library.notebooks.contains { $0.id == doomed })
-    }
-
 }
 
 extension AppStoreTests {

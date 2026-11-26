@@ -270,10 +270,7 @@ struct UnitConversion: Equatable, Sendable {
         // 1 nm is 1×10^-9 m on paper, not 1.000e-9.
         if text.contains("e"), let scientific = MathFormat.scientific(value, figures: 4) { return scientific }
         guard text.contains("."), !text.contains("e") else { return text }
-        var trimmed = text
-        while trimmed.hasSuffix("0") { trimmed.removeLast() }
-        if trimmed.hasSuffix(".") { trimmed.removeLast() }
-        return trimmed
+        return text.droppingTrailingZeros
     }
 }
 

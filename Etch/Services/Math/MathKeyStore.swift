@@ -22,6 +22,8 @@ enum MathKeyStoreError: Error, Equatable, LocalizedError {
 // Keychain, one item per service. Nothing here logs the secret itself.
 struct MathKeyStore: Sendable {
     static let defaultService = "com.cadenwarren.etch.anthropic"
+    // Posted after a save or delete, so readers built with the old secret are dropped.
+    static let didChange = Notification.Name("MathKeyStore.didChange")
     private static let logger = Logger(subsystem: "com.cadenwarren.etch", category: "math-key")
 
     let service: String
@@ -66,6 +68,7 @@ struct MathKeyStore: Sendable {
             Self.logger.error("SecItemUpdate failed: OSStatus \(updateStatus)")
             throw MathKeyStoreError.keychain(operation: "update", status: updateStatus)
         }
+        NotificationCenter.default.post(name: Self.didChange, object: nil, userInfo: ["service": service])
     }
 
     func load() throws -> String? {
@@ -98,6 +101,7 @@ struct MathKeyStore: Sendable {
             throw MathKeyStoreError.keychain(operation: "delete", status: status)
         }
         Self.logger.info("Deleted the secret in \(service, privacy: .public) (\(status == errSecSuccess ? "was saved" : "none saved", privacy: .public))")
+        NotificationCenter.default.post(name: Self.didChange, object: nil, userInfo: ["service": service])
     }
 
     func hasKey() throws -> Bool {

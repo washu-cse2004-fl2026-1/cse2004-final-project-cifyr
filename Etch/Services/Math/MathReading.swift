@@ -83,26 +83,26 @@ struct MathReading: Codable, Equatable, Sendable {
     }
 
     // False when the image isn't a math problem Claude could read with confidence.
-    let readable: Bool
-    let kind: Kind
+    var readable: Bool
+    var kind: Kind
     // The problem as read, for the log and the proposal label.
-    let latex: String
+    var latex: String
     // The variable solved for or differentiated/integrated with respect to ("x").
-    let variable: String?
+    var variable: String?
     // System: the unknowns, in the order values and display lines follow ("x", "y"). Optional in the JSON so older
     // replies and readers that leave it out still decode.
     var variables: [String]? = nil
     // Arithmetic, evaluate, derivative, integrals, simplify, limit: the expression in calculator syntax.
-    let expression: String?
-    let equation: Equation?
+    var expression: String?
+    var equation: Equation?
     // System: every equation, each as written.
     var equations: [Equation]? = nil
-    let lower: String?
-    let upper: String?
-    let matrixOperation: MatrixOperation?
+    var lower: String?
+    var upper: String?
+    var matrixOperation: MatrixOperation?
     // Operands in order, each a matrix of calculator-syntax entries.
-    let matrices: [[[String]]]?
-    let answer: Answer?
+    var matrices: [[[String]]]?
+    var answer: Answer?
     // The named techniques the solution uses ("chain rule", "u-substitution"), lowercase; how the iPad learns what the
     // writer has met. Optional so older replies decode.
     var skills: [String]? = nil
@@ -114,6 +114,13 @@ struct MathReading: Codable, Equatable, Sendable {
 }
 
 extension MathReading {
+    // A plain sum the device worked out itself, `latex` as its recognizer read it.
+    static func arithmetic(latex: String, sum: InkMath.Solution) -> MathReading {
+        MathReading(readable: true, kind: .arithmetic, latex: latex, variable: nil, expression: sum.expression, equation: nil,
+                    lower: nil, upper: nil, matrixOperation: nil, matrices: nil,
+                    answer: Answer(displayLines: [sum.answer], values: [sum.answer], expression: nil, matrix: nil))
+    }
+
     // The problem as the reader understood it, in the calculator syntax the writer reads easily: "∫ 14a da",
     // "∫(0→1) x^2 dx", "d/dx sin(2x)", "2x + 3 = 7". Nil when the reading doesn't say enough.
     var plainProblem: String? {

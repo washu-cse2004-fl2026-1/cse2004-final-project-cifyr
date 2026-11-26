@@ -32,7 +32,11 @@ enum MathSolver {
         let problemStrokes = strokes.filter { problemIDs.contains($0.id) }
         // The recognizer runs on its own actor while the model reads, rather than after it.
         let recognizing = transcribe.map { transcribe in Task { await transcribe(problemStrokes) } }
-        let asking = Task { await read(strokes: strokes, region: region, reader: reader, note: note) }
+        // The picture is drawn once; a reread with the page's text sends the same one.
+        let asking = Task { () -> (checked: Checked, picture: Data?) in
+            let picture = await MathRegion.picture(of: strokes)
+            return (await read(picture, region: region, reader: reader, note: note), picture)
+        }
         // "1053/140 to decimal", "60 mph to m/s", or an answer asked for again ("... = 1053/140 ="): worked out here
         // from what's written. With a character for every mark it's answered at once; words often draw more marks than
         // letters ("fraction" did), so otherwise the reader's reading of the same digits has to agree.
@@ -49,7 +53,7 @@ enum MathSolver {
             note("math-local", ["recognized": page, "answer": local.lines.joined(separator: " | ")])
             return .answer(lines: local.lines, reading: local.reading)
         }
-        let (result, checked) = await withTaskCancellationHandler { await asking.value } onCancel: {
+        let ((result, checked), picture) = await withTaskCancellationHandler { await asking.value } onCancel: {
             recognizing?.cancel()
             asking.cancel()
         }
@@ -80,10 +84,7 @@ enum MathSolver {
                let page, let sum = InkGestureSession.deviceArithmetic(page) {
                 solverLog.notice("The reader couldn't read it; the page's \(page, privacy: .public) is \(sum.answer, privacy: .public), written unsure")
                 note("math-local-fallback", ["recognized": page, "answer": sum.answer])
-                let reading = MathReading(readable: true, kind: .arithmetic, latex: page, variable: nil, expression: sum.expression,
-                                          equation: nil, lower: nil, upper: nil, matrixOperation: nil, matrices: nil,
-                                          answer: MathReading.Answer(displayLines: [sum.answer], values: [sum.answer], expression: nil, matrix: nil))
-                return .answer(lines: marked([sum.answer]), reading: reading)
+                return .answer(lines: marked([sum.answer]), reading: .arithmetic(latex: page, sum: sum))
             }
             recognizing?.cancel()
             return result
@@ -111,7 +112,7 @@ enum MathSolver {
             // copied into the reread and written as if checked.
             if case .veto(let why) = judgement, Self.onlyDropped(page: page, reading: reading.latex) {
                 note("math-digits", ["recognized": page, "latex": reading.latex, "issue": why, "settled by": "reading with the page's text"])
-                let second = await read(strokes: strokes, region: region, reader: reader, note: note, recognized: page)
+                let second = await read(picture, region: region, reader: reader, note: note, recognized: page)
                 if case .answer(let again, let reread) = second.result {
                     let rejudged = judged(reread)
                     if !Self.contains(digits(reread.latex), digits(reading.latex)) {
@@ -137,9 +138,7 @@ enum MathSolver {
                 solverLog.notice("The reading \(reading.latex, privacy: .public) dropped digits of the page's \(page, privacy: .public); writing its sum \(sum.answer, privacy: .public) unsure")
                 note("math-local-fallback", ["recognized": page, "latex": reading.latex, "answer": sum.answer])
                 display = [sum.answer]
-                reading = MathReading(readable: true, kind: .arithmetic, latex: page, variable: nil, expression: sum.expression,
-                                      equation: nil, lower: nil, upper: nil, matrixOperation: nil, matrices: nil,
-                                      answer: MathReading.Answer(displayLines: [sum.answer], values: [sum.answer], expression: nil, matrix: nil))
+                reading = .arithmetic(latex: page, sum: sum)
             }
             if case .veto(let why) = judgement, let transcribe,
                await raisedMarksSettle(page: page, reading: reading, problem: region.problem, strokes: strokes, transcribe: transcribe) {
@@ -164,7 +163,7 @@ enum MathSolver {
         if let veto = rootVeto(problem: region.strokes, reading: reading) {
             // Read once more, told where the bar ends; kept only if the new reading's root covers what the bar does.
             let told = (recognized.map { $0 + ". " } ?? "") + "The square root's bar is drawn over several symbols: everything under the bar is inside the root."
-            let again = await read(strokes: strokes, region: region, reader: reader, note: note, recognized: told)
+            let again = await read(picture, region: region, reader: reader, note: note, recognized: told)
             if case .answer(let lines, let reread) = again.result, again.checked, rootVeto(problem: region.strokes, reading: reread) == nil {
                 solverLog.info("Read again with the root's bar pointed out: \(reading.latex, privacy: .public) became \(reread.latex, privacy: .public)")
                 note("math-root", ["first": reading.latex, "latex": reread.latex, "settled by": "reading again"])
@@ -274,7 +273,7 @@ enum MathSolver {
             .replacingOccurrences(of: #"\\[a-zA-Z]+"#, with: " ", options: .regularExpression)
             .replacingOccurrences(of: "{", with: "").replacingOccurrences(of: "}", with: "")
         text = text.replacingOccurrences(of: #"\s+"#, with: " ", options: .regularExpression).trimmingCharacters(in: .whitespaces)
-        while text.hasSuffix("=") { text = String(text.dropLast()).trimmingCharacters(in: .whitespaces) }
+        text = text.droppingTrailingEquals
         return text
     }
 
@@ -619,9 +618,9 @@ enum MathSolver {
             && page.contains(where: { $0.isNumber })
     }
 
-    private static func read(strokes: [PKStroke], region: MathRegion.Region, reader: Reader, note: Note, recognized: String? = nil) async -> Checked {
-        guard let picture = await MathRegion.picture(of: strokes) else {
-            solverLog.error("Couldn't draw \(strokes.count) strokes of math as a PNG")
+    private static func read(_ picture: Data?, region: MathRegion.Region, reader: Reader, note: Note, recognized: String? = nil) async -> Checked {
+        guard let picture else {
+            solverLog.error("Couldn't draw \(region.strokes.count) strokes of math as a PNG")
             return (.noAnswer(status: "Couldn't read that", reading: nil), false)
         }
         let request = hint(for: region.request)
@@ -673,18 +672,10 @@ enum MathSolver {
         } catch is CancellationError {
             solverLog.debug("Math read cancelled")
             return (.noAnswer(status: nil, reading: nil), false)
-        } catch let error as ClaudeMathError {
-            solverLog.error("Claude couldn't read the math: \(error.localizedDescription, privacy: .public)")
+        } catch let error as any MathReadError {
+            solverLog.error("The reader couldn't read the math (\(String(describing: type(of: error)), privacy: .public)): \(error.localizedDescription, privacy: .public)")
             note("math-remote", ["error": String(describing: error)])
-            return (.noAnswer(status: status(for: error), reading: nil), false)
-        } catch let error as GeminiMathError {
-            solverLog.error("Gemini couldn't read the math: \(error.localizedDescription, privacy: .public)")
-            note("math-remote", ["error": String(describing: error)])
-            return (.noAnswer(status: status(for: error), reading: nil), false)
-        } catch let error as OllamaMathError {
-            solverLog.error("Ollama couldn't read the math: \(error.localizedDescription, privacy: .public)")
-            note("math-remote", ["error": String(describing: error)])
-            return (.noAnswer(status: status(for: error), reading: nil), false)
+            return (.noAnswer(status: error.writerStatus, reading: nil), false)
         } catch {
             solverLog.error("Math read failed unexpectedly: \(String(reflecting: error), privacy: .public)")
             note("math-remote", ["error": String(reflecting: error)])
@@ -702,7 +693,7 @@ enum MathSolver {
         }
         reading = reading.repairingCopiedIntegrand()
         let verdict = MathRegion.conflict(between: reading, and: region).map { MathVerifier.Verdict.rejected(reason: $0) }
-            ?? MathVerifier.verify(reading.recomputingOnDevice())
+            ?? reading.recomputedAndVerified().verdict
         switch verdict {
         case .verified(let display):
             solverLog.info("Verified \(reading.latex, privacy: .public): \(display.joined(separator: " | "), privacy: .public)")
@@ -728,40 +719,6 @@ enum MathSolver {
             note("math-remote", ["latex": reading.latex, "unchecked": reason])
             // An unreadable picture is usually an "=" in prose, not a problem.
             return (.noAnswer(status: reading.readable ? "No answer I could check" : nil, reading: reading), false)
-        }
-    }
-
-    static func status(for error: ClaudeMathError) -> String {
-        switch error {
-        case .missingKey, .badKey: "Math: API key rejected"
-        case .billing: "Math: check Anthropic billing"
-        case .network(let code, _) where code == URLError.timedOut.rawValue: "Claude didn't answer in time; try again"
-        case .network: "Math needs a connection"
-        case .rateLimited, .overloaded, .server: "Claude is busy; try again"
-        default: "Couldn't read that math"
-        }
-    }
-
-    static func status(for error: GeminiMathError) -> String {
-        switch error {
-        case .missingKey, .badKey: "Math: Gemini key rejected"
-        case .rateLimited(let message) where message.localizedCaseInsensitiveContains("per day") || message.contains("PerDay"):
-            "Gemini's free limit is used up for today"
-        // The free tier allows 15 reads a minute per model; most 429s clear within that minute.
-        case .rateLimited: "Gemini's free limit is reached; try again in a minute"
-        case .http(let status, _, _) where status >= 500: "Gemini is busy; try again in a moment"
-        case .network(let code, _) where code == URLError.timedOut.rawValue: "Gemini didn't answer in time; try again"
-        case .network: "Math needs a connection"
-        default: "Couldn't read that math"
-        }
-    }
-
-    static func status(for error: OllamaMathError) -> String {
-        switch error {
-        case .offline, .network: MathEngine.unreachableHint()
-        case .unauthorized: "Ollama token rejected"
-        case .modelMissing(let model, _): "Ollama needs \(model)"
-        default: "Couldn't read that math"
         }
     }
 }

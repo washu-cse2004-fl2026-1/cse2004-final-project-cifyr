@@ -160,6 +160,23 @@ struct MathOnDeviceTests {
         #expect(pi.recomputingOnDevice() == pi)
     }
 
+    // The solver takes the verdict from recomputedAndVerified rather than verifying the recomputed reading again.
+    @Test func theVerdictComesWithTheRecomputedReading() {
+        let readings = [
+            reading(.evaluate, expression: "sqrt(8)", display: ["2sqrt(2)"], values: ["2sqrt(2)"]),
+            reading(.definiteIntegral, expression: "sin(x)", lower: "0", upper: "pi", display: ["2"], values: ["2"]),
+            reading(.arithmetic, expression: "1/3 + 1/6", display: ["2/3"], values: ["2/3"]),
+            reading(.arithmetic, expression: "1/3 + 1/6", display: ["1/2"], values: ["1/2"]),
+            reading(.evaluate, expression: "sqrt(2)", display: ["1.5"], values: ["1.5"]),
+            reading(.indefiniteIntegral, expression: "2x", display: ["x^2 + C"], values: []),
+        ]
+        for read in readings {
+            let (recomputed, verdict) = read.recomputedAndVerified()
+            #expect(recomputed == read.recomputingOnDevice())
+            #expect(verdict == MathVerifier.verify(read.recomputingOnDevice()), "\(read.expression ?? "")")
+        }
+    }
+
     @Test func arithmeticIsRecomputedExactly() {
         let product = reading(.arithmetic, expression: "123456789*987654321", display: ["121932631112635268"],
                               values: ["121932631112635268"])

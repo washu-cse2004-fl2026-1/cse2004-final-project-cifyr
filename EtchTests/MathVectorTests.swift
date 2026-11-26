@@ -171,12 +171,12 @@ struct MathMisreadGuardTests {
         let reading = MathReading(readable: true, kind: .simplify, latex: "", variable: nil, expression: "(x^2-1)/(x-1)",
                                   equation: nil, lower: nil, upper: nil, matrixOperation: nil, matrices: nil,
                                   answer: .init(displayLines: ["x + 1"], values: [], expression: "x = 1", matrix: nil))
-        let filled = OllamaMathReader.filledIn(reading)
+        let filled = MathReading.filledIn(reading)
         #expect(filled.answer?.expression == "x + 1")
         #expect(MathVerifier.verify(filled) == .verified(display: ["x + 1"]))
         let bothBad = MathReading(readable: true, kind: .simplify, latex: "", variable: nil, expression: "x",
                                   equation: nil, lower: nil, upper: nil, matrixOperation: nil, matrices: nil,
                                   answer: .init(displayLines: ["x = 1"], values: [], expression: "x = 1", matrix: nil))
-        #expect(OllamaMathReader.filledIn(bothBad) == bothBad)
+        #expect(MathReading.filledIn(bothBad) == bothBad)
     }
 }

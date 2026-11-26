@@ -25,8 +25,9 @@ final class HandwritingStore: Sendable {
     let device: String
     private let state: Mutex<HandwritingProfile>
     private let others: Mutex<[String: HandwritingProfile]>
-    // All the hands put together, rebuilt after a lesson or a pull rather than on every tap.
-    private let combined = Mutex<HandwritingProfile?>(nil)
+    // All the hands put together, rebuilt after a lesson or a pull rather than on every tap, with the glyph shapes
+    // worked out from them.
+    private let combined = Mutex<(generation: Int, hand: (profile: HandwritingProfile, shapes: HandwritingShapeCache)?)>((0, nil))
     // Saves happen one at a time and always write the newest profile, so a slow save can't land after a newer one.
     private let saving = Mutex(())
     private let observer: HandwritingObserver
@@ -51,24 +52,36 @@ final class HandwritingStore: Sendable {
     enum LoadOutcome { case loaded, none, setAside, readFailed }
 
     // Every device's hand together: what writes typed text and answers.
-    var profile: HandwritingProfile {
-        if let cached = combined.withLock({ $0 }) { return cached }
-        let own = ownProfile
-        let theirs = others.withLock { $0 }.sorted { $0.key < $1.key }.map(\.value)
-        let merged = HandwritingProfile.merged([own] + theirs)
-        combined.withLock { $0 = merged }
-        return merged
-    }
+    var profile: HandwritingProfile { combinedHand().profile }
     // What this device learned itself, the part it uploads.
     var ownProfile: HandwritingProfile { state.withLock { $0 } }
-    var hand: HandwritingHand? { HandwritingHand(profile) }
+    var hand: HandwritingHand? {
+        let combined = combinedHand()
+        return HandwritingHand(combined.profile, shapes: combined.shapes)
+    }
+
+    private func combinedHand() -> (profile: HandwritingProfile, shapes: HandwritingShapeCache) {
+        let current = combined.withLock { $0 }
+        let generation = current.generation
+        if let cached = current.hand { return cached }
+        let own = ownProfile
+        let theirs = others.withLock { $0 }.sorted { $0.key < $1.key }.map(\.value)
+        let merged = (profile: HandwritingProfile.merged([own] + theirs), shapes: HandwritingShapeCache())
+        // Kept only if nothing was learned or pulled meanwhile, or this older merge would hide it.
+        combined.withLock { if $0.generation == generation { $0.hand = merged } }
+        return merged
+    }
+
+    private func dropCombined() {
+        combined.withLock { $0 = ($0.generation + 1, nil) }
+    }
 
     @discardableResult
     func learn(_ lines: [HandwritingLine]) -> [HandwritingLearnReport] {
         guard !lines.isEmpty else { return [] }
         let reports = state.withLock { profile in lines.map { profile.learn($0) } }
         if reports.contains(where: { !$0.learned.isEmpty }) {
-            combined.withLock { $0 = nil }
+            dropCombined()
             save()
         }
         return reports
@@ -97,7 +110,7 @@ final class HandwritingStore: Sendable {
         storeLog.notice("Resetting the learned hand")
         state.withLock { $0 = HandwritingProfile() }
         others.withLock { $0 = [:] }
-        combined.withLock { $0 = nil }
+        dropCombined()
         save()
         saveOthers()
     }
@@ -148,7 +161,7 @@ final class HandwritingStore: Sendable {
             return
         }
         others.withLock { $0[device] = profile }
-        combined.withLock { $0 = nil }
+        dropCombined()
         storeLog.info("Took device \(device, privacy: .public)'s hand: \(profile.sampleCount) samples of \(profile.glyphCount) characters")
         saveOthers()
     }
@@ -190,7 +203,8 @@ final class HandwritingStore: Sendable {
             return
         }
         saving.withLock { _ in
-            let profile = self.profile
+            // Only this device's own hand: others.json holds the rest, and load() reads this file back as the own hand.
+            let profile = ownProfile
             do {
                 try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
                 let data = try JSONEncoder().encode(profile)

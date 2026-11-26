@@ -1,6 +1,5 @@
 import OSLog
 import PencilKit
-import PDFKit
 import SwiftUI
 
 struct PendingPDFImport: Identifiable, Equatable {
@@ -21,8 +20,6 @@ final class AppStore: ObservableObject {
     // Which guide page each of the notebook's pages shows, by page id, so an update redraws the right ones even after
     // the writer reorders them.
     static let startHerePagesKey = "Etch.StartHerePages"
-    static let practiceNotebookKey = "Etch.PracticeNotebookID"
-    static let practiceVersionKey = "Etch.PracticeSheetVersion"
     static let tourNotebookKey = "Etch.TourNotebookID"
     static let lastImportFolderKey = "Etch.LastImportFolderID"
     static let quickNotesName = "Quick Notes"
@@ -70,7 +67,7 @@ final class AppStore: ObservableObject {
     private var suspendPreparation: (owner: UUID, run: @MainActor () async -> Void)?
     private(set) var suspendTaskID: UIBackgroundTaskIdentifier = .invalid
     private var suspendSaveAgain = false
-    // Bumped when iCloud sync wrote the open notebook's ink underneath the editor, so RootView builds a fresh one.
+    // Bumped when sync wrote the open notebook's ink underneath the editor, so RootView builds a fresh one.
     @Published private(set) var editorGeneration = 0
     // A page the open editor should scroll to: pages a PDF added to the notebook that's already open.
     @Published var pageToReveal: PageReveal?
@@ -120,8 +117,7 @@ final class AppStore: ObservableObject {
             let isFresh = library.notebooks.isEmpty && library.folders.isEmpty
             // There is no home screen; Quick Notes is made on first launch and is where a binder with nothing else opens.
             if !library.notebooks.contains(where: \.isQuickNote) {
-                var quickNote = Notebook.make(name: Self.quickNotesName, paper: .dotted, isQuickNote: true)
-                quickNote.lastOpenedAt = .now
+                let quickNote = Self.makeQuickNote()
                 library.notebooks.append(quickNote)
                 logger.info("Made Quick Notes \(quickNote.id.uuidString, privacy: .public) for a library of \(self.library.notebooks.count - 1) notebooks")
                 // The library read fine, so a failed write here mustn't stop later saves; the next one records it.
@@ -147,7 +143,6 @@ final class AppStore: ObservableObject {
             #if DEBUG
             await seedPerformanceNotebookIfRequested()
             offerSampleImportIfRequested()
-            if UserDefaults.standard.bool(forKey: "EtchOpenPractice") { await openPracticeNotebook() }
             #endif
         } catch {
             libraryLoadFailed = true
@@ -270,10 +265,6 @@ final class AppStore: ObservableObject {
         await persistLibrary(operation: "delete folder \(id.uuidString)")
     }
 
-    func notebookCount(inFolder folderID: UUID) -> Int {
-        library.notebooks.filter { !$0.isQuickNote && $0.folderID == folderID }.count
-    }
-
     func renameNotebook(id: UUID, name: String) async {
         guard let index = library.notebooks.firstIndex(where: { $0.id == id }) else { return }
         let cleanName = name.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -371,8 +362,9 @@ final class AppStore: ObservableObject {
 
     func openNotebook(id: UUID) async {
         guard library.notebooks.contains(where: { $0.id == id }) else { return }
-        // Whatever the last notebook still holds goes to disk before the next one reads anything.
-        await saveUnsavedDrawings(reason: "opening notebook \(id.uuidString)")
+        // Whatever the last notebook still holds goes to disk before the next one reads anything. Its pages are recorded
+        // below with the open time, so library.json is written once.
+        await saveUnsavedDrawings(reason: "opening notebook \(id.uuidString)", whileWriting: true)
         // Looked up again: the library can change while the ink saves.
         guard let index = library.notebooks.firstIndex(where: { $0.id == id }) else {
             logger.error("Notebook \(id.uuidString, privacy: .public) went away while opening it")
@@ -381,13 +373,11 @@ final class AppStore: ObservableObject {
         library.notebooks[index].lastOpenedAt = .now
         selectedNotebookID = id
         UserDefaults.standard.set(id.uuidString, forKey: Self.lastNotebookKey)
-        await persistLibrary(operation: "record recent notebook \(id.uuidString)")
-    }
-
-    func closeNotebook() {
-        selectedNotebookID = nil
-        UserDefaults.standard.removeObject(forKey: Self.lastNotebookKey)
-        Task { await saveUnsavedDrawings(reason: "notebook closed") }
+        if unrecordedSaves.isEmpty {
+            await persistLibrary(operation: "record recent notebook \(id.uuidString)", notifySync: false)
+        } else {
+            await recordSavedPages()
+        }
     }
 
     func lastPageID(for notebookID: UUID) -> UUID? {
@@ -452,9 +442,7 @@ final class AppStore: ObservableObject {
         try await repository.switchLibrary(to: owner, carrying: carrying)
         library = try await repository.loadLibrary()
         if !library.notebooks.contains(where: \.isQuickNote) {
-            var quickNote = Notebook.make(name: Self.quickNotesName, paper: .dotted, isQuickNote: true)
-            quickNote.lastOpenedAt = .now
-            library.notebooks.append(quickNote)
+            library.notebooks.append(Self.makeQuickNote())
             try await writeLibrary()
         }
         selectedFolderID = nil
@@ -596,9 +584,19 @@ final class AppStore: ObservableObject {
         }
         if let quickNote = library.notebooks.first(where: \.isQuickNote) {
             await openNotebook(id: quickNote.id)
-        } else if let id = await createNotebook(name: Self.quickNotesName, paper: .dotted, isQuickNote: true) {
-            await openNotebook(id: id)
+        } else {
+            let quickNote = Self.makeQuickNote()
+            library.notebooks.append(quickNote)
+            await persistLibrary(operation: "make Quick Notes")
+            await openNotebook(id: quickNote.id)
         }
+    }
+
+    // Dotted, and opened now: it's where a binder with nothing else opens.
+    static func makeQuickNote() -> Notebook {
+        var quickNote = Notebook.make(name: quickNotesName, paper: .dotted, isQuickNote: true)
+        quickNote.lastOpenedAt = .now
+        return quickNote
     }
 
     // The tour runs in its own notebook, on a clean page, so practice ink never lands in real notes.
@@ -694,8 +692,8 @@ final class AppStore: ObservableObject {
         let papers: [PaperStyle] = [.ruled, .grid, .dotted, .blank]
         for index in 1..<12 { _ = await addPage(to: id, paper: papers[index % papers.count]) }
         guard let notebookIndex = library.notebooks.firstIndex(where: { $0.id == id }) else { return }
-        for (pageIndex, sheet) in [(3, 0), (7, 1)] {
-            guard let png = PracticeSheet.renderPNG(sheet: sheet),
+        for (pageIndex, guidePage) in [(3, 0), (7, 1)] {
+            guard let png = StartHereGuide.renderPNG(page: guidePage),
                   let filename = try? await repository.saveAsset(png, fileExtension: "png", notebookID: id) else { continue }
             library.notebooks[notebookIndex].pages[pageIndex].backgroundAsset = PageBackgroundAsset(kind: .image, filename: filename, pageIndex: nil)
         }
@@ -720,66 +718,6 @@ final class AppStore: ObservableObject {
         if returnID != selectedNotebookID, library.notebooks.contains(where: { $0.id == returnID }) {
             await openNotebook(id: returnID)
         }
-    }
-
-    // Reopens the practice notebook if it still exists, redrawing its sheets when they've changed.
-    func openPracticeNotebook() async {
-        let defaults = UserDefaults.standard
-        if let rawID = defaults.string(forKey: Self.practiceNotebookKey),
-           let id = UUID(uuidString: rawID),
-           library.notebooks.contains(where: { $0.id == id }) {
-            if defaults.integer(forKey: Self.practiceVersionKey) < PracticeSheet.version {
-                await refreshPracticeSheets(notebookID: id)
-            }
-            logger.info("Opening existing practice notebook \(id.uuidString, privacy: .public)")
-            await openNotebook(id: id)
-            return
-        }
-        let notebook = Notebook.make(name: "Practice")
-        library.notebooks.append(notebook)
-        guard await refreshPracticeSheets(notebookID: notebook.id) else {
-            library.notebooks.removeAll { $0.id == notebook.id }
-            return
-        }
-        defaults.set(notebook.id.uuidString, forKey: Self.practiceNotebookKey)
-        logger.info("Created practice notebook \(notebook.id.uuidString, privacy: .public)")
-        await openNotebook(id: notebook.id)
-    }
-
-    // Draws each practice sheet as a page background, adding pages when there are new sheets. Ink on them is kept.
-    @discardableResult
-    private func refreshPracticeSheets(notebookID: UUID) async -> Bool {
-        for sheet in PracticeSheet.sheets.indices {
-            guard let png = PracticeSheet.renderPNG(sheet: sheet) else {
-                logger.error("Practice sheet \(sheet) rendered no PNG data")
-                presentedError = AppError(title: "Could not create the practice page", message: "The page image could not be drawn.")
-                return false
-            }
-            do {
-                let filename = try await repository.saveAsset(png, fileExtension: "png", notebookID: notebookID)
-                let asset = PageBackgroundAsset(kind: .image, filename: filename, pageIndex: nil)
-                // Looked up after every save: other notebooks can come and go meanwhile.
-                guard let notebookIndex = library.notebooks.firstIndex(where: { $0.id == notebookID }) else {
-                    logger.error("Practice notebook \(notebookID.uuidString, privacy: .public) went away while its sheets were drawn")
-                    return false
-                }
-                if sheet < library.notebooks[notebookIndex].pages.count {
-                    library.notebooks[notebookIndex].pages[sheet].backgroundAsset = asset
-                } else {
-                    var page = NotePage.make(order: sheet)
-                    page.backgroundAsset = asset
-                    library.notebooks[notebookIndex].pages.append(page)
-                }
-            } catch {
-                report("Could not create the practice page", error)
-                return false
-            }
-        }
-        guard let notebookIndex = library.notebooks.firstIndex(where: { $0.id == notebookID }) else { return false }
-        library.notebooks[notebookIndex].updatedAt = .now
-        UserDefaults.standard.set(PracticeSheet.version, forKey: Self.practiceVersionKey)
-        await persistLibrary(operation: "refresh practice sheets")
-        return true
     }
 
     // MARK: Start here
@@ -937,23 +875,39 @@ final class AppStore: ObservableObject {
         library.notebooks[notebookIndex].updatedAt = .now
     }
 
-    func updatePagePaper(notebookID: UUID, pageID: UUID, paper: PaperStyle) async {
+    // Changes the page and stamps it edited, and its notebook too unless `stampsNotebook` is false. False, after logging,
+    // when the notebook or page is gone (looked up at the call, so after any save the caller awaited).
+    @discardableResult
+    private func mutatePage(_ notebookID: UUID, _ pageID: UUID, to what: String, stampsNotebook: Bool = true,
+                            _ change: (inout NotePage) -> Void) -> Bool {
         guard let notebookIndex = library.notebooks.firstIndex(where: { $0.id == notebookID }),
-              let pageIndex = library.notebooks[notebookIndex].pages.firstIndex(where: { $0.id == pageID }) else { return }
-        library.notebooks[notebookIndex].pages[pageIndex].paper = paper
+              let pageIndex = library.notebooks[notebookIndex].pages.firstIndex(where: { $0.id == pageID }) else {
+            logger.error("No page \(pageID.uuidString, privacy: .public) in notebook \(notebookID.uuidString, privacy: .public) to \(what, privacy: .public)")
+            return false
+        }
+        change(&library.notebooks[notebookIndex].pages[pageIndex])
         library.notebooks[notebookIndex].pages[pageIndex].updatedAt = .now
+        if stampsNotebook { library.notebooks[notebookIndex].updatedAt = .now }
+        return true
+    }
+
+    private func page(_ notebookID: UUID, _ pageID: UUID) -> NotePage? {
+        library.notebooks.first { $0.id == notebookID }?.pages.first { $0.id == pageID }
+    }
+
+    // A picture page keeps the picture's shape at `width`, held to 1:3 either way so it can still be written on.
+    nonisolated static func pictureSize(_ pixelSize: CGSize, width: CGFloat) -> PageSize {
+        let ratio = min(max(pixelSize.height / max(pixelSize.width, 1), 1.0 / 3), 3)
+        return PageSize(width: width, height: (width * ratio).rounded())
+    }
+
+    func updatePagePaper(notebookID: UUID, pageID: UUID, paper: PaperStyle) async {
+        guard mutatePage(notebookID, pageID, to: "change paper on", stampsNotebook: false, { $0.paper = paper }) else { return }
         await persistLibrary(operation: "change paper for \(pageID.uuidString)")
     }
 
     func updatePageImages(notebookID: UUID, pageID: UUID, images: [PageImage]) async {
-        guard let notebookIndex = library.notebooks.firstIndex(where: { $0.id == notebookID }),
-              let pageIndex = library.notebooks[notebookIndex].pages.firstIndex(where: { $0.id == pageID }) else {
-            logger.error("No page \(pageID.uuidString, privacy: .public) in notebook \(notebookID.uuidString, privacy: .public) to place images on")
-            return
-        }
-        library.notebooks[notebookIndex].pages[pageIndex].images = images
-        library.notebooks[notebookIndex].pages[pageIndex].updatedAt = .now
-        library.notebooks[notebookIndex].updatedAt = .now
+        guard mutatePage(notebookID, pageID, to: "place images on", { $0.images = images }) else { return }
         await persistLibrary(operation: "update \(images.count) images on \(pageID.uuidString)")
     }
 
@@ -1008,17 +962,10 @@ final class AppStore: ObservableObject {
     func setPageBackgroundImage(notebookID: UUID, pageID: UUID, imageData: Data, fileExtension: String, pixelSize: CGSize) async -> Bool {
         guard library.notebooks.contains(where: { $0.id == notebookID }) else { return false }
         guard let filename = await saveImageAsset(imageData, notebookID: notebookID, fileExtension: fileExtension) else { return false }
-        guard let notebookIndex = library.notebooks.firstIndex(where: { $0.id == notebookID }),
-              let pageIndex = library.notebooks[notebookIndex].pages.firstIndex(where: { $0.id == pageID }) else {
-            logger.error("Page \(pageID.uuidString, privacy: .public) went away while its background \(filename, privacy: .public) was saved")
-            return false
-        }
-        let width = library.notebooks[notebookIndex].pages[pageIndex].size.width
-        let ratio = min(max(pixelSize.height / max(pixelSize.width, 1), 1.0 / 3), 3)
-        library.notebooks[notebookIndex].pages[pageIndex].backgroundAsset = PageBackgroundAsset(kind: .image, filename: filename, pageIndex: nil)
-        library.notebooks[notebookIndex].pages[pageIndex].size = PageSize(width: width, height: (width * ratio).rounded())
-        library.notebooks[notebookIndex].pages[pageIndex].updatedAt = .now
-        library.notebooks[notebookIndex].updatedAt = .now
+        guard mutatePage(notebookID, pageID, to: "set its background \(filename) on, after saving it", {
+            $0.backgroundAsset = PageBackgroundAsset(kind: .image, filename: filename, pageIndex: nil)
+            $0.size = Self.pictureSize(pixelSize, width: $0.size.width)
+        }) else { return false }
         logger.info("Page \(pageID.uuidString, privacy: .public) takes background \(filename, privacy: .public) from a \(Int(pixelSize.width))x\(Int(pixelSize.height)) picture")
         await persistLibrary(operation: "set background of \(pageID.uuidString)")
         return true
@@ -1026,46 +973,55 @@ final class AppStore: ObservableObject {
 
     // Back to plain paper; the picture file stays with the notebook, like a deleted page's ink.
     func clearPageBackground(notebookID: UUID, pageID: UUID) async {
-        guard let notebookIndex = library.notebooks.firstIndex(where: { $0.id == notebookID }),
-              let pageIndex = library.notebooks[notebookIndex].pages.firstIndex(where: { $0.id == pageID }),
-              library.notebooks[notebookIndex].pages[pageIndex].backgroundAsset != nil else { return }
+        guard page(notebookID, pageID)?.backgroundAsset != nil else { return }
         logger.info("Clearing the background of page \(pageID.uuidString, privacy: .public)")
-        library.notebooks[notebookIndex].pages[pageIndex].backgroundAsset = nil
-        library.notebooks[notebookIndex].pages[pageIndex].updatedAt = .now
-        library.notebooks[notebookIndex].updatedAt = .now
+        mutatePage(notebookID, pageID, to: "clear the background of") { $0.backgroundAsset = nil }
         await persistLibrary(operation: "clear background of \(pageID.uuidString)")
     }
 
     // Undoes the page editor's "plain" or "picture": the background the page had, and the shape that went with it.
     // The files stay with the notebook when a background is taken off, so the old one is still there to point at.
     func restorePageBackground(notebookID: UUID, pageID: UUID, asset: PageBackgroundAsset?, size: PageSize) async {
-        guard let notebookIndex = library.notebooks.firstIndex(where: { $0.id == notebookID }),
-              let pageIndex = library.notebooks[notebookIndex].pages.firstIndex(where: { $0.id == pageID }) else {
-            logger.error("No page \(pageID.uuidString, privacy: .public) in notebook \(notebookID.uuidString, privacy: .public) to put background \(asset?.filename ?? "none", privacy: .public) back on")
-            return
-        }
-        logger.info("Putting background \(asset?.filename ?? "none", privacy: .public) back on page \(pageID.uuidString, privacy: .public) at \(Int(size.width))x\(Int(size.height))")
-        library.notebooks[notebookIndex].pages[pageIndex].backgroundAsset = asset
-        library.notebooks[notebookIndex].pages[pageIndex].size = size
-        library.notebooks[notebookIndex].pages[pageIndex].updatedAt = .now
-        library.notebooks[notebookIndex].updatedAt = .now
+        guard mutatePage(notebookID, pageID, to: "put background \(asset?.filename ?? "none") back on", {
+            $0.backgroundAsset = asset
+            $0.size = size
+        }) else { return }
+        logger.info("Put background \(asset?.filename ?? "none", privacy: .public) back on page \(pageID.uuidString, privacy: .public) at \(Int(size.width))x\(Int(size.height))")
         await persistLibrary(operation: "restore background of \(pageID.uuidString)")
     }
 
-    // A PDF page's shape as shown: its crop box, turned by its own rotation, at the notebook's page width.
-    // Read from the CGPDFPage, as the page picture draws it (PaperPictureCache.drawPDFPage): PDFKit's own bounds come
-    // back already turned on iOS but not on the Mac.
-    static func pageSize(for pdfPage: PDFPage) -> PageSize {
-        let turned: CGSize
-        if let page = pdfPage.pageRef {
-            let box = page.getBoxRect(.cropBox)
-            let angle = ((Int(page.rotationAngle) % 360) + 360) % 360
-            turned = angle == 90 || angle == 270 ? CGSize(width: box.height, height: box.width) : box.size
-        } else {
-            turned = pdfPage.bounds(for: .cropBox).size
-        }
+    // A PDF page's shape as shown: its crop box, turned by its own rotation, at the notebook's page width. Read the way
+    // the page picture draws it (PaperPictureCache.drawPDFPage).
+    nonisolated static func pageSize(for page: CGPDFPage) -> PageSize {
+        let box = page.getBoxRect(.cropBox)
+        let angle = ((Int(page.rotationAngle) % 360) + 360) % 360
+        let turned = angle == 90 || angle == 270 ? CGSize(width: box.height, height: box.width) : box.size
         let width = PageSize.portrait.width
         return PageSize(width: width, height: width * turned.height / max(turned.width, 1))
+    }
+
+    enum PDFCheck: Sendable, Equatable {
+        // Page shapes in order (nil for a page that won't open); empty when they weren't asked for.
+        case readable(pageCount: Int, sizes: [PageSize?])
+        case unreadable
+        case locked
+    }
+
+    // What import needs from a PDF. Parsing every page takes a while for a long deck, so importers read it detached.
+    nonisolated static func checkPDF(at url: URL, sizes: Bool) -> PDFCheck {
+        guard let document = CGPDFDocument(url as CFURL) else { return .unreadable }
+        // Opening tries the empty password, so only a PDF with a real one stays locked.
+        guard !document.isEncrypted || document.isUnlocked else { return .locked }
+        let count = document.numberOfPages
+        guard count > 0 else { return .unreadable }
+        // CGPDFDocument pages count from 1.
+        return .readable(pageCount: count, sizes: sizes ? (1...count).map { document.page(at: $0).map(pageSize(for:)) } : [])
+    }
+
+    private func readPDFPages(at url: URL) async -> [PageSize?]? {
+        let check = await Task.detached(priority: .userInitiated) { Self.checkPDF(at: url, sizes: true) }.value
+        guard case .readable(_, let sizes) = reportUnusable(check, url: url) else { return nil }
+        return sizes
     }
 
     // Copies the PDF into the notebook and adds one page per PDF page at `index` (nil: the end), each its own shape.
@@ -1079,7 +1035,7 @@ final class AppStore: ObservableObject {
             logger.error("No notebook \(notebookID.uuidString, privacy: .public) to add \(url.lastPathComponent, privacy: .public) to")
             return []
         }
-        guard let document = readablePDF(at: url) else { return [] }
+        guard let sizes = await readPDFPages(at: url) else { return [] }
         let filename: String
         do {
             filename = try await repository.importAsset(from: url, notebookID: notebookID)
@@ -1092,11 +1048,7 @@ final class AppStore: ObservableObject {
             return []
         }
         let now = Date.now
-        let added: [NotePage] = (0..<document.pageCount).compactMap { pageIndex in
-            guard let pdfPage = document.page(at: pageIndex) else { return nil }
-            return .make(order: 0, size: Self.pageSize(for: pdfPage),
-                         backgroundAsset: PageBackgroundAsset(kind: .pdf, filename: filename, pageIndex: pageIndex), now: now)
-        }
+        let added = Self.pdfPages(sizes, filename: filename, now: now)
         let count = library.notebooks[notebookIndex].pages.count
         let position = min(max(0, index ?? count), count)
         library.notebooks[notebookIndex].pages.insert(contentsOf: added, at: position)
@@ -1373,7 +1325,7 @@ final class AppStore: ObservableObject {
         logger.info("PDF offered for import: \(url.lastPathComponent, privacy: .public), owned copy \(ownsFile)")
         let didAccess = url.startAccessingSecurityScopedResource()
         defer { if didAccess { url.stopAccessingSecurityScopedResource() } }
-        guard let document = readablePDF(at: url) else {
+        guard case .readable(let pageCount, _) = reportUnusable(Self.checkPDF(at: url, sizes: false), url: url) else {
             if ownsFile { removeHandedOverFile(url) }
             return
         }
@@ -1382,25 +1334,35 @@ final class AppStore: ObservableObject {
         pendingImport = PendingPDFImport(
             url: url,
             name: url.deletingPathExtension().lastPathComponent,
-            pageCount: document.pageCount,
+            pageCount: pageCount,
             ownsFile: ownsFile
         )
     }
 
-    // A PDF whose pages can be drawn, or nil after telling the writer why not. A password-locked one opens and counts
-    // its pages but draws none, so it would import as blank sheets.
-    private func readablePDF(at url: URL) -> PDFDocument? {
-        guard let document = PDFDocument(url: url), document.pageCount > 0 else {
+    // Tells the writer why a PDF can't be used. A password-locked one opens and counts its pages but draws none, so it
+    // would import as blank sheets.
+    private func reportUnusable(_ check: PDFCheck, url: URL) -> PDFCheck {
+        switch check {
+        case .readable:
+            break
+        case .unreadable:
             logger.error("PDF at \(url.path, privacy: .public) could not be opened or has no pages")
             presentedError = AppError(title: "Unsupported PDF", message: "\(url.lastPathComponent) could not be read as a PDF document.")
-            return nil
-        }
-        guard !document.isLocked else {
-            logger.error("PDF at \(url.path, privacy: .public) is locked with a password; its \(document.pageCount) pages can't be drawn")
+        case .locked:
+            logger.error("PDF at \(url.path, privacy: .public) is locked with a password; its pages can't be drawn")
             presentedError = AppError(title: "Password-protected PDF", message: "\(url.lastPathComponent) is locked with a password. Save a copy without the password, then add that.")
-            return nil
         }
-        return document
+        return check
+    }
+
+    // One page per PDF page, each its own shape and numbered in order; a page that won't open is left out.
+    private static func pdfPages(_ sizes: [PageSize?], filename: String, now: Date) -> [NotePage] {
+        let pages = sizes.enumerated().compactMap { pageIndex, size in
+            size.map { (pageIndex, $0) }
+        }
+        return pages.enumerated().map { order, page in
+            .make(order: order, size: page.1, backgroundAsset: PageBackgroundAsset(kind: .pdf, filename: filename, pageIndex: page.0), now: now)
+        }
     }
 
     var suggestedImportFolderID: UUID? {
@@ -1473,22 +1435,12 @@ final class AppStore: ObservableObject {
         logger.info("Starting PDF import for \(url.lastPathComponent, privacy: .public)")
         let didAccess = url.startAccessingSecurityScopedResource()
         defer { if didAccess { url.stopAccessingSecurityScopedResource() } }
-        guard let document = readablePDF(at: url) else { return nil }
+        guard let sizes = await readPDFPages(at: url) else { return nil }
         let now = Date.now
         let notebookID = UUID()
         do {
             let filename = try await repository.importAsset(from: url, notebookID: notebookID)
-            var pages: [NotePage] = []
-            for pageIndex in 0..<document.pageCount {
-                guard let pdfPage = document.page(at: pageIndex) else { continue }
-                // The crop box is what's shown and what the page picture draws (PaperPictureCache.drawPDFPage).
-                pages.append(.make(
-                    order: pages.count,
-                    size: Self.pageSize(for: pdfPage),
-                    backgroundAsset: PageBackgroundAsset(kind: .pdf, filename: filename, pageIndex: pageIndex),
-                    now: now
-                ))
-            }
+            let pages = Self.pdfPages(sizes, filename: filename, now: now)
             let notebook = Notebook(
                 id: notebookID,
                 name: name.flatMap { $0.trimmingCharacters(in: .whitespaces).isEmpty ? nil : $0.trimmingCharacters(in: .whitespaces) }
@@ -1520,8 +1472,7 @@ final class AppStore: ObservableObject {
         do {
             let didAccess = url.startAccessingSecurityScopedResource()
             defer { if didAccess { url.stopAccessingSecurityScopedResource() } }
-            let data = try Data(contentsOf: url)
-            guard let prepared = await Task.detached(priority: .userInitiated, operation: { PickedImage.prepare(data) }).value else {
+            guard let prepared = try await Task.detached(priority: .userInitiated, operation: { PickedImage.prepare(try Data(contentsOf: url)) }).value else {
                 report("Could not import \(url.lastPathComponent)", CocoaError(.fileReadCorruptFile))
                 return nil
             }
@@ -1531,11 +1482,9 @@ final class AppStore: ObservableObject {
                 logger.error("Notebook \(notebookID.uuidString, privacy: .public) went away while \(url.lastPathComponent, privacy: .public) was copied")
                 return nil
             }
-            let width = PageSize.portrait.width
-            let ratio = min(max(prepared.pixelSize.height / max(prepared.pixelSize.width, 1), 1.0 / 3), 3)
             let page = NotePage.make(
                 order: library.notebooks[notebookIndex].pages.count,
-                size: PageSize(width: width, height: (width * ratio).rounded()),
+                size: Self.pictureSize(prepared.pixelSize, width: PageSize.portrait.width),
                 backgroundAsset: PageBackgroundAsset(kind: .image, filename: filename, pageIndex: nil)
             )
             logger.info("Image page \(page.id.uuidString, privacy: .public) from \(url.lastPathComponent, privacy: .public): \(Int(prepared.pixelSize.width))x\(Int(prepared.pixelSize.height))")
@@ -1574,11 +1523,12 @@ final class AppStore: ObservableObject {
     }
 
     // Every library save goes through here: the snapshot is numbered as it's taken, on the main actor, so the
-    // repository can drop one that reaches it after a newer one.
-    private func writeLibrary() async throws {
+    // repository can drop one that reaches it after a newer one. `notifySync` false for writes sync has nothing to
+    // send for: its own merge, or the open time, which never syncs.
+    private func writeLibrary(notifySync: Bool = true) async throws {
         librarySequence += 1
         try await repository.saveLibrary(library, sequence: librarySequence)
-        onLocalChange()
+        if notifySync { onLocalChange() }
     }
 
     // Called after every saved change to the library or a page; sync uses it to send edits soon after they're made.
@@ -1586,25 +1536,25 @@ final class AppStore: ObservableObject {
     // The worker told the open notebook's live room it was saved; set by sync to fetch it now.
     var onPeerSaved: () -> Void = {}
 
-    private func persistLibrary(operation: String) async {
+    private func persistLibrary(operation: String, notifySync: Bool = true) async {
         guard !libraryLoadFailed else {
             logger.error("Not saving the library to \(operation, privacy: .public): it failed to load, and saving would overwrite it")
             presentedError = AppError(title: "Library not saved", message: "Your library couldn't be read, so changes to it aren't saved. Restart Etch to try reading it again.")
             return
         }
         do {
-            try await writeLibrary()
+            try await writeLibrary(notifySync: notifySync)
         } catch {
             report("Could not \(operation)", error)
         }
     }
 
-    // MARK: iCloud sync hooks (Etch/Sync)
+    // MARK: Sync hooks (Etch/Sync)
 
     func syncSnapshot(flushingInk: Bool) async throws -> LocalSnapshot {
         // An unread library looks empty; syncing it would read as every notebook deleted.
         guard isLoaded, !libraryLoadFailed else { throw SyncError.libraryNotReady }
-        if flushingInk { await saveUnsavedDrawings(reason: "iCloud sync at a safe point") }
+        if flushingInk { await saveUnsavedDrawings(reason: "sync at a safe point") }
         return LocalSnapshot(library: library, openNotebookID: selectedNotebookID)
     }
 
@@ -1655,8 +1605,11 @@ final class AppStore: ObservableObject {
         var delta: (added: [PKStroke], erased: [UUID])?
         if absorb != nil {
             let before = try await repository.loadDrawing(notebookID: notebookID, pageID: pageID)
-            let shown = (try? before.map { try PKDrawing(data: $0) }) ?? PKDrawing()
-            let change = InkMerge.delta(from: shown, to: try PKDrawing(data: data))
+            // Both decodes and the diff run off the main actor, where a full page's took long enough to drop strokes.
+            var shown = PKDrawing()
+            if let before, let decoded = try? await Self.decoded(before) { shown = decoded }
+            let incoming = try await Self.decoded(data)
+            let change = await Task.detached(priority: .userInitiated) { [shown] in InkMerge.delta(from: shown, to: incoming) }.value
             // Waiting before the file is written, so a save the editor makes meanwhile already carries it.
             if !change.added.isEmpty || !change.erased.isEmpty {
                 delta = change
@@ -1696,16 +1649,16 @@ final class AppStore: ObservableObject {
         for notebook in rebased.notebooks where before[notebook.id] != notebook { changed.insert(notebook.id) }
         let removed = Set(before.keys).subtracting(rebased.notebooks.map(\.id))
         if rebased != library {
-            logger.info("iCloud sync changed \(changed.count) notebooks, removed \(removed.count), folders \(self.library.folders.count) -> \(rebased.folders.count)")
+            logger.info("Sync changed \(changed.count) notebooks, removed \(removed.count), folders \(self.library.folders.count) -> \(rebased.folders.count)")
             library = rebased
-            try await writeLibrary()
+            try await writeLibrary(notifySync: false)
         }
         if let open = selectedNotebookID {
             if removed.contains(open) {
                 logger.info("The open notebook \(open.uuidString, privacy: .public) was deleted on another device; going to Quick Notes")
                 await openQuickNote()
             } else if reloadOpenNotebook, touched.contains(open) || before[open]?.pages.map(\.id) != library.notebooks.first(where: { $0.id == open })?.pages.map(\.id) {
-                logger.info("iCloud sync rewrote the open notebook \(open.uuidString, privacy: .public); rebuilding the editor")
+                logger.info("Sync rewrote the open notebook \(open.uuidString, privacy: .public); rebuilding the editor")
                 editorGeneration &+= 1
             }
         }

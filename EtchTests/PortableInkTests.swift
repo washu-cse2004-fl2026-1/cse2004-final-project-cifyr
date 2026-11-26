@@ -94,6 +94,29 @@ struct PortableInkTests {
         #expect(throws: PortableInk.Failure.unsupportedFormat("etch.ink", 99)) { try future.drawing() }
     }
 
+    @Test func eraserMasksAreKeptToHundredthsOfAPoint() throws {
+        var stroke = Self.stroke(.pen, .black, from: CGPoint(x: 40, y: 300))
+        stroke.mask = UIBezierPath(ovalIn: CGRect(x: 30.123456, y: 280.987654, width: 50.333333, height: 60.777777))
+        let mask = try #require(PortableInk(drawing: PKDrawing(strokes: [stroke])).strokes[0].mask)
+        let values = mask.flatMap(\.values)
+        #expect(!values.isEmpty)
+        #expect(values.allSatisfy { ($0 * 100).rounded() / 100 == $0 }, "\(values.prefix(6))")
+    }
+
+    // Live sending sizes strokes from their point count instead of encoding each twice; the guess must never be short.
+    @Test func aStrokesLiveSizeIsEstimatedHigh() throws {
+        var masked = Self.stroke(.pencil, .red, from: CGPoint(x: 40, y: 300), points: 400)
+        masked.mask = UIBezierPath(ovalIn: CGRect(x: 30.12, y: 280.98, width: 50.33, height: 60.77))
+        for stroke in [Self.stroke(.pen, .black, from: .zero, points: 2), Self.stroke(.pen, .blue, from: .zero),
+                       Self.stroke(.marker, .green, from: .zero, points: 1500), masked] {
+            let single = PKDrawing(strokes: [stroke])
+            let actual = single.dataRepresentation().count * 4 / 3 + (try PortableInk.data(for: single)).count
+            let estimate = LiveSession.estimatedBytes(stroke)
+            #expect(estimate >= actual, "\(stroke.path.count) points: \(estimate) < \(actual)")
+            #expect(estimate <= max(actual * 2, 2000), "\(stroke.path.count) points: \(estimate) vs \(actual)")
+        }
+    }
+
     @Test func steadyChannelsAreOneNumber() {
         let ink = PortableInk(drawing: Self.sample)
         #expect(ink.strokes[0].points.opacity == .constant(1))

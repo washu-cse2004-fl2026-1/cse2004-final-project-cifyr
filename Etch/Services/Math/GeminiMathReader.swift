@@ -71,13 +71,11 @@ struct GeminiMathReader: Sendable {
     // or fail, the rest are tried one at a time. A rejected key or picture stops at once: no model would take it.
     func read(image: Data, hint: MathHint) async throws -> MathReading {
         let started = ContinuousClock.now
-        do {
-            try ClaudeMathReader.validatePNG(image)
-        } catch let ClaudeMathError.invalidImage(reason) {
-            throw GeminiMathError.invalidImage(reason)
-        }
+        try MathPicture.validate(image, as: GeminiMathError.self)
+        // Encoded once: up to five models may be asked for the same picture.
+        let image = image.base64EncodedString()
         let models = self.models
-        Self.logger.info("Gemini math read starting: racing \(models.prefix(2).joined(separator: " and "), privacy: .public), hint \(String(describing: hint), privacy: .public), \(image.count) PNG bytes")
+        Self.logger.info("Gemini math read starting: racing \(models.prefix(2).joined(separator: " and "), privacy: .public), hint \(String(describing: hint), privacy: .public), \(image.count) base64 characters")
         var errors: [Error] = []
         do {
             let launch = Launch()
@@ -183,23 +181,13 @@ struct GeminiMathReader: Sendable {
         }
     }
 
-    private func readOnce(image: Data, hint: MathHint, model: String) async throws -> MathReading {
+    private func readOnce(image: String, hint: MathHint, model: String) async throws -> MathReading {
         let started = ContinuousClock.now
-        let request = makeRequest(image: image, hint: hint, model: model)
-        let data: Data, response: URLResponse
-        do {
-            (data, response) = try await session.data(for: request)
-        } catch let error as URLError {
-            if error.code == .cancelled { throw CancellationError() }
-            Self.logger.error("Network failure asking \(model, privacy: .public): URLError \(error.code.rawValue) \(error.localizedDescription, privacy: .public)")
-            throw GeminiMathError.network(code: error.code.rawValue, message: error.localizedDescription)
-        }
-        guard let http = response as? HTTPURLResponse else {
-            throw GeminiMathError.decoding(reason: "the response wasn't HTTP", raw: String(decoding: data, as: UTF8.self))
-        }
+        let request = makeRequest(base64: image, hint: hint, model: model)
+        let (data, http) = try await MathHTTP.send(request, session: session, as: GeminiMathError.self)
         Self.logger.info("\(model, privacy: .public) answered HTTP \(http.statusCode) in \(String(describing: ContinuousClock.now - started), privacy: .public), \(data.count) bytes")
         guard http.statusCode == 200 else { throw Self.httpError(status: http.statusCode, body: data) }
-        let reading = OllamaMathReader.filledIn(OllamaMathReader.reclassified(try Self.decodeReading(from: data), hint: hint))
+        let reading = try Self.decodeReading(from: data).repaired(for: hint)
         Self.logger.info("\(model, privacy: .public) read it: readable \(reading.readable), kind \(reading.kind.rawValue, privacy: .public)")
         return reading
     }
@@ -217,8 +205,12 @@ struct GeminiMathReader: Sendable {
     }
 
     func makeRequest(image: Data, hint: MathHint, model: String? = nil) -> URLRequest {
+        makeRequest(base64: image.base64EncodedString(), hint: hint, model: model)
+    }
+
+    func makeRequest(base64 image: String, hint: MathHint, model: String? = nil) -> URLRequest {
         let model = model ?? self.model
-        let body = Self.requestBody(image: image, hint: hint, model: model, learner: learner).serialized()
+        let body = Self.requestBody(base64: image, hint: hint, model: model, learner: learner).serialized()
         var request = URLRequest(url: endpoint.appending(path: "\(model):generateContent"), timeoutInterval: timeout)
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "content-type")
@@ -229,13 +221,17 @@ struct GeminiMathReader: Sendable {
     }
 
     static func requestBody(image: Data, hint: MathHint, model: String, learner: String? = nil) -> JSONValue {
+        requestBody(base64: image.base64EncodedString(), hint: hint, model: model, learner: learner)
+    }
+
+    static func requestBody(base64 image: String, hint: MathHint, model: String, learner: String? = nil) -> JSONValue {
         .object([
             ("systemInstruction", .object([("parts", .array([.object([("text", .string(ClaudeMathPrompt.system))])]))])),
             ("contents", .array([
                 .object([
                     ("role", .string("user")),
                     ("parts", .array([
-                        .object([("inlineData", .object([("mimeType", .string("image/png")), ("data", .string(image.base64EncodedString()))]))]),
+                        .object([("inlineData", .object([("mimeType", .string("image/png")), ("data", .string(image))]))]),
                         .object([("text", .string(ClaudeMathPrompt.request(for: hint, learner: learner)))]),
                     ])),
                 ]),

@@ -32,6 +32,23 @@ struct LibraryModelCodingTests {
         #expect(resaved[0]["cover"] == nil, "a notebook saved now has no spine")
     }
 
+    // Every field round-trips, made with the memberwise init the custom decoder no longer hides.
+    @Test func aNotebookRoundTripsWithEveryField() throws {
+        let origin = SharedOrigin(owner: "google.owner", ownerEmail: "o@x.com", role: .view)
+        let notebook = Notebook(id: UUID(), name: "Physics", folderID: UUID(), kind: .pdf, layoutMode: .canvas,
+                                pages: [.make(order: 0, now: fixedDate)], sourcePDFFile: "slides.pdf", isQuickNote: false,
+                                createdAt: fixedDate, updatedAt: fixedDate.addingTimeInterval(60), lastOpenedAt: fixedDate.addingTimeInterval(120),
+                                isShared: true, sharedFrom: origin)
+        #expect(try decode(json(LibrarySnapshot(notebooks: [notebook]))).notebooks == [notebook])
+
+        var stored = try json(LibrarySnapshot(notebooks: [Notebook.make(name: "Older", now: fixedDate)]))
+        var notebooks = try #require(stored["notebooks"] as? [[String: Any]])
+        for key in ["layoutMode", "isShared", "sharedFrom", "lastOpenedAt"] { notebooks[0][key] = nil }
+        stored["notebooks"] = notebooks
+        let older = try #require(try decode(stored).notebooks.first)
+        #expect(older.layoutMode == .pages && !older.isShared && older.sharedFrom == nil, "missing fields take their defaults")
+    }
+
     @Test func folderSavedBeforeColorsDecodesUncolored() throws {
         let folder = NotebookFolder(id: UUID(), name: "School", parentID: nil, createdAt: fixedDate)
         var stored = try json(LibrarySnapshot(folders: [folder]))

@@ -2,9 +2,8 @@ import SwiftUI
 
 // Sync with Etch's own server (cloud/worker), on while the writer is signed in to their Etch account, for a settings
 // page to bind to: Text(sync.statusText); Button("Sync now") { sync.syncNow() }; sync.account for signing in and out.
-// Rounds run at launch, on leaving and returning to the app, a few seconds after an edit, and while open whenever the
-// server's library version (polled every 20 s, free) moves, with a full round every 10 minutes regardless. It replaced
-// iCloud, which never synced on a device: the app is signed by a free team, which can't use iCloud.
+// Rounds run at launch, on leaving and returning to the app, 4 s after the first edit not yet sent, and while open
+// whenever the server's library version (polled every 20 s, free) moves, with a full round every 10 minutes regardless.
 @MainActor
 final class SyncController: ObservableObject {
     static let enabledKey = "etch.sync.server"
@@ -92,14 +91,12 @@ final class SyncController: ObservableObject {
     private let defaults: UserDefaults
     private let periodicInterval: Duration
     private let fullRoundInterval: TimeInterval
-    private let editDelay: Duration
     private let libraryVersion: (@Sendable () async throws -> Int)?
     // The server's version when the last good round began; a poll that finds another one means another device wrote.
     private var syncedVersion: Int?
     private var editSync: Task<Void, Never>?
     private var firstUnsentEdit: Date?
-    private let maxEditWait: Duration = .seconds(4)
-    private let watchesICloud: Bool
+    private let maxEditWait: Duration
     private let libraries: AccountLibraries?
     private let carriedFiles: [URL]
     // Notebooks shared with this account; nil in tests and builds without a server.
@@ -111,18 +108,16 @@ final class SyncController: ObservableObject {
     private var periodic: Task<Void, Never>?
     private var retry: Task<Void, Never>?
     private var lastRoundStarted: Date?
-    private var query: NSMetadataQuery?
-    private var observers: [NSObjectProtocol] = []
     private var backgroundTask: UIBackgroundTaskIdentifier = .invalid
     // Nil in test runs. Signing in turns sync on; signing out turns it off.
     let account: EtchAccount?
 
-    // `engine` nil: test runs, where syncing a throwaway library into the writer's iCloud must never happen.
+    // `engine` nil: test runs, where syncing a throwaway library to the writer's account must never happen.
     // `periodicInterval`: how often an open iPad asks whether the library moved. Each answer is a Worker request and
     // no R2 operation; a round (two list calls, plus the files that changed) runs only when it moved.
-    init(engine: SyncEngine?, defaults: UserDefaults = .standard, periodicInterval: Duration = .seconds(20), watchesICloud: Bool = false,
+    init(engine: SyncEngine?, defaults: UserDefaults = .standard, periodicInterval: Duration = .seconds(20),
          account: EtchAccount? = nil, libraryVersion: (@Sendable () async throws -> Int)? = nil,
-         fullRoundInterval: TimeInterval = 10 * 60, editDelay: Duration = .seconds(8),
+         fullRoundInterval: TimeInterval = 10 * 60, maxEditWait: Duration = .seconds(4),
          libraries: AccountLibraries? = nil, carriedFiles: [URL] = [], shared: SharedSync? = nil) {
         self.shared = shared
         self.engine = engine
@@ -131,10 +126,9 @@ final class SyncController: ObservableObject {
         self.carriedFiles = carriedFiles
         self.libraryVersion = libraryVersion
         self.fullRoundInterval = fullRoundInterval
-        self.editDelay = editDelay
+        self.maxEditWait = maxEditWait
         self.defaults = defaults
         self.periodicInterval = periodicInterval
-        self.watchesICloud = watchesICloud
         let enabled = defaults.bool(forKey: Self.enabledKey)
         isEnabled = enabled
         status = enabled ? .waitingForLibrary : .off
@@ -218,14 +212,14 @@ final class SyncController: ObservableObject {
         return controller
     }
 
-    // An edit was saved: it goes up once the writer pauses, so a burst of strokes is one round, not one each. Someone
-    // writing without a pause still sends within `maxEditWait` of the first edit: waiting for the pause, nothing went
-    // up while they wrote, and the other devices saw nothing until they stopped (found in review, 2026-11-23).
+    // An edit was saved: it goes up `maxEditWait` after the first edit not yet sent, so a burst of strokes is one round,
+    // not one each, and someone writing without a pause still sends every few seconds. Waiting for a pause instead,
+    // the other devices saw nothing until the writer stopped (found in review, 2026-11-23).
     func localChanged(now: Date = .now) {
         guard isEnabled, engine != nil, libraryLoaded else { return }
         let first = firstUnsentEdit ?? now
         firstUnsentEdit = first
-        let wait = Self.editWait(editDelay: editDelay, maxEditWait: maxEditWait, waited: now.timeIntervalSince(first))
+        let wait = Self.editWait(maxEditWait: maxEditWait, waited: now.timeIntervalSince(first))
         editSync?.cancel()
         editSync = Task { [weak self] in
             try? await Task.sleep(for: wait)
@@ -235,9 +229,8 @@ final class SyncController: ObservableObject {
         }
     }
 
-    nonisolated static func editWait(editDelay: Duration, maxEditWait: Duration, waited: TimeInterval) -> Duration {
-        let left = maxEditWait - .milliseconds(Int(waited * 1000))
-        return max(.zero, min(editDelay, left))
+    nonisolated static func editWait(maxEditWait: Duration, waited: TimeInterval) -> Duration {
+        max(.zero, maxEditWait - .milliseconds(Int(waited * 1000)))
     }
 
     func syncNow() {
@@ -297,28 +290,25 @@ final class SyncController: ObservableObject {
             editSync?.cancel()
             while let current = running { await current.value }
             logger.info("Uploading before signing out")
-            let round = Task { try await engine.run(safePoint: true) }
-            running = Task { _ = try? await round.value }
-            status = .syncing
+            let round = Task { await self.runRound(engine: engine, safePoint: true, reason: "signing out") }
+            running = Task { _ = await round.value }
             defer { running = nil }
-            do {
-                var report = try await round.value
-                // Edited while it ran: once more picks those up.
-                if !report.skippedWhileEditing.isEmpty { report = try await engine.run(safePoint: true) }
-                if let shared, let sharedReport = await shared.run(safePoint: true) { report.failures += sharedReport.failures }
-                lastSyncedAt = report.finishedAt
-                defaults.set(report.finishedAt, forKey: Self.lastSyncedKey)
+            var outcome = await round.value
+            // Edited while it ran: once more picks those up.
+            if case .success(let report) = outcome, !report.skippedWhileEditing.isEmpty {
+                outcome = await runRound(engine: engine, safePoint: true, reason: "edited while signing out")
+            }
+            switch outcome {
+            case .failure(let error):
+                logger.error("Not signing out yet: the last upload failed: \(String(reflecting: error), privacy: .public)")
+                return .notUploaded(error.localizedDescription)
+            case .success(let report):
                 guard report.failures.isEmpty, report.waitingForDownload.isEmpty, report.skippedWhileEditing.isEmpty else {
                     let why = report.failures.first ?? "some changes are still on their way"
                     logger.error("Not signing out yet: the last upload didn't finish: \(why, privacy: .public)")
                     status = .failed(why)
                     return .notUploaded(why)
                 }
-                status = .upToDate
-            } catch {
-                logger.error("Not signing out yet: the last upload failed: \(String(reflecting: error), privacy: .public)")
-                status = .failed(error.localizedDescription)
-                return .notUploaded(error.localizedDescription)
             }
         }
         account.signOut()
@@ -333,7 +323,6 @@ final class SyncController: ObservableObject {
             return
         }
         guard isEnabled else { return }
-        startWatching()
         startPeriodic()
         requestSync("launch", safePoint: true)
     }
@@ -374,12 +363,10 @@ final class SyncController: ObservableObject {
                 return
             }
             status = libraryLoaded ? .syncing : .waitingForLibrary
-            startWatching()
             startPeriodic()
             // The first round on: everything here goes up and merges with whatever the server already has.
             requestSync("turned on", safePoint: false)
         } else {
-            stopWatching()
             periodic?.cancel()
             periodic = nil
             retry?.cancel()
@@ -417,7 +404,8 @@ final class SyncController: ObservableObject {
         endBackgroundTask()
     }
 
-    private func runRound(engine: SyncEngine, safePoint: Bool, reason: String) async {
+    @discardableResult
+    private func runRound(engine: SyncEngine, safePoint: Bool, reason: String) async -> Result<SyncReport, Error> {
         lastRoundStarted = .now
         // Read before the round, so a write another device makes during it still shows as a change afterwards.
         let startVersion = try? await libraryVersion?()
@@ -464,19 +452,23 @@ final class SyncController: ObservableObject {
             if report.inkLeftForLater {
                 scheduleRetry(after: .seconds(3), reason: "cloud ink waited for a page to save")
             }
+            return .success(report)
         } catch SyncError.noAccount, WorkerSyncRemote.Failure.signedOut {
             status = .noAccount
             lastError = SyncError.noAccount.localizedDescription
             account?.sessionRejected()
-        } catch SyncError.iCloudUnavailable(let reason) {
+            return .failure(SyncError.noAccount)
+        } catch SyncError.serverUnavailable(let reason) {
             status = .unavailable(reason)
             lastError = reason
+            return .failure(SyncError.serverUnavailable(reason))
         } catch {
             syncedVersion = startVersion
             EventLog.shared.record("sync.error", ["reason": reason, "message": error.localizedDescription, "detail": String(reflecting: error).prefix(1000).description])
             logger.error("Sync round for \(reason, privacy: .public) failed: \(String(reflecting: error), privacy: .public)")
             status = .failed(error.localizedDescription)
             lastError = error.localizedDescription
+            return .failure(error)
         }
     }
 
@@ -521,39 +513,6 @@ final class SyncController: ObservableObject {
                 await self.pollForChanges()
             }
         }
-    }
-
-    // iCloud tells the app about changed files through a metadata query; the account change notice covers signing
-    // in or out while Etch runs.
-    private func startWatching() {
-        guard watchesICloud, query == nil else { return }
-        let query = NSMetadataQuery()
-        query.searchScopes = [NSMetadataQueryUbiquitousDataScope]
-        query.predicate = NSPredicate(format: "%K LIKE '*'", NSMetadataItemFSNameKey)
-        let center = NotificationCenter.default
-        observers.append(center.addObserver(forName: .NSMetadataQueryDidUpdate, object: query, queue: .main) { [weak self] _ in
-            MainActor.assumeIsolated {
-                self?.logger.debug("iCloud reported changed files")
-                self?.scheduleRetry(after: .seconds(5), reason: "iCloud files changed")
-            }
-        })
-        observers.append(center.addObserver(forName: .NSUbiquityIdentityDidChange, object: nil, queue: .main) { [weak self] _ in
-            MainActor.assumeIsolated {
-                self?.logger.notice("iCloud account changed")
-                self?.scheduleRetry(after: .seconds(2), reason: "iCloud account changed")
-            }
-        })
-        if !query.start() {
-            logger.error("The iCloud metadata query didn't start; sync still runs on launch, app switches and every \(String(describing: self.periodicInterval), privacy: .public)")
-        }
-        self.query = query
-    }
-
-    private func stopWatching() {
-        query?.stop()
-        query = nil
-        observers.forEach(NotificationCenter.default.removeObserver)
-        observers = []
     }
 
     private func endBackgroundTask() {

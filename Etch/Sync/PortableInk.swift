@@ -258,7 +258,10 @@ extension PortableInk {
         var commands: [PathCommand] = []
         path.applyWithBlock { element in
             let p = element.pointee.points
-            func xy(_ count: Int) -> [Double] { (0..<count).flatMap { [Double(p[$0].x), Double(p[$0].y)] } }
+            // Hundredths of a point, as the stroke's own x and y are: a full-precision mask was most of an erased page.
+            func xy(_ count: Int) -> [Double] {
+                (0..<count).flatMap { [(Double(p[$0].x) * 100).rounded() / 100, (Double(p[$0].y) * 100).rounded() / 100] }
+            }
             switch element.pointee.type {
             case .moveToPoint: commands.append(PathCommand("M", xy(1)))
             case .addLineToPoint: commands.append(PathCommand("L", xy(1)))

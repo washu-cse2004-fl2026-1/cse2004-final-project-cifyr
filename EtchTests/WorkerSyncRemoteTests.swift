@@ -153,9 +153,22 @@ struct WorkerSyncRemoteTests {
         #expect(FakeEtchServer.requests.isEmpty)
     }
 
-    @Test func aRejectedSessionReadsAsSignedOut() async {
+    // Asking the account first cost every round a GET; the listing says signed out just as well.
+    @Test func aRejectedSessionReadsAsSignedOutFromTheListing() async {
         let remote = remote(token: "stale")
-        #expect(await remote.accountStatus() == .noAccount)
+        #expect(await remote.accountStatus() == .available)
+        #expect(FakeEtchServer.requests.isEmpty, "a session is taken at its word until the server is asked for something")
+        await #expect(throws: WorkerSyncRemote.Failure.signedOut) { try await remote.listFiles() }
+    }
+
+    @Test func aRoundSendsNoAccountRequest() async throws {
+        let remote = remote()
+        let engine = SyncEngine(local: MemoryLocal(LibrarySnapshot()), remote: remote,
+                                stateStore: SyncStateStore(url: FileManager.default.temporaryDirectory.appendingPathComponent("account-\(UUID().uuidString)/state.json")),
+                                deviceName: "A")
+        _ = try await engine.run(safePoint: true)
+        #expect(!FakeEtchServer.requests.isEmpty)
+        #expect(!FakeEtchServer.requests.contains { $0.url?.path == "/v1/account" })
     }
 
     @Test func filesGoUpAndComeBackWithTheirStamps() async throws {
@@ -325,6 +338,51 @@ struct SharedRemoteTests {
         await #expect(throws: WorkerSyncRemote.Failure.self) {
             try await shared.write(Data(), to: "notebooks/\(notebook.uuidString)/drawings/X.drawing")
         }
+    }
+}
+
+// Answers the shared inbox on its own host and counts the reads, apart from FakeEtchServer, which other suites reset.
+final class InboxCounter: URLProtocol {
+    private static let lock = NSLock()
+    nonisolated(unsafe) private static var count = 0
+    static var reads: Int { lock.withLock { count } }
+
+    override class func canInit(with request: URLRequest) -> Bool { request.url?.host == "inbox.etch.test" }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+    override func stopLoading() {}
+    override func startLoading() {
+        if request.url?.path == "/v1/shared" { Self.lock.withLock { Self.count += 1 } }
+        let response = HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!
+        client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+        client?.urlProtocol(self, didLoad: Data(#"{"notebooks":[]}"#.utf8))
+        client?.urlProtocolDidFinishLoading(self)
+    }
+}
+
+@MainActor
+struct SharedInboxThrottleTests {
+    @Test func theInboxIsReadOnceAMinuteExceptAtSafePoints() async {
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [InboxCounter.self]
+        let session = URLSession(configuration: configuration)
+        let base = URL(string: "https://inbox.etch.test")!
+        let cache = SharedInboxCache()
+        let engine = SyncEngine(local: MemoryLocal(LibrarySnapshot()),
+                                remote: WorkerSyncRemote(baseURL: base, session: session, scope: .shared({ await cache.entries })) { "token" },
+                                stateStore: SyncStateStore(url: FileManager.default.temporaryDirectory.appendingPathComponent("inbox-\(UUID().uuidString)/state.json")),
+                                deviceName: "A")
+        let shared = SharedSync(client: WorkerSyncRemote(baseURL: base, session: session) { "token" }, engine: engine, cache: cache,
+                                reconcile: { _ in }, hasSharedNotebooks: { false })
+        let start = Date(timeIntervalSince1970: 1_790_000_000)
+        let before = InboxCounter.reads
+        _ = await shared.run(safePoint: false, now: start)
+        #expect(InboxCounter.reads == before + 1)
+        _ = await shared.run(safePoint: false, now: start.addingTimeInterval(30))
+        #expect(InboxCounter.reads == before + 1, "an edit round within the minute reuses the inbox")
+        _ = await shared.run(safePoint: true, now: start.addingTimeInterval(31))
+        #expect(InboxCounter.reads == before + 2, "a safe point always reads it")
+        _ = await shared.run(safePoint: false, now: start.addingTimeInterval(92))
+        #expect(InboxCounter.reads == before + 3)
     }
 }
 
