@@ -408,7 +408,7 @@ final class LiveSession: ObservableObject {
         send(LiveMessage(t: "page", page: pageID.uuidString))
     }
 
-    // Points of a stroke being drawn, gathered and sent about ten times a second.
+    // Points of a stroke being drawn, gathered and sent about 20 times a second.
     func sendPoints(_ points: [CGPoint], stroke key: String, pageID: UUID, color: UIColor, width: CGFloat, now: Date = .now) {
         var message = pendingPoints[key] ?? LiveMessage(t: "pts", page: pageID.uuidString, s: key, p: [], c: color.hexString, w: Double(width))
         message.p = (message.p ?? []) + points.flatMap { [($0.x * 10).rounded() / 10, ($0.y * 10).rounded() / 10] }
@@ -453,8 +453,7 @@ final class LiveSession: ObservableObject {
             size = 0
         }
         for stroke in strokes {
-            let single = PKDrawing(strokes: [stroke])
-            let bytes = single.dataRepresentation().count * 4 / 3 + ((try? PortableInk.data(for: single).count) ?? 0)
+            let bytes = Self.estimatedBytes(stroke)
             if bytes > Self.maxStrokeBytes {
                 logger.notice("A \(bytes)-byte stroke is too big to send live; it reaches the others by sync")
                 continue
@@ -465,6 +464,17 @@ final class LiveSession: ObservableObject {
         }
         flush()
     }
+
+    // A stroke's share of a message, both forms, from its size alone: encoding each stroke twice just to measure it, then
+    // again in its batch, was four encodes per stroke. Generous per point, so a batch stays under the room's limit.
+    nonisolated static func estimatedBytes(_ stroke: PKStroke) -> Int {
+        var maskElements = 0
+        stroke.mask?.cgPath.applyWithBlock { _ in maskElements += 1 }
+        return 600 + stroke.path.count * bytesPerPoint + maskElements * bytesPerMaskElement
+    }
+
+    nonisolated static let bytesPerPoint = 100
+    nonisolated static let bytesPerMaskElement = 120
 
     func sendErase(_ ids: [UUID], pageID: UUID) {
         guard !ids.isEmpty else { return }
