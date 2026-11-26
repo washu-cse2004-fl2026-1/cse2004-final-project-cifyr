@@ -8,7 +8,7 @@ import UIKit
 @MainActor
 struct PageEditorTests {
     private func makeStore(root: URL? = nil) async -> (AppStore, URL) {
-        let root = root ?? FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        let root = root ?? TestScratch.directory()
         let store = AppStore(repository: NoteRepository(rootURL: root))
         await store.load()
         return (store, root)
@@ -20,7 +20,7 @@ struct PageEditorTests {
 
     // Pages of three shapes: a landscape slide, a tall receipt, and a portrait page turned 90 degrees, which shows wide.
     private func mixedPDF() throws -> URL {
-        let url = FileManager.default.temporaryDirectory.appendingPathComponent("Mixed-\(UUID().uuidString).pdf")
+        let url = TestScratch.uniqueFile("Mixed", fileExtension: "pdf")
         try UIGraphicsPDFRenderer(bounds: CGRect(x: 0, y: 0, width: 792, height: 612)).writePDF(to: url) { context in
             context.beginPage()
             context.beginPage(withBounds: CGRect(x: 0, y: 0, width: 300, height: 900), pageInfo: [:])
@@ -52,7 +52,7 @@ struct PageEditorTests {
     // A page iCloud sync made for the other side of a conflict keeps saying so when pages around it are added, moved
     // or deleted, as sync's own renumbering keeps it.
     @Test func renumberingKeepsAConflictedCopysMark() async throws {
-        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        let root = TestScratch.directory()
         var notebook = Notebook.make(name: "Synced")
         notebook.pages.append(.make(order: 1))
         notebook.pages[1].title = "Page 2" + SyncMerge.conflictSuffix
@@ -141,7 +141,7 @@ struct PageEditorTests {
         let (store, _) = await makeStore()
         let id = try #require(await store.createNotebook(name: "Biology", paper: .ruled))
         let before = pages(store, id).map(\.id)
-        let inbox = FileManager.default.temporaryDirectory.appendingPathComponent("Inbox-\(UUID().uuidString)/Inbox", isDirectory: true)
+        let inbox = TestScratch.directory("Inbox").appendingPathComponent("Inbox", isDirectory: true)
         try FileManager.default.createDirectory(at: inbox, withIntermediateDirectories: true)
         let url = inbox.appendingPathComponent("Lecture 6.pdf")
         try FileManager.default.copyItem(at: try mixedPDF(), to: url)

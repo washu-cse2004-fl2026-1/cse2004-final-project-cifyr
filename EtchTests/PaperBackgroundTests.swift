@@ -36,7 +36,7 @@ struct PaperBackgroundTests {
     }
 
     @Test func picturesRenderAtTheRequestedPixelSize() throws {
-        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("paper-\(UUID().uuidString)", isDirectory: true)
+        let folder = TestScratch.directory("paper")
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         let png = folder.appendingPathComponent("page.png")
         try UIGraphicsImageRenderer(size: CGSize(width: 40, height: 60)).pngData { context in
@@ -57,7 +57,7 @@ struct PaperBackgroundTests {
     }
 
     private func pdf(named name: String, size: CGSize, draw: (CGRect) -> Void, adjust: (PDFPage) -> Void = { _ in }) throws -> URL {
-        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("paper-\(UUID().uuidString)", isDirectory: true)
+        let folder = TestScratch.directory("paper")
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         let drawn = try UIGraphicsPDFRenderer(bounds: CGRect(origin: .zero, size: size)).pdfData { context in
             context.beginPage()

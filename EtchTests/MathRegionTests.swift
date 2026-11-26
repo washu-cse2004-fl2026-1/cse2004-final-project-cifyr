@@ -103,12 +103,9 @@ struct MathRegionTests {
     // Written on the iPad: an integral sign with a tiny 0 against its foot and a 1 over it, "14" with a raised 2, then
     // a small "=". A reader once called it "∫ 14a da"; the limits on the page contradict an indefinite reading.
     @Test func realIntegralLimitsAreSeenOnTheDevice() throws {
-        let url = try #require(Bundle(for: MathFixtureMarker.self).url(forResource: "ipad-integral-limits", withExtension: "drawing"))
-        let strokes = try PKDrawing(data: Data(contentsOf: url)).strokes.sorted { $0.path.creationDate < $1.path.creationDate }
-        let all = records(strokes)
-        let equals = Array(all.suffix(2))
-        let region = try #require(MathRegion.region(leftOf: bounds(equals), equalsStrokes: equals, in: Array(all.dropLast(2))))
-        #expect(region.problem.count == 7, "sign, both limits, 1, two strokes of 4, and the raised 2: \(region.problem.map { $0.bounds.integral }) line \(MathRegion.lineHeight(for: bounds(equals)))")
+        let all = records(try Fixture.strokes("ipad-integral-limits"))
+        let region = try #require(EqualsFixture.region(of: all))
+        #expect(region.problem.count == 7, "sign, both limits, 1, two strokes of 4, and the raised 2: \(region.problem.map { $0.bounds.integral }) line \(MathRegion.lineHeight(for: bounds(Array(all.suffix(2)))))")
         #expect(region.hasIntegralLimits)
 
         func reading(_ kind: MathReading.Kind) -> MathReading {
@@ -148,8 +145,7 @@ struct MathRegionTests {
     // The writer's own ∫₀⁴ x² dx, written zoomed in with red ink: the iPad sent it as pressure-shaped red strokes that
     // closed the raised 2 into a blob the model read as 0. The picture redraws every stroke as an even black line.
     @Test func thePictureRedrawsColoredPenInkAsEvenBlackLines() throws {
-        let url = try #require(Bundle(for: MathFixtureMarker.self).url(forResource: "ipad-raised-two", withExtension: "drawing"))
-        let strokes = try PKDrawing(data: Data(contentsOf: url)).strokes
+        let strokes = try Fixture.drawing("ipad-raised-two").strokes
         #expect(strokes.contains { $0.ink.color.redness > 0.3 }, "the fixture is the writer's red ink")
         let png = try #require(MathRegion.picture(of: strokes))
         let pixels = try #require(RGBAPixels(png: png))
@@ -176,8 +172,6 @@ struct MathRegionTests {
         #expect(MathRegion.region(leftOf: bounds(lone.equals), equalsStrokes: lone.equals, in: farAway + lone.all) == nil)
     }
 }
-
-private final class MathFixtureMarker {}
 
 private extension UIColor {
     var redness: CGFloat {

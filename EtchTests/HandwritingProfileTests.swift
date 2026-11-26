@@ -278,9 +278,7 @@ struct HandwritingProfileTests {
     // MARK: Persistence
 
     private func temporaryURL() -> URL {
-        FileManager.default.temporaryDirectory
-            .appendingPathComponent("EtchHandwriting-\(UUID().uuidString)", isDirectory: true)
-            .appendingPathComponent("profile.json")
+        TestScratch.directory("EtchHandwriting").appendingPathComponent("profile.json")
     }
 
     @Test func theProfileSurvivesARelaunch() throws {
@@ -352,16 +350,9 @@ struct HandwritingProfileTests {
 
 // Real iPad strokes, segmented with labels and by Vision.
 struct HandwritingFixtureTests {
-    private final class FixtureMarker {}
-
-    private func strokes(_ name: String) throws -> [PKStroke] {
-        let url = try #require(Bundle(for: FixtureMarker.self).url(forResource: name, withExtension: "drawing"))
-        return try PKDrawing(data: Data(contentsOf: url)).strokes
-    }
-
     // "pen" written on the iPad Air: the p's tail must land below the baseline, the e and n on it.
     @Test func realPenSegmentsWithItsLabel() throws {
-        let all = try strokes("ipad-air-controls")
+        let all = try Fixture.drawing("ipad-air-controls").strokes
         let pen = all.filter { $0.renderBounds.minX > 450 && $0.renderBounds.maxX < 525 && $0.renderBounds.minY > 425 && $0.renderBounds.maxY < 485 }
         try #require(pen.count == 3, "\(pen.map(\.renderBounds))")
         let line = try #require(HandwritingSegmenter.align(pen.map(HandwritingInk.init), text: "pen", source: .explicit))
@@ -377,7 +368,7 @@ struct HandwritingFixtureTests {
 
     // The "14" of the integral fixture: the 4 is two strokes and must stay one character.
     @Test func realDigitsSegmentWithTheirLabel() throws {
-        let all = try strokes("ipad-integral-limits").sorted { $0.path.creationDate < $1.path.creationDate }
+        let all = try Fixture.strokes("ipad-integral-limits")
         let fourteen = all.filter { $0.renderBounds.minX > 524 && $0.renderBounds.maxX < 572 && $0.renderBounds.minY > 1515 }
         try #require(fourteen.count == 3, "\(fourteen.map(\.renderBounds))")
         let line = try #require(HandwritingSegmenter.align(fourteen.map(HandwritingInk.init), text: "14", source: .verifiedMath))
@@ -390,19 +381,19 @@ struct HandwritingFixtureTests {
 
     // Plain writing, read by Vision once the writer pauses, teaches the hand without any label.
     @Test func pausedWritingIsReadAndLearned() async throws {
-        let all = try strokes("ipad-air-controls")
+        let all = try Fixture.drawing("ipad-air-controls").strokes
         let line = all.filter { $0.renderBounds.maxY < 165 && $0.renderBounds.minX > 120 && $0.renderBounds.maxX < 410 }
         let loop = InkGestureSynthesizer.loop(around: CGRect(x: 120, y: 110, width: 280, height: 50))
         let store = HandwritingStore(url: nil, observeIdle: .milliseconds(50))
         store.observe(line + [loop], pageID: UUID())
         // Vision can take a minute or more on a busy simulator (50-100 s seen); the wait ends as soon as it's done.
-        for _ in 0..<4500 where store.profile.sampleCount == 0 { try await Task.sleep(for: .milliseconds(20)) }
+        await waitUntil(timeout: .seconds(90)) { store.profile.sampleCount > 0 }
         #expect(store.profile.sampleCount > 0, "Vision's confident reading of the line taught the hand")
         #expect(HandwritingObserver.writing(in: (line + [loop]).map(HandwritingInk.init)).count == line.count, "the loop isn't writing")
     }
 
     @Test func visionReadsAndSegmentsRealWriting() throws {
-        let all = try strokes("ipad-air-controls")
+        let all = try Fixture.drawing("ipad-air-controls").strokes
         let pen = all.filter { $0.renderBounds.minX > 450 && $0.renderBounds.maxX < 525 && $0.renderBounds.minY > 425 && $0.renderBounds.maxY < 485 }
         let lines = HandwritingSegmenter.transcribe(pen.map(HandwritingInk.init), minimumConfidence: 0.3)
         print("HANDWRITING-VISION pen -> \(lines.map(\.text))")
@@ -417,10 +408,6 @@ struct HandwritingFixtureTests {
 
 @MainActor
 struct HandwritingSessionTests {
-    private func waitUntil(_ condition: () -> Bool) async {
-        for _ in 0..<200 where !condition() { try? await Task.sleep(for: .milliseconds(20)) }
-    }
-
     @Test func aConfirmedSumTeachesTheHandItsDigits() async throws {
         let store = HandwritingStore(url: nil, observeIdle: .seconds(60))
         let harness = GestureHarness(recognizer: DelayedRecognizer(text: "12+7", delay: .milliseconds(10)))
@@ -506,9 +493,7 @@ struct HandwritingSampleImages {
     @Test func renderRealHand() throws {
         #if DEBUG
         guard let folder = ProcessInfo.processInfo.environment["ETCH_HAND_DIR"] else { return }
-        final class Marker {}
-        let url = try #require(Bundle(for: Marker.self).url(forResource: "ipad-air-controls", withExtension: "drawing"))
-        let page = try PKDrawing(data: Data(contentsOf: url)).strokes
+        let page = try Fixture.drawing("ipad-air-controls").strokes
         let heights = page.map { $0.renderBounds.height }.sorted()
         let writing = page.filter { $0.renderBounds.height <= heights[heights.count / 2] * 3 && $0.renderBounds.width < 120 }
         var profile = HandwritingProfile()
@@ -609,7 +594,7 @@ struct HandwritingSyncTests {
     }
 
     private func engine(_ name: String, _ remote: MemoryRemote, hand: HandwritingStore) -> SyncEngine {
-        let state = FileManager.default.temporaryDirectory.appendingPathComponent("hand-sync-\(UUID().uuidString)/state.json")
+        let state = TestScratch.directory("hand-sync").appendingPathComponent("state.json")
         return SyncEngine(local: MemoryLocal(LibrarySnapshot()), remote: remote, stateStore: SyncStateStore(url: state), deviceName: name,
                           handwriting: hand)
     }
@@ -656,7 +641,7 @@ struct HandwritingSyncTests {
     }
 
     @Test func anotherDevicesHandIsKeptAcrossARelaunch() throws {
-        let url = FileManager.default.temporaryDirectory.appendingPathComponent("EtchHandwriting-\(UUID().uuidString)", isDirectory: true)
+        let url = TestScratch.directory("EtchHandwriting")
             .appendingPathComponent("profile.json")
         let ipad = HandwritingStore(url: nil, device: "IPAD")
         try taught(ipad, lessons: SyntheticHand.lessons.prefix(2), seed: 7)
@@ -670,7 +655,7 @@ struct HandwritingSyncTests {
 
     // profile.json once held every device's hand merged, so a relaunch uploaded the iPad's letters as the phone's own.
     @Test func theSavedHandIsOnlyThisDevicesOwn() throws {
-        let url = FileManager.default.temporaryDirectory.appendingPathComponent("EtchHandwriting-\(UUID().uuidString)", isDirectory: true)
+        let url = TestScratch.directory("EtchHandwriting")
             .appendingPathComponent("profile.json")
         let ipad = HandwritingStore(url: nil, device: "IPAD")
         try taught(ipad, lessons: SyntheticHand.lessons.prefix(4), seed: 7)

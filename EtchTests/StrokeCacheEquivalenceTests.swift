@@ -10,7 +10,7 @@ import UIKit
 struct StrokeCacheEquivalenceTests {
     @Test(arguments: Array(UInt64(1)...4))
     func boundsCacheFindsWhatRenderBoundsFinds(seed: UInt64) {
-        var random = StoreFuzzTests.SeededRandom(state: seed)
+        var random = SeededRandom(state: seed)
         var strokes = Self.page(strokes: 400, random: &random).strokes
         var cache = StrokeBoundsCache()
         for round in 0..<4 {
@@ -45,7 +45,7 @@ struct StrokeCacheEquivalenceTests {
     // session with its caches ends every gesture where one without them does.
     @Test(arguments: Array(UInt64(1)...4))
     func gesturesEndTheSameWithAndWithoutCaches(seed: UInt64) async {
-        var random = StoreFuzzTests.SeededRandom(state: seed &* 7_919)
+        var random = SeededRandom(state: seed &* 7_919)
         let page = Self.page(strokes: 350, random: &random)
         let cached = GestureHarness(recognizer: DelayedRecognizer(text: "", delay: .zero))
         let plain = GestureHarness(recognizer: DelayedRecognizer(text: "", delay: .zero))
@@ -91,7 +91,7 @@ struct StrokeCacheEquivalenceTests {
     private static let written = Date().addingTimeInterval(-1_000_000)
 
     // Each kind of gesture the changed paths judge, in turn, at random places on and off the page's writing.
-    private static func gesture(step: Int, start: Date, random: inout StoreFuzzTests.SeededRandom) -> (name: String, strokes: [[PKStroke]]) {
+    private static func gesture(step: Int, start: Date, random: inout SeededRandom) -> (name: String, strokes: [[PKStroke]]) {
         let later = start.addingTimeInterval(20)
         let inWriting = CGPoint(x: CGFloat.random(in: 80...1_100, using: &random), y: CGFloat.random(in: 120...700, using: &random))
         let open = CGPoint(x: CGFloat.random(in: 80...900, using: &random), y: CGFloat.random(in: 1_100...1_400, using: &random))
@@ -138,7 +138,7 @@ struct StrokeCacheEquivalenceTests {
     }
 
     // A page of writing in rows with gaps, some of it moved by transforms, like a page after moves and resizes.
-    private static func page(strokes count: Int, random: inout StoreFuzzTests.SeededRandom) -> PKDrawing {
+    private static func page(strokes count: Int, random: inout SeededRandom) -> PKDrawing {
         let phrases = ["the quick brown fox", "membrane transport", "x = 4", "notes on signals", "fig 3"]
         var strokes: [PKStroke] = []
         while strokes.count < count {

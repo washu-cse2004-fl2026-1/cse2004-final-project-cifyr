@@ -7,16 +7,6 @@ import UIKit
 // offered like the others (dashed outline, "Tap to ...", nothing until the tap), keeps the circled word draggable, and
 // takes the word off the page as one undo step. None is taken from a near miss: they're all ordinary words in notes.
 
-private actor HintLog {
-    private(set) var hints: [MathHint] = []
-    func add(_ hint: MathHint) { hints.append(hint) }
-}
-
-@MainActor
-private func waitUntil(_ condition: () -> Bool) async {
-    for _ in 0..<200 where !condition() { try? await Task.sleep(for: .milliseconds(20)) }
-}
-
 // Circles `text` written at (120, 200), as the recognizer reads it, and checks what every circled command shares: the
 // offer, the label, the draggable word.
 @MainActor
@@ -193,7 +183,7 @@ struct RenameWordTests {
 
     // What a circled "new notebook" or "rename" ends in, in the store.
     @Test func theStoreRenamesAndMakesNotebooksBesideTheOpenOne() async throws {
-        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        let root = TestScratch.directory()
         let repository = NoteRepository(rootURL: root)
         let store = AppStore(repository: repository)
         await store.load()

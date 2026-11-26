@@ -66,7 +66,7 @@ struct LearnerProfileTests {
 
 struct LearnerStoreTests {
     private func directory() -> URL {
-        FileManager.default.temporaryDirectory.appendingPathComponent("learner-tests-\(UUID().uuidString)", isDirectory: true)
+        TestScratch.directory("learner-tests")
     }
 
     @Test func whatsLearnedIsThereAfterARelaunch() {
@@ -135,7 +135,7 @@ struct LearnerStoreTests {
 
 struct LearnerSyncTests {
     private func device(_ name: String, _ remote: MemoryRemote, learner: LearnerStore) -> SyncEngine {
-        let state = FileManager.default.temporaryDirectory.appendingPathComponent("learner-sync-\(UUID().uuidString)/state.json")
+        let state = TestScratch.directory("learner-sync").appendingPathComponent("state.json")
         return SyncEngine(local: MemoryLocal(LibrarySnapshot()), remote: remote, stateStore: SyncStateStore(url: state), deviceName: name, learner: learner)
     }
 
@@ -332,10 +332,6 @@ struct LearnerSessionTests {
         harness.session.environment.mathReader = { { _, _ in reading } }
         harness.session.environment.learner = learner
         return harness
-    }
-
-    private func waitUntil(_ condition: () -> Bool) async {
-        for _ in 0..<200 where !condition() { try? await Task.sleep(for: .milliseconds(20)) }
     }
 
     // Writes "x3=" and asks for the answer, with Explain unless `explains` is false; returns the problem's strokes.
@@ -548,9 +544,4 @@ struct LearnerSessionTests {
         }
         #expect(lines == ["Paris"], "no \"?\": the writer chose to see the reader's word answers as given")
     }
-}
-
-private actor HintLog {
-    var hints: [MathHint] = []
-    func add(_ hint: MathHint) { hints.append(hint) }
 }

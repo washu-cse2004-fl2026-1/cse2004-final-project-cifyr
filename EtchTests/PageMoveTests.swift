@@ -21,7 +21,7 @@ struct PageMoveTests {
         let history = EditorHistoryController()
         let defaults = UserDefaults(suiteName: "EtchTests-\(UUID().uuidString)")!
         let session = InkGestureSession(tools: InkToolState(defaults: defaults), history: history, recognizer: InkGestureTextRecognizer(),
-                                        trace: InkGestureTrace(defaults: defaults, fileURL: FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID()).jsonl")))
+                                        trace: InkGestureTrace(defaults: defaults, fileURL: TestScratch.uniqueFile(fileExtension: "jsonl")))
         var environment = InkGestureSession.Environment(
             drawing: { pages.drawings[$0] ?? PKDrawing() },
             applyDrawing: { drawing, page in pages.drawings[page] = drawing },

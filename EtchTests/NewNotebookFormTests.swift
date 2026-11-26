@@ -5,7 +5,7 @@ import Testing
 @MainActor
 struct NewNotebookFormTests {
     private func makeStore() async -> AppStore {
-        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        let root = TestScratch.directory()
         let store = AppStore(repository: NoteRepository(rootURL: root))
         await store.load()
         return store

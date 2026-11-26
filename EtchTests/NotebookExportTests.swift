@@ -7,7 +7,7 @@ import UIKit
 @MainActor
 struct NotebookExportTests {
     private func makeStore() async -> AppStore {
-        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        let root = TestScratch.directory()
         let store = AppStore(repository: NoteRepository(rootURL: root))
         await store.load()
         return store
@@ -141,7 +141,7 @@ struct NotebookExportTests {
     // An export opens an imported PDF once for all its pages; each page must still show its own slide.
     @Test func exportedPDFPagesKeepTheirOwnSlides() async throws {
         let store = await makeStore()
-        let source = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID().uuidString).pdf")
+        let source = TestScratch.uniqueFile(fileExtension: "pdf")
         try UIGraphicsPDFRenderer(bounds: CGRect(x: 0, y: 0, width: 792, height: 612)).writePDF(to: source) { context in
             for number in 1...4 {
                 context.beginPage()
@@ -187,7 +187,7 @@ struct NotebookExportTests {
     // A page turned a quarter clockwise exports turned, as it shows: its top left corner at the top right.
     @Test func aRotatedPDFPageExportsAsItShows() async throws {
         let store = await makeStore()
-        let url = FileManager.default.temporaryDirectory.appendingPathComponent("turned-\(UUID().uuidString).pdf")
+        let url = TestScratch.uniqueFile("turned", fileExtension: "pdf")
         let drawn = UIGraphicsPDFRenderer(bounds: CGRect(x: 0, y: 0, width: 400, height: 600)).pdfData { context in
             context.beginPage()
             UIColor.red.setFill()

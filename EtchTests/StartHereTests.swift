@@ -15,7 +15,7 @@ struct StartHereTests {
     }
 
     private func newRoot() -> URL {
-        FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        TestScratch.directory()
     }
 
     @Test func everyGuidePageDrawsAtThePageSize() throws {

@@ -39,7 +39,7 @@ struct HandwritingBackfillTests {
     }
 
     private func doneURL() -> URL {
-        FileManager.default.temporaryDirectory.appending(path: "etch-backfill-\(UUID().uuidString)/backfilled.json")
+        TestScratch.directory("etch-backfill").appending(path: "backfilled.json")
     }
 
     @Test func eachPageTeachesTheHandOnceAcrossLaunches() async {
@@ -95,7 +95,7 @@ struct HandwritingBackfillTests {
     // Found in review: when an old hand was set aside (a version bump), its done list stayed, so the new hand never
     // read the pages it was learned from.
     @Test func pagesAreReadAgainForAHandThatStartedFresh() async throws {
-        let folder = FileManager.default.temporaryDirectory.appending(path: "etch-fresh-\(UUID().uuidString)")
+        let folder = TestScratch.directory("etch-fresh")
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         let profileURL = folder.appending(path: "profile.json")
         let url = folder.appending(path: "backfilled.json")
@@ -122,7 +122,7 @@ struct HandwritingBackfillTests {
     // Found in review: a hand file that couldn't be read at launch (still locked, say) loaded as empty and the next save
     // replaced it.
     @Test func aHandThatCouldntBeReadIsntSavedOver() throws {
-        let folder = FileManager.default.temporaryDirectory.appending(path: "etch-locked-\(UUID().uuidString)")
+        let folder = TestScratch.directory("etch-locked")
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         let url = folder.appending(path: "profile.json")
         var learned = HandwritingProfile()

@@ -69,8 +69,7 @@ struct PortableInkTests {
     }
 
     @Test func aRealPageRoundTripsAndStaysSmall() throws {
-        let file = try #require(Bundle(for: PortableInkFixtureMarker.self).url(forResource: "ipad-attempt-24", withExtension: "drawing"))
-        let original = try PKDrawing(data: Data(contentsOf: file))
+        let original = try Fixture.drawing("ipad-attempt-24")
         let data = try PortableInk.data(for: original)
         let back = try PortableInk.drawing(from: data)
         #expect(back.strokes.count == original.strokes.count)
@@ -137,5 +136,3 @@ struct PortableInkTests {
         return stride(from: 0, to: x.count, by: 4).filter { i in (0..<4).contains { abs(Int(x[i + $0]) - Int(y[i + $0])) > 24 } }.count
     }
 }
-
-private final class PortableInkFixtureMarker {}

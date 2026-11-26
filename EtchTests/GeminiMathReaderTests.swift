@@ -132,7 +132,7 @@ private final class GeminiFixtureMarker {}
 // A key copied into the container from the Mac becomes the Gemini key, and the file doesn't linger.
 struct DroppedGeminiKeyTests {
     @Test func aDroppedKeyMovesIntoTheKeychainAndSwitchesMathToGemini() throws {
-        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("etch-key-\(UUID().uuidString)")
+        let folder = TestScratch.directory("etch-key")
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         let file = folder.appendingPathComponent("gemini-key")
         try "  test-gemini-key\n".write(to: file, atomically: true, encoding: .utf8)

@@ -124,7 +124,7 @@ struct LibraryModelCodingTests {
 
     @MainActor
     @Test func storeColorsAFolderAndKeepsItAcrossALoad() async throws {
-        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        let root = TestScratch.directory()
         let store = AppStore(repository: NoteRepository(rootURL: root))
         await store.load()
         let folderID = try #require(await store.createFolder(name: "Lab"))

@@ -2,16 +2,6 @@ import Foundation
 import Testing
 @testable import Etch
 
-private func isRejected(_ verdict: MathVerifier.Verdict) -> Bool {
-    if case .rejected = verdict { return true }
-    return false
-}
-
-private func isUnverifiable(_ verdict: MathVerifier.Verdict) -> Bool {
-    if case .unverifiable = verdict { return true }
-    return false
-}
-
 struct MathLimitTests {
     private func limit(_ expression: String, at point: String, display: [String], values: [String]) -> MathReading {
         MathReading(readable: true, kind: .limit, latex: "", variable: "x", expression: expression, equation: nil, lower: point,

@@ -9,16 +9,6 @@ private func matrixReading(_ operation: MathReading.MatrixOperation, _ matrices:
                 answer: .init(displayLines: display, values: values, expression: nil, matrix: matrix))
 }
 
-private func isRejected(_ verdict: MathVerifier.Verdict) -> Bool {
-    if case .rejected = verdict { return true }
-    return false
-}
-
-private func isUnverifiable(_ verdict: MathVerifier.Verdict) -> Bool {
-    if case .unverifiable = verdict { return true }
-    return false
-}
-
 struct MathVectorOperationTests {
     @Test func dotProducts() {
         let rows = [[["1", "2", "3"]], [["4", "5", "6"]]]

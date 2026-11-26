@@ -186,7 +186,7 @@ struct SyncDevice {
 
     init(_ name: String, _ remote: any SyncRemote, _ library: LibrarySnapshot = LibrarySnapshot()) {
         local = MemoryLocal(library)
-        stateURL = FileManager.default.temporaryDirectory.appendingPathComponent("sync-tests-\(UUID().uuidString)/state.json")
+        stateURL = TestScratch.directory("sync-tests").appendingPathComponent("state.json")
         engine = SyncEngine(local: local, remote: remote, stateStore: SyncStateStore(url: stateURL), deviceName: name)
     }
 
@@ -1050,7 +1050,7 @@ struct SyncMergeTests {
 
 struct FileSyncRemoteTests {
     private func temporaryFolder() -> URL {
-        FileManager.default.temporaryDirectory.appendingPathComponent("file-remote-\(UUID().uuidString)", isDirectory: true)
+        TestScratch.directory("file-remote")
     }
 
     @Test func listsFilesAndPlaceholdersByTheirRealPaths() async throws {
@@ -1087,7 +1087,7 @@ struct FileSyncRemoteTests {
 @MainActor
 struct AppStoreSyncTests {
     private func temporaryFolder(_ name: String) -> URL {
-        FileManager.default.temporaryDirectory.appendingPathComponent("\(name)-\(UUID().uuidString)", isDirectory: true)
+        TestScratch.directory(name)
     }
 
     private func engine(for store: AppStore, repository: NoteRepository, cloud: URL, name: String) -> SyncEngine {
@@ -1183,13 +1183,13 @@ struct AppStoreSyncTests {
         let controller = SyncController(engine: engine, defaults: defaults)
         controller.libraryDidLoad()
         controller.isEnabled = true
-        try await waitUntil { controller.status == .upToDate }
+        #expect(await waitUntil(timeout: .seconds(5)) { controller.status == .upToDate })
 
         let before = controller.lastSyncedAt
         let added = Notebook.make(name: "Written meanwhile", now: day)
         await local.add(added)
         controller.peerSaved()
-        try await waitUntil { controller.lastSyncedAt != before && controller.status == .upToDate }
+        #expect(await waitUntil(timeout: .seconds(5)) { controller.lastSyncedAt != before && controller.status == .upToDate })
         #expect(try await remote.document(added.id) != nil, "a peer's save started a round at once")
     }
 
@@ -1224,12 +1224,12 @@ struct AppStoreSyncTests {
 
         controller.isEnabled = true
         #expect(defaults.bool(forKey: SyncController.enabledKey))
-        try await waitUntil { controller.status == .noAccount }
+        #expect(await waitUntil(timeout: .seconds(5)) { controller.status == .noAccount })
         #expect(controller.statusText.contains("Sign in with Google"))
 
         await remote.setAccount(.available)
         controller.syncNow()
-        try await waitUntil { controller.status == .upToDate }
+        #expect(await waitUntil(timeout: .seconds(5)) { controller.status == .upToDate })
         #expect(controller.lastSyncedAt != nil)
         let id = await local.library.notebooks[0].id
         #expect(try await remote.document(id) != nil)
@@ -1237,13 +1237,6 @@ struct AppStoreSyncTests {
         controller.isEnabled = false
         #expect(controller.status == .off)
         #expect(!defaults.bool(forKey: SyncController.enabledKey))
-    }
-
-    private func waitUntil(_ condition: () -> Bool) async throws {
-        for _ in 0..<200 where !condition() {
-            try await Task.sleep(for: .milliseconds(25))
-        }
-        #expect(condition())
     }
 }
 
@@ -1414,7 +1407,7 @@ struct ScopedSyncTests {
         theirs.sharedFrom = origin
         let local = MemoryLocal(LibrarySnapshot(notebooks: [mine, theirs]))
         let engine = SyncEngine(local: ScopedSyncLocal(base: local, sharedOnly: false), remote: remote,
-                                stateStore: SyncStateStore(url: FileManager.default.temporaryDirectory.appendingPathComponent("scoped-\(UUID().uuidString)/s.json")),
+                                stateStore: SyncStateStore(url: TestScratch.directory("scoped").appendingPathComponent("s.json")),
                                 deviceName: "A")
         try await engine.run(safePoint: true)
         #expect(await remote.data(SyncPaths.notebook(mine.id)) != nil)
@@ -1434,7 +1427,7 @@ struct ScopedSyncTests {
         let local = MemoryLocal(LibrarySnapshot(notebooks: [mine]))
         let origins = [shared.id: origin]
         let engine = SyncEngine(local: ScopedSyncLocal(base: local, sharedOnly: true, origins: { origins }), remote: ownerRemote,
-                                stateStore: SyncStateStore(url: FileManager.default.temporaryDirectory.appendingPathComponent("scoped-\(UUID().uuidString)/s.json")),
+                                stateStore: SyncStateStore(url: TestScratch.directory("scoped").appendingPathComponent("s.json")),
                                 deviceName: "B", mergesAllInk: true)
         try await engine.run(safePoint: true)
         let library = await local.library

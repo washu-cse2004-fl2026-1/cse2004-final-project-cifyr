@@ -339,14 +339,10 @@ struct InkMathSafetyTests {
 @MainActor
 struct InkMathWriterFractionTests {
     @Test func theWritersDivisionSignIsOneMark() throws {
-        let url = try #require(Bundle(for: InkMathFixtureMarker.self).url(forResource: "ipad-attempt-24", withExtension: "drawing"))
-        let strokes = try PKDrawing(data: Data(contentsOf: url)).strokes.sorted { $0.path.creationDate < $1.path.creationDate }
-        let records = strokes.map(InkGestureSession.record(for:))
+        let records = try Fixture.strokes("ipad-attempt-24").map(InkGestureSession.record(for:))
         let equals = Array(records.suffix(2)).reduce(CGRect.null) { $0.union($1.bounds) }
         let expression = try #require(InkMath.fraction(leftOf: equals, in: Array(records.dropLast(2))))
         #expect(InkMath.markCount(of: expression.numerator) == 5, "3, x, 4, ÷, 1")
         #expect(InkMath.markCount(of: expression.denominator) == 1)
     }
 }
-
-private final class InkMathFixtureMarker {}

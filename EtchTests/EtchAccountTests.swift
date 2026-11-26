@@ -194,7 +194,7 @@ struct EtchAccountTests {
         let remote = MemoryRemote()
         await remote.setAccount(.noAccount)
         let engine = SyncEngine(local: MemoryLocal(LibrarySnapshot()), remote: remote,
-                                stateStore: SyncStateStore(url: FileManager.default.temporaryDirectory.appendingPathComponent("acct-\(UUID().uuidString)/s.json")),
+                                stateStore: SyncStateStore(url: TestScratch.directory("acct").appendingPathComponent("s.json")),
                                 deviceName: "Test")
         let defaults = try #require(UserDefaults(suiteName: "EtchAccountTests-\(UUID().uuidString)"))
         let controller = SyncController(engine: engine, defaults: defaults, account: account)
@@ -234,12 +234,8 @@ struct AccountSwitchTests {
 
     private func engine(_ local: MemoryLocal, _ remote: MemoryRemote) -> SyncEngine {
         SyncEngine(local: local, remote: remote,
-                   stateStore: SyncStateStore(url: FileManager.default.temporaryDirectory.appendingPathComponent("switch-\(UUID().uuidString)/s.json")),
+                   stateStore: SyncStateStore(url: TestScratch.directory("switch").appendingPathComponent("s.json")),
                    deviceName: "Test")
-    }
-
-    private func waitUntil(_ condition: () async -> Bool) async throws {
-        for _ in 0..<300 where !(await condition()) { try await Task.sleep(for: .milliseconds(10)) }
     }
 
     @Test func whoOwnsTheLibraryDecidesWhatSigningInDoes() {
@@ -261,7 +257,7 @@ struct AccountSwitchTests {
         controller.libraryDidLoad()
 
         try account.save(EtchSession(token: "t", userID: "google.b", email: "b@x.com"))
-        try await waitUntil { controller.isEnabled }
+        await waitUntil(timeout: .seconds(3)) { controller.isEnabled }
         #expect(calls.switched == ["google.b"])
         #expect(controller.isEnabled)
         controller.isEnabled = false
@@ -280,7 +276,7 @@ struct AccountSwitchTests {
         controller.libraryDidLoad()
 
         try account.save(EtchSession(token: "t", userID: "google.b", email: nil))
-        try await waitUntil { controller.accountProblem != nil }
+        await waitUntil(timeout: .seconds(3)) { controller.accountProblem != nil }
         #expect(!controller.isEnabled)
         #expect(controller.accountProblem?.contains("don't mix") == true)
         #expect(await remote.writes.isEmpty, "nothing went to the new account")
@@ -295,7 +291,7 @@ struct AccountSwitchTests {
         let controller = SyncController(engine: nil, defaults: defaults, account: account, libraries: hooks(calls))
         controller.libraryDidLoad()
         try account.save(EtchSession(token: "t", userID: "google.a", email: nil))
-        try await waitUntil { controller.isEnabled }
+        await waitUntil(timeout: .seconds(3)) { controller.isEnabled }
         #expect(calls.claimed == ["google.a"])
         #expect(calls.switched.isEmpty)
     }
@@ -310,7 +306,7 @@ struct AccountSwitchTests {
         let local = MemoryLocal(LibrarySnapshot())
         let controller = SyncController(engine: engine(local, remote), defaults: defaults, account: account)
         controller.libraryDidLoad()
-        try await waitUntil { controller.status == .upToDate }
+        await waitUntil(timeout: .seconds(3)) { controller.status == .upToDate }
         // Written just before signing out: the edit's own round is seconds away.
         let notebook = Notebook.make(name: "Last minute")
         await local.add(notebook)
@@ -347,7 +343,7 @@ struct AccountSwitchTests {
 // The files behind switching: one library per account on this iPad, moved aside and back, never merged.
 struct AccountLibraryFilesTests {
     @Test func eachAccountsLibraryComesBackAsItWasLeft() async throws {
-        let documents = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        let documents = TestScratch.directory()
         let root = documents.appendingPathComponent("Etch Library", isDirectory: true)
         let state = documents.appendingPathComponent("Support/state.json")
         let repository = NoteRepository(rootURL: root)
@@ -379,7 +375,7 @@ struct AccountLibraryFilesTests {
 
     @MainActor
     @Test func theAppOpensTheOtherAccountsLibrary() async throws {
-        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true).appendingPathComponent("Etch Library")
+        let root = TestScratch.directory().appendingPathComponent("Etch Library")
         let repository = NoteRepository(rootURL: root)
         let store = AppStore(repository: repository)
         await store.load()

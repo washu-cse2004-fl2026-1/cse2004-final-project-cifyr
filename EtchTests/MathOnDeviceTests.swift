@@ -26,16 +26,6 @@ private func reading(
     )
 }
 
-private func isUnverifiable(_ verdict: MathVerifier.Verdict) -> Bool {
-    if case .unverifiable = verdict { return true }
-    return false
-}
-
-private func isRejected(_ verdict: MathVerifier.Verdict) -> Bool {
-    if case .rejected = verdict { return true }
-    return false
-}
-
 struct MathFormatTests {
     @Test(arguments: [
         (1.0 / 3, "1/3"), (-3.5, "-7/2"), (4.925940001, "4.92594"), (196.0, "196"), (0.0, "0"), (-12.0, "-12"),

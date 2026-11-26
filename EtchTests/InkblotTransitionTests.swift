@@ -12,16 +12,6 @@ struct InkblotTransitionTests {
         }
     }
 
-    /// Polls so the main run loop keeps turning for the display link; fails instead of hanging.
-    private func waitUntil(timeout: TimeInterval = 3, _ condition: () -> Bool) async -> Bool {
-        let deadline = Date().addingTimeInterval(timeout)
-        while !condition() {
-            if Date() > deadline { return false }
-            try? await Task.sleep(for: .milliseconds(10))
-        }
-        return true
-    }
-
     @Test func easingStartsAtZeroEndsAtOneAndNeverGoesBack() {
         #expect(InkblotMath.eased(0) == 0)
         #expect(abs(InkblotMath.eased(1) - 1) < 1e-9)
@@ -178,7 +168,7 @@ struct InkblotTransitionTests {
         controller.run(snapshot: image(), duration: 5) { completed = true }
         #expect(controller.style == .crossfade)
 
-        #expect(await waitUntil(timeout: 2) { completed }, "the 5 s request is replaced by a short fade")
+        #expect(await waitUntil(timeout: .seconds(2)) { completed }, "the 5 s request is replaced by a short fade")
         #expect(Date().timeIntervalSince(start) < 1.5)
         #expect(!controller.isActive)
     }

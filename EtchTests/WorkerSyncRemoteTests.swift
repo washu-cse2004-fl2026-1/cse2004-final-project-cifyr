@@ -164,7 +164,7 @@ struct WorkerSyncRemoteTests {
     @Test func aRoundSendsNoAccountRequest() async throws {
         let remote = remote()
         let engine = SyncEngine(local: MemoryLocal(LibrarySnapshot()), remote: remote,
-                                stateStore: SyncStateStore(url: FileManager.default.temporaryDirectory.appendingPathComponent("account-\(UUID().uuidString)/state.json")),
+                                stateStore: SyncStateStore(url: TestScratch.directory("account").appendingPathComponent("state.json")),
                                 deviceName: "A")
         _ = try await engine.run(safePoint: true)
         #expect(!FakeEtchServer.requests.isEmpty)
@@ -369,7 +369,7 @@ struct SharedInboxThrottleTests {
         let cache = SharedInboxCache()
         let engine = SyncEngine(local: MemoryLocal(LibrarySnapshot()),
                                 remote: WorkerSyncRemote(baseURL: base, session: session, scope: .shared({ await cache.entries })) { "token" },
-                                stateStore: SyncStateStore(url: FileManager.default.temporaryDirectory.appendingPathComponent("inbox-\(UUID().uuidString)/state.json")),
+                                stateStore: SyncStateStore(url: TestScratch.directory("inbox").appendingPathComponent("state.json")),
                                 deviceName: "A")
         let shared = SharedSync(client: WorkerSyncRemote(baseURL: base, session: session) { "token" }, engine: engine, cache: cache,
                                 reconcile: { _ in }, hasSharedNotebooks: { false })
@@ -405,7 +405,7 @@ struct WebEditTests {
     // As the app syncs with Etch's server: every page merges stroke by stroke.
     private func device(_ name: String, _ session: URLSession, _ library: LibrarySnapshot = LibrarySnapshot()) -> (local: MemoryLocal, engine: SyncEngine) {
         let local = MemoryLocal(library)
-        let state = FileManager.default.temporaryDirectory.appendingPathComponent("web-edit-tests-\(UUID().uuidString)/state.json")
+        let state = TestScratch.directory("web-edit-tests").appendingPathComponent("state.json")
         return (local, SyncEngine(local: local, remote: remote(session), stateStore: SyncStateStore(url: state), deviceName: name, mergesAllInk: true))
     }
 

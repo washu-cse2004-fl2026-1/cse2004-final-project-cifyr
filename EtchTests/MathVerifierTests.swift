@@ -49,16 +49,6 @@ private func isVerified(_ verdict: MathVerifier.Verdict) -> Bool {
     return false
 }
 
-private func isRejected(_ verdict: MathVerifier.Verdict) -> Bool {
-    if case .rejected = verdict { return true }
-    return false
-}
-
-private func isUnverifiable(_ verdict: MathVerifier.Verdict) -> Bool {
-    if case .unverifiable = verdict { return true }
-    return false
-}
-
 private func reason(_ verdict: MathVerifier.Verdict) -> String {
     switch verdict {
     case .verified: ""
