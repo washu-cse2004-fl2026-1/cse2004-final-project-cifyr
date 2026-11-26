@@ -254,8 +254,10 @@ extension PagedNotebookCanvasContainerView {
     }
 
     // Picture backgrounds near the screen get pixels for the current zoom; far ones keep a small stand-in. Page ink near
-    // the screen takes the settled zoom (NotebookCanvasLayout.pageTakesRenderZoom).
-    private func updatePictureDetail() {
+    // the screen takes the settled zoom (NotebookCanvasLayout.pageTakesRenderZoom). A scroll frame looks only at pages
+    // within `detailReach` screens and the ones that just left; past that reach both rules give the same answer at any
+    // distance, which each page got as it left. A zoom or a new layout looks at every page.
+    func updatePictureDetail(scrolling: Bool = false) {
         let zoom = scrollView.zoomScale
         guard zoom > 0 else { return }
         let screenScale = window?.screen.scale ?? traitCollection.displayScale
@@ -267,12 +269,34 @@ extension PagedNotebookCanvasContainerView {
         )
         // Re-zooming PencilKit's canvas under a live stroke drops ink; pages catch up after the lift.
         let rendersInk = mode == .pages && !isPencilDown
-        for surface in pageViews.values {
+        let reach = visible.insetBy(dx: 0, dy: -visible.height * Self.detailReach)
+        let reached = pageFramesInOrder.map { NotebookCanvasLayout.indices(of: $0, overlappingRowsOf: reach) }
+        let surfaces: [NotebookPageSurfaceView]
+        if scrolling, let reached, let last = detailRange {
+            let looked = (min(reached.lowerBound, last.lowerBound)..<max(reached.upperBound, last.upperBound))
+                .clamped(to: orderedPageIDs.indices)
+            surfaces = looked.compactMap { pageViews[orderedPageIDs[$0]] }
+            // Pages that left while the Pencil was down are still owed their render zoom.
+            detailRange = rendersInk ? reached : looked
+        } else {
+            surfaces = Array(pageViews.values)
+            detailRange = rendersInk ? reached : nil
+        }
+        for surface in surfaces {
             surface.paperView.pictureScale = NotebookCanvasLayout.pictureScale(pageFrame: surface.frame, visible: visible, zoom: zoom, screenScale: screenScale)
             if rendersInk, NotebookCanvasLayout.pageTakesRenderZoom(pageFrame: surface.frame, visible: visible, current: surface.requestedRenderZoom, target: targetRenderZoom) {
                 surface.setRenderZoom(targetRenderZoom)
             }
         }
+    }
+
+    // How many screens above and below the visible area pictureScale and pageTakesRenderZoom tell pages apart.
+    static let detailReach: CGFloat = 4
+
+    // The pages' frames in order, top to bottom, when the layout matches the pages shown; nil for an endless canvas.
+    var pageFramesInOrder: [CGRect]? {
+        guard mode == .pages, let frames = currentLayout?.pageFrames, frames.count == orderedPageIDs.count else { return nil }
+        return frames
     }
 
     func updatePageCreationPull() {
@@ -362,7 +386,6 @@ extension PagedNotebookCanvasContainerView {
         )
     }
 
-    // A pinch can carry the offset past the content's edge, which UIKit then jumps back from; a drag rubber-bands.
     // Where the view is: enough to redraw what was on screen at any moment. Scrolls are sampled at most 8 times a
     // second; their start and end are always kept.
     func logViewport(_ kind: String, throttled: Bool = false, extra: [String: Any] = [:]) {
@@ -380,6 +403,7 @@ extension PagedNotebookCanvasContainerView {
         EventLog.shared.record(kind, event)
     }
 
+    // A pinch can carry the offset past the content's edge, which UIKit then jumps back from; a drag rubber-bands.
     private func clampZoomOverscroll() {
         let minimumX = -scrollView.contentInset.left
         let maximumX = max(
@@ -403,7 +427,9 @@ extension PagedNotebookCanvasContainerView {
         // bounds.midY already includes the offset; adding contentOffset again picked a page below the middle, which
         // shorter (landscape PDF) pages made the wrong page.
         let visibleCenterY = scrollView.bounds.midY / scrollView.zoomScale
-        let nearestID = orderedPageIDs.min { leftID, rightID in
+        let nearestID = pageFramesInOrder.map { frames in
+            NotebookCanvasLayout.nearest(in: frames, toMidY: visibleCenterY).map { orderedPageIDs[$0] }
+        } ?? orderedPageIDs.min { leftID, rightID in
             guard let left = pageViews[leftID], let right = pageViews[rightID] else { return false }
             return abs(left.frame.midY - visibleCenterY) < abs(right.frame.midY - visibleCenterY)
         }
@@ -456,7 +482,7 @@ extension PagedNotebookCanvasContainerView: UIScrollViewDelegate {
             clampZoomOverscroll()
         }
         updateActivePage()
-        updatePictureDetail()
+        updatePictureDetail(scrolling: true)
         updatePageCreationPull()
         onViewportChanged()
     }

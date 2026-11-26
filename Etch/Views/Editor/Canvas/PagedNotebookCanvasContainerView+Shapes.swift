@@ -112,7 +112,7 @@ extension PagedNotebookCanvasContainerView {
     // The Pencil landed on a shape's handle: the touch drags the handle instead of writing.
     func pencilGrabsShapeHandle(at location: CGPoint) -> Bool {
         guard configuration.kind == .pen || configuration.kind == .highlighter, liveShape == nil,
-              let surface = pageViews.values.first(where: { $0.bounds.contains($0.convert(location, from: self)) }) else { return false }
+              let surface = self.surface(at: location) else { return false }
         let point = surface.convert(location, from: self)
         guard onShapeHandleBegan(surface.pageID, point, Self.handleReach / max(scrollView.zoomScale, 0.1)) else { return false }
         // Switching the page's drawing recognizer off and on cancels the stroke it began for this touch.

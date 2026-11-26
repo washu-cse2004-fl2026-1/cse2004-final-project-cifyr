@@ -24,6 +24,8 @@ final class PagedNotebookCanvasContainerView: UIView {
     let scrollView = NotebookScrollView()
     let contentView = NotebookContentView()
     var pageViews: [UUID: NotebookPageSurfaceView] = [:]
+    // What each surface was last given. SwiftUI hands every page back on each pass; one that's unchanged is skipped.
+    var appliedPages: [UUID: NotebookCanvasPage] = [:]
     // Canvas mode: the page points the scroll view can currently reach, and the zoom the page opens at.
     var canvasExtent: CGRect?
     var canvasHomeZoom: CGFloat = 1
@@ -45,7 +47,6 @@ final class PagedNotebookCanvasContainerView: UIView {
     let logger = Logger(subsystem: "com.cadenwarren.etch", category: "canvas")
     var lastPencilTouch: PencilTouchObserver.Touch?
     var holdPreviewViews: [UIView] = []
-    var holdPreviewLayers: [CALayer] = []
     // The strokes a scratch-out being drawn is fading, so the preview is redrawn only when that changes.
     var scratchPreview: Set<UUID> = []
     // Page ink bounds for that check, which runs every 120 ms while a scribble is drawn.
@@ -117,6 +118,8 @@ final class PagedNotebookCanvasContainerView: UIView {
     var lastViewportLog: TimeInterval = 0
     // The zoom ink renders at once the page is at rest; pages take it as they come near the screen.
     var targetRenderZoom: CGFloat = 1
+    // The pages the last picture-detail pass found within reach of the screen, by index; nil asks for every page.
+    var detailRange: Range<Int>?
 
     override var undoManager: UndoManager? { undoBridge }
     // Two- and three-finger taps are Etch's undo and redo; the system's three-finger gestures would undo a second time.
@@ -328,13 +331,19 @@ final class PagedNotebookCanvasContainerView: UIView {
         let pageIDs = Set(pages.map(\.id))
         pageViews.keys.filter { !pageIDs.contains($0) }.forEach { id in
             pageViews.removeValue(forKey: id)?.removeFromSuperview()
+            appliedPages[id] = nil
         }
 
+        // A page given as it was last time, under the same mode and tool, and still showing that drawing (the canvas or
+        // the app may have changed it since) has nothing to apply.
+        let sameSettings = mode == self.mode && configuration == self.configuration
         var addedPages: [NotebookPageSurfaceView] = []
         for item in pages {
             let isNew = pageViews[item.id] == nil
             let surface = pageViews[item.id] ?? makePageSurface(id: item.id)
             if isNew, currentLayout != nil { addedPages.append(surface) }
+            pageViews[item.id] = surface
+            if sameSettings, appliedPages[item.id] == item, surface.isShowing(item.drawing) { continue }
             surface.isEndless = mode == .canvas
             surface.update(
                 page: item.page,
@@ -345,18 +354,26 @@ final class PagedNotebookCanvasContainerView: UIView {
                 isLoaded: item.isLoaded
             )
             surface.imagesView.update(item.liveImages ?? item.page.images, urls: item.imageURLs)
-            pageViews[item.id] = surface
+            appliedPages[item.id] = item
         }
 
         let terminalPageChanged = orderedPageIDs.last != pages.last?.id
-        orderedPageIDs = pages.map(\.id)
+        let ids = pages.map(\.id)
+        let sizes = pages.map { $0.page.size.cgSize }
+        // The layout comes from the pages' order and sizes alone.
+        let relayout = currentLayout == nil || mode != self.mode || ids != orderedPageIDs || sizes != pageSizes
+        orderedPageIDs = ids
         self.mode = mode
         self.configuration = configuration
-        pageSizes = pages.map { $0.page.size.cgSize }
+        pageSizes = sizes
         scrollView.alwaysBounceVertical = mode == .pages
         updateScrollIndicator()
         configureFingerInput()
-        layoutPageSurfaces(items: pages)
+        if relayout {
+            layoutPageSurfaces(items: pages)
+            // Pages that moved, came or went start from what the whole notebook needs; scroll frames then keep it.
+            updatePictureDetail()
+        }
 
         if terminalPageChanged {
             lastRequestedTerminalPageID = nil
@@ -371,9 +388,27 @@ final class PagedNotebookCanvasContainerView: UIView {
         return convert(pageRect, from: surface)
     }
 
+    // Outlines are converted on every scroll frame they show; one map from page to view points, worked out from three
+    // points, costs far less than converting each point through the view tree.
     func viewPaths(for pagePaths: [[CGPoint]], on pageID: UUID) -> [[CGPoint]] {
         guard let surface = pageViews[pageID] else { return [] }
-        return pagePaths.map { path in path.map { convert($0, from: surface) } }
+        let origin = convert(CGPoint.zero, from: surface)
+        let unitX = convert(CGPoint(x: 1, y: 0), from: surface)
+        let unitY = convert(CGPoint(x: 0, y: 1), from: surface)
+        let pageToView = CGAffineTransform(a: unitX.x - origin.x, b: unitX.y - origin.y, c: unitY.x - origin.x, d: unitY.y - origin.y,
+                                           tx: origin.x, ty: origin.y)
+        return pagePaths.map { path in path.map { $0.applying(pageToView) } }
+    }
+
+    // The page whose sheet holds a point in this view's points.
+    func surface(at point: CGPoint) -> NotebookPageSurfaceView? {
+        orderedPageIDs.lazy.compactMap { self.pageViews[$0] }.first { $0.bounds.contains($0.convert(point, from: self)) }
+    }
+
+    // The page a PencilKit canvas belongs to, if it's still one of this notebook's.
+    func surface(for canvasView: PKCanvasView) -> NotebookPageSurfaceView? {
+        guard let surface = (canvasView as? EtchCanvasView)?.surface, pageViews[surface.pageID] === surface else { return nil }
+        return surface
     }
 
     private func livePoints(_ points: [CGPoint], ended: Bool) {
@@ -385,7 +420,7 @@ final class PagedNotebookCanvasContainerView: UIView {
         }
         guard configuration.kind == .pen || configuration.kind == .highlighter, let first = points.first else { return }
         if livePointsPage == nil {
-            livePointsPage = pageViews.values.first { $0.bounds.contains($0.convert(first, from: self)) }?.pageID
+            livePointsPage = surface(at: first)?.pageID
         }
         guard let page = livePointsPage else { return }
         let converted = points.compactMap { pagePoint(for: $0, on: page) }
@@ -433,7 +468,6 @@ final class PagedNotebookCanvasContainerView: UIView {
     var testZoomApplied = false
     #endif
 
-    // Each surface sets its own drawing policy when its configuration changes (surface.update).
     // An endless canvas has no length for an indicator to show.
     func updateScrollIndicator() {
         let shows = mode == .pages && !hidesIndicatorForWriting

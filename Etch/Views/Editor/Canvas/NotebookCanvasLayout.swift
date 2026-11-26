@@ -100,6 +100,31 @@ struct NotebookCanvasLayout: Equatable {
         )
     }
 
+    // The run of frames that reach into `area`'s rows, for frames laid out top to bottom without overlapping.
+    static func indices(of frames: [CGRect], overlappingRowsOf area: CGRect) -> Range<Int> {
+        let first = firstIndex(in: frames) { $0.maxY >= area.minY }
+        return first..<max(first, firstIndex(in: frames) { $0.minY > area.maxY })
+    }
+
+    // The frame whose middle is nearest `y`, the upper one on a tie, for frames laid out top to bottom.
+    static func nearest(in frames: [CGRect], toMidY y: CGFloat) -> Int? {
+        guard !frames.isEmpty else { return nil }
+        let below = firstIndex(in: frames) { $0.midY >= y }
+        guard below > 0 else { return 0 }
+        guard below < frames.count else { return frames.count - 1 }
+        return abs(frames[below - 1].midY - y) <= abs(frames[below].midY - y) ? below - 1 : below
+    }
+
+    // Binary search for the first frame passing a test that fails, then passes, going down the frames.
+    private static func firstIndex(in frames: [CGRect], where passes: (CGRect) -> Bool) -> Int {
+        var low = 0, high = frames.count
+        while low < high {
+            let middle = (low + high) / 2
+            if passes(frames[middle]) { high = middle } else { low = middle + 1 }
+        }
+        return low
+    }
+
     // At 0.05 the writer lost their notes on the iPad: ink shrank to specks, one pen stroke spanned 14,000 points, and
     // deleting it crashed. A quarter still shows a few sheets at once with the writing legible as lines.
     static let canvasMinimumZoom: CGFloat = 0.25

@@ -25,26 +25,37 @@ final class EtchCanvasView: PKCanvasView {
         suppressSystemMenus()
     }
 
+    // PencilKit adds subviews as ink is drawn; once all four of its taps are found and off, none is looked for again.
     override func didAddSubview(_ subview: UIView) {
         super.didAddSubview(subview)
-        suppressSystemMenus()
+        if !systemTapsOff { suppressSystemMenus() }
     }
+
+    private(set) var systemTapsOff = false
+    // The page this canvas draws, so a delegate callback finds it without searching every page.
+    weak var surface: NotebookPageSurfaceView?
 
     func suppressSystemMenus() {
         var removed = 0
+        var off: Set<String> = []
         func walk(_ view: UIView) {
             for interaction in view.interactions where interaction is UIEditMenuInteraction {
                 view.removeInteraction(interaction)
                 removed += 1
             }
-            for recognizer in view.gestureRecognizers ?? [] where recognizer.isEnabled && Self.systemTapNames.contains(recognizer.name ?? "") {
-                recognizer.isEnabled = false
-                removed += 1
+            for recognizer in view.gestureRecognizers ?? [] {
+                guard let name = recognizer.name, Self.systemTapNames.contains(name) else { continue }
+                if recognizer.isEnabled {
+                    recognizer.isEnabled = false
+                    removed += 1
+                }
+                off.insert(name)
             }
             view.subviews.forEach(walk)
         }
         walk(self)
-        if removed > 0 { Logger(subsystem: "com.cadenwarren.etch", category: "canvas").debug("Turned off \(removed) PencilKit menu interactions and taps") }
+        systemTapsOff = off.count == Self.systemTapNames.count
+        if removed > 0 { NotebookPageSurfaceView.logger.debug("Turned off \(removed) PencilKit menu interactions and taps") }
     }
 }
 
@@ -53,6 +64,7 @@ final class NotebookPageSurfaceView: UIView, UIPencilInteractionDelegate {
     let paperView = PaperBackgroundView()
     let imagesView = PlacedImagesView()
     let canvasView: PKCanvasView = EtchCanvasView()
+    static let logger = Logger(subsystem: "com.cadenwarren.etch", category: "canvas")
     var isApplyingDrawing = false
     var drawingAtInteractionStart: PKDrawing? {
         didSet {
@@ -104,6 +116,7 @@ final class NotebookPageSurfaceView: UIView, UIPencilInteractionDelegate {
         canvasView.showsHorizontalScrollIndicator = false
         addSubview(canvasView)
 
+        (canvasView as? EtchCanvasView)?.surface = self
         let pencilInteraction = UIPencilInteraction()
         pencilInteraction.delegate = self
         canvasView.addInteraction(pencilInteraction)
@@ -218,7 +231,7 @@ final class NotebookPageSurfaceView: UIView, UIPencilInteractionDelegate {
             || abs(offset.x - (area.minX + inkShift) * zoom) > 0.5 || abs(offset.y - (area.minY + inkShift) * zoom) > 0.5
         if rezooms || windowMoves {
             let change = rezooms ? "zoom \(canvasView.zoomScale) -> \(zoom)" : "window moved to \(area.debugDescription)"
-            Logger(subsystem: "com.cadenwarren.etch", category: "canvas").notice("Page \(self.pageID.uuidString, privacy: .public) canvas \(change, privacy: .public); \(self.canvasView.drawing.strokes.count) strokes")
+            Self.logger.debug("Page \(self.pageID.uuidString, privacy: .public) canvas \(change, privacy: .public)")
             coverRedraw(reason: rezooms ? "zoom \(canvasView.zoomScale) -> \(zoom)" : "canvas window moved")
         }
         if canvasView.zoomScale != zoom || canvasView.minimumZoomScale != zoom || canvasView.maximumZoomScale != zoom {
@@ -301,7 +314,7 @@ final class NotebookPageSurfaceView: UIView, UIPencilInteractionDelegate {
         still.center = convert(CGPoint(x: area.midX, y: area.midY), from: canvasView)
         insertSubview(still, belowSubview: canvasView)
         redrawCover = still
-        Logger(subsystem: "com.cadenwarren.etch", category: "canvas").debug("Page \(self.pageID.uuidString, privacy: .public) redraws (\(reason, privacy: .public)); covering \(onScreen.debugDescription, privacy: .public) until it's done")
+        Self.logger.debug("Page \(self.pageID.uuidString, privacy: .public) redraws (\(reason, privacy: .public)); covering \(onScreen.debugDescription, privacy: .public) until it's done")
         redrawCoverTimeout?.cancel()
         let started = ContinuousClock.now
         redrawCoverTimeout = Task { @MainActor [weak self] in
@@ -317,7 +330,7 @@ final class NotebookPageSurfaceView: UIView, UIPencilInteractionDelegate {
                 guard Self.redrawFinished(elapsed: elapsed, blankTiles: blank, inkShown: inkShown, inkBefore: inkBefore) else { continue }
                 let done = elapsed < Self.redrawMaximumHold
                 if !done {
-                    Logger(subsystem: "com.cadenwarren.etch", category: "canvas").notice("Page \(self.pageID.uuidString, privacy: .public) not redrawn after \(elapsed, privacy: .public) (\(blank) blank tiles, ink \(inkShown ?? -1) of \(inkBefore ?? -1)); uncovering anyway")
+                    Self.logger.notice("Page \(self.pageID.uuidString, privacy: .public) not redrawn after \(elapsed, privacy: .public) (\(blank) blank tiles, ink \(inkShown ?? -1) of \(inkBefore ?? -1)); uncovering anyway")
                 }
                 EventLog.shared.record("canvas.redraw", [
                     "page": self.pageID.uuidString, "reason": reason, "covered": true, "done": done, "ms": Self.milliseconds(elapsed),
@@ -338,7 +351,7 @@ final class NotebookPageSurfaceView: UIView, UIPencilInteractionDelegate {
         redrawCover = nil
         redrawCoverTimeout?.cancel()
         redrawCoverTimeout = nil
-        Logger(subsystem: "com.cadenwarren.etch", category: "canvas").debug("Page \(self.pageID.uuidString, privacy: .public) uncovered: \(reason, privacy: .public)")
+        Self.logger.debug("Page \(self.pageID.uuidString, privacy: .public) uncovered: \(reason, privacy: .public)")
         UIView.animate(withDuration: 0.2, animations: { still.alpha = 0 }, completion: { _ in still.removeFromSuperview() })
     }
 
@@ -368,11 +381,11 @@ final class NotebookPageSurfaceView: UIView, UIPencilInteractionDelegate {
 
         let takesInk = isLoaded && !configuration.readOnly
         if canvasView.isUserInteractionEnabled != takesInk {
-            Logger(subsystem: "com.cadenwarren.etch", category: "canvas").debug("Page \(self.pageID.uuidString, privacy: .public) \(takesInk ? "takes ink" : isLoaded ? "is view only; takes no ink" : "still loading; takes no ink", privacy: .public)")
+            Self.logger.debug("Page \(self.pageID.uuidString, privacy: .public) \(takesInk ? "takes ink" : isLoaded ? "is view only; takes no ink" : "still loading; takes no ink", privacy: .public)")
             canvasView.isUserInteractionEnabled = takesInk
         }
         if appliedDrawing != drawing {
-            Logger(subsystem: "com.cadenwarren.etch", category: "canvas").debug("Page update sets \(drawing.strokes.count) strokes; canvas had \(self.canvasView.drawing.strokes.count), ink shifted \(self.inkShift)")
+            Self.logger.debug("Page update sets \(drawing.strokes.count) strokes; canvas had \(self.canvasView.drawing.strokes.count), ink shifted \(self.inkShift)")
             setDrawing(drawing)
         }
         guard appliedConfiguration != configuration else { return }
@@ -472,11 +485,11 @@ final class NotebookPageSurfaceView: UIView, UIPencilInteractionDelegate {
         guard !blank.isEmpty else { return [] }
         let now = ProcessInfo.processInfo.systemUptime
         guard seenBefore, now - lastRetileAt >= Self.retileInterval else {
-            Logger(subsystem: "com.cadenwarren.etch", category: "canvas").notice("Page \(self.pageID.uuidString, privacy: .public): \(blank.count) inked tile(s) without a picture; \(seenBefore ? "redrawn lately, waiting" : "checking again before redrawing", privacy: .public)")
+            Self.logger.notice("Page \(self.pageID.uuidString, privacy: .public): \(blank.count) inked tile(s) without a picture; \(seenBefore ? "redrawn lately, waiting" : "checking again before redrawing", privacy: .public)")
             scheduleTileCheck()
             return []
         }
-        Logger(subsystem: "com.cadenwarren.etch", category: "canvas").notice("Page \(self.pageID.uuidString, privacy: .public): PencilKit left \(blank.count) inked tile(s) without a picture \(blank.map(\.debugDescription).joined(separator: " "), privacy: .public); redrawing")
+        Self.logger.notice("Page \(self.pageID.uuidString, privacy: .public): PencilKit left \(blank.count) inked tile(s) without a picture \(blank.map(\.debugDescription).joined(separator: " "), privacy: .public); redrawing")
         lastRetileAt = now
         blankAtLastCheck = []
         retile()
@@ -494,8 +507,7 @@ final class NotebookPageSurfaceView: UIView, UIPencilInteractionDelegate {
     static func tiles(in root: CALayer, window: CALayer?) -> [(frame: CGRect, hasPicture: Bool, onScreen: Bool)] {
         var tiles: [(frame: CGRect, hasPicture: Bool, onScreen: Bool)] = []
         func walk(_ layer: CALayer, insideAttachment: Bool) {
-            let owner = layer.delegate.map { String(describing: type(of: $0)) } ?? ""
-            let inside = insideAttachment || owner.contains("CanvasAttachmentView")
+            let inside = insideAttachment || layer.delegate.map { isAttachmentView(type(of: $0)) } == true
             for sublayer in layer.sublayers ?? [] {
                 let frame = sublayer.frame
                 if inside, sublayer.delegate == nil, frame.width > 64, abs(frame.width - frame.height) < 1, sublayer.sublayers?.isEmpty ?? true {
@@ -510,6 +522,17 @@ final class NotebookPageSurfaceView: UIView, UIPencilInteractionDelegate {
         return tiles
     }
 
+    // Asked for every layer on every tile check; a class name is built once per class rather than once per layer.
+    private static var attachmentViewClasses: [ObjectIdentifier: Bool] = [:]
+
+    private static func isAttachmentView(_ type: Any.Type) -> Bool {
+        let key = ObjectIdentifier(type)
+        if let known = attachmentViewClasses[key] { return known }
+        let found = String(describing: type).contains("CanvasAttachmentView")
+        attachmentViewClasses[key] = found
+        return found
+    }
+
     static func blankInkedTiles(in root: CALayer, ink: [CGRect], window: CALayer?) -> [CGRect] {
         tiles(in: root, window: window).filter { tile in
             !tile.hasPicture && tile.onScreen && ink.contains { $0.intersects(tile.frame) }
@@ -519,10 +542,10 @@ final class NotebookPageSurfaceView: UIView, UIPencilInteractionDelegate {
     func isShowing(_ drawing: PKDrawing) -> Bool { appliedDrawing == drawing }
 
     // Whether everything the open interaction drew is in the drawing: a stroke for each ink touch, or for other tools
-    // any change at all.
-    func interactionLanded() -> Bool {
+    // any change at all. `current` is the page's drawing when the caller already read it.
+    func interactionLanded(current: PKDrawing? = nil) -> Bool {
         guard let start = drawingAtInteractionStart else { return false }
-        let current = drawing
+        let current = current ?? drawing
         guard inkTouchesAwaitingStrokes > 0 else { return current != start }
         let startIDs = interactionStartIDs(start)
         return current.strokes.lazy.filter { !startIDs.contains($0.id) }.count >= inkTouchesAwaitingStrokes
@@ -539,10 +562,10 @@ final class NotebookPageSurfaceView: UIView, UIPencilInteractionDelegate {
     // isn't coming (PencilKit cancelled it). Waiting for it would chain every later stroke into one commit, which no
     // single-stroke gesture reads. Returns how many touches were given up on.
     @discardableResult
-    func expireUnlandedInkTouches() -> Int {
+    func expireUnlandedInkTouches(current: PKDrawing? = nil) -> Int {
         guard !inkTouchEnds.isEmpty, let start = drawingAtInteractionStart else { return 0 }
         let startIDs = interactionStartIDs(start)
-        var began = drawing.strokes.filter { !startIDs.contains($0.id) }.map(\.path.creationDate).sorted()[...]
+        var began = (current ?? drawing).strokes.filter { !startIDs.contains($0.id) }.map(\.path.creationDate).sorted()[...]
         var kept: [Date] = []
         for ended in inkTouchEnds {
             if let first = began.first, first <= ended {

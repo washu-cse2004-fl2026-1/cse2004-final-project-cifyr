@@ -43,6 +43,8 @@ extension PagedNotebookCanvasContainerView {
         guard let lifted else { return }
         self.lifted = nil
         pageViews[lifted.pageID]?.imagesView.setLiveFrames([:])
+        // The pictures sit where the drag left them until the page's next update puts back their saved frames.
+        appliedPages[lifted.pageID] = nil
         guard let view = lifted.view else { return }
         // PencilKit draws the placed strokes a frame or two later; the picture stays until they're there.
         UIView.animate(withDuration: 0.1, delay: 0.12, options: [.curveEaseOut]) {
@@ -56,8 +58,7 @@ extension PagedNotebookCanvasContainerView {
     func pencilHeld(_ points: [CGPoint]) {
         guard configuration.kind != .eraser, configuration.kind != .lasso, let last = points.last else { return }
         showHoldFeedback(at: last)
-        guard let first = points.first,
-              let surface = pageViews.values.first(where: { $0.bounds.contains($0.convert(first, from: self)) }) else { return }
+        guard let first = points.first, let surface = self.surface(at: first) else { return }
         let pagePoints = points.map { surface.convert($0, from: self) }
         clearHoldPreview()
         let hand = handScaled(pagePoints)
@@ -81,8 +82,7 @@ extension PagedNotebookCanvasContainerView {
 
     // While a scratch-out is still being drawn, the ink it will take away fades under it, so the lift holds no surprise.
     func pencilDrawing(_ points: [CGPoint]) {
-        guard configuration.kind == .pen, let first = points.first,
-              let surface = pageViews.values.first(where: { $0.bounds.contains($0.convert(first, from: self)) }) else { return }
+        guard configuration.kind == .pen, let first = points.first, let surface = self.surface(at: first) else { return }
         let pagePoints = points.map { surface.convert($0, from: self) }
         let hand = handScaled(pagePoints)
         let covered = InkShapeRecognizer.isLoopScratch(hand) || InkShapeRecognizer.isDenseScribble(hand)
@@ -197,9 +197,7 @@ extension PagedNotebookCanvasContainerView {
 
     func clearHoldPreview() {
         holdPreviewViews.forEach { $0.removeFromSuperview() }
-        holdPreviewLayers.forEach { $0.removeFromSuperlayer() }
         holdPreviewViews.removeAll()
-        holdPreviewLayers.removeAll()
         scratchPreview = []
     }
 

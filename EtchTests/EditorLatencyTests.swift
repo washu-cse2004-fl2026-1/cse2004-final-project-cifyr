@@ -221,4 +221,92 @@ struct EditorLatencyTests {
         expectFresh(open.id, "the open notebook deleted")
         expectFresh(UUID(), "a notebook that never existed")
     }
+
+    private static let pen = DrawingToolConfiguration(kind: .pen, color: .black, width: 4, fingerDrawing: false)
+
+    private func notebookCanvas(pages count: Int, mode: NotebookCanvasMode = .pages) -> (PagedNotebookCanvasContainerView, [NotebookCanvasPage]) {
+        let container = PagedNotebookCanvasContainerView(frame: CGRect(x: 0, y: 0, width: 1_024, height: 1_366))
+        let pages = (0..<count).map { NotebookCanvasPage(page: NotePage.make(order: $0), drawing: PKDrawing(), assetURL: nil) }
+        container.update(pages: pages, mode: mode, configuration: Self.pen)
+        container.layoutIfNeeded()
+        return (container, pages)
+    }
+
+    // The one map from page to view points must land every point where the view tree puts it.
+    @Test(arguments: [NotebookCanvasMode.pages, .canvas])
+    func outlinesLandWhereTheViewTreePutsThem(mode: NotebookCanvasMode) throws {
+        let (container, pages) = notebookCanvas(pages: mode == .pages ? 3 : 1, mode: mode)
+        container.scrollView.setZoomScale(container.scrollView.zoomScale * 1.7, animated: false)
+        container.scrollView.contentOffset = CGPoint(x: container.scrollView.contentOffset.x + 40, y: container.scrollView.contentOffset.y + 900)
+        let pageID = try #require(pages.last?.id)
+        let surface = try #require(container.pageViews[pageID])
+        let outline = [CGPoint(x: -300, y: -120), CGPoint(x: 0, y: 0), CGPoint(x: 412.5, y: 980.25), CGPoint(x: 5_000, y: 7_000)]
+        let mapped = try #require(container.viewPaths(for: [outline], on: pageID).first)
+        for (point, view) in zip(outline, mapped) {
+            let expected = container.convert(point, from: surface)
+            #expect(abs(view.x - expected.x) < 0.001 && abs(view.y - expected.y) < 0.001, "\(point): \(view) vs \(expected)")
+        }
+    }
+
+    // SwiftUI hands every page back on each pass; one that changed nothing is skipped, but the editor's ink still wins
+    // over a drawing the surface was given meanwhile.
+    @Test func anUnchangedPageIsSkippedButTheEditorsInkStillWins() throws {
+        let (container, pages) = notebookCanvas(pages: 2)
+        let ink = PKDrawing(strokes: [InkGestureSynthesizer.line(from: CGPoint(x: 50, y: 50), to: CGPoint(x: 300, y: 80))])
+        var shown = pages
+        shown[0].drawing = ink
+        container.update(pages: shown, mode: .pages, configuration: Self.pen)
+        let surface = try #require(container.pageViews[pages[0].id])
+        #expect(surface.drawing.strokes.map(\.id) == ink.strokes.map(\.id))
+
+        let other = PKDrawing(strokes: [InkGestureSynthesizer.line(from: CGPoint(x: 60, y: 400), to: CGPoint(x: 200, y: 420))])
+        surface.setDrawing(other)
+        container.update(pages: shown, mode: .pages, configuration: Self.pen)
+        #expect(surface.drawing.strokes.map(\.id) == ink.strokes.map(\.id), "the page the editor holds goes back on")
+
+        let eraser = DrawingToolConfiguration(kind: .eraser, color: .black, width: 4, fingerDrawing: false)
+        container.update(pages: shown, mode: .pages, configuration: eraser)
+        #expect(surface.canvasView.tool is PKEraserTool, "a new tool reaches every page")
+    }
+
+    // A scroll frame looks only near the screen; a page that drifts out of reach still gives back its sharp ink and
+    // its picture's pixels, as it did when every page was looked at.
+    @Test func aPageScrolledOutOfReachGivesBackItsDetail() throws {
+        let (container, pages) = notebookCanvas(pages: 40)
+        let first = try #require(container.pageViews[pages[0].id])
+        #expect(container.detailRange != nil, "the layout looked at every page and noted the ones near the screen")
+        let scroll = container.scrollView
+        func visible() -> CGRect {
+            let zoom = scroll.zoomScale
+            return CGRect(x: scroll.contentOffset.x / zoom, y: scroll.contentOffset.y / zoom, width: scroll.bounds.width / zoom, height: scroll.bounds.height / zoom)
+        }
+        func step() { scroll.contentOffset = CGPoint(x: scroll.contentOffset.x, y: scroll.contentOffset.y + scroll.bounds.height / 3) }
+        // Off the screen's neighborhood but not yet far, where a page keeps what it has.
+        while first.frame.intersects(visible().insetBy(dx: 0, dy: -visible().height)) { step() }
+        #expect(first.frame.intersects(visible().insetBy(dx: 0, dy: -visible().height * 4)))
+        first.setRenderZoom(container.targetRenderZoom + 1)
+        first.paperView.pictureScale = 2
+        step()
+        #expect(first.requestedRenderZoom > container.targetRenderZoom + 0.5, "kept while still within a few screens")
+        while scroll.contentOffset.y < scroll.contentSize.height - scroll.bounds.height { step() }
+        #expect(abs(first.requestedRenderZoom - container.targetRenderZoom) < 0.02, "far pages let go of sharper ink")
+        #expect(first.paperView.pictureScale < 1, "far pages keep a small stand-in")
+        #expect(pages.suffix(2).map(\.id).contains { $0 == container.activePageID }, "the page on screen is still found")
+    }
+
+    @Test func pagesNearAPointAreFoundByHalving() {
+        let frames = (0..<10).map { CGRect(x: 0, y: CGFloat($0) * 120, width: 80, height: 100) }
+        #expect(NotebookCanvasLayout.indices(of: frames, overlappingRowsOf: CGRect(x: 0, y: 250, width: 10, height: 200)) == 2..<4)
+        #expect(NotebookCanvasLayout.indices(of: frames, overlappingRowsOf: CGRect(x: 0, y: -500, width: 10, height: 100)).isEmpty)
+        #expect(NotebookCanvasLayout.indices(of: frames, overlappingRowsOf: CGRect(x: 0, y: -50, width: 10, height: 5_000)) == 0..<10)
+        #expect(NotebookCanvasLayout.nearest(in: frames, toMidY: 50) == 0)
+        #expect(NotebookCanvasLayout.nearest(in: frames, toMidY: 110) == 0, "a tie goes to the upper page")
+        #expect(NotebookCanvasLayout.nearest(in: frames, toMidY: 400) == 3)
+        #expect(NotebookCanvasLayout.nearest(in: frames, toMidY: 9_000) == 9)
+        #expect(NotebookCanvasLayout.nearest(in: [], toMidY: 0) == nil)
+        for y in stride(from: -100, through: 1_400, by: 37) {
+            let linear = frames.indices.min { abs(frames[$0].midY - CGFloat(y)) < abs(frames[$1].midY - CGFloat(y)) }
+            #expect(NotebookCanvasLayout.nearest(in: frames, toMidY: CGFloat(y)) == linear, "y \(y)")
+        }
+    }
 }
