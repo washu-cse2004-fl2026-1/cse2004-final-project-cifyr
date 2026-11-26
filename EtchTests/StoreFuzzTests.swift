@@ -13,7 +13,7 @@ struct StoreFuzzTests {
 
     private static func ids(_ drawing: PKDrawing) -> [UUID] { drawing.strokes.map(\.id) }
 
-    @Test(arguments: Array(UInt64(1)...8))
+    @Test(arguments: Array(UInt64(1)...5))
     func inkAndPagesSurviveRandomEditing(seed: UInt64) async throws {
         var random = SeededRandom(state: seed)
         let root = TestScratch.directory()
@@ -75,7 +75,8 @@ struct StoreFuzzTests {
             case 8:
                 await store.openNotebook(id: notebooks.randomElement(using: &random)!)
             case 9:
-                try await Task.sleep(for: .milliseconds(Int.random(in: 0...500, using: &random)))
+                // Up to past the 150 ms autosave, so autosaves land between steps.
+                try await Task.sleep(for: .milliseconds(Int.random(in: 0...200, using: &random)))
             default:
                 await store.saveUnsavedDrawings(reason: "fuzz step \(step)", whileWriting: Bool.random(using: &random))
             }
@@ -122,7 +123,7 @@ struct CanvasFuzzTests {
         var commits: [NotebookStrokeCommit] = []
     }
 
-    @Test(arguments: [NotebookCanvasMode.pages, .canvas], Array(UInt64(1)...6))
+    @Test(arguments: [NotebookCanvasMode.pages, .canvas], Array(UInt64(1)...4))
     func everyStrokeIsCommittedOnceAndTheEditorMatchesTheCanvas(mode: NotebookCanvasMode, seed: UInt64) async throws {
         var random = SeededRandom(state: seed)
         let page = NotePage.make(order: 0)

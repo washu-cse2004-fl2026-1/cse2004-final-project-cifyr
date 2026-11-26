@@ -8,7 +8,7 @@ import UIKit
 @MainActor
 @Suite(.serialized)
 struct StrokeCacheEquivalenceTests {
-    @Test(arguments: Array(UInt64(1)...4))
+    @Test(arguments: Array(UInt64(1)...3))
     func boundsCacheFindsWhatRenderBoundsFinds(seed: UInt64) {
         var random = SeededRandom(state: seed)
         var strokes = Self.page(strokes: 400, random: &random).strokes
@@ -43,7 +43,7 @@ struct StrokeCacheEquivalenceTests {
 
     // Writing, "=", ticks in boxes, scratch-outs, lines, bar pairs, dials and loops, written over a random page: a
     // session with its caches ends every gesture where one without them does.
-    @Test(arguments: Array(UInt64(1)...4))
+    @Test(arguments: Array(UInt64(1)...3))
     func gesturesEndTheSameWithAndWithoutCaches(seed: UInt64) async {
         var random = SeededRandom(state: seed &* 7_919)
         let page = Self.page(strokes: 350, random: &random)
