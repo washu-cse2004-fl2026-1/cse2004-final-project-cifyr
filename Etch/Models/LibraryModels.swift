@@ -68,49 +68,11 @@ struct Notebook: Identifiable, Codable, Equatable, Sendable {
     // Set on this iPad only, for a notebook someone else shared here; never uploaded.
     var sharedFrom: SharedOrigin?
 
-    // Notebooks saved before the spine color was dropped still carry a "cover" key; it isn't a key here, so it's skipped.
-    private enum CodingKeys: String, CodingKey {
-        case id
-        case name
-        case folderID
-        case kind
-        case layoutMode
-        case pages
-        case sourcePDFFile
-        case isQuickNote
-        case createdAt
-        case updatedAt
-        case lastOpenedAt
-        case isShared
-        case sharedFrom
-    }
+    var canEdit: Bool { sharedFrom?.role != .view }
+}
 
-    init(
-        id: UUID,
-        name: String,
-        folderID: UUID?,
-        kind: NotebookKind,
-        layoutMode: NotebookLayoutMode,
-        pages: [NotePage],
-        sourcePDFFile: String?,
-        isQuickNote: Bool,
-        createdAt: Date,
-        updatedAt: Date,
-        lastOpenedAt: Date?
-    ) {
-        self.id = id
-        self.name = name
-        self.folderID = folderID
-        self.kind = kind
-        self.layoutMode = layoutMode
-        self.pages = pages
-        self.sourcePDFFile = sourcePDFFile
-        self.isQuickNote = isQuickNote
-        self.createdAt = createdAt
-        self.updatedAt = updatedAt
-        self.lastOpenedAt = lastOpenedAt
-    }
-
+// In an extension so the memberwise init stays. Notebooks saved before a field existed decode with its default.
+extension Notebook {
     init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         id = try container.decode(UUID.self, forKey: .id)
@@ -127,8 +89,6 @@ struct Notebook: Identifiable, Codable, Equatable, Sendable {
         isShared = try container.decodeIfPresent(Bool.self, forKey: .isShared) ?? false
         sharedFrom = try container.decodeIfPresent(SharedOrigin.self, forKey: .sharedFrom)
     }
-
-    var canEdit: Bool { sharedFrom?.role != .view }
 }
 
 enum ShareRole: String, Codable, Sendable, CaseIterable {
