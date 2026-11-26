@@ -11,21 +11,18 @@ final class PagesAndStartHereUITests: XCTestCase {
         XCTAssertTrue(workspace.waitForExistence(timeout: 10))
         XCTAssertTrue(waitForLabel("Start here. Open the notebook index", of: app.buttons["binder-title"], timeout: 8))
         XCTAssertTrue(waitForValue(containing: "of 9", of: workspace, timeout: 20), "every guide page is added: \(workspace.value ?? "nil")")
-        sleep(1)
-        keepScreenshot(of: app, named: "Etch Start Here Page 1")
+        keepScreenshot(of: app, named: "Etch Start Here Page 1", settle: 1)
 
         // Through the pages to the last one, about switching notebooks.
         for page in 2...9 {
             app.swipeUp(velocity: .slow)
             if page == 2 || page == 5 || page == 8 {
-                sleep(1)
-                keepScreenshot(of: app, named: "Etch Start Here Page \(page)")
+                keepScreenshot(of: app, named: "Etch Start Here Page \(page)", settle: 1)
             }
         }
         for _ in 0..<16 where !(workspace.value as? String ?? "").contains("Page 9 of 9") { app.swipeUp(velocity: .fast) }
         XCTAssertTrue(waitForValue(containing: "Page 9 of 9", of: workspace, timeout: 5), "value: \(workspace.value ?? "nil")")
-        sleep(1)
-        keepScreenshot(of: app, named: "Etch Start Here Last Page")
+        keepScreenshot(of: app, named: "Etch Start Here Last Page", settle: 1)
 
         // What the last page teaches works: the corner opens the index with Start here and Quick Notes in it.
         app.buttons["binder-dog-ear"].tap()
@@ -35,37 +32,42 @@ final class PagesAndStartHereUITests: XCTestCase {
         XCTAssertTrue(app.buttons.matching(identifier: "switcher-folder").matching(NSPredicate(format: "label == %@", "Section Loose sheets, 1 notebook")).firstMatch.exists)
     }
 
+    // Force-quit, not sent home first: the ink written is on disk, and the launch reopens the notebook and the page that
+    // were open last.
     @MainActor
-    func testRelaunchReturnsToTheLastNotebookAndPage() throws {
+    func testRelaunchKeepsTheInkAndReturnsToTheLastNotebookAndPage() throws {
         XCUIDevice.shared.orientation = .portrait
         let root = "EtchUITests-\(UUID().uuidString)"
-        let app = launchApp(root: root)
+        // The script writes "keep this" on the first page of each notebook that opens.
+        let app = launchApp(syntheticGesture: "@write:keep this", root: root)
         let workspace = app.otherElements["notebook-pages-workspace"]
         XCTAssertTrue(workspace.waitForExistence(timeout: 8))
         createNotebook(named: "Errands", in: app)
         XCTAssertTrue(waitForLabel(binderTitle("Errands"), of: app.buttons["binder-title"], timeout: 5))
+        XCTAssertTrue(waitForValue(notContaining: " 0 strokes", of: workspace), "value: \(workspace.value ?? "nil")")
         for expected in 2...3 {
             let bottom = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.85))
             bottom.press(forDuration: 0.05, thenDragTo: bottom.withOffset(CGVector(dx: 0, dy: -620)), withVelocity: 600, thenHoldForDuration: 0.3)
             XCTAssertTrue(waitForValue(containing: "Page \(expected) of \(expected)", of: workspace, timeout: 8))
         }
-        // Back up toward the middle page and stop partway, then give the view a moment to be remembered.
-        for _ in 0..<2 {
+        // Back up toward the middle page and stop partway.
+        for _ in 0..<4 where !(workspace.value as? String ?? "").contains("Page 2 of 3") {
             let top = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.3))
             top.press(forDuration: 0.05, thenDragTo: top.withOffset(CGVector(dx: 0, dy: 520)), withVelocity: 300, thenHoldForDuration: 0.3)
-            sleep(1)
+            _ = waitForValue(containing: "Page 2 of 3", of: workspace, timeout: 1.5)
         }
         XCTAssertTrue(waitForValue(containing: "Page 2 of 3", of: workspace, timeout: 5), "value: \(workspace.value ?? "nil")")
-        sleep(2)
-        XCUIDevice.shared.press(.home)
+        // Past the 600 ms page memory and the 450 ms ink save, both debounced.
         sleep(1)
+        let before = try XCTUnwrap(workspace.value as? String)
+        XCTAssertGreaterThan(strokeCount(of: workspace) ?? 0, 0, "the notebook holds the script's ink: \(before)")
         app.terminate()
 
         let again = launchApp(root: root)
         let reopened = again.otherElements["notebook-pages-workspace"]
         XCTAssertTrue(reopened.waitForExistence(timeout: 8))
-        XCTAssertTrue(waitForLabel("Errands. Open the notebook index", of: again.buttons["binder-title"], timeout: 8), "not Quick Notes")
-        XCTAssertTrue(waitForValue(containing: "Page 2 of 3", of: reopened, timeout: 8), "value: \(reopened.value ?? "nil")")
+        XCTAssertTrue(waitForLabel(binderTitle("Errands"), of: again.buttons["binder-title"], timeout: 8), "not Quick Notes")
+        XCTAssertTrue(waitForValue(before, of: reopened), "before quit: \(before), after relaunch: \(reopened.value ?? "nil")")
         keepScreenshot(of: again, named: "Etch Reopened On Page 2")
     }
 
@@ -76,10 +78,8 @@ final class PagesAndStartHereUITests: XCTestCase {
         let workspace = app.otherElements["notebook-pages-workspace"]
         XCTAssertTrue(workspace.waitForExistence(timeout: 8))
         XCTAssertTrue(app.staticTexts["Image placed"].waitForExistence(timeout: 12), "the photo is placed")
-        sleep(1)
-        let shot = XCUIScreen.main.screenshot().image
+        XCTAssertTrue(predicateWait { self.skyPixels(in: XCUIScreen.main.screenshot().image) > 2000 }, "the stub photo's sky shows on the page")
         keepScreenshot(of: app, named: "Etch Circled Image Placed")
-        XCTAssertGreaterThan(skyPixels(in: shot), 2000, "the stub photo's sky shows on the page")
         XCTAssertTrue(waitForValue(containing: "0 strokes", of: workspace, timeout: 5), "the word and loop are gone: \(workspace.value ?? "nil")")
 
         // One undo takes the photo away and brings the word back.
@@ -108,8 +108,7 @@ final class PagesAndStartHereUITests: XCTestCase {
         XCTAssertTrue(predicateWait(timeout: 8) { pages.count == 4 })
         app.buttons["page-editor-picture"].tap()
         XCTAssertTrue(app.staticTexts["Picture behind the page"].waitForExistence(timeout: 8))
-        sleep(2)
-        keepScreenshot(of: app, named: "Etch Page Editor")
+        keepScreenshot(of: app, named: "Etch Page Editor", settle: 2)
 
         // Move the chosen page to the front, then delete it and undo.
         let chosen = pages.matching(NSPredicate(format: "selected == true")).firstMatch
@@ -151,8 +150,7 @@ final class PagesAndStartHereUITests: XCTestCase {
         pages.element(boundBy: 3).tap()
         XCTAssertTrue(editor.waitForNonExistence(timeout: 5))
         XCTAssertTrue(waitForValue(containing: "Page 4 of 4", of: workspace, timeout: 5), "value: \(workspace.value ?? "nil")")
-        sleep(1)
-        keepScreenshot(of: app, named: "Etch Tall PDF Page")
+        keepScreenshot(of: app, named: "Etch Tall PDF Page", settle: 1)
     }
 
     // A slip on "plain" or "picture" over a PDF page would otherwise lose the slide from it for good.
@@ -182,8 +180,7 @@ final class PagesAndStartHereUITests: XCTestCase {
         XCTAssertTrue(app.buttons["page-editor-undo"].exists, "covering the slide with a picture can be undone")
         app.buttons["page-editor-undo"].tap()
         XCTAssertTrue(predicateWait(timeout: 5) { pages.matching(NSPredicate(format: "label == %@", label)).firstMatch.value as? String == "pdf" })
-        sleep(1)
-        keepScreenshot(of: app, named: "Etch Page Editor Slide Back")
+        keepScreenshot(of: app, named: "Etch Page Editor Slide Back", settle: 1)
     }
 
     @MainActor
@@ -202,8 +199,7 @@ final class PagesAndStartHereUITests: XCTestCase {
 
         let workspace = app.otherElements["notebook-pages-workspace"]
         XCTAssertTrue(waitForLabel("Quick Notes. Open the notebook index", of: app.buttons["binder-title"], timeout: 5))
-        sleep(2)
-        keepScreenshot(of: app, named: "Etch PDF Added To Quick Notes")
+        keepScreenshot(of: app, named: "Etch PDF Added To Quick Notes", settle: 2)
         XCTAssertTrue(waitForValue(containing: "Page 2 of 4", of: workspace, timeout: 8), "shown at the first added page: \(workspace.value ?? "nil")")
         app.buttons["binder-dog-ear"].tap()
         XCTAssertTrue(app.descendants(matching: .any)["notebook-switcher"].waitForExistence(timeout: 3))

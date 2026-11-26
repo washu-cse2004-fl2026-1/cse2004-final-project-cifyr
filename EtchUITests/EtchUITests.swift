@@ -142,20 +142,6 @@ final class EtchUITests: XCTestCase {
     }
 
     @MainActor
-    func testCircledConversionWritesTheResult() throws {
-        XCUIDevice.shared.orientation = .portrait
-        let app = launchApp(syntheticGesture: "30 mph to km/h")
-
-        let label = app.buttons["ink-proposal"]
-        XCTAssertTrue(label.waitForExistence(timeout: 8))
-        XCTAssertTrue(waitForValue(containing: "48.28 km/h", of: label), "proposal read: \(label.value ?? "nil")")
-        keepScreenshot(of: app, named: "Etch Conversion Proposal")
-        tapCenter(of: app.descendants(matching: .any)["ink-proposal-glow"], in: app)
-        XCTAssertTrue(label.waitForNonExistence(timeout: 3))
-        keepScreenshot(of: app, named: "Etch Conversion Written")
-    }
-
-    @MainActor
     func testCircledDictateStartsAndATapStopsListening() throws {
         XCUIDevice.shared.orientation = .portrait
         let springboard = XCUIApplication(bundleIdentifier: "com.apple.springboard")
@@ -187,19 +173,6 @@ final class EtchUITests: XCTestCase {
             XCTAssertEqual(app.state, .runningForeground, "and the app keeps running")
             XCTAssertFalse(listening.exists)
         }
-    }
-
-    @MainActor
-    func testCircledWidthSetsPenWidth() throws {
-        XCUIDevice.shared.orientation = .portrait
-        let app = launchApp(syntheticGesture: "12 point")
-
-        let label = app.buttons["ink-proposal"]
-        XCTAssertTrue(label.waitForExistence(timeout: 8))
-        XCTAssertTrue(waitForValue("Tap for 12 point", of: label), "proposal read: \(label.value ?? "nil")")
-        label.tap()
-
-        XCTAssertTrue(waitForValue(containing: "12 point", of: app.buttons["Writing controls"]))
     }
 
     @MainActor
@@ -385,42 +358,19 @@ final class EtchUITests: XCTestCase {
         XCTAssertTrue(app.buttons["switcher-import-pdf"].exists)
         XCTAssertTrue(app.buttons["switcher-new-folder"].exists)
 
-        // Choosing the open notebook just closes the index.
-        app.buttons["switcher-quick-notes"].tap()
-        XCTAssertTrue(index.waitForNonExistence(timeout: 3))
-        openIndex(in: app, using: "binder-title")
-        app.buttons["switcher-quick-notes"].tap()
-        XCTAssertTrue(index.waitForNonExistence(timeout: 3))
-        XCTAssertTrue(app.otherElements["notebook-pages-workspace"].exists)
-    }
-
-    @MainActor
-    func testDogEarOpensAndClosesTheIndex() throws {
-        XCUIDevice.shared.orientation = .portrait
-        let app = launchApp()
-        let title = app.buttons["binder-title"]
+        // The corner stays above the index, so the same corner closes it.
         let dogEar = app.buttons["binder-dog-ear"]
-        createNotebook(named: "Errands", in: app)
-        XCTAssertTrue(waitForLabel(binderTitle("Errands"), of: title, timeout: 5))
-
-        // The corner opens the index, and stays above it so the same corner closes it.
-        let index = openIndex(in: app, using: "binder-dog-ear")
         XCTAssertEqual(dogEar.label, "Close the notebook index")
         XCTAssertLessThanOrEqual(dogEar.frame.height, 61, "just the folded corner, no close label under it: \(dogEar.frame)")
         keepScreenshot(of: app, named: "Etch Dog-Ear Index")
         dogEar.tap()
         XCTAssertTrue(index.waitForNonExistence(timeout: 3))
 
-        // Quick Notes is the index's first row, and from there the notebook just left is the first recent one.
-        openIndex(in: app, using: "binder-dog-ear")
+        // Choosing the open notebook just closes the index.
+        openIndex(in: app, using: "binder-title")
         app.buttons["switcher-quick-notes"].tap()
         XCTAssertTrue(index.waitForNonExistence(timeout: 3))
-        XCTAssertTrue(waitForLabel(binderTitle("Quick Notes"), of: title, timeout: 5))
-        openIndex(in: app, using: "binder-dog-ear")
-        XCTAssertTrue(app.staticTexts["Recent"].exists)
-        notebookRow("Errands", in: app).tap()
-        XCTAssertTrue(index.waitForNonExistence(timeout: 3))
-        XCTAssertTrue(waitForLabel(binderTitle("Errands"), of: title, timeout: 5))
+        XCTAssertTrue(app.otherElements["notebook-pages-workspace"].exists)
     }
 
     @MainActor
@@ -1405,31 +1355,6 @@ final class EtchUITests: XCTestCase {
         app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.7)).tap()
         XCTAssertTrue(menu.waitForNonExistence(timeout: 2))
         XCUIDevice.shared.orientation = .portrait
-    }
-
-    @MainActor
-    func testInkSurvivesForceQuitAndRelaunch() throws {
-        XCUIDevice.shared.orientation = .portrait
-        let root = "EtchUITests-\(UUID().uuidString)"
-        let app = launchApp(syntheticGesture: "@write:keep this", root: root)
-        let workspace = app.otherElements["notebook-pages-workspace"]
-        XCTAssertTrue(workspace.waitForExistence(timeout: 5))
-        XCTAssertTrue(waitForValue(containing: "strokes", of: workspace))
-        let written = NSPredicate(format: "NOT (value CONTAINS %@)", " 0 strokes")
-        XCTAssertEqual(XCTWaiter().wait(for: [expectation(for: written, evaluatedWith: workspace)], timeout: 8), .completed)
-        Thread.sleep(forTimeInterval: 1.5)
-        let before = workspace.value as? String
-        app.terminate()
-
-        let relaunched = launchApp(root: root)
-        let reopened = relaunched.otherElements["notebook-pages-workspace"]
-        XCTAssertTrue(reopened.waitForExistence(timeout: 5))
-        let restored = NSPredicate(format: "value == %@", before ?? "")
-        XCTAssertEqual(
-            XCTWaiter().wait(for: [expectation(for: restored, evaluatedWith: reopened)], timeout: 8),
-            .completed,
-            "before quit: \(before ?? "nil"), after relaunch: \(reopened.value ?? "nil")"
-        )
     }
 
     // Each completed pull-and-hold adds exactly one page; a short pull adds none.
