@@ -19,7 +19,7 @@ struct InkGestureSessionTests {
         #expect(harness.session.adoptGrabbedSelection(draggedBy: 40))
         harness.session.moveSelection(by: CGPoint(x: 0, y: 200), finished: true)
         #expect(harness.drawing.strokes.count == word.count, "moved, not used up, and the loop is gone")
-        #expect(abs(PKDrawing(strokes: harness.drawing.strokes).bounds.minY - (InkGestureSynthesizer.bounds(of: word).minY + 200)) < 4)
+        #expect(abs(PKDrawing(strokes: harness.drawing.strokes).bounds.minY - (word.renderBounds.minY + 200)) < 4)
         #expect(harness.session.proposal == nil)
     }
 
@@ -79,7 +79,7 @@ struct InkGestureSessionTests {
         let strokes = InkGestureSynthesizer.handwriting("blue", origin: CGPoint(x: 120, y: 200))
         harness.pencil(strokes)
         harness.session.flushDeferred()
-        harness.pencil([InkGestureSynthesizer.loop(around: InkGestureSynthesizer.bounds(of: strokes))])
+        harness.pencil([InkGestureSynthesizer.loop(around: strokes.renderBounds)])
         #expect(harness.session.proposal?.isReading == true)
         await harness.tapProposal()
         #expect(harness.tools.colorName == "Blue")
@@ -91,7 +91,7 @@ struct InkGestureSessionTests {
         let strokes = InkGestureSynthesizer.handwriting("red", origin: CGPoint(x: 120, y: 200))
         harness.pencil(strokes)
         harness.session.flushDeferred()
-        harness.pencil([InkGestureSynthesizer.loop(around: InkGestureSynthesizer.bounds(of: strokes))])
+        harness.pencil([InkGestureSynthesizer.loop(around: strokes.renderBounds)])
         #expect(harness.session.proposal?.isReading == true)
 
         try await Task.sleep(for: .milliseconds(200))
@@ -108,7 +108,7 @@ struct InkGestureSessionTests {
         let strokes = InkGestureSynthesizer.handwriting("blue", origin: CGPoint(x: 120, y: 200))
         harness.pencil(strokes)
         harness.session.flushDeferred()
-        harness.pencil([InkGestureSynthesizer.loop(around: InkGestureSynthesizer.bounds(of: strokes))])
+        harness.pencil([InkGestureSynthesizer.loop(around: strokes.renderBounds)])
         try await Task.sleep(for: .milliseconds(100))
         #expect(harness.session.proposal?.label == "Tap to select")
         await harness.tapProposal()
@@ -121,7 +121,7 @@ struct InkGestureSessionTests {
         let strokes = InkGestureSynthesizer.handwriting("blue", origin: CGPoint(x: 120, y: 200))
         harness.pencil(strokes)
         harness.session.flushDeferred()
-        let box = InkGestureSynthesizer.bounds(of: strokes).insetBy(dx: -18, dy: -18)
+        let box = strokes.renderBounds.insetBy(dx: -18, dy: -18)
         harness.pencil([InkGestureSynthesizer.polyline([
             CGPoint(x: box.midX, y: box.minY), CGPoint(x: box.minX, y: box.minY + 4),
             CGPoint(x: box.minX - 3, y: box.maxY), CGPoint(x: box.midX, y: box.maxY + 2)
@@ -232,7 +232,7 @@ struct InkGestureSessionTests {
         let other = InkGestureSynthesizer.handwriting("cat", origin: CGPoint(x: 120, y: 700))
         harness.pencil(other)
         harness.session.flushDeferred()
-        harness.pencil([InkGestureSynthesizer.loop(around: InkGestureSynthesizer.bounds(of: other))])
+        harness.pencil([InkGestureSynthesizer.loop(around: other.renderBounds)])
         await harness.waitForRecognition()
         await harness.tapProposal()
         let second = try #require(harness.session.selection)
@@ -403,9 +403,9 @@ struct InkGestureSessionTests {
         await harness.tapProposal()
         let word = harness.drawing.strokes.count
         harness.session.moveSelection(by: CGPoint(x: 40, y: 0), finished: false)
-        #expect(harness.session.liftedPageID == harness.pageID)
+        #expect(harness.session.drag?.pageID == harness.pageID)
         harness.session.performMenuAction(.color(.blue), pageID: harness.pageID)
-        #expect(harness.session.liftedPageID == nil)
+        #expect(harness.session.drag?.pageID == nil)
         #expect(harness.drawing.strokes.count == word)
         harness.history.undo()
         harness.history.undo()
@@ -470,7 +470,7 @@ struct InkGestureSessionTests {
         let word = InkGestureSynthesizer.handwriting("hello", origin: CGPoint(x: 120, y: 200))
         harness.pencil(word)
         harness.session.flushDeferred()
-        let loop = InkGestureSynthesizer.loop(around: InkGestureSynthesizer.bounds(of: word))
+        let loop = InkGestureSynthesizer.loop(around: word.renderBounds)
         harness.pencil([loop])
         await harness.waitForRecognition()
         #expect(harness.session.pendingSelection != nil)
@@ -540,7 +540,7 @@ struct InkGestureSessionTests {
         let pasteStrokes = InkGestureSynthesizer.handwriting("paste", origin: CGPoint(x: 120, y: 600))
         harness.pencil(pasteStrokes)
         harness.session.flushDeferred()
-        harness.pencil([InkGestureSynthesizer.loop(around: InkGestureSynthesizer.bounds(of: pasteStrokes))])
+        harness.pencil([InkGestureSynthesizer.loop(around: pasteStrokes.renderBounds)])
         await harness.waitForRecognition()
         #expect(harness.session.proposal?.proposal.kind == .semantic(.paste))
         await harness.tapProposal()
@@ -698,7 +698,7 @@ struct InkGestureSessionTests {
         let word = InkGestureSynthesizer.handwriting("note", origin: CGPoint(x: 120, y: 200))
         harness.pencil(word)
         harness.session.flushDeferred()
-        let wordBounds = InkGestureSynthesizer.bounds(of: word)
+        let wordBounds = word.renderBounds
         harness.pencil([InkGestureSynthesizer.line(from: CGPoint(x: wordBounds.minX, y: 208), to: CGPoint(x: wordBounds.maxX + 20, y: 210))])
         harness.pencil(InkGestureSynthesizer.handwriting("next", origin: CGPoint(x: 120, y: 300)))
         harness.session.flushDeferred()
@@ -1159,7 +1159,7 @@ struct GestureFalseStartTests {
         let word = InkGestureSynthesizer.handwriting("sin", origin: CGPoint(x: 100, y: 700))
         harness.pencil(word)
         harness.session.flushDeferred()
-        let center = CGPoint(x: InkGestureSynthesizer.bounds(of: word).maxX + 30, y: 688)
+        let center = CGPoint(x: word.renderBounds.maxX + 30, y: 688)
         let circle = InkGestureSynthesizer.loop(around: CGRect(origin: center, size: .zero), padding: 22, gapFraction: 0.02)
         let line = InkGestureSynthesizer.line(from: CGPoint(x: center.x - 24, y: center.y), to: CGPoint(x: center.x + 24, y: center.y + 1), start: Date().addingTimeInterval(0.5))
         harness.pencil([circle, line])
@@ -1281,7 +1281,7 @@ struct GestureReviewTests {
         let strokes = InkGestureSynthesizer.handwriting(text, origin: origin)
         harness.pencil(strokes)
         harness.session.flushDeferred()
-        harness.pencil([InkGestureSynthesizer.loop(around: InkGestureSynthesizer.bounds(of: strokes))])
+        harness.pencil([InkGestureSynthesizer.loop(around: strokes.renderBounds)])
     }
 
     // A finger tap jitters a few points; on a loop still being read it must confirm the command, not drag the loop.
@@ -1446,7 +1446,7 @@ struct GestureReviewTests {
         let word = InkGestureSynthesizer.handwriting("abc", origin: CGPoint(x: 400, y: 600), style: InkGestureSynthesizer.Style(xHeight: zoom.xHeight))
         harness.pencil(word)
         harness.session.flushDeferred()
-        let letter = InkGestureSynthesizer.bounds(of: [word[1], word[2]])
+        let letter = [word[1], word[2]].renderBounds
         let loops = (0...120).map { index -> CGPoint in
             let angle = CGFloat(index) / 40 * 2 * .pi
             return CGPoint(x: letter.midX + CGFloat(index) * 0.01 * zoom.xHeight / 8 + cos(angle) * letter.width * 0.5,
@@ -1586,7 +1586,7 @@ final class GestureHarness {
         let strokes = InkGestureSynthesizer.handwriting(text, origin: CGPoint(x: 120, y: 200))
         pencil(strokes)
         session.flushDeferred()
-        pencil([InkGestureSynthesizer.loop(around: InkGestureSynthesizer.bounds(of: strokes))])
+        pencil([InkGestureSynthesizer.loop(around: strokes.renderBounds)])
         await waitForRecognition()
         return strokes
     }
@@ -1595,7 +1595,7 @@ final class GestureHarness {
         let strokes = InkGestureSynthesizer.handwriting(text, origin: CGPoint(x: 120, y: 200), style: style)
         pencil(strokes)
         session.flushDeferred()
-        pencil([InkGestureSynthesizer.loop(around: InkGestureSynthesizer.bounds(of: strokes))])
+        pencil([InkGestureSynthesizer.loop(around: strokes.renderBounds)])
         await waitForRecognition()
         return session.proposal
     }
@@ -1698,7 +1698,7 @@ struct ReadAheadTests {
         #expect(await recognizer.readAheads == [Set(word.map(\.id))])
 
         harness.session.flushDeferred()
-        harness.pencil([InkGestureSynthesizer.loop(around: InkGestureSynthesizer.bounds(of: word))])
+        harness.pencil([InkGestureSynthesizer.loop(around: word.renderBounds)])
         try await Task.sleep(for: .milliseconds(400))
         #expect(await recognizer.readAheads.count == 1, "the loop isn't read as writing")
         #expect(harness.session.writingRun.strokeIDs.isEmpty, "the next words start a run of their own")

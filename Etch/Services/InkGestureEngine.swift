@@ -336,26 +336,13 @@ struct InkGestureEnclosureEvaluation: Equatable, Sendable {
 }
 
 enum InkGestureEnclosureRecognizer {
-    static func match(
-        enclosure: InkGestureStrokeRecord,
-        content: [InkGestureStrokeRecord],
-        minimumDimension: CGFloat = 30,
-        minimumContainedSampleRatio: CGFloat = 0.58
-    ) -> InkGestureEnclosureMatch? {
-        evaluate(
-            enclosure: [enclosure],
-            content: content,
-            minimumDimension: minimumDimension,
-            minimumContainedSampleRatio: minimumContainedSampleRatio
-        ).match
-    }
-
     // Multi-stroke loops are joined end-to-start in drawing order, flipping a stroke when that closes the seam better.
     // `scale` is the session's gestureScale: zoomed in, the size floors shrink with the page, so at 4x a loop around a
-    // word 25 page points tall (100 on screen) isn't "too small". Zoomed out they stay as tuned.
+    // word 25 page points tall (100 on screen) isn't "too small". Zoomed out they stay as tuned. `content` is gathered
+    // only once the stroke passes as a loop.
     static func evaluate(
         enclosure strokes: [InkGestureStrokeRecord],
-        content: [InkGestureStrokeRecord],
+        content: @autoclosure () -> [InkGestureStrokeRecord],
         minimumDimension: CGFloat = 30,
         minimumContainedSampleRatio: CGFloat = 0.58,
         scale: CGFloat = 1
@@ -418,7 +405,7 @@ enum InkGestureEnclosureRecognizer {
 
         let enclosureIDs = Set(strokes.map(\.id))
         var selected: Set<UUID> = []
-        for stroke in content where !enclosureIDs.contains(stroke.id) && !stroke.points.isEmpty {
+        for stroke in content() where !enclosureIDs.contains(stroke.id) && !stroke.points.isEmpty {
             let samples = stroke.points.resampled(count: 24)
             let contained = samples.filter { pointInPolygon($0, polygon: polygon) }.count
             let ratio = CGFloat(contained) / CGFloat(samples.count)
@@ -605,6 +592,12 @@ enum InkGestureProposalKind: Equatable, Sendable {
     case writeAnswer([String], origin: CGPoint, xHeight: CGFloat)
     case undo
     case redo
+
+    // Short enough for every log line: a selection says how many strokes, not which.
+    var logName: String {
+        if case .selection(let ids) = self { return "selection(\(ids.count))" }
+        return String(describing: self)
+    }
 }
 
 enum InkGestureGlow: Equatable, Sendable {

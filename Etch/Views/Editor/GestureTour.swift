@@ -207,7 +207,7 @@ struct TourDemo: Sendable {
                 let isWriting = role == .writing || role == .command || role == .result
                 if !(isWriting && previousWasWriting) { clock += 0.25 }
                 previousWasWriting = isWriting
-                length = max(0.12, TimeInterval(InkShapeRecognizer.pathLength(points) / 300))
+                length = max(0.12, TimeInterval(points.pathLength / 300))
             case .pencilTaps(_, let count):
                 clock += 0.3
                 previousWasWriting = false

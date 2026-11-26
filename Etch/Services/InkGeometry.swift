@@ -71,6 +71,14 @@ extension Sequence where Element == PKStroke {
     }
 }
 
+extension PKStroke {
+    // The stroke in page points: its recorded points, or points `spacing` apart along the curve PencilKit draws.
+    nonisolated func points(spacing: CGFloat? = nil) -> [CGPoint] {
+        guard let spacing else { return path.map { $0.location.applying(transform) } }
+        return path.interpolatedPoints(by: .distance(spacing)).map { $0.location.applying(transform) }
+    }
+}
+
 // PKStroke.renderBounds runs PencilKit's spline pass on every read, and each commit hands over a rebuilt PKDrawing, so
 // PencilKit keeps none of it. A stroke's ID and transform pin its bounds: moves and resizes make new strokes, while the
 // endless canvas's ink shift (NotebookCanvasLayout.shiftedInk) keeps the ID and changes only the transform.

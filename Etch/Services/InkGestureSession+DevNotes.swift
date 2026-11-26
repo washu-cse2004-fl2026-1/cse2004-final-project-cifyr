@@ -14,82 +14,79 @@ extension InkGestureSession {
     }
 
     // A flat, nearly straight line under a block of writing it spans: the block is the strokes just above it, walking up
-    // line by line while the gaps stay small.
-    nonisolated static func underlineNote(line: PKStroke, in page: PKDrawing) -> UnderlineNote? {
-        let points = line.path.map { $0.location.applying(line.transform) }
+    // line by line while the gaps stay small. `bounds` is each stroke's render bounds, from a cache where there is one.
+    nonisolated static func underlineNote(line: PKStroke, in page: PKDrawing,
+                                          bounds: (PKStroke) -> CGRect = { $0.renderBounds }) -> UnderlineNote? {
+        let points = line.points()
         guard let first = points.first, let last = points.last, points.count >= 2 else { return nil }
-        let bounds = line.renderBounds
+        let lineBounds = bounds(line)
         let width = abs(last.x - first.x)
-        let length = zip(points, points.dropFirst()).reduce(CGFloat(0)) { $0 + hypot($1.1.x - $1.0.x, $1.1.y - $1.0.y) }
-        guard width >= 80, bounds.height <= max(16, width * 0.12), length <= width * 1.25 else { return nil }
+        guard width >= 80, lineBounds.height <= max(16, width * 0.12), points.pathLength <= width * 1.25 else { return nil }
         let span = min(first.x, last.x)...max(first.x, last.x)
 
-        let others = page.strokes.filter { $0.id != line.id }
-        var block: [PKStroke] = []
-        var top = bounds.midY
+        // Measured once: the walk below reads every stroke's bounds several times.
+        let others = page.strokes.filter { $0.id != line.id }.map { (stroke: $0, bounds: bounds($0)) }
+        var block: [(stroke: PKStroke, bounds: CGRect)] = []
+        var top = lineBounds.midY
         // Gaps between written lines stay under this; a bigger gap is a different paragraph, not the note.
         let lineGap: CGFloat = 60
-        let candidates = others.filter { stroke in
-            let b = stroke.renderBounds
-            return b.maxY <= bounds.midY + 12 && b.maxX >= span.lowerBound - 20 && b.minX <= span.upperBound + 20 && b.height < 160
-        }.sorted { $0.renderBounds.maxY > $1.renderBounds.maxY }
-        for stroke in candidates {
-            let b = stroke.renderBounds
-            guard top - b.maxY <= lineGap else { break }
-            block.append(stroke)
-            top = min(top, b.minY)
+        let candidates = others.filter { other in
+            let b = other.bounds
+            return b.maxY <= lineBounds.midY + 12 && b.maxX >= span.lowerBound - 20 && b.minX <= span.upperBound + 20 && b.height < 160
+        }.sorted { $0.bounds.maxY > $1.bounds.maxY }
+        for candidate in candidates {
+            guard top - candidate.bounds.maxY <= lineGap else { break }
+            block.append(candidate)
+            top = min(top, candidate.bounds.minY)
         }
         guard block.count >= 3 else { return nil }
         // Grow the block sideways along its rows, so a line under a few words of a longer line doesn't count.
-        var blockBounds = block.reduce(CGRect.null) { $0.union($1.renderBounds) }
-        var rest = others.filter { stroke in !block.contains { $0.id == stroke.id } && stroke.renderBounds.maxY <= bounds.midY + 12 }
+        var blockBounds = block.reduce(CGRect.null) { $0.union($1.bounds) }
+        var inBlock = Set(block.map(\.stroke.id))
+        var rest = others.filter { !inBlock.contains($0.stroke.id) && $0.bounds.maxY <= lineBounds.midY + 12 }
         var grew = true
         while grew {
             grew = false
-            for stroke in rest {
-                let b = stroke.renderBounds
+            for other in rest {
+                let b = other.bounds
                 let sameRows = b.midY >= blockBounds.minY && b.midY <= blockBounds.maxY
                 let near = b.minX <= blockBounds.maxX + lineGap && b.maxX >= blockBounds.minX - lineGap
                 guard sameRows, near else { continue }
-                block.append(stroke)
+                block.append(other)
+                inBlock.insert(other.stroke.id)
                 blockBounds = blockBounds.union(b)
                 grew = true
             }
-            rest.removeAll { stroke in block.contains { $0.id == stroke.id } }
+            rest.removeAll { inBlock.contains($0.stroke.id) }
         }
         // The line runs under most of the block, so it's underlining it rather than a rule beside some words.
         let covered = min(blockBounds.maxX, span.upperBound) - max(blockBounds.minX, span.lowerBound)
         guard covered >= blockBounds.width * 0.7, width >= blockBounds.width * 0.6 else { return nil }
-        return UnderlineNote(line: line, block: block, bounds: blockBounds.union(bounds))
+        return UnderlineNote(line: line, block: block.map(\.stroke), bounds: blockBounds.union(lineBounds))
     }
 
-    // Checks the stroke just written; a note is logged with the recognizer's reading once that's back.
-    func captureUnderlineNote(pageID: UUID, before: PKDrawing, after: PKDrawing) {
-        guard EventLog.shared.isEnabled else { return }
-        let had = Set(before.strokes.map(\.id))
-        let added = after.strokes.filter { !had.contains($0.id) }
-        guard added.count == 1, let line = added.first, let note = Self.underlineNote(line: line, in: after) else { return }
+    // Checks the stroke just written; a note is logged with the recognizer's reading once that's back. Its strokes go
+    // through the log's ledger, so ones already logged are named by id, and its picture is drawn on the log's queue.
+    func captureUnderlineNote(_ commit: NotebookStrokeCommit) {
+        guard EventLog.shared.isEnabled, commit.addedStrokes.count == 1, let line = commit.addedStrokes.first,
+              let note = Self.underlineNote(line: line, in: commit.after, bounds: renderBounds(of:)) else { return }
         let id = UUID().uuidString
-        let area = note.bounds.insetBy(dx: -12, dy: -12)
-        // Drawn as on light paper, so white ink from dark mode doesn't vanish on the picture's clear background.
-        var image = UIImage()
-        UITraitCollection(userInterfaceStyle: .light).performAsCurrent {
-            image = PKDrawing(strokes: note.block + [note.line]).image(from: area, scale: 2)
-        }
-        let picture = image.pngData()?.base64EncodedString() ?? ""
+        let pageID = commit.pageID
         let blockIDs = Set(note.block.map(\.id))
-        let strokes = note.block.map(EventLog.stroke)
-        let lineStroke = EventLog.stroke(note.line)
         let recognizer = recognizer
-        let drawing = after
+        let drawing = commit.after
         logger.info("Underlined note at \(Self.describe(note.bounds), privacy: .public): \(note.block.count) strokes; reading it")
         environment.showStatus("Noted for review")
         Task {
             let text = await recognizer.recognizedText(drawing: drawing, strokeIDs: blockIDs) ?? ""
-            EventLog.shared.record("note.underline", [
-                "id": id, "page": pageID.uuidString, "text": text, "bounds": EventLog.rect(note.bounds),
-                "png": picture, "strokes": strokes, "line": lineStroke,
-            ])
+            EventLog.shared.record("note.underline") { ledger in
+                // Drawn as on light paper, so white ink from dark mode doesn't vanish on the picture's clear background.
+                let picture = PKDrawing(strokes: note.block + [note.line]).lightImage(from: note.bounds.insetBy(dx: -12, dy: -12), scale: 2)
+                return [
+                    "id": id, "page": pageID.uuidString, "text": text, "bounds": EventLog.rect(note.bounds),
+                    "png": picture.pngData()?.base64EncodedString() ?? "", "strokes": ledger.encode(note.block), "line": ledger.encode(note.line),
+                ]
+            }
             EventLog.shared.flush()
         }
     }

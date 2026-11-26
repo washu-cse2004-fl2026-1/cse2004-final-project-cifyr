@@ -15,7 +15,7 @@ extension InkGestureSession {
         let line = Self.lineHeight(of: area)
         let around = CGRect(x: area.minX - 900, y: area.minY - line * 6, width: area.width + 1_300, height: area.height + line * 6)
         let problem = Self.problem(near: area, in: strokeRecords(in: drawing, near: around))
-        guard !problem.isEmpty, let found = Self.selection(of: Set(problem.map(\.id)), in: drawing, pageID: pageID) else {
+        guard !problem.isEmpty, let found = Self.selection(of: Set(problem.map(\.id)), in: drawing, pageID: pageID, bounds: renderBounds(of:)) else {
             logger.info("Nothing written just above or before the steps word at \(Self.describe(area), privacy: .public)")
             trace.log("explain-steps", pageID: pageID, fields: ["word": Self.describe(area), "problem": "none"])
             environment.showStatus("Write steps under or beside a problem")

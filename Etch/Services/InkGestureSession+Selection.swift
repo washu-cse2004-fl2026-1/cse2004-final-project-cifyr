@@ -39,7 +39,7 @@ extension InkGestureSession {
         environment.applyDrawing(updated, selection.pageID)
         if !imageCopies.isEmpty { environment.setImages(updatedImages, selection.pageID, true) }
         recordPageChange(pageID: selection.pageID, before: drawing, after: updated, imagesBefore: images, imagesAfter: updatedImages, name: "Duplicate")
-        self.selection = Self.selection(of: Set(copies.map(\.id)), images: Set(imageCopies.map(\.id)), in: updated, placed: updatedImages, pageID: selection.pageID)
+        self.selection = Self.selection(of: Set(copies.map(\.id)), images: Set(imageCopies.map(\.id)), in: updated, placed: updatedImages, pageID: selection.pageID, bounds: renderBounds(of:))
         environment.showStatus("Duplicated")
     }
 
@@ -80,7 +80,7 @@ extension InkGestureSession {
             let fill = ShapeFill.stroke(inside: shape, ink: ink)
             // Under the outline and under anything already written inside it, so the tint never covers ink.
             let area = shape.bounds
-            let index = strokes.firstIndex { $0.id == outline.id || $0.renderBounds.intersects(area) } ?? strokes.count
+            let index = strokes.firstIndex { $0.id == outline.id || renderBounds(of: $0).intersects(area) } ?? strokes.count
             strokes.insert(fill, at: index)
             ids.insert(fill.id)
         }
@@ -89,7 +89,7 @@ extension InkGestureSession {
         recordDrawingChange(pageID: selection.pageID, before: drawing, after: updated, name: target.ink == ink ? "Clear fill" : "Fill")
         logger.info("\(target.ink == ink ? "Cleared the fill of" : "Filled \(ink.name) into", privacy: .public) the selected shape at \(Self.describe(shape.bounds), privacy: .public)")
         trace.log("fill", pageID: selection.pageID, fields: ["ink": target.ink == ink ? "none" : ink.key])
-        self.selection = Self.selection(of: ids, in: updated, pageID: selection.pageID) ?? selection
+        self.selection = Self.selection(of: ids, in: updated, pageID: selection.pageID, bounds: renderBounds(of:)) ?? selection
         environment.feedback()
     }
 
@@ -182,7 +182,7 @@ extension InkGestureSession {
         var moved = selection
         moved.strokeIDs = Set(selection.strokeIDs.map { renamed[$0] ?? $0 })
         moved.bounds = Self.selection(of: moved.strokeIDs, images: selection.imageIDs, in: updated,
-                                      placed: environment.images(selection.pageID), pageID: selection.pageID)?.bounds ?? selection.bounds
+                                      placed: environment.images(selection.pageID), pageID: selection.pageID, bounds: renderBounds(of:))?.bounds ?? selection.bounds
         self.selection = moved
         environment.feedback()
     }
@@ -423,7 +423,6 @@ extension InkGestureSession {
         return (target.pageID, carried)
     }
 
-    // Ready while the handwriting is still being read, so a finger can grab the loop the moment it's drawn.
     // The ink a loop went around: a plain selection, or a word that read as a command ("red", "undo"). Circled, a
     // command word stays something a finger can drag away; before (found in review, 2026-11-23) the drag scrolled the
     // page and only a tap, which used the word up, was left.
@@ -435,16 +434,40 @@ extension InkGestureSession {
         }
     }
 
+    // Ready while the handwriting is still being read, so a finger can grab the loop the moment it's drawn. A
+    // proposal's loop and ink stay put while its label and reading change, so it's worked out once per proposal.
     func refreshPendingSelection() {
         guard let current = proposal, let ids = Self.loopedInk(of: current) else {
-            pendingSelection = nil
+            pendingSelectionKey = nil
+            if pendingSelection != nil { pendingSelection = nil }
             return
         }
+        let key = PendingSelectionKey(proposalID: current.proposal.id, strokeIDs: ids)
+        guard key != pendingSelectionKey else { return }
+        pendingSelectionKey = key
         let loop = Self.loopOutline(of: current)
         let images = environment.images(current.pageID)
-        var pending = Self.selection(of: ids, images: Self.images(images, enclosedBy: loop), in: current.drawingWithGesture, placed: images, pageID: current.pageID)
+        var pending = Self.selection(of: ids, images: Self.images(images, enclosedBy: loop), in: current.drawingWithGesture, placed: images,
+                                     pageID: current.pageID, bounds: renderBounds(of:))
         pending?.outline = loop.count >= 3 ? loop : nil
         pendingSelection = pending
+    }
+
+    struct PendingSelectionKey: Equatable {
+        let proposalID: UUID
+        let strokeIDs: Set<UUID>
+    }
+
+    // What the selection bar shows for the selection, or the loop still waiting: worked out when either changes, so
+    // the overlay's redraws (every scroll frame) only read it.
+    struct SelectionBar {
+        var fillable: (outline: UUID, ink: InkNamedColor?)?
+        var style: (ink: InkNamedColor?, width: CGFloat?)?
+        var typed: TypedBlock?
+    }
+
+    func refreshSelectionBar() {
+        selectionBar = SelectionBar(fillable: fillableSelection, style: selectionStyle, typed: selectedTypedBlock)
     }
 
     // One undo step for a change to ink, placed images, or both.

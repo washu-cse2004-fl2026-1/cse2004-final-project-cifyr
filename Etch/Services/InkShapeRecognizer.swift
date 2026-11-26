@@ -11,7 +11,7 @@ enum InkShapeRecognizer {
         let bounds = points.bounds
         let size = max(bounds.width, bounds.height)
         guard size >= minimumSize else { return nil }
-        let length = pathLength(points)
+        let length = points.pathLength
         let chord = first.distance(to: last)
 
         if chord >= minimumSize, length <= chord * 1.2,
@@ -402,20 +402,49 @@ enum InkShapeRecognizer {
         guard points.count >= 8 else { return false }
         let bounds = points.bounds
         let size = max(bounds.width, bounds.height)
-        guard size >= 36, pathLength(points) >= size * 2.6 else { return false }
+        guard size >= 36, points.pathLength >= size * 2.6 else { return false }
         guard max(reversals(points, along: \.x), reversals(points, along: \.y)) >= 4 else { return false }
         return abs(InkGestureEnclosureRecognizer.sweep(points)) < 300
     }
 
     // Many tight passes back and forth, like ////: a deliberate scratch-out that needs no hold. A quick zigzag
     // (shading, a few passes) still needs the hold.
-    static func isDenseScribble(_ points: [CGPoint]) -> Bool {
-        guard let (passes, amplitude, advance) = scribblePasses(points), passes >= 9, amplitude >= 28 else { return false }
+    static func isDenseScribble(_ points: [CGPoint]) -> Bool { isDense(scribblePasses(points)) }
+
+    private static func isDense(_ scribble: Passes?) -> Bool {
+        guard let (passes, amplitude, advance) = scribble, passes >= 9, amplitude >= 28 else { return false }
         return advance / CGFloat(passes) <= amplitude * 0.33
     }
 
+    // What the scratch classifiers make of one stroke at the tuned zoom, each worked out once: the session asks for
+    // the quick and the held verdicts, and several share the same passes.
+    struct Scratch {
+        let hand: [CGPoint]
+        let loops: Bool
+        let scribble: Bool
+        let dense: Bool
+        private let passes: Passes?
+
+        // Nil for a stroke no classifier takes: every one needs a path at least half again its longest side.
+        init?(hand: [CGPoint]) {
+            let bounds = hand.bounds
+            guard hand.pathLength >= 1.5 * max(bounds.width, bounds.height) else { return nil }
+            self.hand = hand
+            loops = InkShapeRecognizer.isLoopScratch(hand)
+            passes = InkShapeRecognizer.scribblePasses(hand)
+            scribble = passes != nil
+            dense = InkShapeRecognizer.isDense(passes)
+        }
+
+        func isQuickWiggle(duration: TimeInterval) -> Bool { InkShapeRecognizer.isQuickWiggle(passes, duration: duration) }
+        func isQuickZigzag(duration: TimeInterval) -> Bool { InkShapeRecognizer.isQuickZigzag(hand, duration: duration) }
+        var isSelfErasing: Bool { InkShapeRecognizer.isSelfErasing(passes) }
+    }
+
+    typealias Passes = (passes: Int, amplitude: CGFloat, advance: CGFloat)
+
     // A scribble's passes along its dominant axis, how far each reaches, and how far the scribble travels across them.
-    private static func scribblePasses(_ points: [CGPoint]) -> (passes: Int, amplitude: CGFloat, advance: CGFloat)? {
+    private static func scribblePasses(_ points: [CGPoint]) -> Passes? {
         guard isScribble(points) else { return nil }
         let bounds = points.bounds
         let alongX = reversals(points, along: \.x), alongY = reversals(points, along: \.y)
@@ -430,7 +459,7 @@ enum InkShapeRecognizer {
         guard points.count >= 8 else { return false }
         let bounds = points.bounds
         let size = max(bounds.width, bounds.height)
-        guard size >= 22, pathLength(points) >= size * 4.5 else { return false }
+        guard size >= 22, points.pathLength >= size * 4.5 else { return false }
         return abs(turning(points)) >= 540
     }
 
@@ -438,8 +467,9 @@ enum InkShapeRecognizer {
     // Without a hold only an unmistakable scratch erases: dense, or a quick wiggle (`quick`, see isQuickWiggle). A held
     // zigzag needs less. How close a pass must come to ink is the hand's precision, so zoomed in the ink is measured at
     // the tuned zoom too: at 4.69x on the iPad, reaches in page points took the letters beside a small scratched-out one.
+    // `shape` is the classifiers' verdict on `hand` when the caller has it.
     static func scratchOut(_ points: [CGPoint], hand: [CGPoint], held: Bool, quick: Bool = false, zigzag: Bool = false,
-                           content: [InkGestureStrokeRecord]) -> Set<UUID> {
+                           content: [InkGestureStrokeRecord], shape: Scratch? = nil) -> Set<UUID> {
         let scale = points.pathLength > 0 ? hand.pathLength / points.pathLength : 1
         let zoomedIn = scale > 1.001
         let scribble = zoomedIn ? hand : points
@@ -447,12 +477,12 @@ enum InkShapeRecognizer {
             InkGestureStrokeRecord(id: record.id, points: record.points.map { CGPoint(x: $0.x * scale, y: $0.y * scale) },
                                    beganAt: record.beganAt, endedAt: record.endedAt)
         }
-        if isLoopScratch(hand) {
+        if shape?.loops ?? isLoopScratch(hand) {
             let covered = loopedOut(by: scribble, content: ink)
             if !covered.isEmpty { return covered }
         }
         // `quick`: the caller found a quick wiggle or zigzag, which is all the shape it needs.
-        guard isDenseScribble(hand) || (held && isScribble(hand)) || quick else { return [] }
+        guard shape?.dense ?? isDenseScribble(hand) || (held && shape?.scribble ?? isScribble(hand)) || quick else { return [] }
         return scratchedOut(by: scribble, content: ink, minimumCrossings: held ? 2 : 3, crossingIsEnough: zigzag)
     }
 
@@ -461,7 +491,12 @@ enum InkShapeRecognizer {
     // cursive passes this too, but it runs beside ink rather than over it: scratchOut asks for three crossings of ink
     // that fills the wiggle or that it runs right across.
     static func isQuickWiggle(_ points: [CGPoint], duration: TimeInterval) -> Bool {
-        guard duration > 0, duration <= 0.9, let (passes, amplitude, advance) = scribblePasses(points),
+        guard duration > 0, duration <= 0.9 else { return false }
+        return isQuickWiggle(scribblePasses(points), duration: duration)
+    }
+
+    private static func isQuickWiggle(_ scribble: Passes?, duration: TimeInterval) -> Bool {
+        guard duration > 0, duration <= 0.9, let (passes, amplitude, advance) = scribble,
               passes >= 6, amplitude >= 24, advance / CGFloat(passes) <= amplitude * 0.5 else { return false }
         return Double(passes) / duration >= 9
     }
@@ -475,7 +510,7 @@ enum InkShapeRecognizer {
         let alongX = reversals(points, along: \.x), alongY = reversals(points, along: \.y)
         let turns = max(alongX, alongY)
         let amplitude = alongY >= alongX ? bounds.height : bounds.width
-        guard turns >= 3, amplitude >= 24, pathLength(points) >= max(bounds.width, bounds.height) * 1.5,
+        guard turns >= 3, amplitude >= 24, points.pathLength >= max(bounds.width, bounds.height) * 1.5,
               Double(turns + 1) / duration >= 6 else { return false }
         return abs(InkGestureEnclosureRecognizer.sweep(points)) < 300
     }
@@ -640,8 +675,10 @@ enum InkShapeRecognizer {
 
     // A scratch over empty paper that takes itself away: many passes packed tighter than handwriting, whose arches
     // (the humps of "m", "n", "u") advance about a fifth to a half of their height per pass.
-    static func isSelfErasingScratch(_ points: [CGPoint]) -> Bool {
-        guard let (passes, amplitude, advance) = scribblePasses(points) else { return false }
+    static func isSelfErasingScratch(_ points: [CGPoint]) -> Bool { isSelfErasing(scribblePasses(points)) }
+
+    private static func isSelfErasing(_ scribble: Passes?) -> Bool {
+        guard let (passes, amplitude, advance) = scribble else { return false }
         return passes >= 9 && amplitude >= 28 && advance / CGFloat(passes) <= amplitude * 0.15
     }
 
@@ -710,7 +747,7 @@ enum InkShapeRecognizer {
     static func straightLine(_ points: [CGPoint], minimumLength: CGFloat) -> (start: CGPoint, end: CGPoint)? {
         guard points.count >= 2, let first = points.first, let last = points.last else { return nil }
         let chord = first.distance(to: last)
-        guard chord >= minimumLength, pathLength(points) <= chord * 1.2,
+        guard chord >= minimumLength, points.pathLength <= chord * 1.2,
               points.allSatisfy({ distance(from: $0, toLineThrough: first, last) <= max(6, chord * 0.07) }) else { return nil }
         return (first, last)
     }
@@ -727,7 +764,7 @@ enum InkShapeRecognizer {
         let small = min(bounds.width, bounds.height)
         guard small >= 36, max(bounds.width, bounds.height) / small <= 1.9,
               first.distance(to: last) <= max(24, small * 0.4),
-              pathLength(points) >= (bounds.width + bounds.height) * 1.2 else { return false }
+              points.pathLength >= (bounds.width + bounds.height) * 1.2 else { return false }
         // Round, as a held shape must be to snap to an ellipse: a box with a diagonal is a diagram, not a dial.
         let spread = radialSpread(points, in: bounds)
         if spread > 0.075, (3...4).contains(closedCorners(points, tolerance: max(bounds.width, bounds.height) * 0.1).count) {
@@ -765,10 +802,6 @@ enum InkShapeRecognizer {
         case ..<112.5: return .highlighter
         default: return .undo
         }
-    }
-
-    static func pathLength(_ points: [CGPoint]) -> CGFloat {
-        points.pathLength
     }
 
     private static func reversals(_ points: [CGPoint], along axis: KeyPath<CGPoint, CGFloat>) -> Int {

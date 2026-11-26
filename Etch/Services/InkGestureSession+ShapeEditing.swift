@@ -12,13 +12,18 @@ extension InkGestureSession {
     // The clean shape a stroke traces, if Etch drew it; handwriting and fills have none.
     static func cleanShape(of stroke: PKStroke) -> InkShape? {
         guard !ShapeFill.isFill(stroke), stroke.path.count >= 4 else { return nil }
-        return InkShape.recovered(from: stroke.path.map { $0.location.applying(stroke.transform) })
+        return InkShape.recovered(from: stroke.points())
     }
 
     // The stroke's width as the pen drew most of it.
     static func typicalWidth(of stroke: PKStroke) -> CGFloat {
-        let sizes = stroke.path.map(\.size.width).sorted()
-        return sizes.isEmpty ? 0 : sizes[sizes.count / 2]
+        typicalWidth(of: [stroke]) ?? 0
+    }
+
+    // The middle width of every point the strokes were drawn with; nil with no points.
+    static func typicalWidth(of strokes: [PKStroke]) -> CGFloat? {
+        let sizes = strokes.flatMap { $0.path.map(\.size.width) }.sorted()
+        return sizes.isEmpty ? nil : sizes[sizes.count / 2]
     }
 
     // A shape that just snapped keeps handles for a moment, so the Pencil can drag an end or corner right after.
@@ -151,7 +156,7 @@ extension InkGestureSession {
         trace.log("shape-handle", pageID: pageID, fields: ["shape": drag.shape.name, "handle": "\(drag.handle)", "phase": "ended"])
         shapeEdit.target = InkShapeEditTarget(pageID: pageID, strokeID: reshaped.id, shape: drag.shape, isSelected: drag.target.isSelected)
         if drag.target.isSelected, let selection {
-            self.selection = Self.selection(of: Set(placed.map(\.id)), in: after, pageID: pageID) ?? selection
+            self.selection = Self.selection(of: Set(placed.map(\.id)), in: after, pageID: pageID, bounds: renderBounds(of:)) ?? selection
         } else {
             scheduleShapeEditExpiry()
         }

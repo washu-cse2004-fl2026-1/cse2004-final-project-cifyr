@@ -161,7 +161,9 @@ final class InkGestureSession: ObservableObject {
     var fingerIsPen = false
     var lastFingerTap: (pageID: UUID?, point: CGPoint, at: TimeInterval)?
     // Text typed on this page while it's open, as written, so a tap on any of it picks up the whole block.
-    var typedBlocks: [UUID: [TypedBlock]] = [:]
+    var typedBlocks: [UUID: [TypedBlock]] = [:] {
+        didSet { if selection != nil { refreshSelectionBar() } }
+    }
 
     @Published var proposal: InkGestureActiveProposal? {
         didSet {
@@ -170,7 +172,11 @@ final class InkGestureSession: ObservableObject {
         }
     }
     // A loop around plain ink already acts selected: a finger can drag it or use its buttons; the Pencil writes past it.
-    var pendingSelection: InkGestureSelection?
+    var pendingSelection: InkGestureSelection? {
+        didSet { refreshSelectionBar() }
+    }
+    var pendingSelectionKey: PendingSelectionKey?
+    var selectionBar = SelectionBar()
     // Kept apart from the published state so a drag redraws only the overlay, not the whole editor, every frame.
     let dragState = SelectionDragState()
     // The clean shape whose handles the Pencil can drag, and the shape a drag would leave; only the overlay watches it.
@@ -179,11 +185,9 @@ final class InkGestureSession: ObservableObject {
         didSet {
             if oldValue != selection {
                 refreshSelectedShapeEdit()
-                EventLog.shared.record("ui.selection", selection.map { [
-                    "page": $0.pageID.uuidString, "strokes": $0.strokeIDs.map(\.uuidString), "images": $0.imageIDs.map(\.uuidString),
-                    "bounds": EventLog.rect($0.bounds), "text": $0.recognizedText ?? "",
-                ] } ?? ["cleared": true])
+                Self.logSelection(selection, was: oldValue)
             }
+            refreshSelectionBar()
         }
     }
     // Kept apart from the published state: a rejected loop re-renders only the diagnostics note and tour hint watcher.
@@ -210,14 +214,31 @@ final class InkGestureSession: ObservableObject {
             if let was { EventLog.shared.record("ui.proposal.gone", ["id": was.proposal.id.uuidString, "label": was.label]) }
             return
         }
-        guard now.proposal.id != was?.proposal.id || now.label != was?.label || now.mathStage != was?.mathStage
-            || now.isReading != was?.isReading else { return }
-        EventLog.shared.record("ui.proposal", [
-            "id": now.proposal.id.uuidString, "kind": String(describing: now.proposal.kind).prefix(300).description, "label": now.label,
+        let isNew = now.proposal.id != was?.proposal.id
+        guard isNew || now.label != was?.label || now.mathStage != was?.mathStage || now.isReading != was?.isReading else { return }
+        var event: [String: Any] = [
+            "id": now.proposal.id.uuidString, "kind": now.proposal.kind.logName.prefix(300).description, "label": now.label,
             "stage": now.mathStage.map { String(describing: $0) } ?? "", "reading": now.isReading, "page": now.pageID.uuidString,
-            "bounds": EventLog.rect(now.proposal.bounds), "triggers": now.proposal.triggerStrokeIDs.map(\.uuidString),
-            "selected": now.selectedStrokeIDs.map(\.uuidString), "text": now.recognizedText ?? "", "ghost": !now.ghost.isEmpty,
-        ])
+            "bounds": EventLog.rect(now.proposal.bounds), "text": now.recognizedText ?? "", "ghost": !now.ghost.isEmpty,
+        ]
+        // The strokes don't change under a proposal's id; its later updates name only what did.
+        if isNew {
+            event["triggers"] = now.proposal.triggerStrokeIDs.map(\.uuidString)
+            event["selected"] = now.selectedStrokeIDs.map(\.uuidString)
+        }
+        EventLog.shared.record("ui.proposal", event)
+    }
+
+    static func logSelection(_ now: InkGestureSelection?, was: InkGestureSelection?) {
+        guard EventLog.shared.isEnabled else { return }
+        guard let now else { return EventLog.shared.record("ui.selection", ["cleared": true]) }
+        var event: [String: Any] = [
+            "page": now.pageID.uuidString, "count": now.strokeIDs.count, "images": now.imageIDs.map(\.uuidString),
+            "bounds": EventLog.rect(now.bounds), "text": now.recognizedText ?? "",
+        ]
+        // The ids go only when they changed; a new outline, frame or reading keeps them.
+        if now.strokeIDs != was?.strokeIDs { event["strokes"] = now.strokeIDs.map(\.uuidString) }
+        EventLog.shared.record("ui.selection", event)
     }
     // The last thing the writer finished with a gesture; the guided tour listens to it.
     @Published private(set) var milestone: InkGestureMilestoneEvent?
@@ -281,6 +302,8 @@ final class InkGestureSession: ObservableObject {
     var handwritingLesson: (proposalID: UUID, lesson: MathLesson)?
     // Worked steps written lately, watched to learn whether the writer keeps or erases them (reviewLearnerWork).
     var learnerWatch: [LearnerWatchEntry] = []
+    var committingStroke = false
+    var scratchMemo: (id: UUID, spacing: CGFloat, scale: CGFloat, points: [CGPoint], shape: InkShapeRecognizer.Scratch?)?
     // How long the "=" waits for a pause before offering to solve; writing on withdraws the offer, so it's kept short.
     var remoteMathPause: Duration = .milliseconds(300)
     // The longest "Working it out…" lasts: a first read, rereads and second looks each wait on the reader, and a slow
@@ -291,8 +314,6 @@ final class InkGestureSession: ObservableObject {
     var shapeEditExpiry: Task<Void, Never>?
     // How long a freshly snapped shape keeps its handles; once anything else is written they go at once.
     var shapeEditWindow: Duration = .seconds(5)
-    // The page whose selected ink is off it for a drag; persistableDrawing puts that ink back for saves.
-    var liftedPageID: UUID? { drag?.pageID }
     private var recordCache: [UUID: InkGestureStrokeRecord] = [:]
     private var boundsCache = StrokeBoundsCache()
     // The stroke each page was last written with, so an "=" finds the stroke before it without reading every date.
@@ -305,9 +326,7 @@ final class InkGestureSession: ObservableObject {
         let pen = DrawingToolConfiguration.penInk
         let stroke = lastWritten[pageID].flatMap { $0.ink.inkType == pen ? $0 : nil }
             ?? lastWritten.values.first { $0.ink.inkType == pen }
-        guard let stroke else { return nil }
-        let widths = Array(stroke.path).map(\.size.width).sorted()
-        return widths.isEmpty ? nil : widths[widths.count / 2]
+        return stroke.flatMap { Self.typicalWidth(of: [$0]) }
     }
     // Off only in tests, which run every cached path against the plain one it replaces.
     var usesStrokeCaches = true
@@ -372,19 +391,26 @@ final class InkGestureSession: ObservableObject {
 
     // `penHold` is how long the Pencil rested still before lifting, as measured from the touch itself.
     func strokeCommitted(pageID: UUID, before: PKDrawing, after: PKDrawing, penHold: TimeInterval = 0) {
-        var (before, after) = (before, after)
+        strokeCommitted(NotebookStrokeCommit(pageID: pageID, before: before, after: after), penHold: penHold)
+    }
+
+    // The editor works out the commit once and hands the same one to the event log.
+    func strokeCommitted(_ written: NotebookStrokeCommit, penHold: TimeInterval = 0) {
+        var commit = written
+        let pageID = commit.pageID
         // Writing takes over from speaking; what was already heard stays on the page. Stopping writes the phrase still
         // being said, which this commit's drawings then carry, or undoing the stroke would take the phrase with it.
         if isDictating {
             stopDictation(reason: nil)
-            let known = Set(after.strokes.map(\.id))
+            let known = Set(commit.after.strokes.map(\.id))
             let phrase = environment.drawing(pageID).strokes.filter { !known.contains($0.id) }
             if !phrase.isEmpty {
-                before = PKDrawing(strokes: before.strokes + phrase)
-                after = PKDrawing(strokes: after.strokes + phrase)
+                commit = NotebookStrokeCommit(pageID: pageID, before: PKDrawing(strokes: commit.before.strokes + phrase),
+                                              after: PKDrawing(strokes: commit.after.strokes + phrase))
             }
         }
-        captureUnderlineNote(pageID: pageID, before: before, after: after)
+        let (before, after) = (commit.before, commit.after)
+        captureUnderlineNote(commit)
         guard !history.isReplaying else { return }
         #if DEBUG
         let commitStarted = ContinuousClock.now
@@ -393,10 +419,14 @@ final class InkGestureSession: ObservableObject {
             if took > .milliseconds(8) { print("ETCH-PERF slow commit on \(before.strokes.count) strokes took \(took)") }
         }
         #endif
-        var commit = NotebookStrokeCommit(pageID: pageID, before: before, after: after)
-        guard !commit.addedStrokes.isEmpty || !commit.removedStrokeIDs.isEmpty else { return }
+        guard commit.changesStrokes else { return }
         if !plainInk { noteWritingRun(commit) }
-        reviewLearnerWork()
+        // Once, after whatever this stroke does to the page; undo steps recorded meanwhile leave it to this.
+        committingStroke = true
+        defer {
+            committingStroke = false
+            reviewLearnerWork()
+        }
         // A tap on a line opens the menu only while that line is the last thing written.
         recentLine = nil
         // Writing on ends the moment a snapped shape can be reshaped; a selected one stays until the selection ends.
@@ -412,13 +442,12 @@ final class InkGestureSession: ObservableObject {
         if let newest = commit.addedStrokes.last { lastWritten[pageID] = newest }
         strokeSerial &+= 1
         logger.debug("Stroke commit on page \(pageID.uuidString, privacy: .public): +\(records.count) -\(commit.removedStrokeIDs.count) \(records.map(Self.describe).joined(separator: " | "), privacy: .public)")
+        let (zoom, scale) = (environment.zoomScale(), gestureScale)
         trace.log("stroke", pageID: pageID, fields: [
             "added": "\(records.count)",
             "removed": "\(commit.removedStrokeIDs.count)",
-            "zoom": String(format: "%.3f", environment.zoomScale()),
-            "gestureScale": String(format: "%.2f", gestureScale),
             "tool": tools.tool.rawValue
-        ], strokes: records)
+        ], strokes: records, later: { ["zoom": String(format: "%.3f", zoom), "gestureScale": String(format: "%.2f", scale)] })
         if !records.isEmpty { environment.warmMath() }
 
         if fingerIsPen, records.count == 1, let record = records.first, isTapMark(record), fingerTapOwns(record, pageID: pageID) {
@@ -438,7 +467,7 @@ final class InkGestureSession: ObservableObject {
             if current.pageID == pageID, records.count == 1, extendProposal(current, hidden: hidden, with: records[0], after: after) {
                 return
             }
-            dismissProposal(reason: "new stroke")
+            dismissProposal(reason: "new stroke", hidden: hidden)
             if current.pageID == pageID, !hidden.isEmpty {
                 let order = current.drawingWithGesture
                 commit = NotebookStrokeCommit(pageID: pageID, before: Self.merging(hidden, into: before, order: order), after: Self.merging(hidden, into: after, order: order))
@@ -502,22 +531,23 @@ final class InkGestureSession: ObservableObject {
     // circle a tool dial, and a third bar after "||" steps back through the colors instead of forward.
     private func extendProposal(_ current: InkGestureActiveProposal, hidden: [PKStroke], with record: InkGestureStrokeRecord, after: PKDrawing) -> Bool {
         let triggers = current.drawingWithGesture.strokes.filter { current.proposal.triggerStrokeIDs.contains($0.id) }
-        let combined = Self.merging(hidden, into: after, order: current.drawingWithGesture)
+        // Only a stroke that extends the proposal needs the page with its marks back in it.
+        var combined: PKDrawing { Self.merging(hidden, into: after, order: current.drawingWithGesture) }
         if triggers.count == 1, let loop = triggers.first,
            let control = InkShapeRecognizer.circleControl(loop: handScaled(Self.finePoints(of: loop)), line: handScaled(record.points)) {
             logger.info("Line drawn through a waiting loop makes it a tool dial: \(String(describing: control), privacy: .public)")
-            proposeControl(control, records: [Self.record(for: loop), record], pageID: current.pageID, before: current.beforeGesture, after: combined)
+            proposeControl(control, records: [cachedRecord(loop), record], pageID: current.pageID, before: current.beforeGesture, after: combined)
             return true
         }
         // The menu line offers itself quickly, so a dial drawn line first gets its circle while the menu waits.
         if current.proposal.kind == .semantic(.menu), triggers.count == 1, let line = triggers.first,
-           let control = InkShapeRecognizer.circleControl(loop: handScaled(record.points), line: handScaled(Self.record(for: line).points)) {
+           let control = InkShapeRecognizer.circleControl(loop: handScaled(record.points), line: handScaled(cachedRecord(line).points)) {
             logger.info("Circle drawn over the waiting menu line makes it a tool dial: \(String(describing: control), privacy: .public)")
-            proposeControl(control, records: [Self.record(for: line), record], pageID: current.pageID, before: current.beforeGesture, after: combined)
+            proposeControl(control, records: [cachedRecord(line), record], pageID: current.pageID, before: current.beforeGesture, after: combined)
             return true
         }
         if current.proposal.kind == .cycleColor,
-           let lastBar = triggers.map(Self.record(for:)).max(by: { $0.bounds.midX < $1.bounds.midX }),
+           let lastBar = triggers.map(cachedRecord).max(by: { $0.bounds.midX < $1.bounds.midX }),
            // The proposal shows only after a pause, so the third bar is judged by its shape alone.
            InkGestureClassifier.isColorCycleMark([handScaled(lastBar), handScaled(record)], maximumGap: .infinity, scale: gestureScale),
            record.bounds.midX > lastBar.bounds.midX {
@@ -542,12 +572,12 @@ final class InkGestureSession: ObservableObject {
 
     // A held scribble over ink erases it; a held rough shape is redrawn clean. Returns true if it handled the stroke.
     private func handleHeldStroke(_ stroke: PKStroke, commit: NotebookStrokeCommit) -> Bool {
-        let points = Self.finePoints(of: stroke)
-        let hand = handScaled(points)
         if tools.tool == .pen, scratchOut(stroke, held: true, commit: commit, reason: "Held scribble") { return true }
-        if InkShapeRecognizer.isScribble(hand) {
+        // Zoomed out or at the tuned zoom these are the scratch check's own samples, already classified.
+        let (points, scratch) = scratchCheck(of: stroke, spacing: 3)
+        if scratch?.scribble == true {
             // A cursive word that ends in a pause scribbles too, so only a tight scratch over empty paper erases itself.
-            guard tools.tool == .pen, InkShapeRecognizer.isSelfErasingScratch(hand) else {
+            guard tools.tool == .pen, scratch?.isSelfErasing == true else {
                 logger.debug("Held scribble at \(Self.describe(stroke.renderBounds), privacy: .public) covers no ink; keeping it as writing")
                 return false
             }
@@ -562,7 +592,7 @@ final class InkGestureSession: ObservableObject {
             environment.feedback()
             return true
         }
-        if Self.isWritingSized(stroke.renderBounds, beside: commit.before) {
+        if Self.isWritingSized(renderBounds(of: stroke), beside: commit.before, bounds: renderBounds(of:)) {
             logger.debug("Held stroke at \(Self.describe(stroke.renderBounds), privacy: .public) is the size of the writing beside it; keeping it as a letter")
             return false
         }
@@ -747,7 +777,7 @@ final class InkGestureSession: ObservableObject {
     private func selectObject(at point: CGPoint, pageID: UUID, tolerance: CGFloat) {
         let drawing = environment.drawing(pageID)
         let hits = drawing.strokes.compactMap { stroke -> (stroke: PKStroke, area: CGFloat)? in
-            let bounds = stroke.renderBounds
+            let bounds = renderBounds(of: stroke)
             guard max(bounds.width, bounds.height) >= Self.objectSize,
                   bounds.insetBy(dx: -tolerance, dy: -tolerance).contains(point) else { return nil }
             let points = Self.finePoints(of: stroke)
@@ -768,7 +798,7 @@ final class InkGestureSession: ObservableObject {
         }
         logger.info("Finger tap selected a drawn object at \(Self.describe(hit.stroke.renderBounds), privacy: .public)")
         trace.log("tap-select", pageID: pageID, fields: ["bounds": Self.describe(hit.stroke.renderBounds)])
-        selection = Self.selection(of: [hit.stroke.id], in: drawing, pageID: pageID)
+        selection = Self.selection(of: [hit.stroke.id], in: drawing, pageID: pageID, bounds: renderBounds(of:))
         environment.feedback()
         reach(.selected)
     }
@@ -819,7 +849,7 @@ final class InkGestureSession: ObservableObject {
         }
 
         logger.info("Confirmed proposal \(String(describing: current.proposal.kind), privacy: .public)")
-        trace.log("confirm", pageID: current.pageID, fields: ["kind": String(describing: current.proposal.kind)])
+        trace.log("confirm", pageID: current.pageID, fields: ["kind": current.proposal.kind.logName])
         // Cleared before the page changes: the marks are used up, and a save while the proposal stood would put them back.
         clearProposal()
         switch current.proposal.kind {
@@ -862,9 +892,8 @@ final class InkGestureSession: ObservableObject {
             }
             // Written in the ink and width of the "=", so the answer matches the writer's hand.
             let equals = drawing.strokes.first { current.proposal.triggerStrokeIDs.contains($0.id) }
-            let widths = equals.map { Array($0.path).map(\.size.width).sorted() } ?? []
             let ink = equals?.ink ?? PKInk(DrawingToolConfiguration.penInk, color: tools.color)
-            let width = widths.isEmpty ? writtenWidth(on: current.pageID) ?? CGFloat(tools.penWidth) : widths[widths.count / 2]
+            let width = equals.flatMap { Self.typicalWidth(of: [$0]) } ?? writtenWidth(on: current.pageID) ?? CGFloat(tools.penWidth)
             // The hand the preview was drawn in, so the ink lands exactly where and how it was shown.
             let hand = current.mathStage == nil ? environment.handwriting?.hand : current.mathHand
             let strokes = MathAnswerWriter.strokes(lines: lines, origin: origin, xHeight: xHeight, ink: ink, width: width, hand: hand)
@@ -894,11 +923,12 @@ final class InkGestureSession: ObservableObject {
         }
     }
 
-    func dismissProposal(reason: String) {
+    // `hidden` is the proposal's marks off the page, when the caller has already looked them up.
+    func dismissProposal(reason: String, hidden known: [PKStroke]? = nil) {
         guard let current = proposal else { return }
         logger.info("Proposal \(String(describing: current.proposal.kind), privacy: .public) kept as ink: \(reason, privacy: .public)")
-        trace.log("dismiss", pageID: current.pageID, fields: ["reason": reason, "kind": String(describing: current.proposal.kind)])
-        let hidden = hiddenStrokes(of: current)
+        trace.log("dismiss", pageID: current.pageID, fields: ["reason": reason, "kind": current.proposal.kind.logName])
+        let hidden = known ?? hiddenStrokes(of: current)
         if !hidden.isEmpty {
             environment.applyDrawing(Self.merging(hidden, into: environment.drawing(current.pageID), order: current.drawingWithGesture), current.pageID)
         }
@@ -1035,7 +1065,7 @@ final class InkGestureSession: ObservableObject {
         // PKDrawing equality is not by content, so rebuilt drawings with the same strokes would add a step undo can't show.
         // A commit that added or removed strokes has already shown the change, and reading both pages' strokes isn't free.
         guard (changed && usesStrokeCaches) || !before.hasSameStrokes(as: after) else { return nil }
-        defer { reviewLearnerWork() }
+        defer { if !committingStroke { reviewLearnerWork() } }
         return history.record(name: name) { [weak self] in
             self?.replay(to: before, from: after, on: pageID)
         } redo: { [weak self] in
@@ -1123,7 +1153,8 @@ final class InkGestureSession: ObservableObject {
         }
     }
 
-    func deferredKind(for record: InkGestureStrokeRecord, enclosureRejection: String?, hasContent: Bool) -> DeferredInteraction.Kind? {
+    // `hasContent`: ink near the stroke, looked for only when an open arc depends on it.
+    func deferredKind(for record: InkGestureStrokeRecord, enclosureRejection: String?, hasContent: @autoclosure () -> Bool) -> DeferredInteraction.Kind? {
         let hand = handScaled(record)
         if isTapMark(record) || InkGestureClassifier.isBarShaped(hand) || (
             hand.bounds.height >= 28 &&
@@ -1138,10 +1169,10 @@ final class InkGestureSession: ObservableObject {
         let bounds = record.bounds
         // A large curved stroke that failed only for being open may be the first half of a two-stroke loop. A straight
         // one never is: a slanted line beside a word is long enough for its box, and the next stroke "closed" it.
-        if hasContent, enclosureRejection?.hasPrefix("loop open") == true || enclosureRejection?.hasPrefix("does not wrap") == true,
+        if enclosureRejection?.hasPrefix("loop open") == true || enclosureRejection?.hasPrefix("does not wrap") == true,
            min(bounds.width, bounds.height) >= 30,
            record.pathLength >= (bounds.width + bounds.height) * 0.7,
-           InkShapeRecognizer.straightLine(record.points, minimumLength: 30) == nil {
+           InkShapeRecognizer.straightLine(record.points, minimumLength: 30) == nil, hasContent() {
             return .openArc
         }
         if Self.couldBeControlPart(hand) {
@@ -1151,7 +1182,6 @@ final class InkGestureSession: ObservableObject {
     }
 
     // A Pencil tip tap is nearly a point; anything larger is a short handwriting stroke such as the stem of an "r".
-    // A drawn menu bar: closed, empty, and clearly wider than tall, unlike circles drawn in diagrams.
     // Measured on an iPad Air: deliberate tip taps are 0-7 pt marks lasting under 0.1 s.
     func isTapMark(_ record: InkGestureStrokeRecord) -> Bool {
         let scale = gestureScale
@@ -1190,16 +1220,23 @@ final class InkGestureSession: ObservableObject {
         } else {
             logger.info("Enclosure (\(strokeCount) stroke) matched \(evaluation.match?.selectedStrokeIDs.count ?? 0) strokes, gap=\(Int(evaluation.closureGap))")
         }
-        trace.log("enclosure", pageID: pageID, fields: [
-            "strokes": "\(strokeCount)",
-            "rejection": evaluation.rejection ?? "",
-            "gap": "\(Int(evaluation.closureGap))",
-            "permittedGap": "\(Int(evaluation.permittedGap))",
-            "areaRatio": String(format: "%.2f", evaluation.areaRatio),
-            "selected": "\(evaluation.match?.selectedStrokeIDs.count ?? 0)",
-            "ratios": evaluation.containedRatios.values.map { String(format: "%.2f", $0) }.sorted().joined(separator: ",")
-        ])
+        trace.log("enclosure", pageID: pageID, later: {
+            // The ink most inside the loop is what decides it; a loop over a dense page has a ratio per stroke near it.
+            let ratios = evaluation.containedRatios.values.sorted(by: >)
+            return [
+                "strokes": "\(strokeCount)",
+                "rejection": evaluation.rejection ?? "",
+                "gap": "\(Int(evaluation.closureGap))",
+                "permittedGap": "\(Int(evaluation.permittedGap))",
+                "areaRatio": String(format: "%.2f", evaluation.areaRatio),
+                "selected": "\(evaluation.match?.selectedStrokeIDs.count ?? 0)",
+                "ratios": ratios.prefix(Self.tracedRatioLimit).reversed().map { String(format: "%.2f", $0) }.joined(separator: ","),
+                "ratioCount": "\(ratios.count)",
+            ]
+        })
     }
+
+    nonisolated static let tracedRatioLimit = 24
 
     // MARK: Saving
 
@@ -1252,6 +1289,11 @@ final class InkGestureSession: ObservableObject {
         }
     }
 
+    // Whether strokeRecords(in:near:) would find any ink, without building a record of it.
+    func hasStrokes(in drawing: PKDrawing, near area: CGRect) -> Bool {
+        !area.isNull && hasInk(in: drawing, intersecting: area.insetBy(dx: -12, dy: -12))
+    }
+
     // A scratch-out judges how near each pass comes to the ink, so zoomed in it and the ink under it are sampled as
     // finely, for the hand, as at the fit zoom (3 and 8 points); in page points a small letter is a step or two across.
     var scratchSpacing: CGFloat { 3 / max(gestureScale, 1) }
@@ -1279,6 +1321,10 @@ final class InkGestureSession: ObservableObject {
 
     func renderBounds(of stroke: PKStroke) -> CGRect {
         usesStrokeCaches ? boundsCache.bounds(of: stroke) : stroke.renderBounds
+    }
+
+    func renderBounds(of strokes: some Sequence<PKStroke>) -> CGRect {
+        strokes.reduce(CGRect.null) { $0.union(renderBounds(of: $1)) }
     }
 
     func hasInk(in drawing: PKDrawing, intersecting area: CGRect) -> Bool {

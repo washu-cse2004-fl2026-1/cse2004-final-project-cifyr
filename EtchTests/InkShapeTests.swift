@@ -209,7 +209,7 @@ struct HeldStrokeSessionTests {
         let word = InkGestureSynthesizer.handwriting("red", origin: CGPoint(x: 120, y: 200))
         harness.pencil(word)
         harness.session.flushDeferred()
-        let box = InkGestureSynthesizer.bounds(of: word).insetBy(dx: -24, dy: -24)
+        let box = word.renderBounds.insetBy(dx: -24, dy: -24)
         let loop = (0...48).map { index -> CGPoint in
             let angle = CGFloat(index) / 48 * 2 * .pi
             return CGPoint(x: box.midX + cos(angle) * box.width / 2, y: box.midY + sin(angle) * box.height / 2)
@@ -368,7 +368,7 @@ struct TraceScratchOutTests {
         harness.session.flushDeferred()
         harness.pencil(InkGestureSynthesizer.handwriting("keep", origin: CGPoint(x: 100, y: 800)))
         harness.session.flushDeferred()
-        let word = InkGestureSynthesizer.bounds(of: InkGestureSynthesizer.handwriting("note", origin: CGPoint(x: 100, y: 600)))
+        let word = InkGestureSynthesizer.handwriting("note", origin: CGPoint(x: 100, y: 600)).renderBounds
         let kept = harness.drawing.strokes.count - InkGestureSynthesizer.handwriting("note", origin: .zero).count
         let loops = (0...320).map { index -> CGPoint in
             let angle = CGFloat(index) / 40 * 2 * .pi
@@ -628,7 +628,7 @@ struct WritingSurvivesTests {
         let writing = InkGestureSynthesizer.handwriting("hi", origin: CGPoint(x: 100, y: 400), style: InkGestureSynthesizer.Style(xHeight: 30))
         harness.pencil(writing)
         harness.session.flushDeferred()
-        let right = InkGestureSynthesizer.bounds(of: writing).maxX + 12
+        let right = writing.renderBounds.maxX + 12
         let ring = (0...40).map { index -> CGPoint in
             let angle = CGFloat(index) / 40 * 2 * .pi
             return CGPoint(x: right + 22 + cos(angle) * 22, y: 370 + sin(angle) * 30)
@@ -726,7 +726,7 @@ struct ScratchOutReachTests {
         let word = InkGestureSynthesizer.handwriting("hello", origin: CGPoint(x: 120, y: 200))
         harness.pencil(word)
         harness.session.flushDeferred()
-        let box = InkGestureSynthesizer.bounds(of: word).insetBy(dx: -14, dy: -14)
+        let box = word.renderBounds.insetBy(dx: -14, dy: -14)
         let turns = (0...96).map { index -> CGPoint in
             let angle = CGFloat(index) / 48 * 2 * .pi
             let grow = CGFloat(index) / 96 * 4
@@ -753,7 +753,7 @@ struct ScratchOutReachTests {
         let label = InkGestureSynthesizer.handwriting("lab", origin: CGPoint(x: 100, y: 400))
         harness.pencil(label)
         harness.session.flushDeferred()
-        let center = CGPoint(x: InkGestureSynthesizer.bounds(of: label).maxX + 40, y: 382)
+        let center = CGPoint(x: label.renderBounds.maxX + 40, y: 382)
         let ring = (0...40).map { index -> CGPoint in
             let angle = CGFloat(index) / 40 * 2 * .pi
             let wobble = 1 + 0.03 * sin(angle * 5)
@@ -931,7 +931,7 @@ struct QuickWScratchTests {
         let harness = harness(zoom: sum[0].zoom)
         let ink = sum.map(stroke)
         harness.drawing = PKDrawing(strokes: ink)
-        let box = InkGestureSynthesizer.bounds(of: ink)
+        let box = ink.renderBounds
         let (top, bottom) = (box.minY - 8, box.maxY + 8)
         let corners = stride(from: 0, through: 4, by: 1).map { index in
             CGPoint(x: box.minX - 6 + (box.width + 12) * CGFloat(index) / 4, y: index.isMultiple(of: 2) ? top : bottom)
@@ -973,5 +973,60 @@ struct LoopAfterWordTests {
         await harness.waitForRecognition()
         let proposal = try #require(harness.session.proposal)
         #expect(proposal.selectedStrokeIDs == Set(written), "both the r and the ed are circled")
+    }
+}
+
+// Asked for 2026-11-26: the scratch classifiers ran four or five times per stroke. They now run once into a verdict,
+// which a stroke no classifier could take (a path under half again its longest side) skips; neither changes a result.
+struct ScratchVerdictTests {
+    private static var shapes: [[CGPoint]] {
+        let line = (0...40).map { CGPoint(x: CGFloat($0) * 5, y: 100 + CGFloat($0) * 0.3) }
+        let zigzag = (0...60).map { CGPoint(x: 100 + CGFloat($0) * 3, y: $0.isMultiple(of: 2) ? 100 : 140) }
+        let hatch = (0...80).map { CGPoint(x: 100 + CGFloat($0) * 1.2, y: $0.isMultiple(of: 2) ? 100 : 150) }
+        let pile = (0...200).map { index -> CGPoint in
+            let angle = CGFloat(index) / 40 * 2 * .pi
+            return CGPoint(x: 300 + CGFloat(index) * 0.1 + cos(angle) * 18, y: 300 + sin(angle) * 26)
+        }
+        let arc = (0...30).map { CGPoint(x: 200 + cos(CGFloat($0) / 30 * .pi) * 60, y: 200 - sin(CGFloat($0) / 30 * .pi) * 60) }
+        let writing = InkGestureSynthesizer.handwriting("mum wee", origin: CGPoint(x: 100, y: 300)).map { $0.points(spacing: 3) }
+        let traced = TraceScratchCase.all.map { TraceScratchCase.points($0.scribble) }
+        return [line, zigzag, hatch, pile, arc, [], [CGPoint(x: 4, y: 4)]] + writing + traced
+    }
+
+    @Test func theVerdictMatchesEveryClassifier() {
+        var skipped = 0
+        let durations: [TimeInterval] = [0, 0.3, 0.45, 0.8, 1.4]
+        for hand in Self.shapes {
+            guard let verdict = InkShapeRecognizer.Scratch(hand: hand) else {
+                skipped += 1
+                #expect(!InkShapeRecognizer.isLoopScratch(hand) && !InkShapeRecognizer.isScribble(hand) && !InkShapeRecognizer.isDenseScribble(hand))
+                #expect(!InkShapeRecognizer.isSelfErasingScratch(hand))
+                #expect(durations.allSatisfy { !InkShapeRecognizer.isQuickWiggle(hand, duration: $0) && !InkShapeRecognizer.isQuickZigzag(hand, duration: $0) })
+                continue
+            }
+            #expect(verdict.loops == InkShapeRecognizer.isLoopScratch(hand))
+            #expect(verdict.scribble == InkShapeRecognizer.isScribble(hand))
+            #expect(verdict.dense == InkShapeRecognizer.isDenseScribble(hand))
+            #expect(verdict.isSelfErasing == InkShapeRecognizer.isSelfErasingScratch(hand))
+            for duration in durations {
+                #expect(verdict.isQuickWiggle(duration: duration) == InkShapeRecognizer.isQuickWiggle(hand, duration: duration))
+                #expect(verdict.isQuickZigzag(duration: duration) == InkShapeRecognizer.isQuickZigzag(hand, duration: duration))
+            }
+        }
+        #expect(skipped >= 3, "a line, an arc and single letters skip the classifiers")
+    }
+
+    @Test func theVerdictErasesWhatTheClassifiersWould() {
+        for trace in TraceScratchCase.all {
+            let hand = TraceScratchCase.points(trace.scribble)
+            let ink = trace.ink.map { InkGestureStrokeRecord(points: TraceScratchCase.points($0), beganAt: 0, endedAt: 0.2) }
+            for held in [false, true] {
+                let alone = InkShapeRecognizer.scratchOut(hand, hand: hand, held: held, content: ink)
+                let verdict = InkShapeRecognizer.Scratch(hand: hand)
+                let told = InkShapeRecognizer.scratchOut(hand, hand: hand, held: held, content: ink, shape: verdict)
+                // A stroke too short for any classifier has no verdict and, worked out the long way, erases nothing.
+                #expect(verdict == nil ? alone.isEmpty : alone == told, "\(trace.name)")
+            }
+        }
     }
 }

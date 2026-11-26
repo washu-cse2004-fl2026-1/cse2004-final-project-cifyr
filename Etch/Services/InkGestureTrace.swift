@@ -29,33 +29,37 @@ final class InkGestureTrace: @unchecked Sendable {
     var isEnabled: Bool { defaults.bool(forKey: Self.enabledKey) }
 
     // Fields and strokes are built only when diagnostics are on; callers format them on every stroke otherwise. The
-    // time is taken here, the JSON and the file write happen off the caller's thread.
+    // time is taken here, the JSON and the file write happen off the caller's thread, and so do `later`'s fields:
+    // numbers and lists worth formatting off the main thread.
     func log(
         _ event: String,
         pageID: UUID? = nil,
         fields: @autoclosure () -> [String: String] = [:],
-        strokes: @autoclosure () -> [InkGestureStrokeRecord] = []
+        strokes: @autoclosure () -> [InkGestureStrokeRecord] = [],
+        later: (@Sendable () -> [String: String])? = nil
     ) {
         let recording = EventLog.shared.isEnabled
         guard isEnabled || recording else { return }
         let fields = fields()
         let strokes = strokes()
         if recording {
-            // The beta's event log gets every gesture decision too, whether or not diagnostics are on.
-            var payload: [String: Any] = fields
-            if let pageID { payload["page"] = pageID.uuidString }
-            if !strokes.isEmpty {
-                payload["strokes"] = strokes.map { stroke in
-                    ["id": stroke.id.uuidString, "began": stroke.beganAt, "ended": stroke.endedAt, "bounds": EventLog.rect(stroke.bounds),
-                     "points": stroke.points.map(EventLog.point)] as [String: Any]
+            // The beta's event log gets every gesture decision too, whether or not diagnostics are on. Strokes are
+            // named and placed only: their points are in the ink.stroke event that brought them.
+            EventLog.shared.record("gesture.\(event)") { _ in
+                var payload: [String: Any] = fields.merging(later?() ?? [:]) { $1 }
+                if let pageID { payload["page"] = pageID.uuidString }
+                if !strokes.isEmpty {
+                    payload["strokes"] = strokes.map { stroke in
+                        ["id": stroke.id.uuidString, "began": stroke.beganAt, "ended": stroke.endedAt, "bounds": EventLog.rect(stroke.bounds)] as [String: Any]
+                    }
                 }
+                return payload
             }
-            EventLog.shared.record("gesture.\(event)", payload)
         }
         guard isEnabled else { return }
         let time = Date()
         Self.queue.async { [self] in
-            append(event, pageID: pageID, fields: fields, strokes: strokes, time: time)
+            append(event, pageID: pageID, fields: fields.merging(later?() ?? [:]) { $1 }, strokes: strokes, time: time)
         }
     }
 

@@ -25,7 +25,7 @@ extension InkGestureSession {
         let skills = reading.skills ?? []
         let problemIDs = Set(region.strokes.map(\.id)).union(triggers)
         let problem = region.strokes.reduce(CGRect.null) { $0.union($1.bounds) }
-        let others = drawing.strokes.filter { !problemIDs.contains($0.id) }.map(\.renderBounds)
+        let others = drawing.strokes.filter { !problemIDs.contains($0.id) }.map(renderBounds(of:))
         return MathWorkLayout.layout(steps: steps, skills: skills, problem: problem, answer: answer, xHeight: xHeight, hand: hand,
                                      avoiding: others, page: environment.sheetBounds(pageID))
     }

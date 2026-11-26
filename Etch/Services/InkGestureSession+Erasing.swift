@@ -2,19 +2,30 @@ import OSLog
 import PencilKit
 
 extension InkGestureSession {
+    // The stroke sampled for a scratch and what the classifiers make of it; worked out once per stroke, since a pen
+    // stroke is checked as a quick scratch and again as a held one. Nil shape: no classifier could take it.
+    func scratchCheck(of stroke: PKStroke, spacing: CGFloat) -> (points: [CGPoint], shape: InkShapeRecognizer.Scratch?) {
+        let scale = gestureScale
+        if let memo = scratchMemo, memo.id == stroke.id, memo.spacing == spacing, memo.scale == scale { return (memo.points, memo.shape) }
+        let points = Self.finePoints(of: stroke, spacing: spacing)
+        let shape = InkShapeRecognizer.Scratch(hand: handScaled(points))
+        scratchMemo = (stroke.id, spacing, scale, points, shape)
+        return (points, shape)
+    }
+
     // Erases the ink a scribble or a pile of loops crosses out (see InkShapeRecognizer.scratchOut).
     func scratchOut(_ stroke: PKStroke, held: Bool, commit: NotebookStrokeCommit, reason: String) -> Bool {
-        let points = Self.finePoints(of: stroke, spacing: scratchSpacing)
-        let hand = handScaled(points)
-        let loops = InkShapeRecognizer.isLoopScratch(hand)
-        let duration = stroke.path.last?.timeOffset ?? 0
-        let wiggle = !held && InkShapeRecognizer.isQuickWiggle(hand, duration: duration)
-        let zigzag = !held && !wiggle && InkShapeRecognizer.isQuickZigzag(hand, duration: duration)
-        let quick = wiggle || zigzag
         // Most strokes are writing; only a scratch-shaped one is worth comparing against the ink under it.
-        guard loops || quick || InkShapeRecognizer.isDenseScribble(hand) || (held && InkShapeRecognizer.isScribble(hand)) else { return false }
+        guard case let (points, shape?) = scratchCheck(of: stroke, spacing: scratchSpacing) else { return false }
+        let hand = shape.hand
+        let loops = shape.loops
+        let duration = stroke.path.last?.timeOffset ?? 0
+        let wiggle = !held && shape.isQuickWiggle(duration: duration)
+        let zigzag = !held && !wiggle && shape.isQuickZigzag(duration: duration)
+        let quick = wiggle || zigzag
+        guard loops || quick || shape.dense || (held && shape.scribble) else { return false }
         let covered = InkShapeRecognizer.scratchOut(points, hand: hand, held: held, quick: quick, zigzag: zigzag,
-                                                    content: scratchRecords(in: commit.before, near: points.bounds))
+                                                    content: scratchRecords(in: commit.before, near: points.bounds), shape: shape)
         guard !covered.isEmpty else {
             logger.debug("\(reason, privacy: .public) (\(loops ? "loops" : wiggle ? "quick wiggle" : zigzag ? "quick W" : "zigzag", privacy: .public), held: \(held), \(Int(duration * 1000)) ms) at \(Self.describe(stroke.renderBounds), privacy: .public) doesn't cross out the ink under it; keeping it as ink")
             return false
