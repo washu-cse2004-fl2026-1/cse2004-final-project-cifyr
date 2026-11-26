@@ -36,7 +36,10 @@ final class LearnerStore: Sendable {
 
     let directory: URL?
     private let state: Mutex<(own: Own, others: [String: LearnerProfile])>
-    private let saving = Mutex(())
+    // Which files have changes not yet written. A write is queued only when none is waiting, and it writes the state as
+    // it is when it runs, so a burst of changes costs one write per file, off the main thread.
+    private let unsaved = Mutex<(own: Bool, others: Bool)>((false, false))
+    private let writes = DispatchQueue(label: "com.cadenwarren.etch.learner-save", qos: .utility)
     private let clock: @Sendable () -> Date
 
     // A nil `directory` keeps everything in memory only (tests, previews).
@@ -69,7 +72,7 @@ final class LearnerStore: Sendable {
         }
         guard changed else { return }
         learnerLog.info("Learner \(what, privacy: .public): \(skills.joined(separator: ", "), privacy: .public)")
-        save()
+        save(own: true)
     }
 
     // MARK: Sync
@@ -118,7 +121,7 @@ final class LearnerStore: Sendable {
         }
         state.withLock { $0.others[device] = profile }
         learnerLog.info("Took device \(device, privacy: .public)'s learner profile: \(profile.skills.count) skills")
-        save()
+        save(others: true)
     }
 
     // MARK: Persistence
@@ -136,20 +139,34 @@ final class LearnerStore: Sendable {
         return decoder
     }
 
-    private func save() {
+    // Only the file that changed is written: this device's own part on a change, the others' on a sync.
+    private func save(own: Bool = false, others: Bool = false) {
         guard let directory else { return }
-        saving.withLock { _ in
-            let (own, others) = state.withLock { ($0.own, $0.others) }
+        let idle = unsaved.withLock { pending -> Bool in
+            let idle = !pending.own && !pending.others
+            pending = (pending.own || own, pending.others || others)
+            return idle
+        }
+        guard idle else { return }
+        writes.async { [self] in
+            let which = unsaved.withLock { pending in
+                defer { pending = (false, false) }
+                return pending
+            }
+            let (ownState, othersState) = state.withLock { ($0.own, $0.others) }
             do {
                 try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-                try Self.encoder.encode(own).write(to: directory.appendingPathComponent("self.json"), options: [.atomic])
-                try Self.encoder.encode(others).write(to: directory.appendingPathComponent("others.json"), options: [.atomic])
-                learnerLog.debug("Saved the learner profile to \(directory.path, privacy: .public)")
+                if which.own { try Self.encoder.encode(ownState).write(to: directory.appendingPathComponent("self.json"), options: [.atomic]) }
+                if which.others { try Self.encoder.encode(othersState).write(to: directory.appendingPathComponent("others.json"), options: [.atomic]) }
+                learnerLog.debug("Saved the learner profile (own \(which.own), others \(which.others)) to \(directory.path, privacy: .public)")
             } catch {
-                learnerLog.error("Couldn't save the learner profile to \(directory.path, privacy: .public): \(String(reflecting: error), privacy: .public)")
+                learnerLog.error("Couldn't save the learner profile (own \(which.own), others \(which.others)) to \(directory.path, privacy: .public): \(String(reflecting: error), privacy: .public)")
             }
         }
     }
+
+    // Blocks until every change so far is on disk; for tests and for reading the files straight after a change.
+    func flush() { writes.sync {} }
 
     private static func load<Value: Decodable>(_ type: Value.Type, from url: URL?) -> Value? {
         guard let url else { return nil }
