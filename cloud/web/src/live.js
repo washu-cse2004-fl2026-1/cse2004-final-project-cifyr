@@ -5,6 +5,7 @@
 
 import { parseInk, inkPage } from "./ink.js";
 import { fingerprint } from "./merge.js";
+import { Store } from "./store.js";
 
 // About ten point messages a second while writing: live enough to watch, inside the room's rate and the daily budget.
 export const pointInterval = 100;
@@ -26,26 +27,6 @@ export const closeCodes = { unshared: 4003, flooded: 4008, paused: 4029 };
 // An overlay stroke stops growing past this many points; the real stroke arrives by `add` or sync.
 const maxOverlayPoints = 20_000;
 const open = 1;
-
-class Store {
-  constructor(state) {
-    this.state = state;
-    this.listeners = new Set();
-    this.subscribe = this.subscribe.bind(this);
-    this.getSnapshot = this.getSnapshot.bind(this);
-  }
-  subscribe(listener) {
-    this.listeners.add(listener);
-    return () => this.listeners.delete(listener);
-  }
-  getSnapshot() {
-    return this.state;
-  }
-  set(patch) {
-    this.state = { ...this.state, ...patch };
-    for (const listener of this.listeners) listener();
-  }
-}
 
 // wss://<host>/v1/live/<owner>/<notebookID>. The session never goes in the URL: it rides as a subprotocol.
 export function liveURL(baseURL, owner, notebookID) {

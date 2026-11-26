@@ -20,30 +20,11 @@ import {
   sortedJSON,
 } from "./library.js";
 import { fingerprints, mergeInk, replay, sameInk } from "./merge.js";
+import { Store } from "./store.js";
 
 const stashKey = (scope, notebookID, pageID) => `etch.unsaved.${scopeKey(scope)}.${notebookID}.${pageID}`;
 
 export const scopeKey = (scope) => (scope.kind === "shared" ? `shared:${scope.owner}/${scope.notebookID}` : "own");
-
-class Store {
-  constructor(state) {
-    this.state = state;
-    this.listeners = new Set();
-    this.subscribe = this.subscribe.bind(this);
-    this.getSnapshot = this.getSnapshot.bind(this);
-  }
-  subscribe(listener) {
-    this.listeners.add(listener);
-    return () => this.listeners.delete(listener);
-  }
-  getSnapshot() {
-    return this.state;
-  }
-  set(patch) {
-    this.state = { ...this.state, ...patch };
-    for (const listener of this.listeners) listener();
-  }
-}
 
 // Runs `work` over `items`, at most `limit` at once.
 async function mapLimit(items, limit, work) {

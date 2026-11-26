@@ -10,6 +10,7 @@ import {
   barLean, boundsOf, circleControl, dist, enclosure, inset, isColorCycleMark, isControlCircle, isFlatLine, isQuickWiggle,
   isQuickZigzag, isTapMark, record, scratchOut, straightLine,
 } from "./recognize.js";
+import { Store } from "../store.js";
 
 export const windows = { barPair: 700, bar: 420, menuLine: 180, defer: 560, controlPair: 1300, recentLine: 5000 };
 
@@ -22,26 +23,6 @@ export const tunedZoom = 0.5;
 export const gestureScale = (zoom) => Math.min(8, Math.max(0.1, zoom / tunedZoom));
 
 const clipboardKey = "etch.clipboard";
-
-class Store {
-  constructor(state) {
-    this.state = state;
-    this.listeners = new Set();
-    this.subscribe = this.subscribe.bind(this);
-    this.getSnapshot = this.getSnapshot.bind(this);
-  }
-  subscribe(listener) {
-    this.listeners.add(listener);
-    return () => this.listeners.delete(listener);
-  }
-  getSnapshot() {
-    return this.state;
-  }
-  set(patch) {
-    this.state = { ...this.state, ...patch };
-    for (const listener of this.listeners) listener();
-  }
-}
 
 // A stroke's points on the page, as the classifiers read them.
 export function strokeRecord(stroke, beganAt = 0, endedAt = beganAt) {
