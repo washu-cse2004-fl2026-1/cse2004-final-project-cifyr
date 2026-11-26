@@ -99,6 +99,25 @@ describe("files", () => {
     expect(JSON.parse(await back.text())).toEqual(inkFixture);
   });
 
+  it("serves JSON files and their conflict versions as JSON, so they're compressed, and leaves other files untyped", async () => {
+    const token = await signIn();
+    const path = "notebooks/AB12/notebook.json";
+    const first = (await (await call(`/v1/files/${path}`, { method: "PUT", token, body: "{\"v\":1}" })).json()) as { etag: string };
+    await call(`/v1/files/${path}`, { method: "PUT", token, body: "{\"v\":2}" });
+    await call(`/v1/files/${path}`, { method: "PUT", token, body: "{\"v\":3}", headers: { "if-match": first.etag } });
+    const get = await call(`/v1/files/${path}`, { token });
+    expect(get.headers.get("content-type")).toBe("application/json");
+    expect(get.headers.get("etag")).toMatch(/^"/);
+    expect(await get.json()).toEqual({ v: 3 });
+    const [version] = ((await (await call(`/v1/conflicts/${path}`, { token })).json()) as { versions: string[] }).versions;
+    const conflict = await call(`/v1/conflicts/${path}?version=${version}`, { token });
+    expect(conflict.headers.get("content-type")).toBe("application/json");
+    expect(await conflict.json()).toEqual({ v: 2 });
+
+    await call("/v1/files/notebooks/AB12/drawings/CD34.drawing", { method: "PUT", token, body: new Uint8Array([1, 2, 3]) });
+    expect((await call("/v1/files/notebooks/AB12/drawings/CD34.drawing", { token })).headers.get("content-type")).toBeNull();
+  });
+
   it("lists which client wrote a file, and an iPad write clears the web's mark", async () => {
     const token = await signIn();
     const path = "/v1/files/notebooks/AB12/drawings/CD34.ink.json";
