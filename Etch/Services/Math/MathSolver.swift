@@ -702,7 +702,7 @@ enum MathSolver {
         }
         reading = reading.repairingCopiedIntegrand()
         let verdict = MathRegion.conflict(between: reading, and: region).map { MathVerifier.Verdict.rejected(reason: $0) }
-            ?? MathVerifier.verify(reading.recomputingOnDevice())
+            ?? reading.recomputedAndVerified().verdict
         switch verdict {
         case .verified(let display):
             solverLog.info("Verified \(reading.latex, privacy: .public): \(display.joined(separator: " | "), privacy: .public)")
