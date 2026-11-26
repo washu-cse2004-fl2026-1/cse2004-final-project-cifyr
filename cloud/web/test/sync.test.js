@@ -176,6 +176,59 @@ describe("the library", () => {
     expect(library.getSnapshot().folders[0].name).toBe("School 2");
   });
 
+  it("polls its own and the shared versions in one request, and lists a shared notebook again only when its owner's moved", async () => {
+    const server = fakeServer();
+    const api = createApi({ baseURL: "https://etch.test", getToken: () => "session-token", fetch: server.fetch });
+    const [lab, other] = [makeNotebookDocument("Lab"), makeNotebookDocument("Other")];
+    for (const doc of [lab, other]) server.write(paths.notebook(doc.notebook.id), encodeNotebookDocument(doc));
+    const LAB = lab.notebook.id, OTHER = other.notebook.id;
+    server.shared.set(`google.9/${LAB}`, { entry: { owner: "google.9", notebookID: LAB, name: "Lab", role: "edit" }, version: 3 });
+    server.shared.set(`google.7/${OTHER}`, { entry: { owner: "google.7", notebookID: OTHER, name: "Other", role: "view" }, version: 5 });
+    const library = new LibrarySync({ api, email: "me@example.com" });
+    await library.load();
+    const roleOf = (id) => library.getSnapshot().shared.find((s) => s.scope.notebookID === id).entry.role;
+
+    let start = server.requests.length;
+    const since = (path) => server.requests.slice(start).filter((r) => (typeof path === "string" ? r.path === path : path.test(r.path)));
+    for (let i = 0; i < 6; i++) await library.poll();
+    expect(since("/v1/version").map((r) => r.search), "one request a poll").toEqual(Array(6).fill("?shared=1"));
+    expect(since("/v1/shared/versions")).toHaveLength(0);
+    expect(since("/v1/shared"), "the inbox, every sixth poll").toHaveLength(1);
+    expect(since(/\/files$/), "no owner's library moved, so nothing is listed again").toHaveLength(0);
+
+    // A role changes without the owner's library moving: the next inbox read carries it, still without a listing.
+    server.shared.get(`google.7/${OTHER}`).entry.role = "edit";
+    const before = library.getSnapshot().shared;
+    for (let i = 0; i < 5; i++) await library.poll();
+    expect(library.getSnapshot().shared, "nothing new, so the state is left alone").toBe(before);
+    start = server.requests.length;
+    await library.poll();
+    expect(roleOf(OTHER)).toBe("edit");
+    expect(since(/\/files$/)).toHaveLength(0);
+
+    start = server.requests.length;
+    server.shared.get(`google.9/${LAB}`).version = 4;
+    await library.poll();
+    expect(since(/\/files$/).map((r) => r.path), "only the moved owner's notebook").toEqual([`/v1/shared/google.9/${LAB}/files`]);
+  });
+
+  it("asks for the shared versions on their own from a server that doesn't send them with its version", async () => {
+    const server = fakeServer({ sharedInVersion: false });
+    const api = createApi({ baseURL: "https://etch.test", getToken: () => "session-token", fetch: server.fetch });
+    const lab = makeNotebookDocument("Lab");
+    server.write(paths.notebook(lab.notebook.id), encodeNotebookDocument(lab));
+    server.shared.set(`google.9/${lab.notebook.id}`, { entry: { owner: "google.9", notebookID: lab.notebook.id, name: "Lab", role: "edit" }, version: 3 });
+    const library = new LibrarySync({ api, email: "me@example.com" });
+    await library.load();
+    expect(library.getSnapshot().shared.map((s) => s.entry.name)).toEqual(["Lab"]);
+    const start = server.requests.length;
+    server.shared.get(`google.9/${lab.notebook.id}`).version = 4;
+    await library.poll();
+    const seen = server.requests.slice(start).map((r) => r.path);
+    expect(seen.filter((p) => p === "/v1/shared/versions")).toHaveLength(1);
+    expect(seen).toContain(`/v1/shared/google.9/${lab.notebook.id}/files`);
+  });
+
   it("creates a notebook the iPad can read", async () => {
     const server = fakeServer();
     const api = createApi({ baseURL: "https://etch.test", getToken: () => "session-token", fetch: server.fetch });
