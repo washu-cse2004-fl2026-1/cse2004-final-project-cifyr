@@ -190,7 +190,8 @@ final class HandwritingStore: Sendable {
             return
         }
         saving.withLock { _ in
-            let profile = self.profile
+            // Only this device's own hand: others.json holds the rest, and load() reads this file back as the own hand.
+            let profile = ownProfile
             do {
                 try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
                 let data = try JSONEncoder().encode(profile)

@@ -638,6 +638,30 @@ struct HandwritingSyncTests {
         #expect(HandwritingStore(url: url, device: "PHONE").profile.glyphCount == ipad.profile.glyphCount)
         #expect(phone.otherDevice(at: "learner/IPAD.json") == nil && phone.otherDevice(at: "handwriting/IPAD.json") == "IPAD")
     }
+
+    // profile.json once held every device's hand merged, so a relaunch uploaded the iPad's letters as the phone's own.
+    @Test func theSavedHandIsOnlyThisDevicesOwn() throws {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("EtchHandwriting-\(UUID().uuidString)", isDirectory: true)
+            .appendingPathComponent("profile.json")
+        let ipad = HandwritingStore(url: nil, device: "IPAD")
+        try taught(ipad, lessons: SyntheticHand.lessons.prefix(4), seed: 7)
+        let phone = HandwritingStore(url: url, device: "PHONE")
+        phone.absorb(try #require(ipad.ownData()), from: "handwriting/IPAD.json")
+        try taught(phone, lessons: SyntheticHand.lessons.suffix(1), seed: 11)
+        let absorbedOnly = Set(ipad.ownProfile.glyphs.keys).subtracting(phone.ownProfile.glyphs.keys)
+        try #require(!absorbedOnly.isEmpty)
+
+        let reloaded = HandwritingStore(url: url, device: "PHONE")
+        #expect(Set(reloaded.ownProfile.glyphs.keys) == Set(phone.ownProfile.glyphs.keys))
+        #expect(absorbedOnly.isDisjoint(with: reloaded.ownProfile.glyphs.keys), "the iPad's letters aren't the phone's own")
+        #expect(reloaded.ownProfile.linesLearned == phone.ownProfile.linesLearned)
+        #expect(reloaded.ownProfile.sampleCount == phone.ownProfile.sampleCount)
+        #expect(absorbedOnly.isSubset(of: reloaded.profile.glyphs.keys), "it still writes in the iPad's hand")
+
+        reloaded.reset()
+        let afterReset = HandwritingStore(url: url, device: "PHONE")
+        #expect(afterReset.ownProfile.isEmpty && afterReset.profile.isEmpty, "the reset sticks")
+    }
 }
 
 // Misreadings: Vision filed the writer's M's as "H", two copies of one outvoted the real H, and typed H's came out as M's.
