@@ -60,6 +60,38 @@ struct CanvasRedrawCoverTests {
         #expect(NotebookPageSurfaceView.redrawFinished(elapsed: .seconds(3), blankTiles: 2), "but not forever")
     }
 
+    // From the iPad (2026-11-26): "after I zoom/scroll then write it blinks all text". Its tiles had pictures before
+    // PencilKit drew them, so the still faded at 150 ms over a blank page; what the canvas shows decides now.
+    @Test func theStillStaysUntilTheCanvasShowsTheInkAgain() {
+        #expect(!NotebookPageSurfaceView.redrawFinished(elapsed: .milliseconds(400), blankTiles: 0, inkShown: 20, inkBefore: 900),
+                "tiles that look drawn but show almost no ink aren't done")
+        #expect(NotebookPageSurfaceView.redrawFinished(elapsed: .milliseconds(400), blankTiles: 0, inkShown: 850, inkBefore: 900),
+                "ink back to within the thinning a new zoom gives is done")
+        #expect(NotebookPageSurfaceView.redrawFinished(elapsed: .milliseconds(400), blankTiles: 0, inkShown: nil, inkBefore: nil),
+                "with nothing to measure, the tiles decide as before")
+        #expect(NotebookPageSurfaceView.redrawFinished(elapsed: .seconds(3), blankTiles: 0, inkShown: 0, inkBefore: 900), "never forever")
+    }
+
+    @Test func theInkOnScreenIsMeasuredFromTheCanvasAlone() async throws {
+        let (window, _, surface) = try await shownPage()
+        defer { window.isHidden = true }
+        let shown = try #require(surface.inkShownOnScreen())
+        #expect(shown > 50, "the twelve lines show as inked pixels: \(shown)")
+        surface.setDrawing(PKDrawing())
+        try await Task.sleep(for: .milliseconds(300))
+        #expect((surface.inkShownOnScreen() ?? 0) < shown / 4, "an empty canvas shows next to none")
+    }
+
+    @Test func inkErasedWhileCoveredUncovers() async throws {
+        let (window, _, surface) = try await shownPage()
+        defer { window.isHidden = true }
+        surface.setRenderZoom(surface.renderZoom * 1.8)
+        surface.layoutIfNeeded()
+        #expect(surface.redrawCover != nil)
+        surface.noteCanvasDrawing(PKDrawing(strokes: Array(surface.drawing.strokes.dropFirst())))
+        #expect(surface.redrawCover == nil, "a stroke the eraser took must not show through from the still")
+    }
+
     @Test func inkAddedWhileCoveredKeepsTheStill() async throws {
         let (window, _, surface) = try await shownPage()
         defer { window.isHidden = true }

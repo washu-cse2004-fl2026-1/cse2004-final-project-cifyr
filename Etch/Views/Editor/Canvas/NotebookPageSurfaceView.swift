@@ -238,25 +238,63 @@ final class NotebookPageSurfaceView: UIView, UIPencilInteractionDelegate {
 
     // PencilKit redraws every stroke when its zoom or size changes, blank until it's done, so the page flashed after a
     // pinch (or at the next lift, when the Pencil was down as the zoom settled). A still of the ink on screen sits under
-    // the canvas meanwhile. PencilKit's canvasViewDidFinishRendering doesn't come for a rezoom, so the still stays until
-    // every inked tile on screen has its picture again. A fixed 600 ms wasn't enough for a full page zoomed in on an
-    // iPad Air: the still faded while tiles were blank (reported again 2026-11-23, "flickers a lot" after zooming).
+    // the canvas meanwhile. PencilKit's canvasViewDidFinishRendering doesn't come for a rezoom, and its tiles can hold a
+    // picture before it's drawn, so the still stays until the canvas itself shows most of the ink the still does
+    // (reported again 2026-11-26, "blinks all text" after a zoom or scroll and then writing).
     static let redrawMinimumHold: Duration = .milliseconds(150)
     static let redrawMaximumHold: Duration = .seconds(3)
     static let redrawPoll: Duration = .milliseconds(100)
+    // Redrawn ink lands a little thinner or thicker at the new zoom; a blank tile loses far more than this.
+    static let redrawnInkShare = 0.9
 
-    static func redrawFinished(elapsed: Duration, blankTiles: Int) -> Bool {
-        elapsed >= redrawMaximumHold || (elapsed >= redrawMinimumHold && blankTiles == 0)
+    static func redrawFinished(elapsed: Duration, blankTiles: Int, inkShown: Int? = nil, inkBefore: Int? = nil) -> Bool {
+        if elapsed >= redrawMaximumHold { return true }
+        guard elapsed >= redrawMinimumHold, blankTiles == 0 else { return false }
+        guard let inkShown, let inkBefore, inkBefore > 0 else { return true }
+        return Double(inkShown) >= Double(inkBefore) * redrawnInkShare
     }
     private(set) var redrawCover: UIView?
     private var redrawCoverTimeout: Task<Void, Never>?
 
-    private func coverRedraw(reason: String) {
-        guard redrawCover == nil, let window, !canvasView.drawing.strokes.isEmpty, canvasView.bounds.width > 0 else { return }
+    // The part of the canvas on screen, in the canvas's own coordinates.
+    private func canvasAreaOnScreen() -> CGRect? {
+        guard let window else { return nil }
         let onScreen = convert(window.bounds, from: window).intersection(bounds)
+        guard !onScreen.isNull else { return nil }
         let area = canvasView.convert(onScreen, from: self).intersection(canvasView.bounds)
-        guard !onScreen.isNull, !area.isNull, area.width >= 1, area.height >= 1,
-              let still = canvasView.resizableSnapshotView(from: area, afterScreenUpdates: false, withCapInsets: .zero) else { return }
+        return area.isNull || area.width < 1 || area.height < 1 ? nil : area
+    }
+
+    // Inked pixels the canvas alone shows on screen (not the still under it), at a small size: what's really drawn,
+    // whatever PencilKit's tiles claim. Nil when there's nothing on screen to look at.
+    func inkShownOnScreen() -> Int? {
+        guard let area = canvasAreaOnScreen() else { return nil }
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 400 / max(area.width, area.height)
+        format.opaque = false
+        format.preferredRange = .standard
+        let picture = UIGraphicsImageRenderer(bounds: area, format: format).image { _ in
+            _ = canvasView.drawHierarchy(in: canvasView.bounds, afterScreenUpdates: false)
+        }
+        guard let cg = picture.cgImage, cg.bitsPerPixel == 32, cg.alphaInfo == .premultipliedFirst || cg.alphaInfo == .premultipliedLast, let data = cg.dataProvider?.data, let bytes = CFDataGetBytePtr(data) else { return nil }
+        // Premultiplied, so a clear pixel is all zeros whatever the byte order, and black ink still has its alpha.
+        var inked = 0
+        for y in 0..<cg.height {
+            let row = bytes + y * cg.bytesPerRow
+            for x in 0..<cg.width where max(row[x * 4], row[x * 4 + 1], row[x * 4 + 2], row[x * 4 + 3]) > 12 { inked += 1 }
+        }
+        return inked
+    }
+
+    private func coverRedraw(reason: String) {
+        guard redrawCover == nil, !canvasView.drawing.strokes.isEmpty, canvasView.bounds.width > 0,
+              let area = canvasAreaOnScreen() else { return }
+        let onScreen = canvasView.convert(area, to: self)
+        let inkBefore = inkShownOnScreen()
+        guard let still = canvasView.resizableSnapshotView(from: area, afterScreenUpdates: false, withCapInsets: .zero) else {
+            EventLog.shared.record("canvas.redraw", ["page": pageID.uuidString, "reason": reason, "covered": false])
+            return
+        }
         still.isUserInteractionEnabled = false
         still.bounds = CGRect(origin: .zero, size: area.size)
         still.transform = canvasView.transform
@@ -267,20 +305,32 @@ final class NotebookPageSurfaceView: UIView, UIPencilInteractionDelegate {
         redrawCoverTimeout?.cancel()
         let started = ContinuousClock.now
         redrawCoverTimeout = Task { @MainActor [weak self] in
+            let ink = self?.canvasView.drawing.strokes.map(\.renderBounds) ?? []
+            var polls = 0
             while !Task.isCancelled {
                 try? await Task.sleep(for: Self.redrawPoll)
                 guard let self, !Task.isCancelled else { return }
+                polls += 1
                 let elapsed = ContinuousClock.now - started
-                let ink = self.canvasView.drawing.strokes.map(\.renderBounds)
                 let blank = Self.blankInkedTiles(in: self.canvasView.layer, ink: ink, window: self.window?.layer).count
-                guard Self.redrawFinished(elapsed: elapsed, blankTiles: blank) else { continue }
-                if blank > 0 {
-                    Logger(subsystem: "com.cadenwarren.etch", category: "canvas").notice("Page \(self.pageID.uuidString, privacy: .public) still had \(blank) blank inked tiles after \(elapsed, privacy: .public); uncovering anyway")
+                let inkShown = elapsed >= Self.redrawMinimumHold && blank == 0 ? self.inkShownOnScreen() : nil
+                guard Self.redrawFinished(elapsed: elapsed, blankTiles: blank, inkShown: inkShown, inkBefore: inkBefore) else { continue }
+                let done = elapsed < Self.redrawMaximumHold
+                if !done {
+                    Logger(subsystem: "com.cadenwarren.etch", category: "canvas").notice("Page \(self.pageID.uuidString, privacy: .public) not redrawn after \(elapsed, privacy: .public) (\(blank) blank tiles, ink \(inkShown ?? -1) of \(inkBefore ?? -1)); uncovering anyway")
                 }
-                self.uncoverRedraw(reason: blank == 0 ? "every inked tile drawn after \(elapsed)" : "held as long as it may")
+                EventLog.shared.record("canvas.redraw", [
+                    "page": self.pageID.uuidString, "reason": reason, "covered": true, "done": done, "ms": Self.milliseconds(elapsed),
+                    "polls": polls, "blankTiles": blank, "inkBefore": inkBefore ?? -1, "inkShown": inkShown ?? -1,
+                ])
+                self.uncoverRedraw(reason: done ? "the ink is back after \(elapsed)" : "held as long as it may")
                 return
             }
         }
+    }
+
+    private static func milliseconds(_ duration: Duration) -> Int {
+        Int(duration.components.seconds * 1000 + duration.components.attoseconds / 1_000_000_000_000_000)
     }
 
     private func uncoverRedraw(reason: String) {
@@ -347,10 +397,7 @@ final class NotebookPageSurfaceView: UIView, UIPencilInteractionDelegate {
     func setDrawing(_ drawing: PKDrawing) {
         let shown = self.drawing
         appliedDrawing = drawing
-        // New strokes draw over the still; a stroke taken away would show through it, so that uncovers.
-        let shownIDs = Set(shown.strokes.map(\.id))
-        let keepsEveryStroke = shownIDs.isSubset(of: Set(drawing.strokes.map(\.id)))
-        if redrawCover != nil, !keepsEveryStroke { uncoverRedraw(reason: "the page's ink was replaced") }
+        uncoverIfInkRemoved(from: shown, to: drawing, reason: "the page's ink was replaced")
         isApplyingDrawing = true
         // A PKDrawing carries its edit history and merges with newer versions of itself: an undo that puts back an
         // older copy gets merged with the canvas's state on the next stroke, and the undone ink returns. A new drawing
@@ -379,8 +426,16 @@ final class NotebookPageSurfaceView: UIView, UIPencilInteractionDelegate {
 
     // Ink drawn on the canvas is already there; remembering it stops the next update from setting it again.
     func noteCanvasDrawing(_ drawing: PKDrawing) {
+        if let shown = appliedDrawing { uncoverIfInkRemoved(from: shown, to: drawing, reason: "ink was erased") }
         appliedDrawing = drawing
         scheduleTileCheck()
+    }
+
+    // New strokes draw over the still; a stroke taken away would show through it, so that uncovers.
+    private func uncoverIfInkRemoved(from shown: PKDrawing, to drawing: PKDrawing, reason: String) {
+        guard redrawCover != nil else { return }
+        let kept = Set(drawing.strokes.map(\.id))
+        if !shown.strokes.allSatisfy({ kept.contains($0.id) }) { uncoverRedraw(reason: reason) }
     }
 
     // PencilKit draws the page in square tiles of the drawing. On a busy device one can be left without its picture for
