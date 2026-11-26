@@ -1,5 +1,4 @@
 import OSLog
-import PDFKit
 import PencilKit
 import UIKit
 
@@ -40,8 +39,17 @@ enum ExportService {
             rendererContext.cgContext.scaleBy(x: scale, y: scale)
             renderBackground(page: page, assetURL: assetURL, in: rendererContext.cgContext, bounds: sourceBounds)
             renderImages(page.images, urls: imageURLs)
-            drawing.lightImage(from: sourceBounds, scale: scale).draw(in: sourceBounds)
+            renderInk(drawing, in: sourceBounds, scale: scale)
         }
+    }
+
+    // Only where there's ink: a page-sized bitmap of a blank or half-written page was mostly empty pixels, and in a PDF
+    // export one was stored for every page.
+    nonisolated private static func renderInk(_ drawing: PKDrawing, in bounds: CGRect, scale: CGFloat) {
+        guard !drawing.strokes.isEmpty else { return }
+        let area = drawing.bounds.insetBy(dx: -2, dy: -2).integral.intersection(bounds)
+        guard !area.isNull, area.width > 0, area.height > 0 else { return }
+        drawing.lightImage(from: area, scale: scale).draw(in: area)
     }
 
     // Page numbers count from 1, like the page labels. A range reaching past either end is clamped to the
@@ -79,34 +87,19 @@ enum ExportService {
         let started = ProcessInfo.processInfo.systemUptime
         // Off the main thread: every page is drawn here, and a long notebook would freeze the app until it's done.
         try await Task.detached(priority: .userInitiated) {
-            let documents = OpenPDFs()
             try UIGraphicsPDFRenderer(bounds: CGRect(origin: .zero, size: firstSize)).writePDF(to: outputURL) { context in
                 for (page, drawing, assetURL, urls) in drawn {
                     let bounds = CGRect(origin: .zero, size: page.size.cgSize)
                     context.beginPage(withBounds: bounds, pageInfo: [:])
-                    renderBackground(page: page, assetURL: assetURL, in: context.cgContext, bounds: bounds, documents: documents)
+                    renderBackground(page: page, assetURL: assetURL, in: context.cgContext, bounds: bounds)
                     renderImages(page.images, urls: urls)
-                    drawing.lightImage(from: bounds, scale: 1).draw(in: bounds)
+                    renderInk(drawing, in: bounds, scale: 1)
                 }
             }
         }.value
         guard FileManager.default.fileExists(atPath: outputURL.path) else { throw ExportError.couldNotCreatePDF }
         logger.info("Drew \(drawn.count) pages to \(outputURL.lastPathComponent, privacy: .public) in \(ProcessInfo.processInfo.systemUptime - started) s")
         return outputURL
-    }
-
-    // Every page of an imported PDF points at the same file; one export opens it once instead of once per page.
-    private final class OpenPDFs {
-        private let logger = Logger(subsystem: "com.cadenwarren.etch", category: "export")
-        private var opened: [URL: PDFDocument?] = [:]
-
-        func document(at url: URL) -> PDFDocument? {
-            if let known = opened[url] { return known }
-            let document = PDFDocument(url: url)
-            if document == nil { logger.error("PDF background \(url.lastPathComponent, privacy: .public) could not be opened") }
-            opened[url] = document
-            return document
-        }
     }
 
     static func pagePNG(notebook: Notebook, page: NotePage, drawing: PKDrawing, store: AppStore) async throws -> URL {
@@ -125,7 +118,7 @@ enum ExportService {
             let image = UIGraphicsImageRenderer(bounds: bounds, format: format).image { context in
                 renderBackground(page: page, assetURL: assetURL, in: context.cgContext, bounds: bounds)
                 renderImages(page.images, urls: urls)
-                drawing.lightImage(from: bounds, scale: 1).draw(in: bounds)
+                renderInk(drawing, in: bounds, scale: 1)
             }
             guard let data = image.pngData() else { throw ExportError.couldNotCreatePNG }
             return data
@@ -135,11 +128,9 @@ enum ExportService {
         return outputURL
     }
 
-    // A picture of one area of a page, paper included, at the screen's pixel density.
-    // A picture of one area of a page: placed images and ink, plus the background when it's a PDF or picture page.
-    // Plain paper is left out so the capture sits on any page without its rules showing through. With `outline`,
-    // only what's inside it is kept, so a loop drawn around something captures exactly that shape.
-    static func areaImage(
+    // A picture of one area of a page like a screenshot: the paper, its rules or the slide behind, placed pictures and
+    // ink. With `outline`, only what's inside it is kept, so a loop drawn around something captures exactly that shape.
+    nonisolated static func areaImage(
         page: NotePage,
         drawing: PKDrawing,
         assetURL: URL?,
@@ -150,7 +141,6 @@ enum ExportService {
     ) -> UIImage {
         let pageBounds = CGRect(origin: .zero, size: page.size.cgSize)
         let area = rect.intersection(pageBounds).integral
-        // Like a screenshot: the paper, its rules or the slide behind the ink come along.
         let format = UIGraphicsImageRendererFormat()
         format.scale = scale
         format.opaque = outline == nil
@@ -167,7 +157,7 @@ enum ExportService {
             }
             renderBackground(page: page, assetURL: assetURL, in: context.cgContext, bounds: pageBounds)
             renderImages(page.images, urls: imageURLs)
-            drawing.lightImage(from: area, scale: scale).draw(in: area)
+            renderInk(drawing, in: area, scale: scale)
         }
     }
 
@@ -190,8 +180,7 @@ enum ExportService {
         page: NotePage,
         assetURL: URL?,
         in context: CGContext,
-        bounds: CGRect,
-        documents: OpenPDFs? = nil
+        bounds: CGRect
     ) {
         PaperBackgroundView.paperColor.setFill()
         context.fill(bounds)
@@ -205,8 +194,9 @@ enum ExportService {
 
         switch asset.kind {
         case .pdf:
-            guard let document = documents.map({ $0.document(at: url) }) ?? PDFDocument(url: url),
-                  let page = document.page(at: asset.pageIndex ?? 0)?.pageRef else { return }
+            // The page views' open document, so an export or thumbnail doesn't parse the PDF again; pages count from 1.
+            guard let document = PaperPictureCache.pdfDocument(at: url),
+                  let page = document.page(at: (asset.pageIndex ?? 0) + 1) else { return }
             // Drawn the way the page on screen is, so a capture matches what was looped: PDFKit's own bounds and
             // draw disagree about a rotated page and left it off the export entirely.
             context.saveGState()

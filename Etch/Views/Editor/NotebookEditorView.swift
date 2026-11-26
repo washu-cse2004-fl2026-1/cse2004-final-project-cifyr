@@ -1679,10 +1679,10 @@ struct NotebookEditorView: View {
         }
     }
 
-    // Saves exactly the selected area (the loop's shape when it was looped) as a picture on the page, beside the
-    // original, and copies it so it can be pasted into other apps too.
-    // The selected area as a picture, cut to the loop's shape when it was looped, with the paper behind it.
-    private func selectionImage(_ selection: InkGestureSelection) -> (image: UIImage, area: CGRect, page: NotePage)? {
+    // The selected area as a picture, cut to the loop's shape when it was looped, with the paper behind it. Drawn off
+    // the main thread: a large loop over a PDF page held the editor for a frame or more. What it draws is taken now,
+    // before the selection's ink can move.
+    private func selectionImage(_ selection: InkGestureSelection) -> (render: Task<UIImage, Never>, area: CGRect, page: NotePage)? {
         guard let page = orderedPages.first(where: { $0.id == selection.pageID }) else { return nil }
         let pageBounds = CGRect(origin: .zero, size: page.size.cgSize)
         let outlineBounds = selection.outline.map { points in
@@ -1695,43 +1695,50 @@ struct NotebookEditorView: View {
         }
         var current = page
         current.images = liveImages[page.id] ?? page.images
-        let image = ExportService.areaImage(
-            page: current,
-            drawing: drawings[page.id] ?? PKDrawing(),
-            assetURL: assetURLs[page.id],
-            imageURLs: imageURLs,
-            rect: area,
-            outline: selection.outline
-        )
-        return (image, area, page)
+        let (drawing, assetURL, urls, outline) = (drawings[page.id] ?? PKDrawing(), assetURLs[page.id], imageURLs, selection.outline)
+        let render = Task.detached(priority: .userInitiated) {
+            ExportService.areaImage(page: current, drawing: drawing, assetURL: assetURL, imageURLs: urls, rect: area, outline: outline)
+        }
+        return (render, area, page)
     }
 
     private func shareSelection(_ selection: InkGestureSelection) {
-        guard let (image, _, _) = selectionImage(selection) else { return }
-        let url = FileManager.default.temporaryDirectory.appendingPathComponent("\(notebook?.name ?? "Etch") capture.png")
-        do {
-            guard let data = image.pngData() else { throw CocoaError(.fileWriteUnknown) }
-            try data.write(to: url, options: .atomic)
-            logger.info("Sharing a \(Int(image.size.width))x\(Int(image.size.height)) capture from \(url.path, privacy: .public)")
-            shareURL = url
-        } catch {
-            logger.error("Writing the capture to share at \(url.path, privacy: .public) failed: \(String(reflecting: error), privacy: .public)")
-            exportError = AppError(title: "Share failed", message: "The selected area couldn't be saved as a picture: \(error.localizedDescription)")
+        guard let (render, _, _) = selectionImage(selection) else { return }
+        Task {
+            let image = await render.value
+            let url = FileManager.default.temporaryDirectory.appendingPathComponent("\(notebook?.name ?? "Etch") capture.png")
+            do {
+                try await Task.detached(priority: .userInitiated) {
+                    guard let data = image.pngData() else { throw CocoaError(.fileWriteUnknown) }
+                    try data.write(to: url, options: .atomic)
+                }.value
+                logger.info("Sharing a \(Int(image.size.width))x\(Int(image.size.height)) capture from \(url.path, privacy: .public)")
+                shareURL = url
+            } catch {
+                logger.error("Writing the capture to share at \(url.path, privacy: .public) failed: \(String(reflecting: error), privacy: .public)")
+                exportError = AppError(title: "Share failed", message: "The selected area couldn't be saved as a picture: \(error.localizedDescription)")
+            }
         }
     }
 
     private func copySelectionPicture(_ selection: InkGestureSelection) {
-        guard let (image, _, _) = selectionImage(selection) else { return }
-        UIPasteboard.general.image = image
-        logger.info("Copied a \(Int(image.size.width))x\(Int(image.size.height)) picture of the selection")
-        showStatus("Copied")
+        guard let (render, _, _) = selectionImage(selection) else { return }
+        Task {
+            let image = await render.value
+            UIPasteboard.general.image = image
+            logger.info("Copied a \(Int(image.size.width))x\(Int(image.size.height)) picture of the selection")
+            showStatus("Copied")
+        }
     }
 
+    // Saves exactly the selected area (the loop's shape when it was looped) as a picture on the page, beside the
+    // original, and copies it so it can be pasted into other apps too.
     private func captureSelection(_ selection: InkGestureSelection) {
-        guard let (image, area, page) = selectionImage(selection) else { return }
-        UIPasteboard.general.image = image
+        guard let (render, area, page) = selectionImage(selection) else { return }
         Task {
-            guard let data = image.pngData() else {
+            let image = await render.value
+            UIPasteboard.general.image = image
+            guard let data = await Task.detached(priority: .userInitiated, operation: { image.pngData() }).value else {
                 exportError = AppError(title: "Capture failed", message: "The captured area could not be turned into a PNG.")
                 return
             }
