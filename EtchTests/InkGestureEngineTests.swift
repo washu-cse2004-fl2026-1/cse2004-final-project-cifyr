@@ -12,10 +12,7 @@ struct InkGestureEngineTests {
         let inside = stroke([(45, 45), (70, 52), (100, 49)])
         let mostlyOutside = stroke([(105, 52), (145, 53), (175, 55)])
 
-        let match = InkGestureEnclosureRecognizer.match(
-            enclosure: loop,
-            content: [inside, mostlyOutside]
-        )
+        let match = InkGestureEnclosureRecognizer.evaluate(enclosure: [loop], content: [inside, mostlyOutside]).match
 
         #expect(match?.selectedStrokeIDs == Set([inside.id]))
         #expect(match?.closureGap ?? 100 < 24)
@@ -28,10 +25,7 @@ struct InkGestureEngineTests {
         ])
         let inside = stroke([(43, 42), (61, 50), (83, 43)])
 
-        #expect(InkGestureEnclosureRecognizer.match(
-            enclosure: loop,
-            content: [inside]
-        )?.selectedStrokeIDs == Set([inside.id]))
+        #expect(InkGestureEnclosureRecognizer.evaluate(enclosure: [loop], content: [inside]).match?.selectedStrokeIDs == Set([inside.id]))
     }
 
     @Test func rejectsOpenArcAndThinScribble() {
@@ -41,18 +35,15 @@ struct InkGestureEngineTests {
         ])
         let content = stroke([(40, 40), (55, 45)])
 
-        #expect(InkGestureEnclosureRecognizer.match(enclosure: openArc, content: [content]) == nil)
-        #expect(InkGestureEnclosureRecognizer.match(enclosure: thinScribble, content: [content]) == nil)
+        #expect(InkGestureEnclosureRecognizer.evaluate(enclosure: [openArc], content: [content]).match == nil)
+        #expect(InkGestureEnclosureRecognizer.evaluate(enclosure: [thinScribble], content: [content]).match == nil)
     }
 
     @Test func doesNotSelectStrokeWhoseBoundsOverlapButSamplesStayOutside() {
         let loop = rectangleLoop(x: 20, y: 20, width: 100, height: 80, gap: 8)
         let crossingOutside = stroke([(0, 10), (140, 10), (140, 55), (130, 55)])
 
-        #expect(InkGestureEnclosureRecognizer.match(
-            enclosure: loop,
-            content: [crossingOutside]
-        ) == nil)
+        #expect(InkGestureEnclosureRecognizer.evaluate(enclosure: [loop], content: [crossingOutside]).match == nil)
     }
 
     @Test(arguments: [
@@ -113,6 +104,24 @@ struct InkGestureEngineTests {
         let evaluation = InkGestureEnclosureRecognizer.evaluate(enclosure: [arc], content: [inside])
         #expect(evaluation.match == nil)
         #expect(evaluation.rejection?.hasPrefix("loop open") == true)
+    }
+
+    // Most strokes are writing: the ink near one is gathered only for a stroke that passes the loop's shape checks.
+    @Test func inkNearAStrokeIsGatheredOnlyForALoop() {
+        let inside = stroke([(45, 45), (70, 52), (100, 49)])
+        var gathered = 0
+        func content() -> [InkGestureStrokeRecord] {
+            gathered += 1
+            return [inside]
+        }
+        let arc = stroke([(20, 30), (25, 18), (30, 8), (55, 4), (80, 2), (105, 8), (125, 18), (135, 35), (138, 55), (130, 75), (120, 94), (95, 104), (70, 108)])
+        let word = stroke([(0, 0), (20, 3), (40, 0), (60, 3), (80, 0), (100, 3), (120, 0), (140, 3)])
+        #expect(InkGestureEnclosureRecognizer.evaluate(enclosure: [arc], content: content()).rejection?.hasPrefix("loop open") == true)
+        #expect(InkGestureEnclosureRecognizer.evaluate(enclosure: [word], content: content()).match == nil)
+        #expect(gathered == 0, "rejected on shape alone")
+        let loop = rectangleLoop(x: 20, y: 20, width: 120, height: 100, gap: 4)
+        #expect(InkGestureEnclosureRecognizer.evaluate(enclosure: [loop], content: content()).match?.selectedStrokeIDs == [inside.id])
+        #expect(gathered == 1)
     }
 
     @Test func twoArcsFormAnEnclosure() {

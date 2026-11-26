@@ -73,7 +73,7 @@ struct InkMathSessionTests {
         }
         #expect(answer == ["19"])
         #expect(harness.drawing.strokes.count == written.count, "the = stays on the page while the answer waits")
-        #expect(origin.x > InkGestureSynthesizer.bounds(of: written).maxX)
+        #expect(origin.x > written.renderBounds.maxX)
 
         await harness.tapProposal()
         #expect(harness.drawing.strokes.count == written.count + InkGestureSynthesizer.handwriting("19", origin: .zero).count)
@@ -156,14 +156,14 @@ enum MathPage {
     // The "=" sits right of the bar, level with it.
     static func fraction(_ top: String, over bottom: String, style: InkGestureSynthesizer.Style = .init(xHeight: 26)) -> Fraction {
         let numerator = InkGestureSynthesizer.handwriting(top, origin: CGPoint(x: 100, y: 300), style: style, start: start)
-        let above = InkGestureSynthesizer.bounds(of: numerator)
+        let above = numerator.renderBounds
         let barY = above.maxY + 10
         let bar = InkGestureSynthesizer.line(
             from: CGPoint(x: above.minX - 8, y: barY),
             to: CGPoint(x: above.maxX + 8, y: barY),
             start: start.addingTimeInterval(10)
         )
-        let width = InkGestureSynthesizer.bounds(of: InkGestureSynthesizer.handwriting(bottom, origin: .zero, style: style)).width
+        let width = InkGestureSynthesizer.handwriting(bottom, origin: .zero, style: style).renderBounds.width
         let denominator = InkGestureSynthesizer.handwriting(
             bottom,
             origin: CGPoint(x: above.midX - width / 2, y: barY + 12 + style.xHeight * 1.4),

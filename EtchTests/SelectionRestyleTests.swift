@@ -100,3 +100,24 @@ struct SelectionRestyleTests {
         #expect(harness.session.selectionStyle?.ink == nil)
     }
 }
+
+// Asked for 2026-11-26: the overlay read the bar's fill, style and typed block on every redraw, scroll frames included.
+// They're worked out when the selection changes, and must show what the session would work out at that moment.
+@MainActor
+struct SelectionBarTests {
+    @Test func theStoredBarFollowsTheSelection() async throws {
+        let harness = GestureHarness()
+        await harness.writeAndCircle("hello")
+        #expect(harness.session.pendingSelection != nil)
+        #expect(harness.session.selectionBar.style?.ink == harness.session.selectionStyle?.ink, "the loop still waiting shows its bar")
+        await harness.tapProposal()
+        #expect(harness.session.selection != nil)
+        #expect(harness.session.selectionBar.style?.width == harness.session.selectionStyle?.width)
+        harness.session.recolorSelection(to: .red)
+        #expect(harness.session.selectionBar.style?.ink == .red)
+        harness.session.reweightSelection(by: 1)
+        #expect(near(harness.session.selectionBar.style?.width, try #require(harness.session.selectionStyle?.width)))
+        harness.session.endSelection()
+        #expect(harness.session.selectionBar.style == nil && harness.session.selectionBar.fillable == nil)
+    }
+}

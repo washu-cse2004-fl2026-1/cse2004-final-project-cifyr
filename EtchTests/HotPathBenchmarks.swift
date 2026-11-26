@@ -159,7 +159,7 @@ struct HotPathBenchmarks {
             let word = InkGestureSynthesizer.handwriting("milk", origin: CGPoint(x: 140, y: page.bounds.maxY + 100))
             harness.pencil(word)
             harness.session.flushDeferred()
-            let bounds = InkGestureSynthesizer.bounds(of: word)
+            let bounds = word.renderBounds
             let wiggle = QuickWiggleEraseTests.wiggle(at: CGPoint(x: bounds.minX - 4, y: bounds.minY - 4), passes: 9,
                                                       amplitude: bounds.height + 8, width: bounds.width + 8, duration: 0.5)
             let before = harness.drawing
@@ -479,7 +479,7 @@ enum BenchPage {
     static func make(_ count: Int) -> Page {
         if let page = made[count] { return page }
         let phrase = "the quick brown fox jumps over"
-        let width = InkGestureSynthesizer.bounds(of: InkGestureSynthesizer.handwriting(phrase, origin: .zero)).width
+        let width = InkGestureSynthesizer.handwriting(phrase, origin: .zero).renderBounds.width
         let columns = max(1, Int(1_400 / (width + 40)))
         var strokes: [PKStroke] = []
         var slot = 0
@@ -489,7 +489,7 @@ enum BenchPage {
             slot += 1
         }
         strokes = Array(strokes.prefix(count))
-        let page = Page(drawing: PKDrawing(strokes: strokes), bounds: InkGestureSynthesizer.bounds(of: strokes))
+        let page = Page(drawing: PKDrawing(strokes: strokes), bounds: strokes.renderBounds)
         made[count] = page
         return page
     }
@@ -502,7 +502,7 @@ enum BenchPage {
         while strokes.count < count {
             let word = InkGestureSynthesizer.handwriting(words[index % words.count], origin: CGPoint(x: x, y: origin.y))
             strokes += word
-            x = InkGestureSynthesizer.bounds(of: word).maxX + 24
+            x = word.renderBounds.maxX + 24
             index += 1
         }
         return Array(strokes.prefix(count))

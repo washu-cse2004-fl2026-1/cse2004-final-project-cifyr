@@ -1,16 +1,16 @@
 import PencilKit
 import SwiftUI
 
-// Pure stroke and geometry helpers the session uses; none of them touch its state.
+// Stroke and geometry helpers the session uses, all static so tests and the canvas can call them without one.
 extension InkGestureSession {
     // An "O", "L" or "1" that ends in a pause is a letter, not a shape to clean up: some letter-sized ink on the same
     // line beside it stands at least two thirds its height. Diagram shapes stand half again as tall as the labels
     // beside them, at least. Letters are narrow; a tall ascender still counts as one.
-    static func isWritingSized(_ bounds: CGRect, beside drawing: PKDrawing) -> Bool {
+    static func isWritingSized(_ bounds: CGRect, beside drawing: PKDrawing, bounds strokeBounds: (PKStroke) -> CGRect = { $0.renderBounds }) -> Bool {
         let height = max(bounds.height, 1)
         let line = bounds.insetBy(dx: -height * 1.5, dy: 0)
         return drawing.strokes.contains { other in
-            let rect = other.renderBounds
+            let rect = strokeBounds(other)
             guard rect.intersects(line), !bounds.contains(rect),
                   rect.width < Self.objectSize, rect.height < max(Self.objectSize, height * 0.9) else { return false }
             let overlap = min(rect.maxY, bounds.maxY) - max(rect.minY, bounds.minY)
@@ -48,12 +48,9 @@ extension InkGestureSession {
         return Set(images.filter { loop.encloses(CGPoint(x: $0.frame.midX, y: $0.frame.midY)) }.map(\.id))
     }
 
-    // The loop's own path, joined in drawing order when it took more than one stroke.
+    // The loop's own path, joined in drawing order when it took more than one stroke (setProposal keeps that order).
     static func loopOutline(of proposal: InkGestureActiveProposal) -> [CGPoint] {
-        proposal.drawingWithGesture.strokes
-            .filter { proposal.proposal.triggerStrokeIDs.contains($0.id) }
-            .sorted { $0.path.creationDate < $1.path.creationDate }
-            .flatMap { finePoints(of: $0) }
+        Array(proposal.outline.joined())
     }
 
     static func center(of record: InkGestureStrokeRecord) -> CGPoint {
@@ -99,7 +96,7 @@ extension InkGestureSession {
     }
 
     static func finePoints(of stroke: PKStroke, spacing: CGFloat = 3) -> [CGPoint] {
-        stroke.path.interpolatedPoints(by: .distance(spacing)).map { $0.location.applying(stroke.transform) }
+        stroke.points(spacing: spacing)
     }
 
     // Seconds the Pencil stayed within `distance` page points (4 at the tuned zoom) of where it lifted.
@@ -115,10 +112,8 @@ extension InkGestureSession {
     }
 
     static func stroke(for shape: InkShape, like original: PKStroke) -> PKStroke {
-        let reference = Array(original.path)
-        let sizes = reference.map(\.size.width).sorted()
-        return stroke(for: shape, ink: original.ink, width: sizes.isEmpty ? 3 : sizes[sizes.count / 2],
-                      template: reference.first, created: original.path.creationDate)
+        stroke(for: shape, ink: original.ink, width: typicalWidth(of: [original]) ?? 3, template: original.path.first,
+               created: original.path.creationDate)
     }
 
     static func stroke(for shape: InkShape, ink: PKInk, width: CGFloat, template: PKStrokePoint? = nil, created: Date = Date()) -> PKStroke {
@@ -141,7 +136,7 @@ extension InkGestureSession {
     }
 
     static func record(for stroke: PKStroke, spacing: CGFloat) -> InkGestureStrokeRecord {
-        let points = stroke.path.interpolatedPoints(by: .distance(spacing)).map { $0.location.applying(stroke.transform) }
+        let points = stroke.points(spacing: spacing)
         let began = stroke.path.creationDate.timeIntervalSinceReferenceDate
         let duration = max(stroke.path.last?.timeOffset ?? 0, 0.01)
         return InkGestureStrokeRecord(id: stroke.id, points: points, beganAt: began, endedAt: began + duration)
@@ -221,12 +216,13 @@ extension InkGestureSession {
         images imageIDs: Set<UUID> = [],
         in drawing: PKDrawing,
         placed images: [PageImage] = [],
-        pageID: UUID
+        pageID: UUID,
+        bounds: (PKStroke) -> CGRect = { $0.renderBounds }
     ) -> InkGestureSelection? {
         // A shape and its fill go together, however either was picked.
-        let ids = ShapeFill.partners(of: ids, in: drawing.strokes)
+        let ids = ShapeFill.partners(of: ids, in: drawing.strokes, bounds: bounds)
         let selected = drawing.strokes.filter { ids.contains($0.id) }
-        let inkBounds = selected.reduce(CGRect.null) { $0.union(ShapeFill.isFill($1) ? ShapeFill.area(of: $1) : $1.renderBounds) }
+        let inkBounds = selected.reduce(CGRect.null) { $0.union(ShapeFill.isFill($1) ? ShapeFill.area(of: $1) : bounds($1)) }
         let bounds = images.filter { imageIDs.contains($0.id) }.reduce(inkBounds) { $0.union($1.frame) }
         guard !bounds.isNull else { return nil }
         return InkGestureSelection(pageID: pageID, strokeIDs: ids, imageIDs: imageIDs, bounds: bounds)

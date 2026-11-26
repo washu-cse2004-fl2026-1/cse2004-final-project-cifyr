@@ -10,7 +10,7 @@ enum ShapeFill {
     // The closed outline a fill would sit inside, in page points; nil for a stroke that doesn't close.
     static func outline(of stroke: PKStroke) -> [CGPoint]? {
         guard !isFill(stroke) else { return nil }
-        let points = stroke.path.interpolatedPoints(by: .distance(3)).map { $0.location.applying(stroke.transform) }
+        let points = stroke.points(spacing: 3)
         guard points.count > 8, let first = points.first, let last = points.last else { return nil }
         let bounds = points.bounds
         guard max(bounds.width, bounds.height) >= InkShapeRecognizer.minimumSize,
@@ -62,9 +62,14 @@ enum ShapeFill {
         return strokes.first { isFill($0) && matches(area(of: $0), bounds) }
     }
 
-    static func outlineStroke(of fill: PKStroke, among strokes: [PKStroke]) -> PKStroke? {
+    // Only a stroke whose bounds reach the fill's area can trace it, so the rest aren't traced. An outline's points lie
+    // inside its render bounds and within 3 points of the area, so those bounds meet the area widened by 4.
+    static func outlineStroke(of fill: PKStroke, among strokes: [PKStroke], bounds: (PKStroke) -> CGRect = { $0.renderBounds }) -> PKStroke? {
         let area = area(of: fill)
-        return strokes.first { stroke in outline(of: stroke).map { matches(area, $0.bounds) } ?? false }
+        let reach = area.insetBy(dx: -4, dy: -4)
+        return strokes.first { stroke in
+            bounds(stroke).intersects(reach) && outline(of: stroke).map { matches(area, $0.bounds) } ?? false
+        }
     }
 
     // The palette ink a fill was made with.
@@ -75,12 +80,12 @@ enum ShapeFill {
     }
 
     // Selecting either one takes the other along.
-    static func partners(of ids: Set<UUID>, in strokes: [PKStroke]) -> Set<UUID> {
+    static func partners(of ids: Set<UUID>, in strokes: [PKStroke], bounds: (PKStroke) -> CGRect = { $0.renderBounds }) -> Set<UUID> {
         // Most pages have no fills; a large looped selection shouldn't trace every outline to find none.
         guard strokes.contains(where: isFill) else { return ids }
         var result = ids
         for stroke in strokes where ids.contains(stroke.id) {
-            let partner = isFill(stroke) ? outlineStroke(of: stroke, among: strokes) : fill(of: stroke, among: strokes)
+            let partner = isFill(stroke) ? outlineStroke(of: stroke, among: strokes, bounds: bounds) : fill(of: stroke, among: strokes)
             if let partner { result.insert(partner.id) }
         }
         return result

@@ -9,34 +9,25 @@ extension InkGestureSession {
             confirmConversion(conversion, proposal: proposal)
             return
         }
+        // Kept before the word leaves: dictation and typing start where it was written, at its size and in its ink, and
+        // "steps" and "define" look for the writing around it.
+        let word = proposal.drawingWithGesture.strokes.filter { proposal.selectedStrokeIDs.contains($0.id) }
         if action == .dictate || action == .typeText {
-            // Measured before the word leaves: dictation starts where it was written, at its size and in its ink.
-            let words = proposal.drawingWithGesture.strokes.filter { proposal.selectedStrokeIDs.contains($0.id) }
-            let placement = ConversionPlacement(words: words.map { (bounds: $0.renderBounds, widths: Array($0.path).map(\.size.width)) })
-            let area = words.reduce(CGRect.null) { $0.union($1.renderBounds) }
-            let ink = words.first?.ink ?? PKInk(DrawingToolConfiguration.penInk, color: tools.color)
-            let width = placement.penWidth ?? CGFloat(tools.penWidth)
-            clearProposal()
-            let removedIDs = proposal.proposal.triggerStrokeIDs.union(proposal.selectedStrokeIDs)
-            let cleaned = removing(removedIDs, from: proposal.drawingWithGesture)
-            dissolve(removedIDs, of: proposal)
+            let placement = wordPlacement(word)
+            let area = word.reduce(CGRect.null) { $0.union(renderBounds(of: $1)) }
+            let cleaned = takeOff(proposal.proposal.triggerStrokeIDs.union(proposal.selectedStrokeIDs), of: proposal)
             environment.applyDrawing(cleaned, proposal.pageID)
             recordDrawingChange(pageID: proposal.pageID, before: proposal.beforeGesture, after: cleaned, name: "Write")
             reach(.command(action))
             let at = area.isNull ? proposal.proposal.bounds : area
             if action == .typeText {
-                askForTyping(pageID: proposal.pageID, at: at, xHeight: placement.xHeight, ink: ink, width: width)
+                askForTyping(pageID: proposal.pageID, at: at, xHeight: placement.line.xHeight, ink: placement.ink, width: placement.width)
             } else {
-                startDictation(pageID: proposal.pageID, at: at, xHeight: placement.xHeight, ink: ink, width: width)
+                startDictation(pageID: proposal.pageID, at: at, xHeight: placement.line.xHeight, ink: placement.ink, width: placement.width)
             }
             return
         }
-        clearProposal()
-        let removedIDs = proposal.proposal.triggerStrokeIDs.union(proposal.selectedStrokeIDs)
-        // Kept before the word leaves: "steps" and "define" look for the writing around the word itself.
-        let word = proposal.drawingWithGesture.strokes.filter { proposal.selectedStrokeIDs.contains($0.id) }
-        let cleaned = removing(removedIDs, from: proposal.drawingWithGesture)
-        dissolve(removedIDs, of: proposal)
+        let cleaned = takeOff(proposal.proposal.triggerStrokeIDs.union(proposal.selectedStrokeIDs), of: proposal)
         environment.applyDrawing(cleaned, proposal.pageID)
         if case .menu = action {
             recordDrawingChange(pageID: proposal.pageID, before: proposal.beforeGesture, after: cleaned, name: "Write")
@@ -62,22 +53,30 @@ extension InkGestureSession {
     // The circled words stay as they were written; only the circle goes, and the result follows them on their line in
     // their ink, width and the writer's learned hand.
     private func confirmConversion(_ conversion: UnitConversion, proposal: InkGestureActiveProposal) {
-        clearProposal()
-        let triggers = proposal.proposal.triggerStrokeIDs
-        let cleaned = removing(triggers, from: proposal.drawingWithGesture)
-        dissolve(triggers, of: proposal)
-        let words = proposal.drawingWithGesture.strokes.filter { proposal.selectedStrokeIDs.contains($0.id) }
-        let placement = ConversionPlacement(words: words.map { (bounds: $0.renderBounds, widths: Array($0.path).map(\.size.width)) })
-        let ink = words.first?.ink ?? PKInk(DrawingToolConfiguration.penInk, color: tools.color)
-        let width = placement.penWidth ?? CGFloat(tools.penWidth)
-        let strokes = MathAnswerWriter.strokes(lines: [conversion.answer], origin: placement.origin, xHeight: placement.xHeight,
-                                               ink: ink, width: width, hand: environment.handwriting?.hand)
+        let cleaned = takeOff(proposal.proposal.triggerStrokeIDs, of: proposal)
+        let placement = wordPlacement(proposal.drawingWithGesture.strokes.filter { proposal.selectedStrokeIDs.contains($0.id) })
+        let strokes = MathAnswerWriter.strokes(lines: [conversion.answer], origin: placement.line.origin, xHeight: placement.line.xHeight,
+                                               ink: placement.ink, width: placement.width, hand: environment.handwriting?.hand)
         let updated = PKDrawing(strokes: cleaned.strokes + strokes)
         environment.applyDrawing(updated, proposal.pageID)
         recordDrawingChange(pageID: proposal.pageID, before: proposal.beforeGesture, after: updated, name: "Convert")
-        logger.info("Wrote the conversion \(conversion.summary, privacy: .public) as \(strokes.count) strokes at \(Self.describe(CGRect(origin: placement.origin, size: .zero)), privacy: .public)")
+        logger.info("Wrote the conversion \(conversion.summary, privacy: .public) as \(strokes.count) strokes at \(Self.describe(CGRect(origin: placement.line.origin, size: .zero)), privacy: .public)")
         reach(.command(.convert(conversion)))
         reach(.answerWritten)
+    }
+
+    // Where circled words sit and how they were written, so what follows them matches: their line, ink and pen width.
+    private func wordPlacement(_ words: [PKStroke]) -> (line: ConversionPlacement, ink: PKInk, width: CGFloat) {
+        let line = ConversionPlacement(words: words.map { (bounds: renderBounds(of: $0), widths: $0.path.map(\.size.width)) })
+        return (line, words.first?.ink ?? PKInk(DrawingToolConfiguration.penInk, color: tools.color),
+                line.penWidth ?? CGFloat(tools.penWidth))
+    }
+
+    // The proposal is used up: its marks (and `ids`) leave the page as dissolving ink. Returns the page without them.
+    private func takeOff(_ ids: Set<UUID>, of proposal: InkGestureActiveProposal) -> PKDrawing {
+        clearProposal()
+        dissolve(ids, of: proposal)
+        return removing(ids, from: proposal.drawingWithGesture)
     }
 
     // Menu picks reuse the same actions and history as circled words, with no command ink to restore.
@@ -298,7 +297,7 @@ extension InkGestureSession {
             let updated = PKDrawing(strokes: base.strokes + copies)
             environment.applyDrawing(updated, pageID)
             recordDrawingChange(pageID: pageID, before: before, after: updated, name: "Paste ink")
-            selection = Self.selection(of: Set(copies.map(\.id)), in: updated, pageID: pageID)
+            selection = Self.selection(of: Set(copies.map(\.id)), in: updated, pageID: pageID, bounds: renderBounds(of:))
             environment.showStatus("Pasted")
         } catch {
             logger.error("Pasteboard ink could not be decoded (\(data.count) bytes): \(String(reflecting: error), privacy: .public)")
@@ -315,7 +314,7 @@ extension InkGestureSession {
         let loop = Self.loopOutline(of: proposal)
         let images = environment.images(proposal.pageID)
         let enclosedImages = Self.images(images, enclosedBy: loop)
-        selection = Self.selection(of: ids, images: enclosedImages, in: cleaned, placed: images, pageID: proposal.pageID)
+        selection = Self.selection(of: ids, images: enclosedImages, in: cleaned, placed: images, pageID: proposal.pageID, bounds: renderBounds(of:))
             ?? Self.areaSelection(outline: loop, pageID: proposal.pageID)
         selection?.outline = loop.count >= 3 ? loop : nil
         selection?.recognizedText = proposal.recognizedText

@@ -65,10 +65,118 @@ struct EventLogTests {
         let payload = EventLog.stroke(stroke)
         let points = payload["points"] as? [[Double]] ?? []
         #expect(points.count == stroke.path.count)
-        #expect(points.first?.count == 9, "x, y, time, force, azimuth, altitude, width, height, opacity")
+        // The synthesized pen keeps one height and opacity throughout, so those are given once.
+        #expect(payload["pointFields"] as? String == "x,y,t,force,azimuth,altitude,w")
+        #expect(points.allSatisfy { $0.count == 7 })
+        #expect(abs((payload["h"] as? Double ?? 0) - Double(stroke.path[0].size.height)) < 0.01)
+        #expect(abs((payload["opacity"] as? Double ?? 0) - Double(stroke.path[0].opacity)) < 0.001)
         #expect(abs((points.first?[0] ?? 0) - 10) < 0.5)
         #expect(payload["id"] as? String == stroke.id.uuidString)
         #expect(JSONSerialization.isValidJSONObject(payload))
+    }
+
+    @Test func aHeightOrOpacityThatChangesIsKeptPerPoint() {
+        let points = (0..<5).map { index in
+            PKStrokePoint(location: CGPoint(x: CGFloat(index) * 10, y: 0), timeOffset: Double(index) * 0.01,
+                          size: CGSize(width: 3, height: 3 + CGFloat(index)), opacity: 1 - CGFloat(index) * 0.1, force: 1, azimuth: 0, altitude: .pi / 2)
+        }
+        let payload = EventLog.stroke(PKStroke(ink: PKInk(.pen, color: .black), path: PKStrokePath(controlPoints: points, creationDate: Date())))
+        #expect(payload["pointFields"] as? String == "x,y,t,force,azimuth,altitude,w,h,opacity")
+        #expect((payload["points"] as? [[Double]])?.first?.count == 9)
+        #expect(payload["h"] == nil && payload["opacity"] == nil)
+    }
+
+    // Asked for 2026-11-26: ink.applied was most of the log, re-sending strokes it already held. Ink that comes back is
+    // named by id; a moved, recolored or reweighted copy names its original and what changed. A replay still rebuilds it.
+    @MainActor @Test func inkTheLogHoldsIsNamedNotResentAndStillReplays() throws {
+        let (log, _) = log()
+        let page = UUID()
+        let written = InkGestureSynthesizer.handwriting("ab", origin: CGPoint(x: 100, y: 200))
+        let pageAfterWriting = PKDrawing(strokes: written)
+        log.recordInk("ink.stroke", page: page, before: PKDrawing(), after: pageAfterWriting)
+        // Undo, then redo: the same strokes come back.
+        log.recordInk("ink.applied", page: page, before: pageAfterWriting, after: PKDrawing())
+        log.recordInk("ink.applied", page: page, before: PKDrawing(), after: pageAfterWriting)
+        let moved = written.map { InkGestureSession.copy($0, transformedBy: CGAffineTransform(translationX: 40, y: -12).scaledBy(x: 1.5, y: 1.5)) }
+        log.recordInk("ink.applied", page: page, before: pageAfterWriting, after: PKDrawing(strokes: moved))
+        let recolored = moved.map {
+            PKStroke(ink: PKInk(.pen, color: .red), path: $0.path, transform: $0.transform, mask: $0.mask, randomSeed: $0.randomSeed, id: UUID())
+        }
+        log.recordInk("ink.applied", page: page, before: PKDrawing(strokes: moved), after: PKDrawing(strokes: recolored))
+        let reweighted = recolored.map { stroke in
+            let points = stroke.path.map {
+                PKStrokePoint(location: $0.location, timeOffset: $0.timeOffset, size: CGSize(width: $0.size.width * 2, height: $0.size.height * 2),
+                              opacity: $0.opacity, force: $0.force, azimuth: $0.azimuth, altitude: $0.altitude)
+            }
+            return PKStroke(ink: stroke.ink, path: PKStrokePath(controlPoints: points, creationDate: stroke.path.creationDate),
+                            transform: stroke.transform, mask: stroke.mask, randomSeed: stroke.randomSeed, id: UUID())
+        }
+        log.recordInk("ink.applied", page: page, before: PKDrawing(strokes: recolored), after: PKDrawing(strokes: reweighted))
+        log.drain()
+        let file = try #require(try FileManager.default.contentsOfDirectory(at: log.pendingDirectory, includingPropertiesForKeys: nil).first)
+        let events = try lines(Data(contentsOf: file))
+        try #require(events.count == 6)
+        let added = events.map { $0["added"] as? [[String: Any]] ?? [] }
+        #expect(added[0].allSatisfy { $0["points"] != nil }, "written: every point")
+        #expect(added[1].isEmpty && (events[1]["removed"] as? [String])?.count == written.count)
+        #expect(added[2].allSatisfy { $0.keys.sorted() == ["id"] }, "the redo names the strokes")
+        #expect(added[3].allSatisfy { $0["of"] != nil && $0["transform"] != nil && $0["points"] == nil && $0["color"] == nil }, "moved: a copy")
+        #expect(added[4].allSatisfy { $0["of"] != nil && $0["color"] != nil && $0["points"] == nil }, "recolored: a copy in new ink")
+        #expect(added[5].allSatisfy { $0["widthScale"] as? Double == 2 && $0["points"] == nil }, "reweighted: a copy twice as wide")
+
+        // A replay keeps each stroke's points from where it was first logged in full.
+        var logged: [String: (points: [[Double]], fields: [String])] = [:]
+        var rebuilt: [String: (points: [CGPoint], widths: [CGFloat])] = [:]
+        for stroke in added.joined() {
+            let id = try #require(stroke["id"] as? String)
+            if let points = stroke["points"] as? [[Double]] {
+                logged[id] = (points, (stroke["pointFields"] as? String ?? "").split(separator: ",").map(String.init))
+            }
+            let source = try #require(logged[stroke["of"] as? String ?? id], "every stroke replays from one logged in full")
+            let t = (stroke["transform"] as? [Double]).map { CGAffineTransform(a: $0[0], b: $0[1], c: $0[2], d: $0[3], tx: $0[4], ty: $0[5]) } ?? .identity
+            let scale = stroke["widthScale"] as? Double ?? 1
+            let w = try #require(source.fields.firstIndex(of: "w"))
+            rebuilt[id] = (source.points.map { CGPoint(x: $0[0], y: $0[1]).applying(t) }, source.points.map { CGFloat($0[w] * scale) })
+        }
+        for stroke in written + moved + recolored + reweighted {
+            let replayed = try #require(rebuilt[stroke.id.uuidString])
+            let actual = stroke.points()
+            #expect(replayed.points.count == actual.count)
+            #expect(zip(replayed.points, actual).allSatisfy { $0.distance(to: $1) < 0.05 }, "where it sat on the page")
+            #expect(zip(replayed.widths, stroke.path.map(\.size.width)).allSatisfy { abs($0 - $1) < 0.05 }, "how wide it was drawn")
+        }
+    }
+
+    @Test func aStrokeOutOfTheLedgerIsLoggedInFullAgain() {
+        var ledger = InkLedger()
+        let first = InkGestureSynthesizer.line(from: .zero, to: CGPoint(x: 50, y: 0))
+        #expect(ledger.encode(first)["points"] != nil)
+        #expect(ledger.encode(first).keys.sorted() == ["id"])
+        for index in 0..<InkLedger.capacity {
+            _ = ledger.encode(InkGestureSynthesizer.line(from: CGPoint(x: 0, y: index), to: CGPoint(x: 10, y: index)))
+        }
+        #expect(ledger.encode(first)["points"] != nil, "pushed out by newer strokes, so a replay can't find it by id")
+    }
+
+    // Asked for 2026-11-26: a device offline or signed out piled chunks up to 300 MB, trimmed only at launch.
+    @Test func theOutboxIsTrimmedAfterEveryChunk() throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("eventlog-trim-\(UUID().uuidString)", isDirectory: true)
+        let log = EventLog(directory: folder, device: "test-device", enabled: true, outboxLimit: 6_000)
+        for _ in 0..<8 {
+            // Random text barely compresses, so each chunk packs to a couple of kilobytes.
+            for _ in 0..<10 { log.record("noise", ["r": (0..<12).map { _ in UUID().uuidString }.joined()]) }
+            log.flush(upload: false)
+        }
+        log.drain()
+        let files = log.outboxFiles()
+        let sizes = try files.map { try #require(try $0.url.resourceValues(forKeys: [.fileSizeKey]).fileSize) }
+        #expect(sizes.reduce(0, +) <= 6_000)
+        #expect(files.count < 8, "the oldest went")
+        #expect(files.last?.url.lastPathComponent == String(format: "%@-%04d.jsonl.z", log.session, 8), "the newest stays")
+    }
+
+    @Test func theOutboxHoldsAtMostThirtyMegabytes() {
+        #expect(EventLog.outboxLimitBytes == 30_000_000)
     }
 
     @MainActor @Test func theLaunchRecordNamesTheBuildAndTheHand() {

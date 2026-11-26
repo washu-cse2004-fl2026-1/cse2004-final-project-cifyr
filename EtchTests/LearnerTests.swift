@@ -74,9 +74,26 @@ struct LearnerStoreTests {
         let first = LearnerStore(directory: folder)
         first.saw(["chain rule"])
         first.erased(["chain rule"])
+        first.flush()
         let again = LearnerStore(directory: folder)
         #expect(again.device == first.device, "the same device after a relaunch")
         #expect(again.profile.standing("chain rule") == .knows)
+    }
+
+    // A change writes only this device's own file; another device's part writes only theirs, and both come back.
+    @Test func aChangeWritesOnlyTheFileItChanged() throws {
+        let folder = directory()
+        let store = LearnerStore(directory: folder)
+        store.saw(["limits"])
+        store.flush()
+        #expect(FileManager.default.fileExists(atPath: folder.appendingPathComponent("self.json").path))
+        #expect(!FileManager.default.fileExists(atPath: folder.appendingPathComponent("others.json").path), "nothing from other devices yet")
+        let other = LearnerStore(directory: nil)
+        other.kept(["vectors"])
+        store.absorb(try #require(other.ownData()), from: "learner/OTHER.json")
+        store.flush()
+        let again = LearnerStore(directory: folder)
+        #expect(again.profile.skills["limits"] != nil && again.profile.skills["vectors"] != nil)
     }
 
     @Test func otherDevicesFilesAreTakenAndThisOnesIsnt() throws {
@@ -102,6 +119,7 @@ struct LearnerStoreTests {
         try Data("{ damaged".utf8).write(to: folder.appendingPathComponent("self.json"))
         let store = LearnerStore(directory: folder)
         store.saw(["factoring"])
+        store.flush()
         let names = try FileManager.default.contentsOfDirectory(atPath: folder.path)
         let aside = try #require(names.first { $0.hasPrefix("self.unreadable-") }, "\(names)")
         #expect(try Data(contentsOf: folder.appendingPathComponent(aside)) == Data("{ damaged".utf8))
@@ -342,7 +360,7 @@ struct LearnerSessionTests {
 
         await harness.tapProposal()
         let written = harness.drawing.strokes.dropFirst(problem.count)
-        let below = written.filter { $0.renderBounds.minY > InkGestureSynthesizer.bounds(of: problem).maxY }
+        let below = written.filter { $0.renderBounds.minY > problem.renderBounds.maxY }
         #expect(!below.isEmpty, "the steps are written under the problem")
         #expect(abs(PKDrawing(strokes: Array(below)).bounds.minY - work.frame.minY) < 12, "where they were shown")
         #expect(learner.profile.skills["power rule"]?.explained == 1)
@@ -364,7 +382,7 @@ struct LearnerSessionTests {
         harness.drawing = PKDrawing(strokes: moved)
         harness.session.reviewLearnerWork()
         #expect(learner.profile.standing("power rule") == .learning, "moved, not erased")
-        harness.drawing = PKDrawing(strokes: harness.drawing.strokes.filter { $0.renderBounds.minY <= InkGestureSynthesizer.bounds(of: problem).maxY + 8 })
+        harness.drawing = PKDrawing(strokes: harness.drawing.strokes.filter { $0.renderBounds.minY <= problem.renderBounds.maxY + 8 })
         harness.pencil([InkGestureSynthesizer.tap(at: CGPoint(x: 600, y: 900))])
         #expect(learner.profile.standing("power rule") == .knows, "erased soon after: the writer didn't need it")
         #expect(harness.session.learnerWatch.isEmpty)
@@ -430,7 +448,7 @@ struct LearnerSessionTests {
         #expect(harness.session.proposal?.label.hasSuffix("tap to write") == true)
         await harness.tapProposal()
         let written = harness.drawing.strokes.dropFirst(problem.count)
-        #expect(!written.contains { $0.renderBounds.minY > InkGestureSynthesizer.bounds(of: problem).maxY + 8 }, "nothing under the problem")
+        #expect(!written.contains { $0.renderBounds.minY > problem.renderBounds.maxY + 8 }, "nothing under the problem")
         #expect(harness.session.learnerWatch.isEmpty)
     }
 
@@ -498,7 +516,7 @@ struct LearnerSessionTests {
         let question = InkGestureSynthesizer.handwriting("halflife", origin: CGPoint(x: 120, y: 200))
         harness.pencil(question)
         harness.session.flushDeferred()
-        harness.pencil([InkGestureSynthesizer.loop(around: InkGestureSynthesizer.bounds(of: question))])
+        harness.pencil([InkGestureSynthesizer.loop(around: question.renderBounds)])
         await harness.waitForRecognition()
         #expect(harness.session.selectionAsk == .answer, "circled, it waits to be asked")
         #expect(await hints.hints.isEmpty)
@@ -511,8 +529,8 @@ struct LearnerSessionTests {
         #expect(lines == ["5,730 years"], "the reader's answer, unmarked")
         #expect(await hints.hints == [.question])
         let ghost = proposal.ghost.joined().reduce(CGRect.null) { $0.union(CGRect(origin: $1, size: .zero)) }
-        #expect(ghost.minY > InkGestureSynthesizer.bounds(of: question).maxY, "the answer reads as a reply, under the question")
-        #expect(!harness.drawing.strokes.contains { $0.renderBounds.width > InkGestureSynthesizer.bounds(of: question).width }, "the loop is used up")
+        #expect(ghost.minY > question.renderBounds.maxY, "the answer reads as a reply, under the question")
+        #expect(!harness.drawing.strokes.contains { $0.renderBounds.width > question.renderBounds.width }, "the loop is used up")
     }
 
     @Test func aQuestionReadingIsShownAsTheReaderGaveIt() async {

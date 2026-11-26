@@ -246,10 +246,6 @@ enum InkGestureSynthesizer {
         }
     }
 
-    static func bounds(of strokes: [PKStroke]) -> CGRect {
-        strokes.reduce(CGRect.null) { $0.union($1.renderBounds) }
-    }
-
     private static func timedStroke(_ points: [CGPoint], startOffset: TimeInterval, pointsPerSecond: CGFloat) -> TimedStroke {
         let length = zip(points, points.dropFirst()).reduce(0) { $0 + $1.0.distance(to: $1.1) }
         return TimedStroke(points: points, duration: max(0.03, TimeInterval(length / pointsPerSecond)), startOffset: startOffset)

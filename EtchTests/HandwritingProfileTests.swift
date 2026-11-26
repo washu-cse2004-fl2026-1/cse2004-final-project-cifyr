@@ -458,7 +458,7 @@ struct HandwritingSampleImages {
             strokes += MathAnswerWriter.strokes(lines: lines, origin: CGPoint(x: 40, y: 200), xHeight: xHeight, ink: PKInk(.pen, color: .black), width: 3)
             let stockHeight = MathAnswerWriter.size(lines: lines, xHeight: xHeight).height
             strokes += MathAnswerWriter.strokes(lines: lines, origin: CGPoint(x: 40, y: 220 + stockHeight + 40), xHeight: xHeight, ink: PKInk(.pen, color: .black), width: 3, hand: hand)
-            let bounds = InkGestureSynthesizer.bounds(of: strokes)
+            let bounds = strokes.renderBounds
             let image = render(strokes, size: CGSize(width: bounds.maxX + 40, height: bounds.maxY + 40))
             let url = URL(fileURLWithPath: folder).appendingPathComponent("hand-\(name).png")
             try #require(image.pngData()).write(to: url)
@@ -466,7 +466,7 @@ struct HandwritingSampleImages {
         let lessons = SyntheticHand.lessons.enumerated().flatMap { index, text in
             SyntheticHand.write(text, origin: CGPoint(x: 40, y: 60 + CGFloat(index) * 60), seed: UInt64(index + 1))
         }
-        let bounds = InkGestureSynthesizer.bounds(of: lessons)
+        let bounds = lessons.renderBounds
         try #require(render(lessons, size: CGSize(width: bounds.maxX + 40, height: bounds.maxY + 40)).pngData())
             .write(to: URL(fileURLWithPath: folder).appendingPathComponent("hand-lessons.png"))
         #endif
@@ -503,7 +503,7 @@ struct HandwritingSampleImages {
         strokes += InkGestureSynthesizer.handwriting("this is a test", origin: CGPoint(x: 40, y: 170), style: .init(xHeight: xHeight), ink: PKInk(.pen, color: .black), width: 3.6)
         strokes += InkGestureSynthesizer.handwriting("this is a test", origin: CGPoint(x: 40, y: 240), style: .init(xHeight: xHeight), ink: PKInk(.pen, color: .black), width: 3.6, hand: hand)
         strokes += MathAnswerWriter.strokes(lines: ["x^3/3 + C", "486"], origin: CGPoint(x: 40, y: 320), xHeight: xHeight, ink: PKInk(.pen, color: .black), width: 3.6, hand: hand)
-        let bounds = InkGestureSynthesizer.bounds(of: strokes)
+        let bounds = strokes.renderBounds
         try #require(render(strokes, size: CGSize(width: bounds.maxX + 40, height: bounds.maxY + 40)).pngData())
             .write(to: URL(fileURLWithPath: folder).appendingPathComponent("hand-real.png"))
         #endif

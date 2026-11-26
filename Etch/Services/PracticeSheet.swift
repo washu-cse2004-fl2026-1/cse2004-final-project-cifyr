@@ -73,7 +73,7 @@ enum PracticeSheet {
         Row(title: "Scratch out", detail: "Scribble loops or a hard back-and-forth over ink: it fades as you go and is erased when you lift. A light zigzag needs a moment's hold first.") { rect in
             let origin = CGPoint(x: rect.minX + 30, y: rect.midY + style.xHeight * 0.5)
             let word = InkGestureSynthesizer.handwriting("oops", origin: origin, style: style)
-            let area = InkGestureSynthesizer.bounds(of: word).insetBy(dx: -6, dy: -6)
+            let area = word.renderBounds.insetBy(dx: -6, dy: -6)
             let zigzag = (0...11).map { index in
                 CGPoint(x: area.minX + area.width * CGFloat(index) / 11, y: index % 2 == 0 ? area.minY : area.maxY)
             }
@@ -204,7 +204,7 @@ enum PracticeSheet {
     private static func circledWord(_ word: String, in rect: CGRect) -> [PKStroke] {
         let origin = CGPoint(x: rect.minX + 30, y: rect.midY + style.xHeight * 0.5)
         let strokes = InkGestureSynthesizer.handwriting(word, origin: origin, style: style)
-        return strokes + [InkGestureSynthesizer.loop(around: InkGestureSynthesizer.bounds(of: strokes), padding: 18, seed: UInt64(word.count))]
+        return strokes + [InkGestureSynthesizer.loop(around: strokes.renderBounds, padding: 18, seed: UInt64(word.count))]
     }
 
     private static let ink = UIColor(red: 0.13, green: 0.14, blue: 0.15, alpha: 1)

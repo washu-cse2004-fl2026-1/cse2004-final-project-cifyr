@@ -1379,28 +1379,14 @@ struct NotebookEditorView: View {
         store.scheduleDrawingSave(notebookID: notebookID, pageID: pageID, drawing: ink)
     }
 
+    // One diff for the log and the gestures; the log writes its points off the main thread.
     private func strokeCommitted(pageID: UUID, before: PKDrawing, after: PKDrawing, penHold: TimeInterval) {
-        Self.logInk("ink.stroke", page: pageID, before: before, after: after, extra: [
+        let commit = NotebookStrokeCommit(pageID: pageID, before: before, after: after)
+        EventLog.shared.recordInk("ink.stroke", commit, extra: [
             "penHold": penHold, "tool": tools.tool.rawValue, "color": tools.inkColor.name, "width": tools.penWidth,
             "zoom": Double(canvasController.zoomScale), "fingerDrawing": session.fingerIsPen,
         ])
-        session.strokeCommitted(pageID: pageID, before: before, after: after, penHold: penHold)
-    }
-
-    // A page's ink changed: the strokes it gained (in full, every point) and the ones it lost, by id.
-    static func logInk(_ kind: String, page: UUID, before: PKDrawing, after: PKDrawing, extra: [String: Any] = [:]) {
-        guard EventLog.shared.isEnabled else { return }
-        let had = Set(before.strokes.map(\.id))
-        let has = Set(after.strokes.map(\.id))
-        let added = after.strokes.filter { !had.contains($0.id) }
-        let removed = before.strokes.map(\.id).filter { !has.contains($0) }
-        guard !added.isEmpty || !removed.isEmpty else { return }
-        var event = extra
-        event["page"] = page.uuidString
-        event["added"] = added.map(EventLog.stroke)
-        event["removed"] = removed.map(\.uuidString)
-        event["count"] = after.strokes.count
-        EventLog.shared.record(kind, event)
+        session.strokeCommitted(commit, penHold: penHold)
     }
 
     private func countStrokes(_ drawing: PKDrawing, on pageID: UUID) {
@@ -1410,7 +1396,7 @@ struct NotebookEditorView: View {
 
     private func applyDrawing(_ drawing: PKDrawing, to pageID: UUID) {
         // Ink the app put on the page (a gesture's result, an answer, sync, live, undo), as opposed to a stroke written.
-        Self.logInk("ink.applied", page: pageID, before: drawings[pageID] ?? PKDrawing(), after: drawing)
+        EventLog.shared.recordInk("ink.applied", page: pageID, before: drawings[pageID] ?? PKDrawing(), after: drawing)
         drawings[pageID] = drawing
         liveWriting.publish(drawing, pageID: pageID)
         drawingsRevision &+= 1
@@ -1838,7 +1824,7 @@ struct NotebookEditorView: View {
             try? await Task.sleep(for: .milliseconds(40))
         }
         try? await Task.sleep(for: .milliseconds(900))
-        injectSyntheticStroke(InkGestureSynthesizer.loop(around: InkGestureSynthesizer.bounds(of: text)), pageID: pageID)
+        injectSyntheticStroke(InkGestureSynthesizer.loop(around: text.renderBounds), pageID: pageID)
         // -EtchSyntheticConfirm YES taps the proposal once it's read, for recording the confirm animation.
         guard UserDefaults.standard.bool(forKey: "EtchSyntheticConfirm") else { return }
         for _ in 0..<100 where session.proposal?.isReading != false { try? await Task.sleep(for: .milliseconds(30)) }

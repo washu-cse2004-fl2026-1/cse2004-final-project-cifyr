@@ -4,8 +4,9 @@ import PencilKit
 extension InkGestureSession {
     func processSingleInteraction(_ commit: NotebookStrokeCommit, records: [InkGestureStrokeRecord]) {
         if records.count == 1, let record = records.first, tools.tool != .eraser {
-            let content = strokeRecords(in: commit.before, near: record.bounds)
-            let evaluation = InkGestureEnclosureRecognizer.evaluate(enclosure: [record], content: content, scale: gestureScale)
+            // The ink near the stroke is gathered only for a loop that passes the shape checks; most strokes are writing.
+            let evaluation = InkGestureEnclosureRecognizer.evaluate(enclosure: [record], content: strokeRecords(in: commit.before, near: record.bounds),
+                                                                    scale: gestureScale)
             traceEnclosure(evaluation, pageID: commit.pageID, strokeCount: 1)
             if let match = evaluation.match {
                 proposeEnclosure(
@@ -20,7 +21,8 @@ extension InkGestureSession {
             if evaluation.rejection == "no ink inside", proposeAreaSelection(loop: record, commit: commit) {
                 return
             }
-            if let kind = deferredKind(for: record, enclosureRejection: evaluation.rejection, hasContent: !content.isEmpty) {
+            if let kind = deferredKind(for: record, enclosureRejection: evaluation.rejection,
+                                       hasContent: hasStrokes(in: commit.before, near: record.bounds)) {
                 deferInteraction(commit, record: record, kind: kind)
                 return
             }
@@ -57,7 +59,7 @@ extension InkGestureSession {
         guard previous.pageID == current.pageID,
               current.addedStrokes.count == 1,
               let currentStroke = current.addedStrokes.first else { return false }
-        let currentRecord = Self.record(for: currentStroke)
+        let currentRecord = cachedRecord(currentStroke)
         let records = [previous.record, currentRecord]
         let triggerIDs = Set(records.map(\.id))
 
@@ -154,8 +156,9 @@ extension InkGestureSession {
                 logger.debug("The open stroke sits inside the loop drawn after it; it's writing being circled, not the loop's first half")
                 return false
             }
-            let content = strokeRecords(in: previous.before, near: records.reduce(CGRect.null) { $0.union($1.bounds) })
-            let evaluation = InkGestureEnclosureRecognizer.evaluate(enclosure: records, content: content, scale: gestureScale)
+            let evaluation = InkGestureEnclosureRecognizer.evaluate(
+                enclosure: records, content: strokeRecords(in: previous.before, near: records.reduce(CGRect.null) { $0.union($1.bounds) }),
+                scale: gestureScale)
             traceEnclosure(evaluation, pageID: current.pageID, strokeCount: 2)
             guard let match = evaluation.match else { return false }
             proposeEnclosure(
@@ -298,13 +301,13 @@ extension InkGestureSession {
             mathJob = nil
         }
         setRejection(nil)
-        let triggers = after.strokes.filter { triggerStrokeIDs.contains($0.id) }
+        // In the order they were drawn, so joined they're the loop's path (loopOutline).
+        let triggers = after.strokes.filter { triggerStrokeIDs.contains($0.id) }.sorted { $0.path.creationDate < $1.path.creationDate }
         let outline = triggers.map { Self.finePoints(of: $0) }
-        let widths = triggers.flatMap { Array($0.path).map(\.size.width) }.sorted()
-        let outlineWidth = widths.isEmpty ? 3 : widths[widths.count / 2]
+        let outlineWidth = Self.typicalWidth(of: triggers) ?? 3
         let glow: InkGestureGlow = if case .selection = kind { .selection } else { .action }
-        logger.info("Proposal \(String(describing: kind), privacy: .public) at \(Self.describe(bounds), privacy: .public)")
-        trace.log("propose", pageID: pageID, fields: ["kind": String(describing: kind), "bounds": Self.describe(bounds)])
+        logger.info("Proposal \(kind.logName, privacy: .public) at \(Self.describe(bounds), privacy: .public)")
+        trace.log("propose", pageID: pageID, fields: ["kind": kind.logName, "bounds": Self.describe(bounds)])
         proposal = InkGestureActiveProposal(
             proposal: InkGestureProposal(
                 kind: kind,

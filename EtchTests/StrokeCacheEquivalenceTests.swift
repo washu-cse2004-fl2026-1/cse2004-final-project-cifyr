@@ -114,7 +114,7 @@ struct StrokeCacheEquivalenceTests {
             return ("tick", [[boxStroke] + words, [CheckboxTests.tick(in: boxStroke.renderBounds, start: later)]])
         case 3:
             let word = InkGestureSynthesizer.handwriting("milk", origin: spot, start: start)
-            let bounds = InkGestureSynthesizer.bounds(of: word)
+            let bounds = word.renderBounds
             let wiggle = QuickWiggleEraseTests.wiggle(at: CGPoint(x: bounds.minX - 4, y: bounds.minY - 4), passes: 9,
                                                       amplitude: bounds.height + 8, width: bounds.width + 8, duration: 0.5, start: later)
             return ("scratch", [word, [wiggle]])

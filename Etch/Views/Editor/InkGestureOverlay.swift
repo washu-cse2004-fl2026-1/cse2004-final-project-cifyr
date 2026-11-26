@@ -130,10 +130,11 @@ struct InkGestureOverlay: View {
                 // A circled command word waits on its own scrap ("Tap for red"); the bar would sit on top of it.
                 let offersCommand = session.selection == nil && session.proposal.map { !$0.proposal.kind.isSelection } == true
                 if !dragging, shapeEdit.preview == nil, session.proposal?.isReading != true, !offersCommand {
-                    let fillable = session.fillableSelection
-                    let style = session.selectionStyle
+                    let bar = session.selectionBar
+                    let fillable = bar.fillable
+                    let style = bar.style
                     let isArea = session.selection?.isArea == true
-                    let typed = onEditTyped == nil ? nil : session.selectedTypedBlock
+                    let typed = onEditTyped == nil ? nil : bar.typed
                     let width = SelectionActionBar.width(isArea: isArea, restyles: style != nil, fillable: fillable != nil, edits: typed != nil)
                     let position = palettePosition(for: frame, width: width)
                     // Circled math waits here to be asked, so circling it never runs it and the ink can still be dragged.
@@ -409,9 +410,6 @@ private extension InkGestureProposalKind {
     }
 }
 
-// Dashes that travel along the marks at the width they were drawn: the ink is waiting for a finger tap, not yet acted on.
-// A shape layer whose dash phase Core Animation moves on the render server, so the dashes cost the main thread nothing
-// per frame, even while the next word is written.
 // A scrap that asks: a tap acts, and pressing and sliding up raises "Explain" over it to let go on.
 private struct AskScrap: View {
     let label: String
@@ -544,6 +542,9 @@ private struct WorkingDots: View {
     }
 }
 
+// Dashes that travel along the marks at the width they were drawn: the ink is waiting for a finger tap, not yet acted on.
+// A shape layer whose dash phase Core Animation moves on the render server, so the dashes cost the main thread nothing
+// per frame, even while the next word is written.
 private struct MarchingInk: UIViewRepresentable {
     let paths: [[CGPoint]]
     let tint: Color
@@ -576,36 +577,25 @@ private struct MarchingInk: UIViewRepresentable {
     static func dash(forLineWidth lineWidth: CGFloat) -> CGFloat { max(7, lineWidth * 3) }
 }
 
-// Drawn as blue pencil: the dashes, a lighter second pass a hair off them, and paper specks showing through, all
-// marching together on the render server.
+// Drawn as blue pencil: the dashes and a lighter second pass a hair off them, marching together on the render server.
 final class MarchingInkView: UIView {
     override class var layerClass: AnyClass { CAShapeLayer.self }
     private var shape: CAShapeLayer { layer as! CAShapeLayer }
     // The lighter pass a hand leaves going over a line twice.
     private let secondPass = CAShapeLayer()
-    // Paper-coloured specks, masked to the dashes, so the line has graphite's tooth instead of a flat vector edge.
-    private let grain = CALayer()
-    private let grainMask = CAShapeLayer()
     private var animatedDash: CGFloat?
     private static let secondPassOffset = CGAffineTransform(translationX: 0.7, y: 0.55)
-    private static let logger = Logger(subsystem: "com.cadenwarren.etch", category: "proposal")
 
     override init(frame: CGRect) {
         super.init(frame: frame)
         backgroundColor = .clear
-        for layer in [shape, secondPass, grainMask] {
+        for layer in [shape, secondPass] {
             layer.fillColor = nil
             layer.lineCap = .round
             layer.lineJoin = .round
         }
         secondPass.opacity = 0.42
-        grainMask.strokeColor = UIColor.black.cgColor
-        grain.backgroundColor = Self.speckle?.cgColor
-        grain.mask = grainMask
         shape.addSublayer(secondPass)
-        // Left off: on a dash only a couple of points wide, paper specks cost more contrast than they add tooth.
-        grain.isHidden = true
-        shape.addSublayer(grain)
     }
 
     @available(*, unavailable)
@@ -616,8 +606,6 @@ final class MarchingInkView: UIView {
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         secondPass.frame = bounds
-        grain.frame = bounds
-        grainMask.frame = grain.bounds
         CATransaction.commit()
     }
 
@@ -633,25 +621,22 @@ final class MarchingInkView: UIView {
         secondPass.path = path.copy(using: &offset)
         secondPass.strokeColor = shape.strokeColor
         secondPass.lineWidth = lineWidth * 0.6
-        grainMask.path = path
-        grainMask.lineWidth = lineWidth
         let pattern = [NSNumber(value: Double(dash)), NSNumber(value: Double(dash * 0.8))]
         if shape.lineDashPattern != pattern {
             shape.lineDashPattern = pattern
             // The second pass starts each dash a little late and stops a little short, like a quick retrace.
             secondPass.lineDashPattern = [NSNumber(value: Double(dash * 0.7)), NSNumber(value: Double(dash * 1.1))]
             secondPass.lineDashPhase = -dash * 0.15
-            grainMask.lineDashPattern = pattern
         }
         CATransaction.commit()
         guard moves else {
-            for layer in [shape, secondPass, grainMask] { layer.removeAnimation(forKey: "march") }
+            for layer in [shape, secondPass] { layer.removeAnimation(forKey: "march") }
             animatedDash = nil
             return
         }
         // The same travel as before: two dash periods every 0.8 s.
         guard animatedDash != dash || shape.animation(forKey: "march") == nil else { return }
-        for layer in [shape, secondPass, grainMask] {
+        for layer in [shape, secondPass] {
             let march = CABasicAnimation(keyPath: "lineDashPhase")
             march.fromValue = layer.lineDashPhase
             march.toValue = layer.lineDashPhase - dash * 1.8 * 2
@@ -662,29 +647,6 @@ final class MarchingInkView: UIView {
         }
         animatedDash = dash
     }
-
-    // Paper showing through where the graphite tile is thin: its alpha inverted and pushed toward the specks.
-    private static let speckle: UIColor? = {
-        guard let tile = GraphiteTexture.tile(for: .pencilBlue) else {
-            logger.error("No graphite tile for the proposal dashes; they draw as flat colour")
-            return nil
-        }
-        let size = CGSize(width: CGFloat(tile.width) / GraphiteTexture.scale, height: CGFloat(tile.height) / GraphiteTexture.scale)
-        let format = UIGraphicsImageRendererFormat()
-        format.scale = GraphiteTexture.scale
-        let image = UIGraphicsImageRenderer(size: size, format: format).image { context in
-            let cg = context.cgContext
-            UIColor(GraphitePalette.paper).setFill()
-            cg.fill(CGRect(origin: .zero, size: size))
-            // Keeps the paper only where the tile is thin: destination-out by the tile, then fade the rest.
-            cg.translateBy(x: 0, y: size.height)
-            cg.scaleBy(x: 1, y: -1)
-            cg.setBlendMode(.destinationOut)
-            cg.draw(tile, in: CGRect(origin: .zero, size: size))
-        }
-        logger.debug("Built the proposal dash speckle tile at \(size.width) pt")
-        return UIColor(patternImage: image)
-    }()
 }
 
 enum InkMotion {

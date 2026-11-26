@@ -178,7 +178,7 @@ struct RenameWordTests {
         let written = InkGestureSynthesizer.handwriting("define photosynthesis", origin: CGPoint(x: 120, y: 200), width: 3.3)
         harness.pencil(written)
         harness.session.flushDeferred()
-        harness.pencil([InkGestureSynthesizer.loop(around: InkGestureSynthesizer.bounds(of: written), width: 3.3)])
+        harness.pencil([InkGestureSynthesizer.loop(around: written.renderBounds, width: 3.3)])
         await harness.waitForRecognition()
         harness.session.askSelection()
         await waitUntil { harness.session.proposal?.mathStage == .ready }
@@ -278,7 +278,7 @@ struct StepsWordTests {
         let word = InkGestureSynthesizer.handwriting("steps", origin: origin)
         harness.pencil(word)
         harness.session.flushDeferred()
-        harness.pencil([InkGestureSynthesizer.loop(around: InkGestureSynthesizer.bounds(of: word))])
+        harness.pencil([InkGestureSynthesizer.loop(around: word.renderBounds)])
         await harness.waitForRecognition()
         #expect(harness.session.proposal?.proposal.kind == .semantic(.explainSteps))
         #expect(harness.session.proposal?.label == "Tap to show the steps")
@@ -308,7 +308,7 @@ struct StepsWordTests {
         let problem = InkGestureSynthesizer.handwriting("x3", origin: CGPoint(x: 120, y: 200))
         harness.pencil(problem)
         harness.session.flushDeferred()
-        _ = await circleSteps(harness, at: CGPoint(x: InkGestureSynthesizer.bounds(of: problem).maxX + 40, y: 200))
+        _ = await circleSteps(harness, at: CGPoint(x: problem.renderBounds.maxX + 40, y: 200))
         await waitUntil { harness.session.proposal?.mathStage == .ready }
         #expect(await hints.hints == [.circled])
         #expect(harness.session.proposal?.mathWork != nil)
@@ -335,7 +335,7 @@ struct StepsWordTests {
         let older = InkGestureSynthesizer.handwriting("2x", origin: CGPoint(x: 120, y: 60))
         let problem = InkGestureSynthesizer.handwriting("x3", origin: CGPoint(x: 120, y: 200))
         let aside = InkGestureSynthesizer.handwriting("notes", origin: CGPoint(x: 700, y: 120))
-        let word = InkGestureSynthesizer.bounds(of: InkGestureSynthesizer.handwriting("steps", origin: CGPoint(x: 130, y: 290)))
+        let word = InkGestureSynthesizer.handwriting("steps", origin: CGPoint(x: 130, y: 290)).renderBounds
         let records = (older + problem + aside).map(InkGestureSession.record(for:))
         let found = InkGestureSession.problem(near: word, in: records)
         #expect(Set(found.map(\.id)) == Set(problem.map(\.id)))
@@ -370,7 +370,7 @@ struct DefineWordTests {
         let written = InkGestureSynthesizer.handwriting("define photosynthesis", origin: CGPoint(x: 120, y: 200))
         harness.pencil(written)
         harness.session.flushDeferred()
-        harness.pencil([InkGestureSynthesizer.loop(around: InkGestureSynthesizer.bounds(of: written))])
+        harness.pencil([InkGestureSynthesizer.loop(around: written.renderBounds)])
         await harness.waitForRecognition()
         #expect(harness.session.proposal?.label == "Tap to select", "not a command")
         #expect(harness.session.selectionAsk == .answer)
@@ -390,13 +390,13 @@ struct DefineWordTests {
         let harness = GestureHarness(recognizer: DelayedRecognizer(text: "define", delay: .milliseconds(10)))
         harness.session.environment.mathReader = { { _, hint in await hints.add(hint); return answer } }
         let about = InkGestureSynthesizer.handwriting("about", origin: CGPoint(x: 120, y: 200))
-        let term = InkGestureSynthesizer.handwriting("photosynthesis", origin: CGPoint(x: InkGestureSynthesizer.bounds(of: about).maxX + 22, y: 200))
+        let term = InkGestureSynthesizer.handwriting("photosynthesis", origin: CGPoint(x: about.renderBounds.maxX + 22, y: 200))
         harness.pencil(about + term)
         harness.session.flushDeferred()
-        let word = InkGestureSynthesizer.handwriting("define", origin: CGPoint(x: InkGestureSynthesizer.bounds(of: term).maxX + 24, y: 200))
+        let word = InkGestureSynthesizer.handwriting("define", origin: CGPoint(x: term.renderBounds.maxX + 24, y: 200))
         harness.pencil(word)
         harness.session.flushDeferred()
-        harness.pencil([InkGestureSynthesizer.loop(around: InkGestureSynthesizer.bounds(of: word))])
+        harness.pencil([InkGestureSynthesizer.loop(around: word.renderBounds)])
         await harness.waitForRecognition()
         #expect(harness.session.proposal?.proposal.kind == .semantic(.define))
         #expect(harness.session.proposal?.label == "Tap to define the word before it")
@@ -411,7 +411,7 @@ struct DefineWordTests {
             return
         }
         #expect(lines == ["how plants make sugar from light"])
-        let termBounds = InkGestureSynthesizer.bounds(of: term)
+        let termBounds = term.renderBounds
         #expect(proposal.proposal.bounds.minX >= termBounds.minX - 4, "only the word just before it, not \"about\"")
         let ghost = proposal.ghost.joined().reduce(CGRect.null) { $0.union(CGRect(origin: $1, size: .zero)) }
         #expect(ghost.minY > termBounds.maxY, "the definition goes under the word")
@@ -420,12 +420,12 @@ struct DefineWordTests {
 
     @Test func theWordBeforeStopsAtTheGapBetweenWords() {
         let about = InkGestureSynthesizer.handwriting("about", origin: CGPoint(x: 120, y: 200))
-        let term = InkGestureSynthesizer.handwriting("photosynthesis", origin: CGPoint(x: InkGestureSynthesizer.bounds(of: about).maxX + 22, y: 200))
+        let term = InkGestureSynthesizer.handwriting("photosynthesis", origin: CGPoint(x: about.renderBounds.maxX + 22, y: 200))
         let above = InkGestureSynthesizer.handwriting("notes", origin: CGPoint(x: 400, y: 140))
-        let define = InkGestureSynthesizer.handwriting("define", origin: CGPoint(x: InkGestureSynthesizer.bounds(of: term).maxX + 24, y: 200))
+        let define = InkGestureSynthesizer.handwriting("define", origin: CGPoint(x: term.renderBounds.maxX + 24, y: 200))
         let records = (about + term + above).map(InkGestureSession.record(for:))
         let heights = define.map(InkGestureSession.record(for:)).map(\.bounds.height).filter { $0 >= 4 }.sorted()
-        let found = InkGestureSession.word(before: InkGestureSynthesizer.bounds(of: define), xHeight: heights[heights.count / 2], in: records)
+        let found = InkGestureSession.word(before: define.renderBounds, xHeight: heights[heights.count / 2], in: records)
         #expect(Set(found.map(\.id)) == Set(term.map(\.id)))
     }
 

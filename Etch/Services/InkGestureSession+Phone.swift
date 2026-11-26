@@ -50,7 +50,7 @@ extension InkGestureSession {
         // screen, where it's picked up ready to drag or pinch to size (asked for 2026-11-24).
         let top = Self.typingCursor(in: area, occupied: [], xHeight: xHeight, bottom: bottom)
         guard let measured = lay(words, at: top, pageID: pageID, ink: ink, width: width) else { return nil }
-        let block = measured.strokes.map(\.renderBounds).reduce(CGRect.null) { $0.union($1) }
+        let block = renderBounds(of: measured.strokes)
         guard !block.isNull else { return measured }
         let dx = area.midX - block.midX
         let dy = max(min(area.midY - block.midY, bottom - block.maxY), 0)
@@ -83,7 +83,7 @@ extension InkGestureSession {
         let words = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !words.isEmpty else { return nil }
         let drawing = environment.drawing(pageID)
-        let current = drawing.strokes.filter { block.strokeIDs.contains($0.id) }.map(\.renderBounds).reduce(CGRect.null) { $0.union($1) }
+        let current = renderBounds(of: drawing.strokes.filter { block.strokeIDs.contains($0.id) })
         let dx = current.isNull ? 0 : current.minX - block.laidBounds.minX
         let dy = current.isNull ? 0 : current.minY - block.laidBounds.minY
         let old = block.cursor
@@ -106,7 +106,7 @@ extension InkGestureSession {
         environment.applyDrawing(updated, typed.pageID)
         recordDrawingChange(pageID: typed.pageID, before: drawing, after: updated, name: typed.replacing == nil ? "Type" : "Edit Text")
         let ids = Set(typed.strokes.map(\.id))
-        let laidBounds = typed.strokes.map(\.renderBounds).reduce(CGRect.null) { $0.union($1) }
+        let laidBounds = renderBounds(of: typed.strokes)
         if let cursor = typed.cursor, let first = typed.strokes.first {
             let block = TypedBlock(strokeIDs: ids, text: typed.text, cursor: cursor, laidBounds: laidBounds, ink: first.ink,
                                    width: typed.replacing?.width ?? first.path.first?.size.width ?? 3)
@@ -118,7 +118,7 @@ extension InkGestureSession {
             }
             typedBlocks[typed.pageID] = blocks
         }
-        selection = Self.selection(of: ids, in: updated, pageID: typed.pageID)
+        selection = Self.selection(of: ids, in: updated, pageID: typed.pageID, bounds: renderBounds(of:))
         trace.log(typed.replacing == nil ? "type-write" : "type-edit", pageID: typed.pageID, fields: ["strokes": "\(typed.strokes.count)", "phone": "1"])
         if !typed.leftOver.isEmpty { environment.showStatus("Some words didn't fit on this page") }
     }
@@ -161,7 +161,7 @@ extension InkGestureSession {
         let drawing = environment.drawing(pageID)
         let slack = max(tolerance, 6)
         let hit = drawing.strokes.last { stroke in
-            guard stroke.renderBounds.insetBy(dx: -slack, dy: -slack).contains(point) else { return false }
+            guard renderBounds(of: stroke).insetBy(dx: -slack, dy: -slack).contains(point) else { return false }
             let points = Self.finePoints(of: stroke)
             if points.count == 1 { return points[0].distance(to: point) <= slack }
             return zip(points, points.dropFirst()).contains { point.distance(toSegment: $0.0, $0.1) <= slack }
@@ -172,9 +172,9 @@ extension InkGestureSession {
         if let block = typedBlocks[pageID]?.first(where: { $0.strokeIDs.contains(hit.id) }) {
             ids = block.strokeIDs.intersection(present)
         } else {
-            ids = Self.lineOfWriting(around: hit, in: drawing.strokes)
+            ids = Self.lineOfWriting(around: hit, in: drawing.strokes, bounds: renderBounds(of:))
         }
-        guard let picked = Self.selection(of: ids, in: drawing, pageID: pageID) else { return false }
+        guard let picked = Self.selection(of: ids, in: drawing, pageID: pageID, bounds: renderBounds(of:)) else { return false }
         logger.info("Finger tap picked up \(ids.count) strokes of writing at \(Self.describe(picked.bounds), privacy: .public)")
         trace.log("tap-select-writing", pageID: pageID, fields: ["strokes": "\(ids.count)", "bounds": Self.describe(picked.bounds)])
         selection = picked
@@ -185,22 +185,23 @@ extension InkGestureSession {
 
     // The strokes on the same line as `seed` that reach it within about a word gap, growing outward word by word. A tall
     // drawing isn't writing, so it neither joins a line nor gathers one.
-    static func lineOfWriting(around seed: PKStroke, in strokes: [PKStroke]) -> Set<UUID> {
-        let seedBounds = seed.renderBounds
+    static func lineOfWriting(around seed: PKStroke, in strokes: [PKStroke], bounds strokeBounds: (PKStroke) -> CGRect = { $0.renderBounds }) -> Set<UUID> {
+        let seedBounds = strokeBounds(seed)
         let size = max(seedBounds.height, 14)
         guard seedBounds.height <= size * 3, seedBounds.height < 160 else { return [seed.id] }
         var chosen: Set<UUID> = [seed.id]
         var area = seedBounds
         var grew = true
+        // Measured once: the line grows a word at a time, reading every stroke's bounds each round.
+        let measured = strokes.map { (id: $0.id, bounds: strokeBounds($0)) }
         while grew {
             grew = false
             let reach = area.insetBy(dx: -size * 1.6, dy: -size * 0.2)
-            for stroke in strokes where !chosen.contains(stroke.id) {
-                let bounds = stroke.renderBounds
+            for (id, bounds) in measured where !chosen.contains(id) {
                 guard bounds.intersects(reach), bounds.height <= max(area.height, size) * 2.5 else { continue }
                 let overlap = min(bounds.maxY, area.maxY) - max(bounds.minY, area.minY)
                 guard overlap >= min(bounds.height, area.height) * 0.4 else { continue }
-                chosen.insert(stroke.id)
+                chosen.insert(id)
                 area = area.union(bounds)
                 grew = true
             }

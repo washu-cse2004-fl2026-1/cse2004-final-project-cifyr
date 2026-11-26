@@ -66,7 +66,7 @@ struct ColorBarVariantTests {
         harness.pencil(word)
         harness.pencil(InkGestureSynthesizer.handwriting("above", origin: CGPoint(x: 120, y: 586)))
         harness.session.flushDeferred()
-        let x = InkGestureSynthesizer.bounds(of: word).maxX + CGFloat(clearance)
+        let x = word.renderBounds.maxX + CGFloat(clearance)
         harness.pencil(Self.pair(Bars(name: "ruled", heights: (40, 40), spacing: 22), x: x, top: 604))
         harness.session.flushDeferred()
         #expect(harness.session.proposal?.proposal.kind == .cycleColor)
@@ -182,7 +182,7 @@ struct PlainLinesStayInkTests {
         let strokes = InkGestureSynthesizer.handwriting("notes", origin: CGPoint(x: 200, y: 400))
         harness.pencil(strokes)
         harness.session.flushDeferred()
-        return InkGestureSynthesizer.bounds(of: strokes)
+        return strokes.renderBounds
     }
 
     // A dome drawn over a word, then the line under it: a diagram, not a loop.
@@ -254,7 +254,7 @@ struct QuickWiggleEraseTests {
     func quickWiggleOverAWordErasesIt(passes: Int) async throws {
         let harness = GestureHarness()
         let (word, keep) = wordToErase(harness)
-        let bounds = InkGestureSynthesizer.bounds(of: word)
+        let bounds = word.renderBounds
         harness.pencil([Self.wiggle(at: CGPoint(x: bounds.minX - 4, y: bounds.minY - 6), passes: passes, amplitude: bounds.height + 12, width: bounds.width + 8, duration: 0.5)])
         #expect(Set(harness.drawing.strokes.map(\.id)) == Set(keep.map(\.id)), "the word and the wiggle are gone, without a hold")
         harness.history.undo()
@@ -265,7 +265,7 @@ struct QuickWiggleEraseTests {
     @Test func slowWiggleStaysAsShading() async throws {
         let harness = GestureHarness()
         let (word, keep) = wordToErase(harness)
-        let bounds = InkGestureSynthesizer.bounds(of: word)
+        let bounds = word.renderBounds
         harness.pencil([Self.wiggle(at: CGPoint(x: bounds.minX - 4, y: bounds.minY - 6), passes: 6, amplitude: bounds.height + 12, width: bounds.width + 8, duration: 1.6)])
         harness.session.flushDeferred()
         #expect(harness.drawing.strokes.count == word.count + keep.count + 1)
@@ -461,7 +461,7 @@ struct HeldArchTests {
         let word = InkGestureSynthesizer.handwriting("ru", origin: CGPoint(x: 200, y: 400))
         harness.pencil(word)
         harness.session.flushDeferred()
-        let x = InkGestureSynthesizer.bounds(of: word).maxX + 6
+        let x = word.renderBounds.maxX + 6
         let letter = WritingSurvivesTests.cursive(arches: humps, xHeight: 22, at: CGPoint(x: x, y: 400), hold: 0.4)
         harness.pencil([letter])
         harness.session.flushDeferred()
@@ -713,7 +713,7 @@ struct CheckboxTests {
         let strike = try #require(harness.drawing.strokes.last)
         #expect(strike.id != tick.id)
         guard case .line(let from, let to) = try #require(InkGestureSession.cleanShape(of: strike)) else { Issue.record("not a line"); return }
-        let text = InkGestureSynthesizer.bounds(of: words)
+        let text = words.renderBounds
         #expect(abs(from.y - to.y) < 0.5, "straight and level")
         #expect(from.x <= text.minX + 6 && to.x >= text.maxX - 6, "through the whole line of writing: \(from.x)-\(to.x) vs \(text)")
         #expect(from.y > text.minY && from.y < text.maxY)
@@ -773,8 +773,8 @@ struct CheckboxTests {
         harness.pencil([Self.tick(in: lower.renderBounds)])
         let strike = try #require(harness.drawing.strokes.last)
         let struck = strike.renderBounds
-        #expect(struck.intersects(InkGestureSynthesizer.bounds(of: second)))
-        #expect(!struck.intersects(InkGestureSynthesizer.bounds(of: words)), "the item above stays")
+        #expect(struck.intersects(second.renderBounds))
+        #expect(!struck.intersects(words.renderBounds), "the item above stays")
         _ = box
     }
 
@@ -841,7 +841,7 @@ struct CheckboxTests {
         harness.pencil([InkGestureSynthesizer.polyline(Self.tracedTick, start: Date().addingTimeInterval(2), pointsPerSecond: 400)])
         #expect(harness.drawing.strokes.count == before + 2, "the tick and a strike")
         let strike = try #require(harness.drawing.strokes.last)
-        #expect(strike.renderBounds.intersects(InkGestureSynthesizer.bounds(of: words)))
+        #expect(strike.renderBounds.intersects(words.renderBounds))
     }
 
     // Seen on the iPad: zoomed further in, a tap on the tick's upstroke above the box selected the tick instead.
@@ -871,12 +871,12 @@ struct CheckboxTests {
             harness.pencil(word)
             harness.session.flushDeferred()
             // A tight loop, 26 by 16 page points: drawn at 4x it was 104 by 64 on screen.
-            let center = CGPoint(x: InkGestureSynthesizer.bounds(of: word).midX, y: InkGestureSynthesizer.bounds(of: word).midY)
+            let center = CGPoint(x: word.renderBounds.midX, y: word.renderBounds.midY)
             let loop = (0...40).map { step -> CGPoint in
                 let angle = CGFloat(step) / 40 * 2 * .pi * 1.05
                 return CGPoint(x: center.x + 13 * cos(angle), y: center.y + 8 * sin(angle))
             }
-            #expect(InkGestureSynthesizer.bounds(of: word).width < 22, "the word fits inside")
+            #expect(word.renderBounds.width < 22, "the word fits inside")
             harness.pencil([InkGestureSynthesizer.polyline(loop, start: Date().addingTimeInterval(2), pointsPerSecond: 200)])
             await harness.waitForRecognition()
             #expect((harness.session.proposal != nil) == selects, "at \(scale)x")
