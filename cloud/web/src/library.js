@@ -7,7 +7,6 @@ import { isoDate, sortedJSON } from "./json.js";
 export { isoDate, sortedJSON };
 
 export const defaultPageSize = { width: 1536, height: 2048 };
-export const paperStyles = ["blank", "ruled", "grid", "dotted"];
 export const webDeviceName = "Etch on the web";
 
 export const paths = {

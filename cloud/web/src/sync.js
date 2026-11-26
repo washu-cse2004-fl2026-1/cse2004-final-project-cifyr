@@ -759,7 +759,6 @@ export class NotebookSession extends Store {
     return this.assets.get(filename);
   }
 
-  // Leaving the notebook: whatever is waiting to save goes now.
   // The session was refused (or is ending) with ink still unsaved: it's kept in this browser and merged back the
   // next time the page is read, instead of being dropped with the token.
   stashUnsaved() {

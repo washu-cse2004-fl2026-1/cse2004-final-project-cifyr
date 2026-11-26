@@ -299,11 +299,6 @@ export function isQuickZigzag(points, duration) {
   return Math.abs(sweep(points)) < 300;
 }
 
-export function isSelfErasingScratch(points) {
-  const s = scribblePasses(points);
-  return !!s && s.passes >= 9 && s.amplitude >= 28 && s.advance / s.passes <= s.amplitude * 0.15;
-}
-
 function segmentsCross(a, b, c, d) {
   const side = (p, q, r) => (q.x - p.x) * (r.y - p.y) - (q.y - p.y) * (r.x - p.x);
   return (side(c, d, a) > 0) !== (side(c, d, b) > 0) && (side(a, b, c) > 0) !== (side(a, b, d) > 0);

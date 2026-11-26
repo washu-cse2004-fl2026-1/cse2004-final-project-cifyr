@@ -29,9 +29,6 @@ export const graphiteInks = {
   pencilRed: { rgb: [0x9a, 0x44, 0x31], texture: [154, 68, 49], index: 4 },
 };
 
-export const handFont = '"Architects Daughter", ui-rounded, system-ui, sans-serif';
-export const systemFont = '-apple-system, BlinkMacSystemFont, "SF Pro Text", system-ui, sans-serif';
-
 const source = `
   alice blue:f0f8ff, antique white:faebd7, aqua:00ffff, aquamarine:7fffd4, azure:f0ffff, beige:f5f5dc, bisque:ffe4c4,
   blanched almond:ffebcd, blue violet:8a2be2, brown:a52a2a, burlywood:deb887, cadet blue:5f9ea0, chartreuse:7fff00,
@@ -129,7 +126,6 @@ export function customColor(r, g, b) {
 export const fanInks = [black, blue, red, colorNamed("forest green")];
 export const folderInks = [...fanInks, ...["teal", "dark slate blue", "purple", "burgundy", "sienna", "dark olive green"].map(colorNamed)];
 
-export const rgbOf = (c) => [c.red, c.green, c.blue];
 export const cssOf = (c, alpha = 1) => `rgba(${Math.round(c.red * 255)}, ${Math.round(c.green * 255)}, ${Math.round(c.blue * 255)}, ${alpha})`;
 
 // InkToolState.cycledColor: black, red, blue; a color outside them sits just before black.
