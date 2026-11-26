@@ -1,3 +1,4 @@
+import Combine
 import OSLog
 import PencilKit
 import SwiftUI
@@ -21,8 +22,20 @@ final class LiveWriting: ObservableObject {
     // The worker says a device saved this notebook to the server: sync now rather than at the next poll.
     var peerSaved: @MainActor () -> Void = {}
 
-    // Each page's strokes as last sent or received, by id and fingerprint.
-    private var known: [UUID: [String: String]] = [:]
+    // Each page's strokes as last sent or received: their ids in order, and each one's fingerprint by id.
+    private struct Known {
+        var ids: [UUID]
+        var prints: [String: String]
+
+        init(_ drawing: PKDrawing) {
+            ids = drawing.strokes.map(\.id)
+            prints = InkMerge.fingerprints(of: drawing)
+        }
+    }
+    private var known: [UUID: Known] = [:]
+    // Pages changed while nobody else was in the room, so nothing was worked out for them; caught up when someone comes.
+    private var stale: Set<UUID> = []
+    private var peersWatch: AnyCancellable?
     private var queued: [(page: UUID, strokes: [PKStroke], erased: [UUID])] = []
     private var retry: Task<Void, Never>?
     private var strokeKey: String?
@@ -50,6 +63,10 @@ final class LiveWriting: ObservableObject {
             self?.role = role
             self?.roleChanged(role)
         }
+        // Published before it changes, so the new list comes in the value rather than from the session.
+        peersWatch = session.$peers.sink { [weak self] peers in
+            MainActor.assumeIsolated { if !peers.isEmpty { self?.catchUpStalePages() } }
+        }
         live = session
         logger.info("Starting live writing in notebook \(notebook.id.uuidString, privacy: .public) as \(room.role?.rawValue ?? "owner", privacy: .public)")
         if connects { session.connect() }
@@ -57,31 +74,69 @@ final class LiveWriting: ObservableObject {
 
     func stop() {
         retry?.cancel()
+        peersWatch = nil
         live?.disconnect()
         live = nil
         known = [:]
+        stale = []
         queued = []
+    }
+
+    // Nobody else in the room: nothing is sent, so a page's strokes aren't worked out until someone comes.
+    private var isAlone: Bool { live?.peers.isEmpty ?? true }
+
+    private func remember(_ drawing: PKDrawing, pageID: UUID) {
+        if isAlone {
+            known[pageID] = nil
+            stale.insert(pageID)
+        } else {
+            known[pageID] = Known(drawing)
+            stale.remove(pageID)
+        }
+    }
+
+    // Someone came into the room: pages changed while alone are taken as they are now, as if just sent.
+    private func catchUpStalePages() {
+        guard !stale.isEmpty else { return }
+        for pageID in stale {
+            known[pageID] = drawing(pageID).map(Known.init)
+        }
+        logger.debug("Caught up \(self.stale.count) pages written alone before someone came")
+        stale = []
     }
 
     // A page's stored ink loaded: what's on it isn't news to anyone.
     func seen(_ drawing: PKDrawing, pageID: UUID) {
         guard isActive else { return }
-        known[pageID] = InkMerge.fingerprints(of: drawing)
+        remember(drawing, pageID: pageID)
     }
 
     // Any change to a page's ink here.
     func publish(_ drawing: PKDrawing, pageID: UUID) {
         guard isActive else { return }
-        let now = InkMerge.fingerprints(of: drawing)
-        guard let before = known[pageID] else {
-            known[pageID] = now
+        guard !isAlone, let before = known[pageID] else {
+            remember(drawing, pageID: pageID)
             return
         }
+        let strokes = drawing.strokes
+        let now: Known
+        let added: [PKStroke]
+        let erased: [UUID]
+        // Writing appends: with the page before as a prefix, only the new strokes need a fingerprint.
+        if strokes.count >= before.ids.count, zip(before.ids, strokes).allSatisfy({ $0 == $1.id }) {
+            added = Array(strokes[before.ids.count...])
+            erased = []
+            var appended = before
+            appended.ids += added.map(\.id)
+            for stroke in added { appended.prints[stroke.id.uuidString] = InkMerge.fingerprint(stroke) }
+            now = appended
+        } else {
+            now = Known(drawing)
+            added = strokes.filter { before.prints[$0.id.uuidString] != now.prints[$0.id.uuidString] }
+            erased = before.prints.keys.filter { now.prints[$0] == nil }.compactMap(UUID.init(uuidString:))
+        }
         known[pageID] = now
-        // Nobody else in the room: sending would only spend the day's shared live budget.
-        guard canWrite, let live, !live.peers.isEmpty else { return }
-        let added = drawing.strokes.filter { before[$0.id.uuidString] != now[$0.id.uuidString] }
-        let erased = before.keys.filter { now[$0] == nil }.compactMap(UUID.init(uuidString:))
+        guard canWrite, let live else { return }
         if !added.isEmpty { live.sendStrokes(added, pageID: pageID) }
         if !erased.isEmpty { live.sendErase(erased, pageID: pageID) }
         if !added.isEmpty || !erased.isEmpty {
@@ -153,7 +208,7 @@ final class LiveWriting: ObservableObject {
         }
         for (page, drawing) in pages {
             // Recorded first, so applying it here doesn't send it straight back.
-            known[page] = InkMerge.fingerprints(of: drawing)
+            remember(drawing, pageID: page)
             apply(drawing, page)
         }
         for page in Set(batch.map(\.page)) {
