@@ -2,7 +2,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-libra
 import userEvent from "@testing-library/user-event";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createApi, ownScope } from "../src/api.js";
 import App from "../src/App.jsx";
 import Editor from "../src/components/Editor.jsx";
@@ -13,7 +13,11 @@ import { NotebookSession } from "../src/sync.js";
 import { clampView, fitZoom, layoutPages } from "../src/editor/viewport.js";
 import { fakeServer } from "./fakeServer.js";
 
-const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+// Time that passes at once: the hold timer and gesture windows run on setTimeout, palm rejection and taps read
+// event.timeStamp (Date.now() in jsdom), the gesture session reads performance.now(), and the live stroke draws on
+// requestAnimationFrame. Each test opens its notebook on real timers first, since loading it waits on real ones.
+const fakeTime = () => vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date", "performance", "requestAnimationFrame", "cancelAnimationFrame"] });
+const later = (ms) => act(() => vi.advanceTimersByTime(ms));
 
 // Where page point (x, y) lands on screen in jsdom's 1024 x 768 window at fit zoom.
 const screenOf = (x, y) => {
@@ -25,7 +29,7 @@ const screenOf = (x, y) => {
 
 const word = (x, y) => makeStroke({ ink: "pen", color: [0, 0, 0, 1], points: Array.from({ length: 12 }, (_, i) => ({ x: x + i * 6, y: y + (i % 2) * 8, t: i * 0.02, width: 3.23, force: 1 })) });
 
-async function openNotebook({ ink = [], onQuickNotes } = {}) {
+async function openNotebook({ ink = [], onQuickNotes, faked = false } = {}) {
   localStorage.setItem("etch.writingHand", "right");
   const server = fakeServer();
   const api = createApi({ baseURL: "https://etch.test", getToken: () => "session-token", fetch: server.fetch });
@@ -39,6 +43,7 @@ async function openNotebook({ ink = [], onQuickNotes } = {}) {
   await screen.findByRole("img", { name: /Page 1, \d+ strokes/ });
   const root = document.querySelector(".editor");
   const workspace = root.querySelector(".workspace");
+  if (faked) fakeTime();
   return { session, pageID, workspace, root };
 }
 
@@ -83,12 +88,16 @@ beforeEach(() => {
   location.hash = "";
 });
 
+afterEach(() => {
+  vi.useRealTimers();
+});
+
 describe("hold to snap", () => {
   it("never snaps a mouse that pauses mid-stroke, and keeps every move after the pause", async () => {
-    const { session, pageID, workspace } = await openNotebook();
+    const { session, pageID, workspace } = await openNotebook({ faked: true });
     down(workspace, [300, 600], { type: "mouse" });
     for (let i = 1; i <= 10; i++) move(workspace, [300 + i * 30, 600], { type: "mouse" });
-    await act(() => wait(320));
+    later(320);
     move(workspace, [650, 700], { type: "mouse" });
     move(workspace, [700, 800], { type: "mouse" });
     up(workspace, [700, 800], { type: "mouse" });
@@ -99,27 +108,27 @@ describe("hold to snap", () => {
   });
 
   it("snaps a held Pencil line, keeps its end under the tip, and keeps it as a line rather than the menu", async () => {
-    const { session, pageID, workspace } = await openNotebook();
+    const { session, pageID, workspace } = await openNotebook({ faked: true });
     down(workspace, [300, 1500]);
     for (let i = 1; i <= 10; i++) move(workspace, [300 + i * 40, 1500 + (i % 2) * 2]);
-    await act(() => wait(320));
+    later(320);
     expect(document.querySelector(".hold-ring")).toBeTruthy();
     move(workspace, [900, 1500]);
     up(workspace, [900, 1500]);
     const stroke = strokesOf(session, pageID)[0];
     expect(stroke.points.count, "the clean line's 24 points").toBe(24);
     expect(xs(stroke).at(-1)).toBeCloseTo(900, 0);
-    await act(() => wait(400));
+    later(400);
     expect(screen.queryByRole("button", { name: "Tap for menu" })).toBeNull();
     expect(strokesOf(session, pageID)).toHaveLength(1);
   });
 
   it("doesn't snap a held stroke the size of the writing beside it", async () => {
     const letters = [0, 1, 2].map((i) => word(300 + i * 80, 400));
-    const { session, pageID, workspace } = await openNotebook({ ink: letters });
+    const { session, pageID, workspace } = await openNotebook({ ink: letters, faked: true });
     down(workspace, [545, 400]);
     for (let i = 1; i <= 8; i++) move(workspace, [545 + i * 6, 400 + (i % 2) * 30]);
-    await act(() => wait(320));
+    later(320);
     up(workspace, [593, 400]);
     expect(strokesOf(session, pageID).at(-1).points.count).toBe(9);
   });
@@ -139,12 +148,12 @@ describe("the stroke being written", () => {
       return this.className === "live-ink" ? ctx : null;
     };
     try {
-      const { workspace } = await openNotebook();
+      const { workspace } = await openNotebook({ faked: true });
       const canvas = document.querySelector("canvas.live-ink:not(.live-others)");
       down(workspace, [300, 300]);
       for (let i = 1; i <= 4; i++) {
         move(workspace, [300 + i * 40, 300 + i * 10]);
-        await act(() => wait(40));
+        later(40);
       }
       expect(clears.length, "one wipe per frame after the first").toBeGreaterThanOrEqual(3);
       for (const [x, y, w, h] of clears) {
@@ -176,7 +185,7 @@ describe("pointers", () => {
   });
 
   it("ignores the palm while the Pencil writes and just after, and stops a finger's scroll when the Pencil lands", async () => {
-    const { session, pageID, workspace } = await openNotebook();
+    const { session, pageID, workspace } = await openNotebook({ faked: true });
     const before = deskTransform();
     down(workspace, [300, 300]);
     move(workspace, [340, 310]);
@@ -186,10 +195,10 @@ describe("pointers", () => {
     up(workspace, [400, 320]);
     up(workspace, [800, 1100], { type: "touch", id: 5 });
     expect(strokesOf(session, pageID)).toHaveLength(1);
-    await act(() => wait(50));
+    later(50);
     expect(deskTransform(), "the palm moved nothing").toBe(before);
 
-    await act(() => wait(350));
+    later(350);
     down(workspace, [700, 900], { type: "touch", id: 6 });
     move(workspace, [700, 950], { type: "touch", id: 6 });
     down(workspace, [300, 500], { id: 7 });
@@ -249,13 +258,13 @@ describe("pointers", () => {
   });
 
   it("keeps a cancelled Pencil stroke as ink and drops a cancelled finger's", async () => {
-    const { session, pageID, workspace } = await openNotebook();
+    const { session, pageID, workspace } = await openNotebook({ faked: true });
     down(workspace, [300, 300]);
     move(workspace, [400, 320]);
     const [x, y] = screenOf(400, 320);
     fireEvent.pointerCancel(workspace, { pointerId: 1, pointerType: "pen", clientX: x, clientY: y });
     expect(strokesOf(session, pageID)).toHaveLength(1);
-    await act(() => wait(350));
+    later(350);
     down(workspace, [300, 600], { type: "touch", id: 2 });
     move(workspace, [400, 620], { type: "touch", id: 2 });
     fireEvent.pointerCancel(workspace, { pointerId: 2, pointerType: "touch", clientX: x, clientY: y });
@@ -275,8 +284,8 @@ describe("pointers", () => {
     const first = await openNotebook();
     draw(first.workspace, [300, 300], [400, 320]);
     cleanup();
-    const next = await openNotebook();
-    await act(() => wait(350));
+    const next = await openNotebook({ faked: true });
+    later(350);
     draw(next.workspace, [300, 300], [400, 320], { type: "touch", id: 4 });
     expect(strokesOf(next.session, next.pageID)).toHaveLength(0);
   });
