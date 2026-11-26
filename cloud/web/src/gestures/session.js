@@ -24,10 +24,15 @@ export const gestureScale = (zoom) => Math.min(8, Math.max(0.1, zoom / tunedZoom
 
 const clipboardKey = "etch.clipboard";
 
-// A stroke's points on the page, as the classifiers read them.
-export function strokeRecord(stroke, beganAt = 0, endedAt = beganAt) {
+// A stroke's points on the page, as the classifiers read them. Untimed records are kept per stroke, as placed() keeps
+// its points, since every pen-up reads every other stroke on the page.
+const untimed = new WeakMap();
+export function strokeRecord(stroke, beganAt, endedAt = beganAt) {
+  if (beganAt === undefined && untimed.has(stroke)) return untimed.get(stroke);
   const pts = placed(stroke).list.map((p) => ({ x: p.x, y: p.y }));
-  return record(stroke.id, pts, beganAt, endedAt);
+  const rec = record(stroke.id, pts, beganAt ?? 0, endedAt ?? 0);
+  if (beganAt === undefined) untimed.set(stroke, rec);
+  return rec;
 }
 
 const scaled = (rec, k) => record(rec.id, rec.points.map((p) => ({ x: p.x * k, y: p.y * k })), rec.beganAt, rec.endedAt);
