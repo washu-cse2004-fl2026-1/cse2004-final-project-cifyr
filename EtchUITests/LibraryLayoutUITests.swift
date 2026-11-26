@@ -23,8 +23,7 @@ final class LibraryLayoutUITests: XCTestCase {
         XCTAssertTrue(heading.waitForExistence(timeout: 3))
         let offer = app.buttons["switcher-new-notebook"]
         XCTAssertTrue(offer.waitForExistence(timeout: 3), "a search that finds nothing offers a new notebook")
-        sleep(1)
-        keepScreenshot(of: app, named: "Etch Index Long Search")
+        keepScreenshot(of: app, named: "Etch Index Long Search", settle: 1)
         assertInside(heading, index, "the heading")
         assertInside(offer, index, "the new-notebook row")
 
@@ -57,6 +56,7 @@ final class LibraryLayoutUITests: XCTestCase {
 
         for orientation in [UIDeviceOrientation.landscapeLeft, .portrait] {
             XCUIDevice.shared.orientation = orientation
+            // The rotation animates with nothing to wait on, and the dog-ear moves with it.
             sleep(1)
             index = openIndex(in: app)
             let section = app.buttons.matching(identifier: "switcher-folder").firstMatch
@@ -66,8 +66,7 @@ final class LibraryLayoutUITests: XCTestCase {
             section.tap()
             let notebook = app.buttons.matching(identifier: "switcher-notebook").firstMatch
             XCTAssertTrue(notebook.waitForExistence(timeout: 3))
-            sleep(1)
-            keepScreenshot(of: app, named: "Etch Index Long Names Section \(orientation.rawValue)")
+            keepScreenshot(of: app, named: "Etch Index Long Names Section \(orientation.rawValue)", settle: 1)
             assertInside(app.buttons["switcher-back"], index, "the crumb")
             assertInside(notebook, index, "the notebook row")
             assertInside(app.buttons["switcher-new-notebook"], index, "the new-notebook row")
@@ -93,6 +92,7 @@ final class LibraryLayoutUITests: XCTestCase {
                    "page-editor-picture", "page-editor-plain", "page-editor-pdf", "page-editor-delete", "page-editor-done"]
         for orientation in [UIDeviceOrientation.landscapeLeft, .portrait] {
             XCUIDevice.shared.orientation = orientation
+            // The editor's frames are right in the old orientation too, so the rotation is waited out, not polled.
             sleep(2)
             keepScreenshot(of: app, named: "Etch Page Editor Actions \(orientation.rawValue)")
             for id in ids {
@@ -105,11 +105,13 @@ final class LibraryLayoutUITests: XCTestCase {
 
     // MARK: Helpers
 
+    // Waits out a card's slide-in rather than sleeping before measuring.
+    @MainActor
     private func assertInside(_ element: XCUIElement, _ container: XCUIElement, _ what: String, landscapeToo: Bool = false, file: StaticString = #filePath, line: UInt = #line) {
         // The index card reports its accessibility frame unturned in a landscape window, so only portrait is measured;
         // landscape is checked by its screenshot.
         guard landscapeToo || XCUIDevice.shared.orientation.isPortrait else { return }
-        let inner = element.frame, outer = container.frame
-        XCTAssertTrue(outer.insetBy(dx: -0.5, dy: -0.5).contains(inner), "\(what) \(inner) runs outside \(outer)", file: file, line: line)
+        let inside = predicateWait(timeout: 3) { container.frame.insetBy(dx: -0.5, dy: -0.5).contains(element.frame) }
+        XCTAssertTrue(inside, "\(what) \(element.frame) runs outside \(container.frame)", file: file, line: line)
     }
 }
