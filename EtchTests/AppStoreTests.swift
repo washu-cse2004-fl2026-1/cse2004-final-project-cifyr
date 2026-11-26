@@ -7,6 +7,19 @@ import UIKit
 
 @MainActor
 struct AppStoreTests {
+    // Library dates are saved to the second. A notebook stamped a minute ago lets a save's new stamp read as newer on
+    // disk without the test sleeping past a second boundary.
+    private func storeWithMinuteOldNotebook(_ name: String, pages: Int = 1) async throws -> (AppStore, NoteRepository, UUID) {
+        let repository = NoteRepository(rootURL: TestScratch.directory("app-store"))
+        let then = Date.now.addingTimeInterval(-60)
+        var notebook = Notebook.make(name: name, paper: .ruled, now: then)
+        for order in 1..<pages { notebook.pages.append(.make(order: order, paper: .ruled, now: then)) }
+        try await repository.saveLibrary(LibrarySnapshot(notebooks: [notebook]))
+        let store = AppStore(repository: repository)
+        await store.load()
+        return (store, repository, notebook.id)
+    }
+
     @Test func firstLaunchOpensQuickNotes() async throws {
         let root = TestScratch.directory()
         let store = AppStore(repository: NoteRepository(rootURL: root))
@@ -45,24 +58,6 @@ struct AppStoreTests {
         changes = 0
         await store.openNotebook(id: quickNotes)
         #expect(changes == 2, "the page's save and one library write recording it with the open time")
-    }
-
-    // No home screen: a launch goes back to the notebook open last, never a second Quick Notes.
-    @Test func aLaunchReopensTheLastNotebookAndMakesNoSecondQuickNotes() async throws {
-        let root = TestScratch.directory()
-        let first = AppStore(repository: NoteRepository(rootURL: root))
-        await first.load()
-        let other = try #require(await first.createNotebook(name: "MEC", paper: .ruled))
-        // Opening dates are saved to the second.
-        try await Task.sleep(for: .seconds(1.1))
-        await first.openNotebook(id: other)
-        #expect(first.selectedNotebookID == other)
-
-        let relaunched = AppStore(repository: NoteRepository(rootURL: root))
-        await relaunched.load()
-
-        #expect(relaunched.selectedNotebookID == other)
-        #expect(relaunched.library.notebooks.filter(\.isQuickNote).count == 1, "launching again never makes a second one")
     }
 
     @Test func deletingTheOpenNotebookGoesBackToQuickNotesWhichCannotBeDeleted() async throws {
@@ -202,12 +197,12 @@ struct AppStoreTests {
         let created = store.library.notebooks.first { $0.id == notebookID }?.updatedAt
         let first = PKDrawing(strokes: [InkGestureSynthesizer.line(from: CGPoint(x: 10, y: 10), to: CGPoint(x: 200, y: 40))])
         store.scheduleDrawingSave(notebookID: notebookID, pageID: pageID, drawing: first)
-        try await Task.sleep(for: .milliseconds(800))
+        #expect(await waitUntil { !store.hasUnsavedDrawings }, "the 450 ms debounced save ran")
         #expect(store.library.notebooks.first { $0.id == notebookID }?.updatedAt == created)
 
         let second = PKDrawing(strokes: first.strokes + [InkGestureSynthesizer.tap(at: CGPoint(x: 300, y: 300))])
         store.scheduleDrawingSave(notebookID: notebookID, pageID: pageID, drawing: second)
-        try await Task.sleep(for: .milliseconds(800))
+        #expect(await waitUntil { !store.hasUnsavedDrawings })
         #expect(store.library.notebooks.first { $0.id == notebookID }?.updatedAt == created)
         #expect(await store.loadDrawing(notebookID: notebookID, pageID: pageID).strokes.count == 2, "the ink itself is saved")
 
@@ -218,17 +213,11 @@ struct AppStoreTests {
     // The app leaving the foreground (or another notebook opening) records pages saved while writing, even when
     // nothing is left to write.
     @Test func leavingRecordsPagesSavedWhileWriting() async throws {
-        let root = TestScratch.directory()
-        let repository = NoteRepository(rootURL: root)
-        let store = AppStore(repository: repository)
-        await store.load()
-        let notebookID = try #require(await store.createNotebook(name: "Away", paper: .ruled))
+        let (store, repository, notebookID) = try await storeWithMinuteOldNotebook("Away")
         let pageID = try #require(store.library.notebooks.first { $0.id == notebookID }?.pages.first?.id)
         let created = store.library.notebooks.first { $0.id == notebookID }?.updatedAt
         store.scheduleDrawingSave(notebookID: notebookID, pageID: pageID, drawing: PKDrawing(strokes: [InkGestureSynthesizer.line(from: CGPoint(x: 10, y: 10), to: CGPoint(x: 200, y: 40))]))
-        // Past a whole second, so the library file's whole-second dates can tell the new stamp from the old.
-        try await Task.sleep(for: .milliseconds(1200))
-        #expect(!store.hasUnsavedDrawings)
+        #expect(await waitUntil { !store.hasUnsavedDrawings }, "the 450 ms debounced save ran")
 
         await store.saveUnsavedDrawings(reason: "app left the foreground")
         let recorded = try #require(store.library.notebooks.first { $0.id == notebookID }?.updatedAt)
@@ -239,17 +228,11 @@ struct AppStoreTests {
 
     // An editor flushing several pages writes the library once, after the last.
     @Test func pagesSavedTogetherAreRecordedOnceAtTheEnd() async throws {
-        let root = TestScratch.directory()
-        let repository = NoteRepository(rootURL: root)
-        let store = AppStore(repository: repository)
-        await store.load()
-        let notebookID = try #require(await store.createNotebook(name: "Batch", paper: .ruled))
-        let secondPage = try #require(await store.addPage(to: notebookID))
-        let firstPage = try #require(store.library.notebooks.first { $0.id == notebookID }?.pages.first?.id)
+        let (store, repository, notebookID) = try await storeWithMinuteOldNotebook("Batch", pages: 2)
+        let seeded = try #require(store.library.notebooks.first { $0.id == notebookID }?.pages)
+        let firstPage = seeded[0].id, secondPage = seeded[1].id
         let before = store.library.notebooks.first { $0.id == notebookID }?.updatedAt
         let ink = PKDrawing(strokes: [InkGestureSynthesizer.line(from: CGPoint(x: 10, y: 10), to: CGPoint(x: 200, y: 40))])
-        // Past a whole second, so the library file's whole-second dates can tell the new stamp from the old.
-        try await Task.sleep(for: .milliseconds(1200))
 
         await store.recordingSavesTogether {
             await store.saveDrawingImmediately(notebookID: notebookID, pageID: firstPage, drawing: ink)
@@ -273,8 +256,7 @@ struct AppStoreTests {
 
         store.scheduleDrawingSave(notebookID: notebookID, pageID: pageID, drawing: PKDrawing(strokes: [InkGestureSynthesizer.tap(at: CGPoint(x: 5, y: 5))]))
         #expect(store.isAutosaveArmed)
-        try await Task.sleep(for: .milliseconds(900))
-        #expect(!store.hasUnsavedDrawings)
+        #expect(await waitUntil { !store.hasUnsavedDrawings && !store.isAutosaveArmed })
         #expect(!store.isAutosaveArmed, "everything saved: nothing left to wake for")
     }
 

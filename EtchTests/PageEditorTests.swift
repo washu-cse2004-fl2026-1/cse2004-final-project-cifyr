@@ -8,10 +8,21 @@ import UIKit
 @MainActor
 struct PageEditorTests {
     private func makeStore(root: URL? = nil) async -> (AppStore, URL) {
-        let root = root ?? TestScratch.directory()
+        let root = root ?? TestScratch.directory("page-editor")
         let store = AppStore(repository: NoteRepository(rootURL: root))
         await store.load()
         return (store, root)
+    }
+
+    // Opening dates are saved to the second. Rather than sleep past one, every notebook but `newest` is opened a minute
+    // earlier on disk, before the next launch reads it.
+    private func makeNewestOpened(_ newest: UUID, root: URL) async throws {
+        let repository = NoteRepository(rootURL: root)
+        var library = try await repository.loadLibrary()
+        for index in library.notebooks.indices where library.notebooks[index].id != newest {
+            library.notebooks[index].lastOpenedAt = library.notebooks[index].lastOpenedAt?.addingTimeInterval(-60)
+        }
+        try await repository.saveLibrary(library)
     }
 
     private func pages(_ store: AppStore, _ id: UUID) -> [NotePage] {
@@ -175,21 +186,20 @@ struct PageEditorTests {
         let (first, root) = await makeStore()
         #expect(first.selectedNotebook?.isQuickNote == true, "a new binder opens on Quick Notes")
         let other = try #require(await first.createNotebook(name: "MEC", paper: .ruled))
-        // Opening dates are saved to the second.
-        try await Task.sleep(for: .seconds(1.1))
         await first.openNotebook(id: other)
+        try await makeNewestOpened(other, root: root)
 
         let (relaunched, _) = await makeStore(root: root)
         #expect(relaunched.selectedNotebookID == other)
         #expect(relaunched.library.notebooks.filter(\.isQuickNote).count == 1)
 
-        try await Task.sleep(for: .seconds(1.1))
         await relaunched.openQuickNote()
+        let quickNotes = try #require(relaunched.selectedNotebookID)
+        try await makeNewestOpened(quickNotes, root: root)
         let (again, _) = await makeStore(root: root)
         #expect(again.selectedNotebook?.isQuickNote == true, "Quick Notes when it was the last one open")
 
         // A notebook deleted since falls back to the next most recent.
-        try await Task.sleep(for: .seconds(1.1))
         await again.openNotebook(id: other)
         await again.deleteNotebook(id: other)
         let (afterDelete, _) = await makeStore(root: root)
