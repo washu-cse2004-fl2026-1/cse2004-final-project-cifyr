@@ -135,7 +135,11 @@ export function problems(events) {
   const found = [];
   const add = (e, what, detail) => found.push({ session: e.session, device: e.device, up: e.up, t: e.t, what, detail });
   const bySession = new Map();
-  for (const e of events) bySession.set(e.session, [...(bySession.get(e.session) ?? []), e]);
+  for (const e of events) {
+    const own = bySession.get(e.session);
+    if (own) own.push(e);
+    else bySession.set(e.session, [e]);
+  }
   for (const own of bySession.values()) {
     let tool = "pen";
     let lastAppAction = null;
@@ -166,7 +170,11 @@ export function problems(events) {
       if (e.kind === "history.undo" && e.empty) add(e, "undo with nothing to undo", "");
       // An eraser stroke with no ink removed within 1.5 s: the eraser missed.
       if (e.kind === "touch.pen.up" && tool === "eraser") {
-        const erased = own.slice(i + 1).find((n) => n.up - e.up <= 1.5 && n.kind === "ink.stroke" && n.removed?.length);
+        let erased = false;
+        // A session's events run in uptime order, so the look ends at the first one past 1.5 s.
+        for (let j = i + 1; j < own.length && own[j].up - e.up <= 1.5 && !erased; j++) {
+          erased = own[j].kind === "ink.stroke" && own[j].removed?.length > 0;
+        }
         if (!erased) add(e, "erased nothing", `eraser at ${JSON.stringify(e.at)}, travel ${Math.round(e.travel ?? 0)}`);
       }
       if (e.kind === "touch.pen.abandoned") add(e, "stroke dropped", e.reason ?? "");

@@ -51,6 +51,29 @@ test("finds a second circle, an undo right after the app acted, and an eraser th
   assert.deepEqual(found, ["circled again", "undid what the app did", "erased nothing"]);
 });
 
+test("looks only 1.5 s past an eraser lift for what it erased", () => {
+  seq = 0;
+  const events = [
+    at(1, "tool.change", { tool: "eraser" }),
+    at(10, "touch.pen.up", { at: [1, 1] }),
+    at(11.5, "ink.stroke", { removed: ["a"], added: [] }),
+    at(20, "touch.pen.up", { at: [2, 2] }),
+    at(21, "touch.pen.down"),
+    at(21.6, "ink.stroke", { removed: ["b"], added: [] }),
+    at(30, "touch.pen.up", { at: [3, 3] }),
+    at(30.2, "ink.stroke", { removed: [], added: [] }),
+  ];
+  assert.deepEqual(problems(events).map((p) => `${p.what} ${p.up}`), ["erased nothing 20", "erased nothing 30"]);
+});
+
+test("reads a long session in linear time", () => {
+  const events = [{ kind: "tool.change", tool: "eraser", up: 0, session: "big" }];
+  for (let i = 1; i <= 60_000; i++) events.push({ kind: i % 2 ? "touch.pen.up" : "ink.stroke", removed: ["x"], up: i * 0.1, session: "big" });
+  const started = performance.now();
+  assert.equal(problems(events).length, 0);
+  assert.ok(performance.now() - started < 1000, `took ${Math.round(performance.now() - started)} ms`);
+});
+
 test("lists underline notes with what the recognizer read", () => {
   seq = 0;
   const events = readEvents(folderWith([at(5, "note.underline", { id: "n1", text: "math broke", png: "" })]));
