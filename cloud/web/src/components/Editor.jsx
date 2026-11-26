@@ -6,7 +6,7 @@ import { makeStroke } from "../ink.js";
 import { graphite, widthLabel } from "../graphite/palette.js";
 import { dpr as devicePixelRatio, toothedBackground } from "../graphite/texture.js";
 import { fanIndexAt, makeFan } from "../editor/fan.js";
-import { drawStroke, hitsStroke, placed, scratchFor } from "../editor/inkRender.js";
+import { drawStroke, hitsStroke, pixelBox, placed, scratchFor, strokeBox } from "../editor/inkRender.js";
 import { carryPressure, holdArms, isPalm, markIsTap, pens, pointerRole, shortcut, tapTravel, touchTap, wheelZoom } from "../editor/input.js";
 import { highlighterScale, loadTools, pressedSize, setting, strokeStyle, toolTitles, withInk, withTool, withWidth } from "../editor/tools.js";
 import { hexOf } from "../live.js";
@@ -345,18 +345,21 @@ export default function Editor({
     if (c.height !== Math.round(size.height * scale)) c.height = Math.round(size.height * scale);
     const v = viewRef.current;
     ctx.setTransform(1, 0, 0, 1, 0, 0);
-    ctx.clearRect(0, 0, c.width, c.height);
+    // Only the last frame's ink is wiped; the rest of this canvas is already clear.
+    if (s.drawnBox) ctx.clearRect(s.drawnBox.x, s.drawnBox.y, s.drawnBox.width, s.drawnBox.height);
+    s.drawnBox = null;
     ctx.setTransform(v.zoom * scale, 0, 0, v.zoom * scale, (v.tx + s.frame.x * v.zoom) * scale, (v.ty + s.frame.y * v.zoom) * scale);
     try {
       const stroke = makeStroke({ ink: s.style.ink, color: s.style.color, points: s.points, id: "live" });
+      const m = ctx.getTransform();
+      s.drawnBox = pixelBox(m, strokeBox(stroke), Math.hypot(m.a, m.b) * 3 + 2, c.width, c.height);
       drawStroke(ctx, stroke, { scratch: s.scratch });
     } catch (err) {
       console.error("couldn't draw the live stroke", { err });
     }
   };
 
-  const pagePointFromEvent = (event, frame) => {
-    const root = rootRef.current.getBoundingClientRect();
+  const pagePointFromEvent = (event, frame, root = rootRef.current.getBoundingClientRect()) => {
     const v = viewRef.current;
     const p = toContent(v, event.clientX - root.left, event.clientY - root.top);
     return { x: p.x - frame.x, y: p.y - frame.y };
@@ -405,16 +408,16 @@ export default function Editor({
     if (erasing) beginStroke(s);
     if (erasing) {
       session.beginErase(pageID);
-      eraseAlong(s, pagePointFromEvent(event, hit.frame));
+      eraseAlong(s, pagePointFromEvent(event, hit.frame, root));
     } else {
-      addPoint(event);
+      addPoint(event, root);
     }
     return true;
   };
 
-  const addPoint = (event) => {
+  const addPoint = (event, root) => {
     const s = live.current;
-    const p = pagePointFromEvent(event, s.frame);
+    const p = pagePointFromEvent(event, s.frame, root);
     s.travel = Math.max(s.travel, Math.hypot(event.clientX - s.startX, event.clientY - s.startY));
     if (s.travel >= tapTravel) beginStroke(s);
     if (s.erasing) {
@@ -695,7 +698,9 @@ export default function Editor({
         return;
       }
       const events = event.nativeEvent?.getCoalescedEvents?.() ?? [];
-      for (const e of events.length ? events : [event]) addPoint(e);
+      // One layout read per move, not one per coalesced sample.
+      const root = rootRef.current.getBoundingClientRect();
+      for (const e of events.length ? events : [event]) addPoint(e, root);
       cancelAnimationFrame(live.current.raf);
       live.current.raf = requestAnimationFrame(drawLive);
       return;

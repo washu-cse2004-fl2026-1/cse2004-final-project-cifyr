@@ -125,6 +125,40 @@ describe("hold to snap", () => {
   });
 });
 
+describe("the stroke being written", () => {
+  it("wipes only the last frame's ink each frame, never the whole canvas, until it lifts", async () => {
+    const clears = [];
+    let matrix = { a: 1, b: 0, c: 0, d: 1, e: 0, f: 0 };
+    const ctx = new Proxy({
+      setTransform: (a, b, c, d, e, f) => { matrix = { a, b, c, d, e, f }; },
+      getTransform: () => matrix,
+      clearRect: (...box) => clears.push(box),
+    }, { get: (target, key) => target[key] ?? (() => {}) });
+    const getContext = HTMLCanvasElement.prototype.getContext;
+    HTMLCanvasElement.prototype.getContext = function () {
+      return this.className === "live-ink" ? ctx : null;
+    };
+    try {
+      const { workspace } = await openNotebook();
+      const canvas = document.querySelector("canvas.live-ink:not(.live-others)");
+      down(workspace, [300, 300]);
+      for (let i = 1; i <= 4; i++) {
+        move(workspace, [300 + i * 40, 300 + i * 10]);
+        await act(() => wait(40));
+      }
+      expect(clears.length, "one wipe per frame after the first").toBeGreaterThanOrEqual(3);
+      for (const [x, y, w, h] of clears) {
+        expect(w * h, "a box around the stroke, not the canvas").toBeLessThan(canvas.width * canvas.height);
+        expect(x >= 0 && y >= 0).toBe(true);
+      }
+      up(workspace, [460, 340]);
+      expect(clears.at(-1), "the lift clears it all").toEqual([0, 0, canvas.width, canvas.height]);
+    } finally {
+      HTMLCanvasElement.prototype.getContext = getContext;
+    }
+  });
+});
+
 describe("pointers", () => {
   it("pinches from where both fingers are when a second lands on a finger's stroke", async () => {
     const { session, pageID, workspace } = await openNotebook();

@@ -4,7 +4,7 @@
 import { useLayoutEffect, useRef } from "react";
 import { cssOf } from "../graphite/palette.js";
 import { widthStrokeWeight } from "../graphite/icons.js";
-import { drawStroke, scratchFor } from "../editor/inkRender.js";
+import { drawStroke, scratchFor, strokeBox } from "../editor/inkRender.js";
 import { dpr } from "../graphite/texture.js";
 import { selectionInks } from "../gestures/session.js";
 import { ChromeButton, ChromeGlyph, CircleMark, Floating, GraphiteIcon, PencilSwatch, PencilWidthStroke, SketchIn, SketchLine, SketchOutline } from "../ui/graphite.jsx";
@@ -101,21 +101,43 @@ function SelectionBar({ x, y, phone, current, onCopy, onDuplicate, onDelete, onR
   );
 }
 
-// Ink lifted off the page while a finger drags it.
-function LiftedInk({ view, frame, strokes, drag, size }) {
+// Whether the strokes, nibs and all, sit wholly on screen.
+function onScreen(strokes, view, frame, size) {
+  return strokes.every((s) => {
+    const b = strokeBox(s);
+    const x = (frame.x + b.x) * view.zoom + view.tx, y = (frame.y + b.y) * view.zoom + view.ty;
+    return x >= 0 && y >= 0 && x + b.width * view.zoom <= size.width && y + b.height * view.zoom <= size.height;
+  });
+}
+
+// Ink lifted off the page while a finger drags it. Drawn once and slid with a transform when it's all on screen;
+// otherwise redrawn as it moves, since ink that started off screen has nothing drawn to slide.
+export function LiftedInk({ view, frame, strokes, drag, size }) {
   const ref = useRef(null);
+  const drawn = useRef(null);
+  const slides = onScreen(strokes, view, frame, size);
+  const offset = slides ? { dx: 0, dy: 0 } : drag;
   useLayoutEffect(() => {
     const c = ref.current;
     const ctx = c?.getContext?.("2d");
     if (!ctx) return;
     const scale = dpr();
-    c.width = Math.round(size.width * scale);
-    c.height = Math.round(size.height * scale);
-    ctx.setTransform(view.zoom * scale, 0, 0, view.zoom * scale, (view.tx + (frame.x + drag.dx) * view.zoom) * scale, (view.ty + (frame.y + drag.dy) * view.zoom) * scale);
+    const width = Math.round(size.width * scale), height = Math.round(size.height * scale);
+    const key = [width, height, view.zoom, view.tx, view.ty, frame.x, frame.y, offset.dx, offset.dy];
+    const last = drawn.current;
+    if (last && last.key.every((v, i) => v === key[i]) && last.strokes.length === strokes.length && last.strokes.every((s, i) => s === strokes[i])) return;
+    // Setting a canvas's size reallocates it, so only a new size does.
+    if (c.width !== width) c.width = width;
+    if (c.height !== height) c.height = height;
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.clearRect(0, 0, width, height);
+    ctx.setTransform(view.zoom * scale, 0, 0, view.zoom * scale, (view.tx + (frame.x + offset.dx) * view.zoom) * scale, (view.ty + (frame.y + offset.dy) * view.zoom) * scale);
     const scratch = scratchFor(c);
     for (const s of strokes) drawStroke(ctx, s, { scratch });
-  }, [view, frame, strokes, drag, size]);
-  return <canvas ref={ref} className="live-ink" aria-hidden="true" />;
+    drawn.current = { key, strokes };
+  });
+  const style = slides ? { transform: `translate(${drag.dx * view.zoom}px, ${drag.dy * view.zoom}px)` } : undefined;
+  return <canvas ref={ref} className="live-ink" style={style} aria-hidden="true" />;
 }
 
 // The selection's ink when every stroke shares one of the bar's inks, circled among the swatches as on the iPad.
