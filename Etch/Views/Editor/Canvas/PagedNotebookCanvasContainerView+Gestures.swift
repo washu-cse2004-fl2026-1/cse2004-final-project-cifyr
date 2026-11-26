@@ -56,11 +56,12 @@ extension PagedNotebookCanvasContainerView {
     // first finger of a pinch or a three-finger tap is the "pen", and holding the others back meant those never fired.
     var pencilHoldsFingers: Bool { isPencilDown && !configuration.fingerDrawing }
 
-    // Ends a pan or pinch already moving the page; one not running is left alone so a finger landing next still scrolls.
-    func cancelRunningScrollGestures(reason: String) {
+    // Switching the page's pan and pinch off and on ends what they're tracking. With `onlyRunning`, one not running is
+    // left alone so a finger landing next still scrolls.
+    func cancelScrollGestures(reason: String, onlyRunning: Bool = false) {
         for recognizer in [scrollView.panGestureRecognizer, scrollView.pinchGestureRecognizer].compactMap({ $0 })
-        where recognizer.state == .began || recognizer.state == .changed {
-            logger.debug("Cancelling the page's running \(recognizer === self.scrollView.panGestureRecognizer ? "pan" : "pinch", privacy: .public): \(reason, privacy: .public)")
+        where !onlyRunning || recognizer.state == .began || recognizer.state == .changed {
+            logger.debug("Cancelling the page's \(recognizer === self.scrollView.panGestureRecognizer ? "pan" : "pinch", privacy: .public): \(reason, privacy: .public)")
             recognizer.isEnabled = false
             recognizer.isEnabled = true
         }
@@ -115,11 +116,7 @@ extension PagedNotebookCanvasContainerView {
         switch recognizer.state {
         case .began:
             EventLog.shared.record("touch.selection.grab", ["at": EventLog.point(location)])
-            // The page must not scroll under a finger that's holding the selection.
-            for pan in [scrollView.panGestureRecognizer, scrollView.pinchGestureRecognizer].compactMap({ $0 }) {
-                pan.isEnabled = false
-                pan.isEnabled = true
-            }
+            cancelScrollGestures(reason: "a finger holds the selection")
         case .changed:
             // A finger that barely moves is a tap; the tap recognizer handles it. A second finger turns it into a pinch.
             guard activePinch == nil, active.moved || hypot(delta.x, delta.y) >= 3 else { return }
@@ -152,10 +149,7 @@ extension PagedNotebookCanvasContainerView {
             activeGrip = nil
             let start = recognizer.location(in: self)
             activePinch = (start, start, false)
-            for pan in [scrollView.panGestureRecognizer, scrollView.pinchGestureRecognizer].compactMap({ $0 }) {
-                pan.isEnabled = false
-                pan.isEnabled = true
-            }
+            cancelScrollGestures(reason: "two fingers pinch the selection")
         }
         guard var pinch = activePinch else { return }
         // Fingers rarely lift together; once one is up, the midpoint is where both last were, not the one left down.
@@ -184,14 +178,8 @@ extension PagedNotebookCanvasContainerView {
         let palm = isPalmTap(recognizer)
         EventLog.shared.record("touch.finger.tap", ["at": EventLog.point(location), "palm": palm, "zoom": Double(scrollView.zoomScale)])
         guard !palm else { return }
-        for pageID in orderedPageIDs {
-            guard let surface = pageViews[pageID] else { continue }
-            let pageLocation = surface.convert(location, from: self)
-            guard surface.bounds.contains(pageLocation) else { continue }
-            onFingerTap(pageID, pageLocation)
-            return
-        }
-        onFingerTap(nil, .zero)
+        guard let surface = surface(at: location) else { return onFingerTap(nil, .zero) }
+        onFingerTap(surface.pageID, surface.convert(location, from: self))
     }
 }
 

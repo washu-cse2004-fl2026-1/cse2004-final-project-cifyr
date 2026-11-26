@@ -5,27 +5,28 @@ import SwiftUI
 import UniformTypeIdentifiers
 
 struct NotebookEditorView: View {
-    @EnvironmentObject private var store: AppStore
+    @EnvironmentObject var store: AppStore
     @EnvironmentObject private var inkblot: InkblotTransitionController
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.scenePhase) private var scenePhase
     let notebookID: UUID
 
-    @StateObject private var canvasController = NotebookCanvasController()
+    @StateObject var canvasController = NotebookCanvasController()
     @StateObject private var history: EditorHistoryController
     @StateObject private var tools: InkToolState
-    @StateObject private var session: InkGestureSession
-    // Writing together in a shared notebook; inactive for everything else.
+    // Unwatched: the session changes on every gesture, and only the views that show its state (the overlay, the island's
+    // pen button, the typing alert, the tour's watcher) re-render for it.
+    @StateObject private var sessionBox: Unwatched<InkGestureSession>
+    // Writing live with whoever else is in the notebook: the people it's shared with, or this account's other devices.
     @StateObject private var liveWriting = LiveWriting()
     @State private var sharingNotebook: Notebook?
     @State private var phoneMode: PhoneEditorMode = .read
     @State private var phoneText = ""
     // The typed block the composer is rewriting, when it was opened from Edit.
     @State private var editingTyped: (block: InkGestureSession.TypedBlock, pageID: UUID)?
-    @State private var writeOn: (ink: WriteOnInk, started: Date)?
     // Each page's ink. A reference, so ink the canvas drew (and already shows) doesn't re-render the whole editor on
     // every stroke; changes the canvas must be handed bump `drawingsRevision` instead.
-    @State private var drawings = PageDrawings()
+    @State var drawings = PageDrawings()
     @State private var drawingsRevision: UInt64 = 0
     // Pages changed since the last flush; a reference so marking one doesn't re-render the editor.
     @State private var unsavedPages = PageIDSet()
@@ -41,22 +42,15 @@ struct NotebookEditorView: View {
     @State private var isExporting = false
     @State private var exportingNotebook = false
     @State private var exportError: AppError?
-    @State private var typedText = ""
     @State private var isAddingPage = false
     @State private var statusMessage: String?
     @State private var showingSwitcher = false
     @State private var switcherFromKeyboard = false
     @State private var tourHint: String?
-    @State private var railToolFrame: CGRect = .zero
-    @State private var inkFan: IslandInkFan?
-    // The island's area in window points, to place the ink fan from where the finger is.
-    @State private var chromeFrame: CGRect = .zero
+    @State private var islandFrames = IslandFrames()
     @AppStorage(WritingHand.storageKey) private var writingHandRaw = ""
-    // Empty until the island is thrown somewhere; then the edge it docked on and how far along it.
+    // Where the island docked (EditorIsland); the menu it opens stands beside it.
     @AppStorage("islandEdge") private var islandEdgeRaw = ""
-    @AppStorage("islandPosition") private var islandPosition = 0.42
-    @State private var islandDrag: CGSize = .zero
-    @State private var islandSize: CGSize = CGSize(width: 54, height: 220)
     @State private var imageURLs: [String: URL] = [:]
     // Image frames ahead of the library: mid-drag frames, and saved ones until the store has them.
     @State private var liveImages: [UUID: [PageImage]] = [:]
@@ -84,12 +78,14 @@ struct NotebookEditorView: View {
         let tools = InkToolState()
         _history = StateObject(wrappedValue: history)
         _tools = StateObject(wrappedValue: tools)
-        _session = StateObject(wrappedValue: InkGestureSession(
+        _sessionBox = StateObject(wrappedValue: Unwatched(InkGestureSession(
             tools: tools,
             history: history,
             recognizer: InkGestureTextRecognizer()
-        ))
+        )))
     }
+
+    var session: InkGestureSession { sessionBox.object }
 
     var body: some View {
         ZStack {
@@ -153,10 +149,6 @@ struct NotebookEditorView: View {
                 LiveInkOverlay(live: live, viewport: canvasController.viewport, controller: canvasController)
                     .ignoresSafeArea()
             }
-            if let writeOn {
-                WriteOnOverlay(writing: writeOn.ink, started: writeOn.started, viewport: canvasController.viewport, controller: canvasController)
-                    .ignoresSafeArea()
-            }
             // The iPhone wears the iPad's chrome: the island, the binder title and the dog-ear, with the finger as the pen.
             livePresence
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
@@ -168,9 +160,21 @@ struct NotebookEditorView: View {
             // pens and undo stay in reach while it's open.
             // The phone's notebook list spans the screen, so the island steps aside while it's open.
             if !(EtchDevice.isPhone && showingSwitcher) {
-                minimalChrome
-                    .environment(\.colorScheme, .light)
-                    .zIndex(2)
+                EditorIsland(
+                    tools: tools,
+                    history: history,
+                    session: session,
+                    frames: islandFrames,
+                    railOnLeft: railOnLeft,
+                    showsRecenter: canvasMode == .canvas,
+                    onType: EtchDevice.isPhone && !isReadOnly ? { phoneMode = .type } : nil,
+                    onToolMenu: toggleToolMenu,
+                    onRecenter: { canvasController.recenter() },
+                    onPickInk: pickPencilColor,
+                    showStatus: showStatus
+                )
+                .environment(\.colorScheme, .light)
+                .zIndex(2)
             }
             if EtchDevice.isPhone && phoneMode == .type {
                 phoneComposer
@@ -244,14 +248,12 @@ struct NotebookEditorView: View {
         .onChange(of: wantsRejections, initial: true) { _, wants in session.reportsRejections = wants }
         // Choosing a writing hand puts the island back under the other hand.
         .onChange(of: writingHandRaw) { _, _ in islandEdgeRaw = "" }
-        .onChange(of: session.milestone) { _, event in
-            if let event { handleTour(.gesture(event.milestone)) }
-        }
         .background {
             GestureRejectionWatcher(state: session.rejection) { rejection in
                 guard store.tour?.step?.explainsMisses == true else { return }
                 tourHint = rejection.flatMap(GestureTour.hint(for:))
             }
+            GestureMilestoneWatcher(session: session) { event in handleTour(.gesture(event.milestone)) }
         }
         #if DEBUG
         .task { await runSyntheticGestureScriptIfRequested() }
@@ -361,25 +363,7 @@ struct NotebookEditorView: View {
         .alert(item: $exportError) { error in
             Alert(title: Text(error.title), message: Text(error.message), dismissButton: .default(Text("OK")))
         }
-        // A circled "text": what's typed here is written on the page in the writer's hand.
-        .alert("Write in your hand", isPresented: Binding(
-            get: { session.typing != nil },
-            set: { shown in if !shown, session.typing != nil { session.finishTyping(nil) } }
-        )) {
-            TextField("Type what to write", text: $typedText)
-                .accessibilityIdentifier("type-text-field")
-            Button("Write") {
-                session.finishTyping(typedText)
-                typedText = ""
-            }
-            .accessibilityIdentifier("type-text-write")
-            Button("Cancel", role: .cancel) {
-                session.finishTyping(nil)
-                typedText = ""
-            }
-        }
-        // Leaving the foreground is handled by the store's suspend save, which runs this editor's settle and flush
-        // inside its background time (configureSession).
+        .modifier(TypingAlert(session: session))
         .sheet(item: $sharingNotebook) { notebook in
             if let api = SyncController.current?.shared?.api {
                 ShareNotebookSheet(notebook: notebook, api: api) { anyone in
@@ -388,6 +372,8 @@ struct NotebookEditorView: View {
                 }
             }
         }
+        // Only live writing reconnects here. Leaving the foreground is the store's suspend save, which runs this
+        // editor's settle and flush inside its background time (configureSession).
         .onChange(of: scenePhase) { _, phase in
             if phase == .active { liveWriting.live?.reconnectNow() }
         }
@@ -406,14 +392,18 @@ struct NotebookEditorView: View {
         }
     }
 
-    private var activePageID: UUID? { activePage.id }
+    var activePageID: UUID? { activePage.id }
 
-    private var notebook: Notebook? {
+    var notebook: Notebook? {
         pagesCache.lookup(notebookID, in: store.library).notebook
     }
 
-    private var orderedPages: [NotePage] {
+    var orderedPages: [NotePage] {
         pagesCache.lookup(notebookID, in: store.library).pages
+    }
+
+    func page(_ id: UUID) -> NotePage? {
+        orderedPages.first { $0.id == id }
     }
 
     private var canvasPages: [NotebookCanvasPage] {
@@ -458,8 +448,6 @@ struct NotebookEditorView: View {
         liveWriting.isActive ? !liveWriting.canWrite : notebook?.canEdit == false
     }
 
-    // The iPhone's chrome: the notebook's name (the way to other notebooks) and who's here along the top, and the
-    // bar for typing, drawing and undo along the bottom, above the keyboard while typing.
     // Typing on the iPhone: the composer rises over the page, and what's written lands in the learned hand.
     private var phoneComposer: some View {
         PhoneComposer(text: $phoneText, onWrite: writeTypedText, onCancel: {
@@ -545,8 +533,14 @@ struct NotebookEditorView: View {
     #endif
 
     // A new background (from the page editor) reloads the page's picture too.
-    private var pageLoadKey: String {
-        orderedPages.map { "\($0.id.uuidString)-\($0.paper.rawValue)-\($0.backgroundAsset?.filename ?? "")" }.joined(separator: "|")
+    private struct PageLoadKey: Equatable {
+        let id: UUID
+        let paper: PaperStyle
+        let background: String?
+    }
+
+    private var pageLoadKey: [PageLoadKey] {
+        orderedPages.map { PageLoadKey(id: $0.id, paper: $0.paper, background: $0.backgroundAsset?.filename) }
     }
 
     private var shareSheetBinding: Binding<Bool> {
@@ -623,150 +617,8 @@ struct NotebookEditorView: View {
                 session.endSelection()
                 phoneMode = .type
             } : nil,
-            islandIsVertical: islandEdge.isVertical
+            islandIsVertical: IslandEdge.docked(islandEdgeRaw, railOnLeft: railOnLeft).isVertical
         )
-    }
-
-    private var minimalChrome: some View {
-        GeometryReader { proxy in
-            let area = CGRect(origin: .zero, size: proxy.size)
-            let center = islandCenter(in: area)
-            island(throwingFrom: center, in: area)
-                .onGeometryChange(for: CGSize.self) { $0.size } action: { islandSize = $0 }
-                .position(x: center.x + islandDrag.width, y: center.y + islandDrag.height)
-            if let inkFan {
-                IslandInkFanView(fan: inkFan, current: tools.inkColor, reduceMotion: reduceMotion)
-            }
-        }
-        .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { chromeFrame = $0 }
-        .padding(12)
-    }
-
-    // The island docks on whichever edge it's thrown toward and stays there. Until it's moved it sits under the free
-    // hand, a little above the middle.
-    private var islandEdge: IslandEdge { IslandEdge(rawValue: islandEdgeRaw) ?? (railOnLeft ? .left : .right) }
-
-    private func islandCenter(in area: CGRect) -> CGPoint {
-        let half = CGSize(width: islandSize.width / 2, height: islandSize.height / 2)
-        let along = islandEdgeRaw.isEmpty ? 0.42 : islandPosition
-        switch islandEdge {
-        case .left, .right:
-            let y = min(max(area.height * along, half.height), max(half.height, area.height - half.height))
-            return CGPoint(x: islandEdge == .left ? half.width : area.width - half.width, y: y)
-        case .top, .bottom:
-            let x = min(max(area.width * along, half.width), max(half.width, area.width - half.width))
-            return CGPoint(x: x, y: islandEdge == .top ? half.height : area.height - half.height)
-        }
-    }
-
-    // Uses where the flick was heading, not just where the finger let go, so a short throw still reaches the edge.
-    private func throwIsland(from center: CGPoint, by value: DragGesture.Value, in area: CGRect) {
-        let landing = CGPoint(x: center.x + value.predictedEndTranslation.width, y: center.y + value.predictedEndTranslation.height)
-        let distances: [(IslandEdge, CGFloat)] = [
-            (.left, landing.x), (.right, area.width - landing.x), (.top, landing.y), (.bottom, area.height - landing.y)
-        ]
-        let edge = distances.min { $0.1 < $1.1 }?.0 ?? islandEdge
-        let along = edge.isVertical ? landing.y / max(area.height, 1) : landing.x / max(area.width, 1)
-        logger.info("Island thrown to the \(edge.rawValue, privacy: .public) edge at \(along)")
-        withAnimation(GraphiteMotion.motion(GraphiteMotion.settle, reduceMotion: reduceMotion)) {
-            islandEdgeRaw = edge.rawValue
-            islandPosition = min(max(along, 0.08), 0.92)
-            islandDrag = .zero
-        }
-        if session.menu?.beside == true { session.closeMenu() }
-    }
-
-    // Everything reached for mid-sentence, in one island under the free hand: tools, then undo and redo. The
-    // notebooks live behind the dog-ear in the top-right corner.
-    private func island(throwingFrom center: CGPoint, in area: CGRect) -> some View {
-        let layout = islandEdge.isVertical ? AnyLayout(VStackLayout(spacing: 2)) : AnyLayout(HStackLayout(spacing: 2))
-        return layout {
-            FingerOnlyButton(action: toggleToolMenu, selected: session.menu?.beside == true, name: "Pens and paper", pressSlide: inkFanSlide) {
-                ZStack(alignment: .bottomTrailing) {
-                    GraphiteIcon(tools.tool.graphiteIcon, size: 30, seed: "island-tool-\(tools.tool.rawValue)")
-                        .id(tools.tool)
-                        .transition(.graphiteSketch(from: .leading, seed: "island-tool"))
-                    // The ink in use, scribbled on like a swatch.
-                    // The ink in use, as a solid swatch: a thin ring is too small to tell blue from black.
-                    Circle()
-                        .fill(Color(uiColor: tools.color))
-                        .frame(width: 12, height: 12)
-                        .overlay { Circle().stroke(GraphitePalette.sheet, lineWidth: 1.5) }
-                        .offset(x: 3, y: 3)
-                }
-                .animation(GraphiteMotion.motion(GraphiteMotion.sketch, reduceMotion: reduceMotion), value: tools.tool)
-                .animation(GraphiteMotion.motion(GraphiteMotion.quick, reduceMotion: reduceMotion), value: tools.colorName)
-            }
-            .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { railToolFrame = $0 }
-            .accessibilityLabel("Writing controls")
-            .accessibilityValue("\(tools.tool.title), \(tools.colorName), \(inkWidthLabel(tools.penWidth)) point")
-
-            // The iPhone's one addition: typing, written in the learned hand.
-            if EtchDevice.isPhone && !isReadOnly {
-                FingerOnlyButton(action: {
-                    logger.info("Opening the composer from the island")
-                    phoneMode = .type
-                }, name: "Type") {
-                    Text("Aa")
-                        .font(.system(size: 20, weight: .medium, design: .serif))
-                        .foregroundStyle(GraphitePalette.graphite)
-                        .frame(width: 30, height: 30)
-                }
-                .accessibilityLabel("Type text")
-                .accessibilityIdentifier("phone-type")
-            }
-
-            // An endless canvas is easy to get lost on; this flies back to the ink.
-            if canvasMode == .canvas {
-                FingerOnlyButton(action: { canvasController.recenter() }, name: "Recenter") {
-                    GraphiteIcon(.recenter, size: 30, seed: "island-recenter")
-                }
-                .accessibilityLabel("Recenter")
-                .accessibilityHint("Shows all the ink on the canvas")
-                .accessibilityIdentifier("recenter")
-            }
-
-            SketchLine(from: islandEdge.isVertical ? .leading : .top, to: islandEdge.isVertical ? .trailing : .bottom,
-                       seed: "island-divider", lineWidth: 1, ink: .faint, roughness: 0.4)
-                .frame(width: islandEdge.isVertical ? 24 : 6, height: islandEdge.isVertical ? 6 : 24)
-                // Only the divider carries the island, so a slip off undo or a hold on the pen never moves it. Taller
-                // than the line so a finger can find it; measured on screen, since it moves with the finger.
-                .frame(width: islandEdge.isVertical ? 44 : 18, height: islandEdge.isVertical ? 18 : 44)
-                .contentShape(Rectangle())
-                .gesture(
-                    DragGesture(minimumDistance: 6, coordinateSpace: .global)
-                        .onChanged { value in islandDrag = value.translation }
-                        .onEnded { value in throwIsland(from: center, by: value, in: area) }
-                )
-                .accessibilityHidden(true)
-
-            IslandUndoButton(pendingInk: session.pendingInk, canUndo: history.canUndo) {
-                // Said out loud, since an undo of something off screen otherwise looks like nothing happened.
-                let name = history.newestName
-                session.undo()
-                showStatus(name.map { "Undid \($0.lowercased())" } ?? "Undone")
-            }
-
-            // Redo appears only after an undo; most of the time there's nothing to redo, and it would sit greyed out.
-            if history.canRedo {
-                FingerOnlyButton(action: {
-                    let name = history.newestRedoName
-                    session.redo()
-                    showStatus(name.map { "Redid \($0.lowercased())" } ?? "Redone")
-                }, name: "Redo") {
-                    GraphiteIcon(.redo, size: 30, seed: "island-redo")
-                }
-                .accessibilityLabel("Redo")
-                .accessibilityIdentifier("redo")
-                .transition(.graphiteSketch(from: islandEdge.isVertical ? .top : .leading, seed: "island-redo"))
-            }
-        }
-        .animation(GraphiteMotion.motion(GraphiteMotion.sketch, reduceMotion: reduceMotion), value: history.canRedo)
-        .padding(5)
-        // No weight line: under a capsule this narrow it read as a stray mark below the island.
-        .etchFloating(Capsule(), seed: "island", weightLine: false)
-        .accessibilityElement(children: .contain)
-        .accessibilityIdentifier("tool-rail")
     }
 
     private func pencilActivity(_ down: Bool) {
@@ -778,55 +630,21 @@ struct NotebookEditorView: View {
         }
     }
 
-    private func local(_ point: CGPoint) -> CGPoint {
-        CGPoint(x: point.x - chromeFrame.minX, y: point.y - chromeFrame.minY)
-    }
-
-    private var inkFanSlide: PressSlide {
-        PressSlide(
-            began: { _ in
-                if session.menu != nil { session.closeMenu() }
-                let button = CGPoint(x: railToolFrame.midX, y: railToolFrame.midY)
-                inkFan = IslandInkFan(center: local(button), area: CGRect(origin: .zero, size: chromeFrame.size), activeTool: tools.tool)
-                logger.debug("Ink fan opened from the island at \(button.debugDescription, privacy: .public)")
-            },
-            moved: { point in
-                guard var fan = inkFan else { return }
-                let index = fan.index(at: local(point))
-                guard index != fan.highlighted else { return }
-                fan.highlighted = index
-                inkFan = fan
-                if index != nil { UISelectionFeedbackGenerator().selectionChanged() }
-            },
-            ended: { point in
-                defer { inkFan = nil }
-                guard let fan = inkFan, let point, let index = fan.index(at: local(point)) else {
-                    logger.debug("Ink fan closed without a pick")
-                    return
-                }
-                switch fan.slots[index] {
-                case .ink(let ink):
-                    logger.info("Picked \(ink.name, privacy: .public) from the island ink fan")
-                    pickPencilColor(ink)
-                case .tool(let tool):
-                    logger.info("Picked the \(tool.rawValue, privacy: .public) from the island ink fan, leaving the \(tools.tool.rawValue, privacy: .public)")
-                    tools.switchTool(to: tool)
-                    UIImpactFeedbackGenerator(style: .soft).impactOccurred()
-                    showStatus(tool.title)
-                }
-            }
-        )
-    }
-
-    private func toggleToolMenu() {
+    func toggleToolMenu() {
         if session.menu != nil {
             session.closeMenu()
         } else {
-            let anchor = railToolFrame == .zero
+            let anchor = islandFrames.tool == .zero
                 ? CGRect(x: railOnLeft ? 12 : canvasController.viewportSize.width - 70, y: canvasController.viewportSize.height / 2 - 28, width: 58, height: 56)
-                : railToolFrame
+                : islandFrames.tool
             session.openMenu(pageID: nil, anchor: anchor, beside: true)
         }
+    }
+
+    // The session shows something pinned to the page, or the writer is partway through a gesture.
+    private static func isEngaged(_ session: InkGestureSession) -> Bool {
+        session.proposal != nil || session.selection != nil || session.pendingSelection != nil || session.menu != nil
+            || session.isDictating || session.shapeEdit.target != nil
     }
 
     private func pickHand(_ hand: WritingHand) {
@@ -851,7 +669,7 @@ struct NotebookEditorView: View {
         session.environment = InkGestureSession.Environment(
             drawing: { pageID in drawings[pageID] ?? PKDrawing() },
             applyDrawing: { drawing, pageID in applyDrawing(drawing, to: pageID) },
-            paper: { pageID in orderedPages.first(where: { $0.id == pageID })?.paper ?? .blank },
+            paper: { pageID in page(pageID)?.paper ?? .blank },
             setPaper: { paper, pageID in
                 Task { await store.updatePagePaper(notebookID: notebookID, pageID: pageID, paper: paper) }
             },
@@ -868,7 +686,7 @@ struct NotebookEditorView: View {
             gestureScale: { InkGestureSession.gestureScale(forZoom: canvasController.zoomScale) },
             visibleRect: { pageID in canvasController.visibleRect(on: pageID) },
             dissolveInk: { strokes, pageID in canvasController.dissolveInk(strokes, on: pageID) },
-            images: { pageID in liveImages[pageID] ?? orderedPages.first(where: { $0.id == pageID })?.images ?? [] },
+            images: { pageID in liveImages[pageID] ?? page(pageID)?.images ?? [] },
             setImages: { images, pageID, persist in setImages(images, on: pageID, persist: persist) },
             liftInk: { strokes, images, pageID in canvasController.liftInk(strokes, images: images, on: pageID) },
             moveLiftedInk: { transform in canvasController.moveLiftedInk(transform) },
@@ -876,7 +694,7 @@ struct NotebookEditorView: View {
             isInkInFlight: { PencilActivity.isDown || canvasController.hasInkInFlight },
             isLoaded: { [drawings] pageID in drawings.isLoaded(pageID) },
             pageUnder: { point, pageID in canvasController.page(under: point, of: pageID) },
-            hasBackground: { pageID in orderedPages.first(where: { $0.id == pageID })?.backgroundAsset != nil },
+            hasBackground: { pageID in page(pageID)?.backgroundAsset != nil },
             mathReader: { mathReader(explains: false) },
             explainingMathReader: { mathReader(explains: true) },
             prefetchesMath: { MathEngine.current().readsAhead },
@@ -885,9 +703,9 @@ struct NotebookEditorView: View {
             handwriting: .shared,
             learner: .shared,
             makeDictation: { SpeechDictation() },
-            pageBounds: { pageID in orderedPages.first(where: { $0.id == pageID }).map { CGRect(origin: .zero, size: $0.size.cgSize) } },
+            pageBounds: { pageID in page(pageID).map { CGRect(origin: .zero, size: $0.size.cgSize) } },
             sheetBounds: { pageID in
-                canvasMode == .canvas ? nil : orderedPages.first(where: { $0.id == pageID }).map { CGRect(origin: .zero, size: $0.size.cgSize) }
+                canvasMode == .canvas ? nil : page(pageID).map { CGRect(origin: .zero, size: $0.size.cgSize) }
             },
             pickImage: { pageID, area in pickImage(pageID: pageID, area: area) },
             openPageEditor: { openPageEditor() },
@@ -899,8 +717,7 @@ struct NotebookEditorView: View {
         canvasController.viewport.isWatched = { [weak session, weak liveWriting] in
             if let live = liveWriting?.live, !live.drawingNow.isEmpty || !live.recent.isEmpty { return true }
             guard let session else { return false }
-            return session.proposal != nil || session.selection != nil || session.pendingSelection != nil || session.menu != nil
-                || session.isDictating || session.shapeEdit.target != nil
+            return Self.isEngaged(session)
         }
         session.environment.replayDrawing = { [liveWriting] target, source, pageID in
             guard liveWriting.isActive else { return applyDrawing(target, to: pageID) }
@@ -913,8 +730,7 @@ struct NotebookEditorView: View {
             guard let session else { return false }
             // A stroke waiting to be read as a gesture is put back from a snapshot that would leave out ink applied
             // meanwhile, and then send its removal to everyone (found in review, 2026-11-23).
-            return session.proposal != nil || session.selection != nil || session.pendingSelection != nil || session.menu != nil
-                || session.isDictating || session.shapeEdit.target != nil || session.hasPendingInk
+            return Self.isEngaged(session) || session.hasPendingInk
         }
         liveWriting.drawing = { [drawings] pageID in drawings.isLoaded(pageID) ? (drawings[pageID] ?? PKDrawing()) : nil }
         liveWriting.apply = { drawing, pageID in applyDrawing(drawing, to: pageID) }
@@ -985,7 +801,7 @@ struct NotebookEditorView: View {
         )
     }
 
-    private func setSwitcher(visible: Bool, fromKeyboard: Bool = false) {
+    func setSwitcher(visible: Bool, fromKeyboard: Bool = false) {
         EventLog.shared.record("nav.switcher", ["visible": visible, "keyboard": fromKeyboard])
         if visible {
             switcherFromKeyboard = fromKeyboard
@@ -1043,7 +859,6 @@ struct NotebookEditorView: View {
         }
     }
 
-    // Saves this notebook's ink before the editor is replaced by the next one.
     private var binderMarks: some View {
         BinderMarks(
             section: notebook?.folderID.flatMap { id in store.library.folders.contains { $0.id == id } ? store.library.folderPath(id) : nil },
@@ -1078,7 +893,8 @@ struct NotebookEditorView: View {
         }
     }
 
-    private func switchNotebook(to id: UUID) {
+    // Saves this notebook's ink before the editor is replaced by the next one.
+    func switchNotebook(to id: UUID) {
         settleGestures()
         Task {
             await inkblot.sweep {
@@ -1250,7 +1066,7 @@ struct NotebookEditorView: View {
 
     private func placePhoto(data: Data) async {
         guard let pick = session.pendingImagePick,
-              let page = orderedPages.first(where: { $0.id == pick.pageID }) else {
+              let page = self.page(pick.pageID) else {
             logger.error("A photo arrived for a page that's gone")
             session.finishImagePick(nil)
             return
@@ -1328,7 +1144,7 @@ struct NotebookEditorView: View {
         strokeCounts[pageID] = drawing.strokes.count
     }
 
-    private func applyDrawing(_ drawing: PKDrawing, to pageID: UUID) {
+    func applyDrawing(_ drawing: PKDrawing, to pageID: UUID) {
         // Ink the app put on the page (a gesture's result, an answer, sync, live, undo), as opposed to a stroke written.
         EventLog.shared.recordInk("ink.applied", page: pageID, before: drawings[pageID] ?? PKDrawing(), after: drawing)
         drawings[pageID] = drawing
@@ -1436,7 +1252,7 @@ struct NotebookEditorView: View {
 
     private func applyPaper(_ paper: PaperStyle) {
         guard let pageID = activePageID ?? orderedPages.first?.id else { return }
-        let oldPaper = orderedPages.first(where: { $0.id == pageID })?.paper ?? .blank
+        let oldPaper = page(pageID)?.paper ?? .blank
         guard oldPaper != paper else { return }
         Task { await store.updatePagePaper(notebookID: notebookID, pageID: pageID, paper: paper) }
         history.record(name: "Change paper") {
@@ -1450,9 +1266,7 @@ struct NotebookEditorView: View {
     private func handlePencilAction(_ action: UIPencilPreferredAction) {
         switch action {
         case .switchPrevious:
-            let oldTool = tools.tool
-            tools.tool = tools.previousTool
-            tools.previousTool = oldTool
+            tools.switchTool(to: tools.previousTool)
             showStatus(tools.tool.title)
         case .showColorPalette, .showInkAttributes, .showContextualPalette:
             showingControls = true
@@ -1573,7 +1387,7 @@ struct NotebookEditorView: View {
     private func exportPagePNG() async {
         guard let notebook,
               let pageID = activePageID ?? orderedPages.first?.id,
-              let page = orderedPages.first(where: { $0.id == pageID }) else { return }
+              let page = self.page(pageID) else { return }
         isExporting = true
         showingControls = false
         defer { isExporting = false }
@@ -1678,106 +1492,4 @@ struct NotebookEditorView: View {
             withAnimation(GraphiteMotion.motion(GraphiteMotion.lift, reduceMotion: reduceMotion)) { statusMessage = nil }
         }
     }
-
-    #if DEBUG
-    // Screenshot runs pass -EtchShowSwitcher YES (or a section name) to open the index on launch.
-    private func showSwitcherIfRequested() async {
-        if let name = UserDefaults.standard.string(forKey: "EtchSwitchTo"), notebook?.name.localizedStandardContains(name) != true,
-           let target = store.library.notebooks.first(where: { $0.name.localizedStandardContains(name) }) {
-            try? await Task.sleep(for: .milliseconds(2500))
-            switchNotebook(to: target.id)
-            return
-        }
-        if UserDefaults.standard.object(forKey: "EtchOpenInkMenu") != nil {
-            try? await Task.sleep(for: .milliseconds(600))
-            toggleToolMenu()
-            return
-        }
-        guard UserDefaults.standard.object(forKey: "EtchShowSwitcher") != nil else { return }
-        try? await Task.sleep(for: .milliseconds(600))
-        setSwitcher(visible: true)
-    }
-
-    // UI tests pass -EtchSyntheticGesture "<words>" to write and circle synthesized handwriting through the real session and canvas.
-    private func runAutoScrollIfRequested() async {
-        guard UserDefaults.standard.bool(forKey: "EtchAutoScroll") else { return }
-        let opened = ContinuousClock.now
-        while drawings.loaded.count < orderedPages.count { try? await Task.sleep(for: .milliseconds(20)) }
-        print("ETCH-PERF opened \(orderedPages.count) pages in \(ContinuousClock.now - opened)")
-        try? await Task.sleep(for: .seconds(3))
-        canvasController.runAutoScroll()
-    }
-
-    private func runSyntheticGestureScriptIfRequested() async {
-        guard let words = UserDefaults.standard.string(forKey: "EtchSyntheticGesture"), !words.isEmpty else { return }
-        try? await Task.sleep(for: .milliseconds(900))
-        guard let pageID = activePageID ?? orderedPages.first?.id else { return }
-        if words.hasPrefix("@write:") {
-            for stroke in InkGestureSynthesizer.handwriting(String(words.dropFirst(7)), origin: CGPoint(x: 220, y: 320)) {
-                injectSyntheticStroke(stroke, pageID: pageID)
-                try? await Task.sleep(for: .milliseconds(40))
-            }
-            session.flushDeferred()
-            return
-        }
-        if words == "@square" || words == "@heldsquare" {
-            // Centered on screen so a UI test can tap it without knowing the page layout. Held, it snaps clean.
-            let visible = canvasController.visibleRect(on: pageID) ?? CGRect(x: 0, y: 0, width: 800, height: 800)
-            let box = CGRect(x: visible.midX - 120, y: visible.midY - 120, width: 240, height: 240)
-            injectSyntheticStroke(InkGestureSynthesizer.polyline([
-                CGPoint(x: box.minX, y: box.minY), CGPoint(x: box.maxX, y: box.minY),
-                CGPoint(x: box.maxX, y: box.maxY), CGPoint(x: box.minX, y: box.maxY), CGPoint(x: box.minX, y: box.minY + 2)
-            ], hold: words == "@heldsquare" ? 0.4 : 0), pageID: pageID)
-            session.flushDeferred()
-            session.dismissProposal(reason: "test shape")
-            if UserDefaults.standard.bool(forKey: "EtchDumpCanvas") {
-                try? await Task.sleep(for: .seconds(2))
-                canvasController.containerView?.dumpCanvasLayers(pageID: pageID)
-            }
-            return
-        }
-        if words == "@area" {
-            // An empty loop on a PDF page; editors on plain paper skip it, so a test can import a PDF first.
-            guard orderedPages.first(where: { $0.id == pageID })?.backgroundAsset != nil else { return }
-            let visible = canvasController.visibleRect(on: pageID) ?? CGRect(x: 0, y: 0, width: 800, height: 800)
-            let box = CGRect(x: visible.midX - 140, y: visible.midY - 100, width: 280, height: 200)
-            injectSyntheticStroke(InkGestureSynthesizer.loop(around: box), pageID: pageID)
-            return
-        }
-        if words == "@line" {
-            injectSyntheticStroke(InkGestureSynthesizer.line(from: CGPoint(x: 240, y: 430), to: CGPoint(x: 560, y: 433)), pageID: pageID)
-            return
-        }
-        var written = words
-        if words == "@deletepage" {
-            // A page to keep and writing on this one, so a test can see undo bring back the deleted page with its ink.
-            if orderedPages.count < 2 { _ = await store.addPage(to: notebookID) }
-            for stroke in InkGestureSynthesizer.handwriting("keep", origin: CGPoint(x: 220, y: 560)) {
-                injectSyntheticStroke(stroke, pageID: pageID)
-                try? await Task.sleep(for: .milliseconds(40))
-            }
-            session.flushDeferred()
-            written = "delete"
-        }
-        let text = InkGestureSynthesizer.handwriting(written, origin: CGPoint(x: 220, y: 320))
-        for stroke in text {
-            injectSyntheticStroke(stroke, pageID: pageID)
-            try? await Task.sleep(for: .milliseconds(40))
-        }
-        try? await Task.sleep(for: .milliseconds(900))
-        injectSyntheticStroke(InkGestureSynthesizer.loop(around: text.renderBounds), pageID: pageID)
-        // -EtchSyntheticConfirm YES taps the proposal once it's read, for recording the confirm animation.
-        guard UserDefaults.standard.bool(forKey: "EtchSyntheticConfirm") else { return }
-        for _ in 0..<100 where session.proposal?.isReading != false { try? await Task.sleep(for: .milliseconds(30)) }
-        try? await Task.sleep(for: .milliseconds(1200))
-        await session.confirmProposal()
-    }
-
-    private func injectSyntheticStroke(_ stroke: PKStroke, pageID: UUID) {
-        let before = drawings[pageID] ?? PKDrawing()
-        let after = PKDrawing(strokes: before.strokes + [stroke])
-        applyDrawing(after, to: pageID)
-        session.strokeCommitted(pageID: pageID, before: before, after: after)
-    }
-    #endif
 }

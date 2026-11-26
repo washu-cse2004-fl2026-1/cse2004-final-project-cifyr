@@ -114,6 +114,33 @@ struct LiveWritingTests {
         #expect(wire.sent.isEmpty, "alone in the room, nothing spends the live budget")
     }
 
+    // Alone, a page's strokes aren't worked out on each change; someone joining gets only what's written after.
+    @Test func aPeerJoiningAfterSoloWritingIsSentOnlyWhatComesNext() throws {
+        let (writing, live, wire) = liveWriting()
+        live.handle(LiveMessage(t: "leave", id: "them"))
+        let start = PKDrawing(strokes: strokes("ab", x: 100))
+        writing.seen(start, pageID: page)
+        let solo = PKDrawing(strokes: start.strokes + strokes("c", x: 300))
+        wire.pages[page] = solo
+        writing.publish(solo, pageID: page)
+        #expect(wire.sent.isEmpty)
+
+        live.handle(LiveMessage(t: "join", peer: LivePeer(id: "kim", name: "kim", color: "#2F9E44", role: "edit")))
+        let next = strokes("d", x: 500)
+        let after = PKDrawing(strokes: solo.strokes + next)
+        wire.pages[page] = after
+        writing.publish(after, pageID: page)
+        let add = try #require(wire.sent.first { $0.t == "add" })
+        let data = try #require(add.d.flatMap { Data(base64Encoded: $0) })
+        #expect(try PKDrawing(data: data).strokes.map(\.id) == next.map(\.id), "what was written alone isn't sent again")
+        #expect(!wire.sent.contains { $0.t == "remove" })
+
+        wire.sent = []
+        writing.publish(PKDrawing(strokes: Array(after.strokes.dropFirst())), pageID: page)
+        #expect(wire.sent.filter { $0.t == "remove" }.first?.ids == [start.strokes[0].id.uuidString])
+        #expect(!wire.sent.contains { $0.t == "add" })
+    }
+
     @Test func aStrokeWhoseEndWasLostIsLetGo() {
         let (_, live, _) = liveWriting()
         live.handle(LiveMessage(t: "pts", page: page.uuidString, s: "k1", p: [1, 2, 3, 4], from: "them"))

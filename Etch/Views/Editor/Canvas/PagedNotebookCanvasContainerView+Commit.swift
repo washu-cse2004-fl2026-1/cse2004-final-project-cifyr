@@ -3,31 +3,33 @@ import PencilKit
 import UIKit
 
 extension PagedNotebookCanvasContainerView: PKCanvasViewDelegate {
+    // The page's drawing is read once and passed down: each read asks PencilKit for it, and on an endless canvas
+    // shifts it back to page points.
     func canvasViewDrawingDidChange(_ canvasView: PKCanvasView) {
-        guard let page = pageViews.values.first(where: { $0.canvasView === canvasView }),
-              !page.isApplyingDrawing else { return }
+        guard let page = surface(for: canvasView), !page.isApplyingDrawing else { return }
         let drawing = page.drawing
         page.noteCanvasDrawing(drawing)
         onDrawingChanged(page.pageID, drawing)
         guard !page.isUsingTool, page.drawingAtInteractionStart != nil else { return }
-        expireUnlandedInkTouches(on: page)
-        if page.interactionLanded() {
-            commitInteraction(on: page, reason: "drawing changed after the Pencil lifted")
+        expireUnlandedInkTouches(on: page, current: drawing)
+        if page.interactionLanded(current: drawing) {
+            commitInteraction(on: page, reason: "drawing changed after the Pencil lifted", current: drawing)
         }
     }
 
     func canvasViewDidBeginUsingTool(_ canvasView: PKCanvasView) {
-        guard let page = pageViews.values.first(where: { $0.canvasView === canvasView }) else { return }
+        guard let page = surface(for: canvasView) else { return }
         activePageID = page.pageID
         shapeTakesTouch = false
         if page.drawingAtInteractionStart != nil {
-            expireUnlandedInkTouches(on: page)
-            if page.inkTouchesAwaitingStrokes > 0, !page.interactionLanded() {
+            let current = page.drawing
+            expireUnlandedInkTouches(on: page, current: current)
+            if page.inkTouchesAwaitingStrokes > 0, !page.interactionLanded(current: current) {
                 // A quick dot or cross can start before PencilKit lands the stroke before it. Both commit together
                 // once both have landed; committing the first alone would leave the second outside every undo step.
                 logger.debug("Touch began before the previous stroke landed; keeping them as one interaction")
             } else {
-                commitInteraction(on: page, reason: "next stroke began")
+                commitInteraction(on: page, reason: "next stroke began", current: current)
             }
         }
         if page.drawingAtInteractionStart == nil { page.drawingAtInteractionStart = page.drawing }
@@ -39,16 +41,16 @@ extension PagedNotebookCanvasContainerView: PKCanvasViewDelegate {
     // On device PencilKit adds the finished stroke to `drawing` after this callback, so a drawing without it here
     // means the stroke is still on its way; canvasViewDrawingDidChange or the next stroke commits it.
     func canvasViewDidEndUsingTool(_ canvasView: PKCanvasView) {
-        guard let page = pageViews.values.first(where: { $0.canvasView === canvasView }),
-              page.drawingAtInteractionStart != nil else { return }
+        guard let page = surface(for: canvasView), page.drawingAtInteractionStart != nil else { return }
         page.isUsingTool = false
         if shapeTakesTouch {
             logger.debug("Touch ended whose stroke became a live shape; not waiting for it")
         } else if configuration.kind == .pen || configuration.kind == .highlighter {
             page.inkTouchEnds.append(Date())
         }
-        if page.interactionLanded() {
-            commitInteraction(on: page, reason: "drawing changed before the Pencil lifted")
+        let current = page.drawing
+        if page.interactionLanded(current: current) {
+            commitInteraction(on: page, reason: "drawing changed before the Pencil lifted", current: current)
             return
         }
         guard page.inkTouchesAwaitingStrokes > 0 else { return }
@@ -75,7 +77,7 @@ extension PagedNotebookCanvasContainerView: PKCanvasViewDelegate {
         renderAfterLiftTask?.cancel()
         holdPreviewTimeout?.cancel()
         hideScrollIndicatorForWriting()
-        cancelRunningScrollGestures(reason: "the Pencil touched down")
+        cancelScrollGestures(reason: "the Pencil touched down", onlyRunning: true)
         // A fling or a recenter still moving would slide the page under the tip; disabling the pan doesn't stop either.
         cancelCanvasFlight()
         // So would a zoom settling on the page fit or an animated scroll to a page.
@@ -122,7 +124,7 @@ extension PagedNotebookCanvasContainerView: PKCanvasViewDelegate {
         // The commit replaces the preview; this only catches a stroke that never commits. The next touch cancels it,
         // so it can't clear that touch's own preview.
         holdPreviewTimeout?.cancel()
-        if !holdPreviewViews.isEmpty || !holdPreviewLayers.isEmpty {
+        if !holdPreviewViews.isEmpty {
             holdPreviewTimeout = Task { @MainActor [weak self] in
                 try? await Task.sleep(for: .milliseconds(700))
                 guard !Task.isCancelled else { return }
@@ -131,7 +133,7 @@ extension PagedNotebookCanvasContainerView: PKCanvasViewDelegate {
         }
         guard configuration.kind == .eraser, touch.duration <= 0.3, touch.travel <= 12 else { return }
         logger.debug("Eraser tap at \(touch.location.debugDescription, privacy: .public) lasting \(touch.duration)")
-        let page = pageViews.values.first { $0.bounds.contains($0.convert(touch.location, from: self)) }
+        let page = surface(at: touch.location)
             .map { InkGestureSession.EraserTapPage(pageID: $0.pageID, point: $0.convert(touch.location, from: self)) }
         onEraserTap(touch.endedAt, touch.endedAt - touch.duration, touch.location, page)
     }
@@ -154,16 +156,17 @@ extension PagedNotebookCanvasContainerView: PKCanvasViewDelegate {
         }
     }
 
-    private func expireUnlandedInkTouches(on page: NotebookPageSurfaceView) {
-        let expired = page.expireUnlandedInkTouches()
+    private func expireUnlandedInkTouches(on page: NotebookPageSurfaceView, current: PKDrawing? = nil) {
+        let expired = page.expireUnlandedInkTouches(current: current)
         if expired > 0 { logger.info("Gave up on \(expired) stroke(s) that never landed on page \(page.pageID.uuidString, privacy: .public)") }
     }
 
-    // `hold` overrides how long the Pencil rested before lifting, which otherwise comes from the last touch.
-    func commitInteraction(on page: NotebookPageSurfaceView, reason: String, hold override: TimeInterval? = nil) {
+    // `hold` overrides how long the Pencil rested before lifting, which otherwise comes from the last touch. `current`
+    // is the page's drawing when the caller already read it.
+    func commitInteraction(on page: NotebookPageSurfaceView, reason: String, hold override: TimeInterval? = nil, current: PKDrawing? = nil) {
         guard let before = page.drawingAtInteractionStart else { return }
         page.drawingAtInteractionStart = nil
-        let after = page.drawing
+        let after = current ?? page.drawing
         guard before != after else { return }
         let now = ProcessInfo.processInfo.systemUptime
         let hold = override ?? lastPencilTouch.map { abs(now - $0.endedAt) <= 0.6 ? $0.restingTime : 0 } ?? 0

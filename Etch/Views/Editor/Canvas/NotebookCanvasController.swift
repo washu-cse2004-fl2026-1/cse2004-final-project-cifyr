@@ -103,31 +103,17 @@ struct PagedNotebookCanvasView: UIViewRepresentable {
 
     func makeUIView(context: Context) -> PagedNotebookCanvasContainerView {
         let view = PagedNotebookCanvasContainerView()
-        view.onDrawingChanged = onDrawingChanged
-        view.onStrokeCommitted = onStrokeCommitted
-        view.onShapePlaced = onShapePlaced
-        view.onShapeHandleBegan = onShapeHandleBegan
-        view.onShapeHandleMoved = onShapeHandleMoved
-        view.onShapeHandleEnded = onShapeHandleEnded
-        view.onRequestNextPage = onRequestNextPage
-        view.onActivePageChanged = onActivePageChanged
-        view.onPencilAction = onPencilAction
-        view.onFingerTap = onFingerTap
-        view.onEraserTap = onEraserTap
-        view.history = history
-        view.onEdgeSwipe = onEdgeSwipe
-        view.onPencilActivity = onPencilActivity
-        view.selectionContains = selectionContains
-        view.onSelectionDrag = onSelectionDrag
-        view.onSelectionPinch = onSelectionPinch
-        view.onLivePoints = onLivePoints
         view.onViewportChanged = { [weak controller] in controller?.viewport.changed() }
-        view.update(pages: pages, mode: mode, configuration: configuration)
-        controller.containerView = view
+        wire(view)
         return view
     }
 
     func updateUIView(_ view: PagedNotebookCanvasContainerView, context: Context) {
+        wire(view)
+    }
+
+    // The editor's closures capture its current state, so they're handed over again on every update.
+    private func wire(_ view: PagedNotebookCanvasContainerView) {
         view.onDrawingChanged = onDrawingChanged
         view.onStrokeCommitted = onStrokeCommitted
         view.onShapePlaced = onShapePlaced

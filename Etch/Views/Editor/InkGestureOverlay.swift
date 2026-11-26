@@ -249,7 +249,7 @@ struct InkGestureOverlay: View {
         let maxX = viewport.width - (writingHand == WritingHand.left.rawValue ? railInset : 16) - half
         let x = min(max(frame.midX, minX), max(minX, maxX))
         let top: CGFloat = EtchDevice.isPhone ? 96 : 72
-        let bottom: CGFloat = EtchDevice.isPhone ? 40 : 40
+        let bottom: CGFloat = 40
         let above = frame.minY - 58
         let y = above - SelectionActionBar.height / 2 >= top ? above : min(frame.maxY + 58, viewport.height - bottom)
         return CGPoint(x: x, y: y)
