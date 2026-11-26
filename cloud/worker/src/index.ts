@@ -39,6 +39,7 @@ import { getLog, isAdmin, listLogs, LogsError, putLog, type LogsEnv } from "./lo
 //   POST   /v1/auth/renew           (with a valid session) -> {token, userID}
 //   GET    /v1/account              -> {userID}
 //   GET    /v1/version              -> {version}: goes up with every change to the library
+//          ?shared=1                -> {version, shared: {"<owner>": n}}: /v1/shared/versions in the same request
 //   GET    /v1/files                -> {files: [{path, size, modified, etag, conflicts, writer?}]}
 //   GET    /v1/files/<path>         -> the file, with its ETag
 //   PUT    /v1/files/<path>         body, optional If-Match and X-Etch-Writer -> {etag, size, modified, conflicted}
@@ -131,8 +132,13 @@ async function route(request: Request, env: Env, ctx?: ExecutionContext): Promis
     console.log("Renewed a session", { userID: user });
     return json({ token: await issueSession(user, env, undefined, identity.email), userID: user, email: identity.email ?? null });
   }
-  // Polled every few seconds by open devices; costs no R2 operations.
-  if (path === "/v1/version" && request.method === "GET") return json({ version: await clock(env, user).current() });
+  // Polled every few seconds by open devices; costs no R2 operations. Only a caller that asks pays for the shared
+  // versions' inbox and clock lookups, since the iPad polls /v1/shared/versions on its own.
+  if (path === "/v1/version" && request.method === "GET") {
+    if (!url.searchParams.has("shared") || !identity.email) return json({ version: await clock(env, user).current() });
+    const [version, shared] = await Promise.all([clock(env, user).current(), sharedVersions(env, identity.email)]);
+    return json({ version, shared });
+  }
   if (path === "/v1/usage" && request.method === "GET") {
     return json({ usage: await meter(env).current(), live: (await meter(env).spendLive(0)).usage, budgets: { ...budgets, live: liveBudget } });
   }
@@ -212,6 +218,14 @@ async function access(env: Env, identity: Identity, owner: string, notebookID: s
   return role;
 }
 
+// The library version of each owner whose notebooks are shared with this address.
+async function sharedVersions(env: Env, email: string): Promise<Record<string, number>> {
+  const owners = [...new Set((await inbox(env, email).list()).map((entry) => entry.owner))];
+  const versions: Record<string, number> = {};
+  await Promise.all(owners.map(async (owner) => { versions[owner] = await clock(env, owner).current(); }));
+  return versions;
+}
+
 async function routeSharing(request: Request, env: Env, identity: Identity, path: string, url: URL, ctx?: ExecutionContext): Promise<Response | null> {
   const user = identity.userID;
   const own = /^\/v1\/shares\/([^/]+)$/.exec(path);
@@ -247,12 +261,7 @@ async function routeSharing(request: Request, env: Env, identity: Identity, path
   }
 
   if (path === "/v1/shared" && request.method === "GET") return json({ notebooks: await inbox(env, needEmail(identity)).list() });
-  if (path === "/v1/shared/versions" && request.method === "GET") {
-    const owners = [...new Set((await inbox(env, needEmail(identity)).list()).map((entry) => entry.owner))];
-    const versions: Record<string, number> = {};
-    await Promise.all(owners.map(async (owner) => { versions[owner] = await clock(env, owner).current(); }));
-    return json({ versions });
-  }
+  if (path === "/v1/shared/versions" && request.method === "GET") return json({ versions: await sharedVersions(env, needEmail(identity)) });
 
   const shared = /^\/v1\/shared\/([^/]+)\/([^/]+)(?:\/(files|conflicts)(?:\/(.+))?)?$/.exec(path);
   if (shared) {

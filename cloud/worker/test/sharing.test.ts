@@ -158,6 +158,13 @@ describe("a shared notebook's files", () => {
     const before = await versions();
     await put(editor.token, `/v1/shared/${owner.userID}/${notebook}/files/notebooks/${notebook}/notebook.json`, "{}");
     expect(await versions()).toBeGreaterThan(before);
+
+    // The web asks for its own version and the shared ones in one poll; the plain poll stays as it was.
+    const both = (await (await call("/v1/version?shared=1", { token: editor.token })).json()) as { version: number; shared: Record<string, number> };
+    expect(both).toEqual({ version: 0, shared: { [owner.userID]: await versions() } });
+    expect(await (await call("/v1/version", { token: editor.token })).json()).toEqual({ version: 0 });
+    const old = await issueSession(`apple.old-${crypto.randomUUID()}`, testEnv);
+    expect(await (await call("/v1/version?shared=1", { token: old })).json(), "a session with no email has nothing shared").toEqual({ version: 0 });
   });
 
   it("lets someone leave a notebook shared with them", async () => {
