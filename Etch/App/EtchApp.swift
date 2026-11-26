@@ -15,9 +15,14 @@ struct EtchApp: App {
         }
         EventLog.shared.record("app.launch", EventLog.deviceInfo())
         EventLog.shared.recoverPending()
+        #if DEBUG
         let rootURL = ProcessInfo.processInfo.environment["ETCH_UI_TEST_ROOT"].map {
             FileManager.default.temporaryDirectory.appendingPathComponent($0, isDirectory: true)
         }
+        #else
+        // A Release build never takes a library root from its environment.
+        let rootURL: URL? = nil
+        #endif
         let repository = NoteRepository(rootURL: rootURL)
         // UI tests keep the engine they set; the default would send their math to the writer's Mac.
         if rootURL == nil {
