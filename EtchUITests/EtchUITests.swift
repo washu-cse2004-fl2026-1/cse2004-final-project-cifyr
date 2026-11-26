@@ -883,17 +883,9 @@ final class EtchUITests: XCTestCase {
     @MainActor
     func testInkLandsUnderTheFingerInAZoomedCanvas() throws {
         XCUIDevice.shared.orientation = .portrait
-        let root = "EtchUITests-\(UUID().uuidString)"
-        let first = launchApp(root: root, fingerDrawing: true)
-        createCanvasNotebook(named: "Zoomed Canvas", in: first)
-        first.terminate()
-
-        // The launch reopens the canvas, which takes the test zoom as it opens.
-        let app = launchApp(root: root, fingerDrawing: true, zoom: 3)
-        openNotebook(named: "Zoomed Canvas", in: app)
-        let workspace = app.otherElements["notebook-canvas-workspace"]
-        XCTAssertTrue(workspace.waitForExistence(timeout: 8))
-        sleep(2)
+        // The seeded canvas opens at launch and takes the test zoom as it opens.
+        let app = launchApp(fingerDrawing: true, zoom: 3, seedCanvas: "Zoomed Canvas")
+        let workspace = openSeededCanvas("Zoomed Canvas", in: app, atTestView: true)
         let frame = workspace.frame
         let strokes: [(CGVector, CGVector)] = [
             (CGVector(dx: 0.30, dy: 0.50), CGVector(dx: 0.70, dy: 0.60)),
@@ -904,15 +896,7 @@ final class EtchUITests: XCTestCase {
             workspace.coordinate(withNormalizedOffset: stroke.0)
                 .press(forDuration: 0.05, thenDragTo: workspace.coordinate(withNormalizedOffset: stroke.1), withVelocity: 400, thenHoldForDuration: 0)
             XCTAssertTrue(waitForValue(containing: "\(index + 1) strokes", of: workspace), "value: \(workspace.value ?? "nil")")
-            sleep(1)
-            let shot = XCUIScreen.main.screenshot().image
-            for along in [0.25, 0.5, 0.75] {
-                let point = CGPoint(
-                    x: frame.minX + frame.width * (stroke.0.dx + (stroke.1.dx - stroke.0.dx) * along),
-                    y: frame.minY + frame.height * (stroke.0.dy + (stroke.1.dy - stroke.0.dy) * along)
-                )
-                XCTAssertTrue(hasInk(near: point, in: shot, radius: 10), "stroke \(index + 1): no ink under the finger at \(along)")
-            }
+            assertInkUnder(stroke, in: frame, stroke: index + 1)
         }
         keepScreenshot(of: app, named: "Etch Zoomed Canvas Strokes")
     }
@@ -923,15 +907,8 @@ final class EtchUITests: XCTestCase {
     func testInkLandsUnderTheFingerLeftOfAndAboveTheCanvasStart() throws {
         XCUIDevice.shared.orientation = .portrait
         let root = "EtchUITests-\(UUID().uuidString)"
-        let first = launchApp(root: root, fingerDrawing: true)
-        createCanvasNotebook(named: "Endless Canvas", in: first)
-        first.terminate()
-
-        let app = launchApp(root: root, fingerDrawing: true, canvasCenter: "-2500,-3000")
-        openNotebook(named: "Endless Canvas", in: app)
-        let workspace = app.otherElements["notebook-canvas-workspace"]
-        XCTAssertTrue(workspace.waitForExistence(timeout: 8))
-        sleep(2)
+        let app = launchApp(root: root, fingerDrawing: true, canvasCenter: "-2500,-3000", seedCanvas: "Endless Canvas")
+        let workspace = openSeededCanvas("Endless Canvas", in: app, atTestView: true)
         let frame = workspace.frame
         let opening = XCUIScreen.main.screenshot().image
         let gutters = paperGutters(in: opening)
@@ -946,28 +923,18 @@ final class EtchUITests: XCTestCase {
             workspace.coordinate(withNormalizedOffset: stroke.0)
                 .press(forDuration: 0.05, thenDragTo: workspace.coordinate(withNormalizedOffset: stroke.1), withVelocity: 400, thenHoldForDuration: 0)
             XCTAssertTrue(waitForValue(containing: "\(index + 1) strokes", of: workspace), "value: \(workspace.value ?? "nil")")
-            sleep(1)
-            let shot = XCUIScreen.main.screenshot().image
-            for along in [0.25, 0.5, 0.75] {
-                let point = CGPoint(
-                    x: frame.minX + frame.width * (stroke.0.dx + (stroke.1.dx - stroke.0.dx) * along),
-                    y: frame.minY + frame.height * (stroke.0.dy + (stroke.1.dy - stroke.0.dy) * along)
-                )
-                XCTAssertTrue(hasInk(near: point, in: shot, radius: 10), "stroke \(index + 1): no ink under the finger at \(along)")
-            }
+            assertInkUnder(stroke, in: frame, stroke: index + 1)
         }
         keepScreenshot(of: app, named: "Etch Canvas Ink Above And Left")
+        // Past the 450 ms ink save: terminate is a force quit.
         sleep(1)
         app.terminate()
 
         // Sent back to the opening sheet (a plain launch would reopen where the ink is), the ink is out of sight;
         // Recenter brings it back.
-        let reopened = launchApp(root: root, fingerDrawing: true, canvasCenter: "768,1024")
-        openNotebook(named: "Endless Canvas", in: reopened)
-        let again = reopened.otherElements["notebook-canvas-workspace"]
-        XCTAssertTrue(again.waitForExistence(timeout: 8))
+        let reopened = launchApp(root: root, fingerDrawing: true, canvasCenter: "768,1024", seedCanvas: "Endless Canvas")
+        let again = openSeededCanvas("Endless Canvas", in: reopened, atTestView: true)
         XCTAssertTrue(waitForValue(containing: "2 strokes", of: again), "value: \(again.value ?? "nil")")
-        sleep(2)
         let middle = again.frame.insetBy(dx: again.frame.width * 0.2, dy: again.frame.height * 0.2)
         XCTAssertEqual(darkPixelCount(in: XCUIScreen.main.screenshot().image, rect: middle), 0, "the ink isn't on the opening sheet")
         reopened.buttons["recenter"].tap()
@@ -978,9 +945,8 @@ final class EtchUITests: XCTestCase {
     func testRecenterBringsInkBackAfterScrollingAway() throws {
         XCUIDevice.shared.orientation = .portrait
         let root = "EtchUITests-\(UUID().uuidString)"
-        let first = launchApp(root: root, fingerDrawing: true)
-        let workspace = createCanvasNotebook(named: "Recenter Canvas", paper: "Grid", in: first)
-        sleep(1)
+        let first = launchApp(root: root, fingerDrawing: true, seedCanvas: "Recenter Canvas", seedCanvasPaper: "grid")
+        let workspace = openSeededCanvas("Recenter Canvas", in: first)
         let strokes: [(CGVector, CGVector)] = [
             (CGVector(dx: 0.30, dy: 0.40), CGVector(dx: 0.70, dy: 0.50)),
             (CGVector(dx: 0.35, dy: 0.62), CGVector(dx: 0.60, dy: 0.72))
@@ -989,17 +955,15 @@ final class EtchUITests: XCTestCase {
             workspace.coordinate(withNormalizedOffset: stroke.0)
                 .press(forDuration: 0.05, thenDragTo: workspace.coordinate(withNormalizedOffset: stroke.1), withVelocity: 400, thenHoldForDuration: 0)
             XCTAssertTrue(waitForValue(containing: "\(index + 1) strokes", of: workspace), "value: \(workspace.value ?? "nil")")
-            sleep(1)
         }
+        // Past the 450 ms ink save: terminate is a force quit.
+        sleep(1)
         first.terminate()
 
         // Far off to the right and above, nothing is in view until Recenter.
-        let app = launchApp(root: root, fingerDrawing: true, canvasCenter: "30000,-20000")
-        openNotebook(named: "Recenter Canvas", in: app)
-        let away = app.otherElements["notebook-canvas-workspace"]
-        XCTAssertTrue(away.waitForExistence(timeout: 8))
+        let app = launchApp(root: root, fingerDrawing: true, canvasCenter: "30000,-20000", seedCanvas: "Recenter Canvas")
+        let away = openSeededCanvas("Recenter Canvas", in: app, atTestView: true)
         XCTAssertTrue(waitForValue(containing: "2 strokes", of: away), "value: \(away.value ?? "nil")")
-        sleep(2)
         let middle = away.frame.insetBy(dx: away.frame.width * 0.2, dy: away.frame.height * 0.2)
         XCTAssertEqual(darkPixelCount(in: XCUIScreen.main.screenshot().image, rect: middle), 0, "no ink this far away")
         app.buttons["recenter"].tap()
@@ -1008,11 +972,8 @@ final class EtchUITests: XCTestCase {
         app.terminate()
 
         // Zoomed all the way out the paper still fills the screen, and Recenter comes back in to the ink.
-        let far = launchApp(root: root, fingerDrawing: true, zoom: 0.05)
-        openNotebook(named: "Recenter Canvas", in: far)
-        let farWorkspace = far.otherElements["notebook-canvas-workspace"]
-        XCTAssertTrue(farWorkspace.waitForExistence(timeout: 8))
-        sleep(2)
+        let far = launchApp(root: root, fingerDrawing: true, zoom: 0.05, seedCanvas: "Recenter Canvas")
+        let farWorkspace = openSeededCanvas("Recenter Canvas", in: far, atTestView: true)
         let farShot = XCUIScreen.main.screenshot().image
         keepScreenshot(of: far, named: "Etch Canvas Zoomed Far Out")
         let gutters = paperGutters(in: farShot)
@@ -1021,8 +982,7 @@ final class EtchUITests: XCTestCase {
         far.buttons["recenter"].tap()
         let farMiddle = farWorkspace.frame.insetBy(dx: farWorkspace.frame.width * 0.2, dy: farWorkspace.frame.height * 0.2)
         XCTAssertTrue(predicateWait(timeout: 5) { self.darkPixelCount(in: XCUIScreen.main.screenshot().image, rect: farMiddle) > 50 }, "recentering zooms back in to the ink")
-        sleep(1)
-        keepScreenshot(of: far, named: "Etch Canvas Recentered From Far Out")
+        keepScreenshot(of: far, named: "Etch Canvas Recentered From Far Out", settle: 1)
     }
 
     // Ink is rendered at the page's zoom, so after zooming a new stroke must still land exactly under the finger.
@@ -1429,9 +1389,8 @@ final class EtchUITests: XCTestCase {
     @MainActor
     func testCircledCommandWorksInCanvasNotebook() throws {
         XCUIDevice.shared.orientation = .portrait
-        let app = launchApp(syntheticGesture: "blue")
-        // Quick Notes also receives the synthetic ink; leaving it keeps that loop as plain ink.
-        createCanvasNotebook(named: "Canvas Gestures", in: app)
+        let app = launchApp(syntheticGesture: "blue", seedCanvas: "Canvas Gestures")
+        openSeededCanvas("Canvas Gestures", in: app)
 
         let label = app.buttons["ink-proposal"]
         XCTAssertTrue(label.waitForExistence(timeout: 8))
@@ -1810,16 +1769,6 @@ final class EtchUITests: XCTestCase {
         return stride(from: 0, to: pixels.count, by: 4).filter { pixels[$0] < 90 && pixels[$0 + 1] < 90 && pixels[$0 + 2] < 90 }.count
     }
 
-    @MainActor
-    @discardableResult
-    private func createCanvasNotebook(named title: String, paper: String? = nil, in app: XCUIApplication) -> XCUIElement {
-        createNotebook(named: title, canvas: true, paper: paper, in: app)
-        let workspace = app.otherElements["notebook-canvas-workspace"]
-        XCTAssertTrue(workspace.waitForExistence(timeout: 5))
-        sleep(1)
-        return workspace
-    }
-
     // Finds the cream paper along the middle row of a screenshot and returns the empty margin on each side in pixels.
     private func paperGutters(in image: UIImage) -> (left: Int, right: Int)? {
         guard let cgImage = image.cgImage else { return nil }
@@ -1851,22 +1800,31 @@ final class EtchUITests: XCTestCase {
         return (first, width - 1 - last)
     }
 
+    // The canvas -EtchSeedCanvas opened at launch.
     @MainActor
-    private func openNotebook(named name: String, in app: XCUIApplication) {
-        // A launch reopens the notebook that was open last, which may be this one already.
-        let title = app.buttons["binder-title"]
-        XCTAssertTrue(title.waitForExistence(timeout: 8))
-        if waitForLabel(binderTitle(name), of: title, timeout: 2) { return }
-        let index = openIndex(in: app)
-        let row = notebookRow(name, in: app)
-        if !row.waitForExistence(timeout: 1) {
-            let search = app.textFields["switcher-search"]
-            search.tap()
-            search.typeText(name)
+    @discardableResult
+    private func openSeededCanvas(_ name: String, in app: XCUIApplication, atTestView: Bool = false) -> XCUIElement {
+        let workspace = app.otherElements["notebook-canvas-workspace"]
+        XCTAssertTrue(workspace.waitForExistence(timeout: 8))
+        XCTAssertTrue(waitForLabel(binderTitle(name), of: app.buttons["binder-title"], timeout: 8))
+        // The test zoom or center lands after the canvas's first real layout, which nothing on screen reports.
+        if atTestView { sleep(2) }
+        return workspace
+    }
+
+    // Ink under the finger a quarter, half and three quarters along a stroke drawn in the workspace's `frame`.
+    @MainActor
+    private func assertInkUnder(_ stroke: (CGVector, CGVector), in frame: CGRect, stroke number: Int) {
+        let points = [0.25, 0.5, 0.75].map { along in
+            CGPoint(x: frame.minX + frame.width * (stroke.0.dx + (stroke.1.dx - stroke.0.dx) * along),
+                    y: frame.minY + frame.height * (stroke.0.dy + (stroke.1.dy - stroke.0.dy) * along))
         }
-        XCTAssertTrue(row.waitForExistence(timeout: 3), "\(name) is in the index")
-        row.tap()
-        XCTAssertTrue(index.waitForNonExistence(timeout: 5))
-        XCTAssertTrue(waitForLabel(binderTitle(name), of: app.buttons["binder-title"], timeout: 5))
+        var missing: [CGPoint] = []
+        let drawn = predicateWait(timeout: 3) {
+            let shot = XCUIScreen.main.screenshot().image
+            missing = points.filter { !self.hasInk(near: $0, in: shot, radius: 10) }
+            return missing.isEmpty
+        }
+        XCTAssertTrue(drawn, "stroke \(number): no ink under the finger at \(missing)")
     }
 }
