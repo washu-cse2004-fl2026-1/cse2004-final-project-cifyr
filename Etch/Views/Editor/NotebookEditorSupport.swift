@@ -159,6 +159,57 @@ struct WorkspaceAccessibilityValue: ViewModifier {
     }
 }
 
+// Keeps an object for a view's lifetime, made once as a @StateObject is, without watching it: it publishes nothing, so
+// the object's own changes re-render only the views that observe it directly.
+@MainActor
+final class Unwatched<Object: AnyObject>: ObservableObject {
+    let object: Object
+
+    init(_ object: Object) {
+        self.object = object
+    }
+}
+
+// A circled "text": what's typed here is written on the page in the writer's hand. Watches the session so the editor
+// doesn't have to.
+struct TypingAlert: ViewModifier {
+    @ObservedObject var session: InkGestureSession
+    @State private var text = ""
+
+    func body(content: Content) -> some View {
+        content.alert("Write in your hand", isPresented: Binding(
+            get: { session.typing != nil },
+            set: { shown in if !shown, session.typing != nil { session.finishTyping(nil) } }
+        )) {
+            TextField("Type what to write", text: $text)
+                .accessibilityIdentifier("type-text-field")
+            Button("Write") {
+                session.finishTyping(text)
+                text = ""
+            }
+            .accessibilityIdentifier("type-text-write")
+            Button("Cancel", role: .cancel) {
+                session.finishTyping(nil)
+                text = ""
+            }
+        }
+    }
+}
+
+// Hands each finished gesture to the tour, watching the session so the editor doesn't have to.
+struct GestureMilestoneWatcher: View {
+    @ObservedObject var session: InkGestureSession
+    let onMilestone: (InkGestureMilestoneEvent) -> Void
+
+    var body: some View {
+        Color.clear
+            .accessibilityHidden(true)
+            .onChange(of: session.milestone) { _, event in
+                if let event { onMilestone(event) }
+            }
+    }
+}
+
 // Hands each new rejection to the tour without the editor observing it, so a rejected loop doesn't re-render the editor.
 struct GestureRejectionWatcher: View {
     @ObservedObject var state: GestureRejectionState
