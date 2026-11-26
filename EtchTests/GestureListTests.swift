@@ -233,15 +233,6 @@ struct PlainLinesStayInkTests {
 // "I want to be able to quickly wiggle for like .5 s to erase if fast enough".
 @MainActor
 struct QuickWiggleEraseTests {
-    // `passes` up-and-down passes `amplitude` tall moving right across `width`, drawn in `duration` seconds.
-    static func wiggle(at origin: CGPoint, passes: Int, amplitude: CGFloat, width: CGFloat, duration: TimeInterval, start: Date = Date()) -> PKStroke {
-        let points = (0...passes).map { index in
-            CGPoint(x: origin.x + width * CGFloat(index) / CGFloat(passes), y: origin.y + (index % 2 == 0 ? 0 : amplitude))
-        }
-        let length = points.pathLength
-        return InkGestureSynthesizer.polyline(points, start: start, pointsPerSecond: length / CGFloat(duration))
-    }
-
     private func wordToErase(_ harness: GestureHarness) -> (word: [PKStroke], keep: [PKStroke]) {
         let word = InkGestureSynthesizer.handwriting("note", origin: CGPoint(x: 100, y: 600))
         let keep = InkGestureSynthesizer.handwriting("keep", origin: CGPoint(x: 100, y: 800))
@@ -255,7 +246,7 @@ struct QuickWiggleEraseTests {
         let harness = GestureHarness()
         let (word, keep) = wordToErase(harness)
         let bounds = word.renderBounds
-        harness.pencil([Self.wiggle(at: CGPoint(x: bounds.minX - 4, y: bounds.minY - 6), passes: passes, amplitude: bounds.height + 12, width: bounds.width + 8, duration: 0.5)])
+        harness.pencil([InkGestureSynthesizer.wiggle(at: CGPoint(x: bounds.minX - 4, y: bounds.minY - 6), passes: passes, amplitude: bounds.height + 12, width: bounds.width + 8, duration: 0.5)])
         #expect(Set(harness.drawing.strokes.map(\.id)) == Set(keep.map(\.id)), "the word and the wiggle are gone, without a hold")
         harness.history.undo()
         #expect(harness.drawing.strokes.count == word.count + keep.count)
@@ -266,7 +257,7 @@ struct QuickWiggleEraseTests {
         let harness = GestureHarness()
         let (word, keep) = wordToErase(harness)
         let bounds = word.renderBounds
-        harness.pencil([Self.wiggle(at: CGPoint(x: bounds.minX - 4, y: bounds.minY - 6), passes: 6, amplitude: bounds.height + 12, width: bounds.width + 8, duration: 1.6)])
+        harness.pencil([InkGestureSynthesizer.wiggle(at: CGPoint(x: bounds.minX - 4, y: bounds.minY - 6), passes: 6, amplitude: bounds.height + 12, width: bounds.width + 8, duration: 1.6)])
         harness.session.flushDeferred()
         #expect(harness.drawing.strokes.count == word.count + keep.count + 1)
     }
@@ -688,12 +679,6 @@ struct CheckboxTests {
         CGPoint(x: 100, y: 398), CGPoint(x: 126, y: 399), CGPoint(x: 125, y: 424), CGPoint(x: 101, y: 423), CGPoint(x: 100, y: 401)
     ])
 
-    static func tick(in box: CGRect, start: Date = Date()) -> PKStroke {
-        InkGestureSynthesizer.polyline([
-            CGPoint(x: box.minX + 4, y: box.midY), CGPoint(x: box.minX + 10, y: box.maxY - 3), CGPoint(x: box.maxX + 4, y: box.minY - 8)
-        ], start: start, pointsPerSecond: 300)
-    }
-
     private func checklist(_ harness: GestureHarness, item: String = "buy milk", color: UIColor = .systemBlue) -> (box: PKStroke, words: [PKStroke]) {
         let words = InkGestureSynthesizer.handwriting(item, origin: CGPoint(x: 142, y: 420)).map {
             PKStroke(ink: PKInk(.pen, color: color), path: $0.path, transform: $0.transform)
@@ -707,7 +692,7 @@ struct CheckboxTests {
         let harness = GestureHarness()
         let (box, words) = checklist(harness)
         let before = harness.drawing.strokes.map(\.id)
-        let tick = Self.tick(in: box.renderBounds)
+        let tick = InkGestureSynthesizer.tick(in: box.renderBounds)
         harness.pencil([tick])
         #expect(harness.drawing.strokes.count == before.count + 2, "the tick and a strike")
         let strike = try #require(harness.drawing.strokes.last)
@@ -729,7 +714,7 @@ struct CheckboxTests {
         let harness = GestureHarness()
         let (box, words) = checklist(harness)
         let before = harness.drawing.strokes.map(\.id)
-        harness.pencil([Self.tick(in: box.renderBounds)])
+        harness.pencil([InkGestureSynthesizer.tick(in: box.renderBounds)])
         #expect(harness.drawing.strokes.count == before.count + 2)
         let ticked = harness.drawing.strokes.map(\.id)
         let center = CGPoint(x: box.renderBounds.midX, y: box.renderBounds.midY)
@@ -752,10 +737,10 @@ struct CheckboxTests {
         let harness = GestureHarness()
         let (box, _) = checklist(harness)
         let before = harness.drawing.strokes.map(\.id)
-        let tick = Self.tick(in: box.renderBounds)
+        let tick = InkGestureSynthesizer.tick(in: box.renderBounds)
         harness.pencil([tick])
         let bounds = tick.renderBounds
-        harness.pencil([QuickWiggleEraseTests.wiggle(at: CGPoint(x: bounds.minX - 4, y: bounds.minY - 6), passes: 7,
+        harness.pencil([InkGestureSynthesizer.wiggle(at: CGPoint(x: bounds.minX - 4, y: bounds.minY - 6), passes: 7,
                                                      amplitude: bounds.height + 12, width: bounds.width + 8, duration: 0.5)])
         harness.session.flushDeferred()
         let left = Set(harness.drawing.strokes.map(\.id))
@@ -770,7 +755,7 @@ struct CheckboxTests {
         let second = InkGestureSynthesizer.handwriting("call mom", origin: CGPoint(x: 142, y: 480))
         harness.pencil([lower] + second)
         harness.session.flushDeferred()
-        harness.pencil([Self.tick(in: lower.renderBounds)])
+        harness.pencil([InkGestureSynthesizer.tick(in: lower.renderBounds)])
         let strike = try #require(harness.drawing.strokes.last)
         let struck = strike.renderBounds
         #expect(struck.intersects(second.renderBounds))
@@ -783,7 +768,7 @@ struct CheckboxTests {
         let words = InkGestureSynthesizer.handwriting("buy milk", origin: CGPoint(x: 142, y: 420))
         harness.pencil(words)
         harness.session.flushDeferred()
-        let tick = Self.tick(in: CGRect(x: 100, y: 398, width: 26, height: 26))
+        let tick = InkGestureSynthesizer.tick(in: CGRect(x: 100, y: 398, width: 26, height: 26))
         harness.pencil([tick])
         harness.session.flushDeferred()
         #expect(harness.drawing.strokes.count == words.count + 1)
@@ -793,7 +778,7 @@ struct CheckboxTests {
         let harness = GestureHarness()
         harness.pencil([Self.box])
         harness.session.flushDeferred()
-        harness.pencil([Self.tick(in: Self.box.renderBounds)])
+        harness.pencil([InkGestureSynthesizer.tick(in: Self.box.renderBounds)])
         harness.session.flushDeferred()
         #expect(harness.drawing.strokes.count == 2)
     }
@@ -801,9 +786,9 @@ struct CheckboxTests {
     @Test func aStruckLineIsntStruckAgain() async throws {
         let harness = GestureHarness()
         let (box, _) = checklist(harness)
-        harness.pencil([Self.tick(in: box.renderBounds)])
+        harness.pencil([InkGestureSynthesizer.tick(in: box.renderBounds)])
         let count = harness.drawing.strokes.count
-        harness.pencil([Self.tick(in: box.renderBounds, start: Date().addingTimeInterval(2))])
+        harness.pencil([InkGestureSynthesizer.tick(in: box.renderBounds, start: Date().addingTimeInterval(2))])
         harness.session.flushDeferred()
         #expect(harness.drawing.strokes.count == count + 1, "only the second tick lands")
     }

@@ -4,7 +4,7 @@ import Testing
 @testable import Etch
 
 // The Gemini reader sends the same prompt and schema as the others and turns Google's replies and refusals into
-// readings or statuses the writer can act on. The live check runs only with ETCH_GEMINI_KEY set.
+// readings or statuses the writer can act on. The live checks are in EtchLiveTests.
 struct GeminiMathReaderTests {
     private static let png = OllamaMathReader.blankPicture
 
@@ -81,53 +81,7 @@ struct GeminiMathReaderTests {
     @Test func geminiReadsAheadOfTheTapButClaudeWaits() {
         #expect(MathEngine.gemini.readsAhead && MathEngine.ollama.readsAhead && !MathEngine.claude.readsAhead)
     }
-
-    // The writer's 22 real "=" attempts through the whole path, graded like the Ollama run. Pass the key as
-    // TEST_RUNNER_ETCH_GEMINI_KEY; it's never printed.
-    @MainActor @Test(.enabled(if: ProcessInfo.processInfo.environment["ETCH_GEMINI_KEY"] != nil), .timeLimit(.minutes(30)))
-    func writerAttemptsThroughGemini() async throws {
-        let environment = ProcessInfo.processInfo.environment
-        let model = environment["ETCH_GEMINI_MODEL"].flatMap { $0.isEmpty ? nil : $0 } ?? GeminiMathReader.defaultModel
-        let endpoint = environment["ETCH_GEMINI_URL"].flatMap(URL.init(string:)) ?? GeminiMathReader.baseURL
-        let reader = GeminiMathReader(model: model, key: try #require(environment["ETCH_GEMINI_KEY"]), endpoint: endpoint)
-        let bundle = Bundle(for: GeminiFixtureMarker.self)
-        let list = try #require(bundle.url(forResource: "ipad-attempts", withExtension: "json"))
-        let attempts = try JSONDecoder().decode([WriterAttemptsLiveTests.Attempt].self, from: Data(contentsOf: list)).filter { $0.expected != nil }
-        var right = 0, wrong: [String] = [], other: [String] = []
-        for attempt in attempts {
-            let file = try #require(bundle.url(forResource: "ipad-\(attempt.name)", withExtension: "drawing"))
-            let strokes = try PKDrawing(data: Data(contentsOf: file)).strokes.sorted { $0.path.creationDate < $1.path.creationDate }
-            let records = strokes.map(InkGestureSession.record(for:))
-            let equals = Array(records.suffix(2))
-            guard let region = MathRegion.region(leftOf: equals.reduce(CGRect.null) { $0.union($1.bounds) },
-                                                 equalsStrokes: equals, in: Array(records.dropLast(2))) else { other.append(attempt.name); continue }
-            let ids = Set(region.strokes.map(\.id))
-            let started = ContinuousClock.now
-            let result = await MathSolver.solve(strokes: strokes.filter { ids.contains(InkGestureSession.record(for: $0).id) }, region: region,
-                                                reader: { try await reader.read(image: $0, hint: $1) }, secondLook: false,
-                                                transcribe: MathLiveSuiteTests.transcriber(environment))
-            let took = ContinuousClock.now - started
-            switch result {
-            case .answer(let lines, let reading):
-                let offered = lines.map { $0.replacingOccurrences(of: " " + MathSolver.unsureMark, with: "") }
-                if MathLiveSuiteTests.grade(offered, against: attempt.expected ?? []) {
-                    right += 1
-                    print("ETCH-GEMINI RIGHT \(attempt.name) \(attempt.problem ?? "") -> \(lines.joined(separator: "; ")) in \(took)")
-                } else {
-                    if !(lines.last?.hasSuffix(MathSolver.unsureMark) ?? false) { wrong.append(attempt.name) }
-                    print("ETCH-GEMINI WRONG \(attempt.name) \(attempt.problem ?? "") read \(reading.plainProblem ?? reading.latex) -> \(lines.joined(separator: "; ")) in \(took)")
-                }
-            case .noAnswer(let status, _):
-                other.append(attempt.name)
-                print("ETCH-GEMINI MISS  \(attempt.name) \(attempt.problem ?? "") -> \(status ?? "quiet") in \(took)")
-            }
-        }
-        print("ETCH-GEMINI \(model): \(right) right, \(wrong.count) unmarked wrong \(wrong), \(other.count) missed \(other)")
-        #expect(wrong.isEmpty)
-    }
 }
-
-private final class GeminiFixtureMarker {}
 
 // A key copied into the container from the Mac becomes the Gemini key, and the file doesn't linger.
 struct DroppedGeminiKeyTests {
@@ -301,37 +255,5 @@ struct GeminiRaceTests {
         let reading = try await reader().read(image: OllamaMathReader.blankPicture, hint: .equals)
         #expect(!reading.readable)
         #expect(ContinuousClock.now - started < .seconds(2))
-    }
-}
-
-// Circled math through the whole path with the real Gemini (the race included): handwriting synthesized on the page,
-// circled, solved. TEST_RUNNER_ETCH_GEMINI_KEY as for the writer's attempts.
-@MainActor
-@Suite(.serialized, .enabled(if: ProcessInfo.processInfo.environment["ETCH_GEMINI_KEY"] != nil))
-struct GeminiCircledLiveTests {
-    @Test(arguments: [
-        ("3x+2=8", ["x = 2"]),
-        ("2x=10", ["x = 5"]),
-        ("x+7=12", ["x = 5"]),
-        ("5x-3=12", ["x = 3"]),
-        ("3+4", ["7"]),
-        ("12x7", ["84"]),
-    ])
-    func circledMath(text: String, expected: [String]) async throws {
-        let key = try #require(ProcessInfo.processInfo.environment["ETCH_GEMINI_KEY"])
-        let reader = GeminiMathReader(key: key)
-        let strokes = InkGestureSynthesizer.handwriting(text, origin: CGPoint(x: 100, y: 300), style: .init(xHeight: 24))
-        let records = strokes.map(InkGestureSession.record(for:))
-        let region = MathRegion.Region(request: .circled, strokes: records, problem: records)
-        let started = ContinuousClock.now
-        let result = await MathSolver.solve(strokes: strokes, region: region, reader: { try await reader.read(image: $0, hint: $1) },
-                                            secondLook: false, transcribe: nil)
-        let took = ContinuousClock.now - started
-        guard case .answer(let lines, let reading) = result else {
-            Issue.record("\(text): no answer (\(result)) in \(took)")
-            return
-        }
-        print("ETCH-CIRCLED \(text) read \(reading.plainProblem ?? reading.latex) -> \(lines.joined(separator: "; ")) in \(took)")
-        #expect(MathLiveSuiteTests.grade(lines, against: expected), "\(text): \(lines)")
     }
 }

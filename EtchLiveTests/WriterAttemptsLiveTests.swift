@@ -3,8 +3,9 @@ import Testing
 @testable import Etch
 
 // The writer's own "=" attempts from their iPad, cut from their pages as they stood when the "=" was offered, through
-// the notebook's whole path against Ollama (skipped unless ETCH_OLLAMA_URL is set) and graded against the answer read
-// off the picture by hand. Harder than the synthesized suite: real strokes, real zoom, the writer's ink and pen width.
+// the notebook's whole path against the reader ETCH_LIVE_READER picks (Ollama, or Gemini when it's "gemini"; skipped
+// unless that reader is configured) and graded against the answer read off the picture by hand. Harder than the
+// synthesized suite: real strokes, real zoom, the writer's ink and pen width.
 @MainActor
 struct WriterAttemptsLiveTests {
     struct Attempt: Codable {
@@ -46,37 +47,32 @@ struct WriterAttemptsLiveTests {
             .sorted { $0.path.creationDate < $1.path.creationDate }
     }
 
-    @Test(.enabled(if: ProcessInfo.processInfo.environment["ETCH_OLLAMA_URL"] != nil), .timeLimit(.minutes(60)))
+    // TEST_RUNNER_ETCH_OLLAMA_URL (and _TOKEN, _MODEL) for Ollama; TEST_RUNNER_ETCH_LIVE_READER=gemini with
+    // TEST_RUNNER_ETCH_GEMINI_KEY for Gemini, whose key is never printed. ETCH_LIVE_ONLY=<name>|<name> picks attempts.
+    @Test(.enabled(if: LiveEnv.hasReader), .timeLimit(.minutes(60)))
     func writerAttemptsThroughTheReader() async throws {
-        let environment = ProcessInfo.processInfo.environment
-        let url = try #require(MathEngine.normalizedURL(environment["ETCH_OLLAMA_URL"] ?? "") ?? URL(string: environment["ETCH_OLLAMA_URL"] ?? ""))
-        let model = environment["ETCH_OLLAMA_MODEL"].flatMap { $0.isEmpty ? nil : $0 } ?? OllamaMathReader.defaultModel
-        let reader = OllamaMathReader(server: .init(baseURL: url, model: model, token: environment["ETCH_OLLAMA_TOKEN"]))
-        let bundle = Bundle(for: AttemptFixtureMarker.self)
-        let list = try #require(bundle.url(forResource: "ipad-attempts", withExtension: "json"))
-        let attempts = try JSONDecoder().decode([Attempt].self, from: Data(contentsOf: list)).filter { $0.expected != nil }
+        let environment = LiveEnv.environment
+        let (model, reader) = try LiveEnv.reader()
+        // Gemini's runs skip the second look by default, as the live suite's do, to stay under the free tier.
+        let secondLook = environment["ETCH_SECOND_LOOK"].map { $0 != "0" } ?? !LiveEnv.usesGemini
+        let attempts = try Fixture.json("ipad-attempts", as: [Attempt].self).filter { $0.expected != nil }
         let only = environment["ETCH_LIVE_ONLY"]
         var right = 0, wrong: [String] = [], refused: [String] = [], unsure: [String] = []
         for attempt in attempts where only.map({ $0.split(separator: "|").contains { attempt.name.contains($0) } }) ?? true {
             let expected = attempt.expected ?? []
-            let file = try #require(bundle.url(forResource: "ipad-\(attempt.name)", withExtension: "drawing"))
-            let strokes = try PKDrawing(data: Data(contentsOf: file)).strokes.sorted { $0.path.creationDate < $1.path.creationDate }
-            let records = strokes.map(InkGestureSession.record(for:))
-            let equals = Array(records.suffix(2))
-            guard let region = MathRegion.region(leftOf: equals.reduce(CGRect.null) { $0.union($1.bounds) },
-                                                 equalsStrokes: equals, in: Array(records.dropLast(2))) else {
+            let strokes = try Fixture.strokes("ipad-\(attempt.name)")
+            guard let region = EqualsFixture.region(of: strokes) else {
                 refused.append(attempt.name)
                 print("ETCH-ATTEMPT MISS  \(attempt.name) \(attempt.problem ?? ""): no region before the =")
                 continue
             }
-            let ids = Set(region.strokes.map { $0.id })
             let started = ContinuousClock.now
             let result = await MathSolver.solve(
-                strokes: strokes.filter { ids.contains(InkGestureSession.record(for: $0).id) },
+                strokes: EqualsFixture.strokes(of: region, in: strokes),
                 region: region,
-                reader: { try await reader.read(image: $0, hint: $1) },
-                secondLook: environment["ETCH_SECOND_LOOK"] != "0",
-                transcribe: MathLiveSuiteTests.transcriber(environment)
+                reader: reader,
+                secondLook: secondLook,
+                transcribe: MathGrading.transcriber(environment)
             )
             let took = ContinuousClock.now - started
             switch result {
@@ -84,7 +80,7 @@ struct WriterAttemptsLiveTests {
                 let read = reading.plainProblem ?? reading.latex
                 let marked = offered.last?.hasSuffix(" ?") == true
                 let plain = marked ? Array(offered.dropLast()) + [String(offered.last!.dropLast(2))] : offered
-                if !expected.isEmpty, MathLiveSuiteTests.grade(plain, against: expected) {
+                if !expected.isEmpty, MathGrading.grade(plain, against: expected) {
                     if marked { unsure.append(attempt.name) } else { right += 1 }
                     print("ETCH-ATTEMPT \(marked ? "RIGHT?" : "RIGHT ") \(attempt.name) \(attempt.problem ?? "") read \(read) -> \(offered.joined(separator: "; ")) in \(took)")
                 } else if marked {
@@ -103,5 +99,3 @@ struct WriterAttemptsLiveTests {
         #expect(wrong.isEmpty, "unmarked answers that don't match the writing: \(wrong)")
     }
 }
-
-private final class AttemptFixtureMarker {}

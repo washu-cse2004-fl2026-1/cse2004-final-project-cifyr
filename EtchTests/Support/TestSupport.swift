@@ -177,6 +177,26 @@ enum Fixture {
     }
 }
 
+// MARK: Strokes
+
+extension InkGestureSynthesizer {
+    // `passes` up-and-down passes `amplitude` tall moving right across `width`, drawn in `duration` seconds.
+    static func wiggle(at origin: CGPoint, passes: Int, amplitude: CGFloat, width: CGFloat, duration: TimeInterval,
+                       start: Date = Date()) -> PKStroke {
+        let points = (0...passes).map { index in
+            CGPoint(x: origin.x + width * CGFloat(index) / CGFloat(passes), y: origin.y + (index % 2 == 0 ? 0 : amplitude))
+        }
+        return polyline(points, start: start, pointsPerSecond: points.pathLength / CGFloat(duration))
+    }
+
+    // A checkmark from the box's left middle, past its top-right corner.
+    static func tick(in box: CGRect, start: Date = Date()) -> PKStroke {
+        polyline([
+            CGPoint(x: box.minX + 4, y: box.midY), CGPoint(x: box.minX + 10, y: box.maxY - 3), CGPoint(x: box.maxX + 4, y: box.minY - 8)
+        ], start: start, pointsPerSecond: 300)
+    }
+}
+
 // A problem as the writer's "=" cuts it out: the last two strokes are the "=", and MathRegion finds what's left of it.
 @MainActor
 enum EqualsFixture {
