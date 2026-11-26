@@ -77,6 +77,7 @@
 		3EB440DE851221C717EF67D1 /* ipad-attempt-02.drawing in Resources */ = {isa = PBXBuildFile; fileRef = C50D0750F6FEC8334CE76E20 /* ipad-attempt-02.drawing */; };
 		3ED069BC669E3CD860F5B267 /* HandwrittenText.swift in Sources */ = {isa = PBXBuildFile; fileRef = 56EADEDE3A033B7BB6C1B97E /* HandwrittenText.swift */; };
 		3EDA8C6CE90C67FC88EE17BC /* GeminiMathReaderTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 893C35920057EFB9FA0CE2AF /* GeminiMathReaderTests.swift */; };
+		3F4E5596BAA9AB3A893EC428 /* FileSyncRemote.swift in Sources */ = {isa = PBXBuildFile; fileRef = ADDE0EDFDC02E998D4667FB2 /* FileSyncRemote.swift */; };
 		40D18B5D303AD16956CB51B1 /* SettingsSyncStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = C90D68E0F1D00C68AAFD8629 /* SettingsSyncStore.swift */; };
 		421472ED2CEC13F581DD071A /* MathVerifier+Matrices.swift in Sources */ = {isa = PBXBuildFile; fileRef = C41B2E7D1675A61F2B3BDB9A /* MathVerifier+Matrices.swift */; };
 		4447489263AC0FE4FCDA0647 /* EraseAndPenTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 649B6769A89A4FD064E88A21 /* EraseAndPenTests.swift */; };
@@ -457,6 +458,7 @@
 		AA54A77B1D7EF297683C08ED /* LearnerStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LearnerStore.swift; sourceTree = "<group>"; };
 		ABFE190FD603CA7013C137C7 /* ipad-attempt-06.drawing */ = {isa = PBXFileReference; path = "ipad-attempt-06.drawing"; sourceTree = "<group>"; };
 		ACFDE1143A4F75B5BD79DC60 /* Etch.app */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.application; path = Etch.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		ADDE0EDFDC02E998D4667FB2 /* FileSyncRemote.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FileSyncRemote.swift; sourceTree = "<group>"; };
 		AE0D56DA7B1B19E09ECBD701 /* GraphiteMotion.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GraphiteMotion.swift; sourceTree = "<group>"; };
 		AED194E2962B067B2654F243 /* InkGestureSession+DevNotes.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "InkGestureSession+DevNotes.swift"; sourceTree = "<group>"; };
 		AED81619C9EBB7CD552693E5 /* LiveSession.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LiveSession.swift; sourceTree = "<group>"; };
@@ -938,6 +940,7 @@
 				99E4E718FC987CBF45F2906E /* EtchAccountTests.swift */,
 				90460368CAB34EF68736B6FB /* EtchSettingsTests.swift */,
 				977A17128C28A6F8BC274B10 /* EventLogTests.swift */,
+				ADDE0EDFDC02E998D4667FB2 /* FileSyncRemote.swift */,
 				893C35920057EFB9FA0CE2AF /* GeminiMathReaderTests.swift */,
 				1131526065615D4804F864CA /* GestureListTests.swift */,
 				399C3D7487AE090B959589E4 /* GestureTourTests.swift */,
@@ -1329,6 +1332,7 @@
 				E4602156B43595E0D07820A8 /* EtchAccountTests.swift in Sources */,
 				6E9C8D5C839CD3D0C6E27428 /* EtchSettingsTests.swift in Sources */,
 				6264FDFDDC29F0FF34344321 /* EventLogTests.swift in Sources */,
+				3F4E5596BAA9AB3A893EC428 /* FileSyncRemote.swift in Sources */,
 				3EDA8C6CE90C67FC88EE17BC /* GeminiMathReaderTests.swift in Sources */,
 				16FF2CE580AA03D9BB528402 /* GestureListTests.swift in Sources */,
 				B04B605B033139390EB3D6A8 /* GestureTourTests.swift in Sources */,

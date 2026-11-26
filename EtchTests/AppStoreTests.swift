@@ -19,6 +19,34 @@ struct AppStoreTests {
         #expect(store.selectedNotebook?.lastOpenedAt != nil)
     }
 
+    // Each library write used to wake sync, so applying a round's merge, or opening a notebook, scheduled a round that
+    // found nothing; and opening wrote library.json twice when ink was waiting.
+    @Test func onlyChangesSyncCanSendWakeIt() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        let store = AppStore(repository: NoteRepository(rootURL: root))
+        await store.load()
+        var changes = 0
+        store.onLocalChange = { changes += 1 }
+        let id = try #require(await store.createNotebook(name: "Biology"))
+        #expect(changes == 1)
+        await store.openNotebook(id: id)
+        #expect(changes == 1, "the open time never syncs")
+
+        var merged = store.library
+        let index = try #require(merged.notebooks.firstIndex { $0.id == id })
+        merged.notebooks[index].name = "Cells"
+        _ = try await store.applySyncedLibrary(expected: store.library, merged: merged, touched: [], reloadOpenNotebook: false)
+        #expect(store.selectedNotebook?.name == "Cells")
+        #expect(changes == 1, "sync's own merge has nothing to send back")
+
+        let page = try #require(store.selectedNotebook?.pages.first?.id)
+        store.scheduleDrawingSave(notebookID: id, pageID: page, drawing: PKDrawing(strokes: InkGestureSynthesizer.handwriting("hi", origin: CGPoint(x: 80, y: 120))))
+        let quickNotes = try #require(store.library.notebooks.first(where: \.isQuickNote)?.id)
+        changes = 0
+        await store.openNotebook(id: quickNotes)
+        #expect(changes == 2, "the page's save and one library write recording it with the open time")
+    }
+
     // No home screen: a launch goes back to the notebook open last, never a second Quick Notes.
     @Test func aLaunchReopensTheLastNotebookAndMakesNoSecondQuickNotes() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)

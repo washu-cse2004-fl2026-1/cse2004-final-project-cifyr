@@ -12,6 +12,7 @@ actor MemoryLocal: SyncLocal {
     private(set) var drawings: [String: (data: Data, stamp: FileStamp)] = [:]
     private(set) var assets: [UUID: [String: Data]] = [:]
     private(set) var reloadedOpenNotebook = 0
+    private(set) var commits = 0
     var pendingInk: Set<String> = []
     // Ink the writer saves to a page right after sync writes it, before the round ends.
     var savedRightAfterPull: [String: Data] = [:]
@@ -81,6 +82,7 @@ actor MemoryLocal: SyncLocal {
     }
 
     func commit(expected: LibrarySnapshot, merged: LibrarySnapshot, touched: Set<UUID>, reloadOpenNotebook: Bool) async throws -> Set<UUID> {
+        commits += 1
         if let editDuringRound {
             self.editDuringRound = nil
             editDuringRound(&library)
@@ -235,6 +237,29 @@ struct SyncEngineTests {
         let againA = try await a.sync()
         let againB = try await b.sync()
         #expect(againA.pushed + againA.pulled + againB.pushed + againB.pulled == 0, "settled: nothing moves twice")
+    }
+
+    // A commit rewrites library.json, which wakes sync for another round: a round that found nothing new mustn't.
+    @Test func aRoundThatChangesNothingCommitsNothing() async throws {
+        let remote = MemoryRemote()
+        let notebook = Notebook.make(name: "Biology", now: day)
+        let a = SyncDevice("A", remote, LibrarySnapshot(notebooks: [notebook]))
+        await a.local.draw(ink("cells"), notebookID: notebook.id, pageID: notebook.pages[0].id)
+        try await a.sync()
+        let b = SyncDevice("B", remote)
+        try await b.sync()
+        let (settledA, settledB) = (await a.local.commits, await b.local.commits)
+
+        try await a.sync()
+        try await b.sync()
+        #expect(await a.local.commits == settledA)
+        #expect(await b.local.commits == settledB)
+
+        await a.local.edit { $0.notebooks[0].name = "Cells" }
+        try await a.sync()
+        try await b.sync()
+        #expect(await b.local.commits == settledB + 1, "a change from elsewhere is still committed")
+        #expect(await b.notebook(notebook.id)?.name == "Cells")
     }
 
     @Test func editsToDifferentPagesMergeWithoutConflict() async throws {

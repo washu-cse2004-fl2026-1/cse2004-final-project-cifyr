@@ -54,7 +54,7 @@ enum SyncAccountStatus: Equatable, Sendable {
 struct RemoteFile: Equatable, Sendable {
     let path: String
     let stamp: FileStamp?
-    // False while iCloud holds only a placeholder, or a copy older than the newest one it knows of.
+    // False while the remote holds only a placeholder, or a copy older than the newest one it knows of.
     let isDownloaded: Bool
     let hasConflictVersions: Bool
 }
@@ -133,7 +133,7 @@ enum SyncCoding {
 enum SyncError: LocalizedError {
     case libraryNotReady
     case noAccount
-    case iCloudUnavailable(String)
+    case serverUnavailable(String)
     case unreadableRemote(path: String, underlying: Error)
     case notDownloaded(path: String)
     case tooManyLocalDeletions(missing: Int, synced: Int)
@@ -145,14 +145,14 @@ enum SyncError: LocalizedError {
             "The library isn't open yet, or couldn't be read, so nothing was synced."
         case .noAccount:
             "Sign in with Google in Etch's settings to sync notebooks."
-        case .iCloudUnavailable(let reason):
+        case .serverUnavailable(let reason):
             reason
         case .unreadableRemote(let path, let underlying):
-            "Couldn't read \(path) from iCloud: \(underlying.localizedDescription)"
+            "Couldn't read \(path) from Etch's server: \(underlying.localizedDescription)"
         case .notDownloaded(let path):
-            "\(path) hasn't downloaded from iCloud yet."
+            "\(path) hasn't downloaded from Etch's server yet."
         case .tooManyLocalDeletions(let missing, let synced):
-            "\(missing) of \(synced) synced notebooks are missing on this iPad. Sync paused rather than delete them from iCloud."
+            "\(missing) of \(synced) synced notebooks are missing on this iPad. Sync paused rather than delete them from Etch's server."
         case .unsafeFilename(let name):
             "Skipped a file with an unsafe name: \(name)"
         }

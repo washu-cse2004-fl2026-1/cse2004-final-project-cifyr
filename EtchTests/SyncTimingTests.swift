@@ -15,14 +15,14 @@ struct SyncTimingTests {
     }
 
     private func makeController(remote: MemoryRemote, version: ServerVersion, poll: Duration = .milliseconds(40),
-                                fullRound: TimeInterval = 3600) throws -> (SyncController, MemoryLocal) {
+                                fullRound: TimeInterval = 3600, maxEditWait: Duration = .milliseconds(300)) throws -> (SyncController, MemoryLocal) {
         let defaults = try #require(UserDefaults(suiteName: "SyncTimingTests-\(UUID().uuidString)"))
         let local = MemoryLocal(LibrarySnapshot(notebooks: [Notebook.make(name: "Mine", now: Date(timeIntervalSince1970: 1_790_000_000))]))
         let engine = SyncEngine(local: local, remote: remote,
                                 stateStore: SyncStateStore(url: FileManager.default.temporaryDirectory.appendingPathComponent("timing-\(UUID().uuidString)/state.json")),
                                 deviceName: "Test")
         let controller = SyncController(engine: engine, defaults: defaults, periodicInterval: poll,
-                                        libraryVersion: { await version.read() }, fullRoundInterval: fullRound, editDelay: .milliseconds(60))
+                                        libraryVersion: { await version.read() }, fullRoundInterval: fullRound, maxEditWait: maxEditWait)
         return (controller, local)
     }
 
@@ -32,13 +32,10 @@ struct SyncTimingTests {
 
     // Found in review (2026-11-23): writing without a pause sent nothing until the writer stopped.
     @Test func writingWithoutAPauseStillSendsEveryFewSeconds() {
-        let wait = { (waited: TimeInterval) in
-            SyncController.editWait(editDelay: .seconds(8), maxEditWait: .seconds(4), waited: waited)
-        }
+        let wait = { (waited: TimeInterval) in SyncController.editWait(maxEditWait: .seconds(4), waited: waited) }
         #expect(wait(0) == .seconds(4), "the first edit waits no longer than the cap")
         #expect(wait(3) == .seconds(1), "a later one doesn't push the round further off")
         #expect(wait(10) == .zero)
-        #expect(SyncController.editWait(editDelay: .seconds(1), maxEditWait: .seconds(4), waited: 0) == .seconds(1))
     }
 
     @Test func aBurstOfEditsIsOneRound() async throws {
@@ -54,7 +51,7 @@ struct SyncTimingTests {
             try await Task.sleep(for: .milliseconds(10))
         }
         #expect(await remote.listings == afterLaunch, "nothing goes up while the writer is still writing")
-        try await Task.sleep(for: .milliseconds(200))
+        try await Task.sleep(for: .milliseconds(400))
         try await settle(controller)
         #expect(await remote.listings == afterLaunch + 1, "the burst is one round")
     }

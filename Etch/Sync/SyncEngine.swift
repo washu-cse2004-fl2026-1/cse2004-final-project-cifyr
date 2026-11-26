@@ -8,7 +8,7 @@ struct SyncReport: Equatable, Sendable {
     var deletedHere: [UUID] = []
     var deletedInCloud: [UUID] = []
     var waitingForDownload: Set<String> = []
-    // The open notebook, when a change in iCloud waits for a safe point (launch, leaving or returning to the app): its
+    // The open notebook, when a change on the server waits for a safe point (launch, leaving or returning to the app): its
     // deletion, or a page changed on both sides that can't merge.
     var heldOpenNotebook: UUID?
     // Notebooks and folders edited while the sync ran; merged again next time.
@@ -144,11 +144,11 @@ actor SyncEngine {
         case .available:
             break
         case .noAccount:
-            logger.notice("Sync round skipped: no iCloud account on this iPad")
+            logger.notice("Sync round skipped: not signed in")
             throw SyncError.noAccount
         case .unavailable(let reason):
-            logger.error("Sync round skipped: iCloud unavailable: \(reason, privacy: .public)")
-            throw SyncError.iCloudUnavailable(reason)
+            logger.error("Sync round skipped: server unavailable: \(reason, privacy: .public)")
+            throw SyncError.serverUnavailable(reason)
         }
 
         let taken = try await local.snapshot(flushingInk: safePoint)
@@ -162,7 +162,7 @@ actor SyncEngine {
         do {
             listing = Listing(try await remote.listFiles())
         } catch {
-            logger.error("Sync round stopped: listing iCloud files failed: \(String(reflecting: error), privacy: .public)")
+            logger.error("Sync round stopped: listing server files failed: \(String(reflecting: error), privacy: .public)")
             throw error
         }
         logger.info("Sync sees \(snapshot.library.notebooks.count) local notebooks, \(snapshot.library.folders.count) local folders, \(listing.notebookIDs.count) cloud notebooks, \(listing.folderIDs.count) cloud folders, \(listing.files.count) cloud files; base has \(state.notebooks.count) notebooks")
@@ -180,7 +180,7 @@ actor SyncEngine {
 
         let cloudDeletes = notebookPlans.filter(\.writeTombstone).count
         if cloudDeletes > 3, cloudDeletes * 2 > state.notebooks.count {
-            logger.error("Sync stopped before deleting \(cloudDeletes) of \(state.notebooks.count) synced notebooks from iCloud: \(notebookPlans.filter(\.writeTombstone).map(\.id.uuidString).joined(separator: ", "), privacy: .public)")
+            logger.error("Sync stopped before deleting \(cloudDeletes) of \(state.notebooks.count) synced notebooks from the server: \(notebookPlans.filter(\.writeTombstone).map(\.id.uuidString).joined(separator: ", "), privacy: .public)")
             throw SyncError.tooManyLocalDeletions(missing: cloudDeletes, synced: state.notebooks.count)
         }
 
@@ -204,7 +204,11 @@ actor SyncEngine {
         let merged = mergedLibrary(snapshot: snapshot, folderPlans: folderPlans, notebookPlans: notebookPlans)
         var committed = false
         do {
-            report.skippedWhileEditing = try await local.commit(expected: taken.library, merged: merged, touched: touched, reloadOpenNotebook: safePoint)
+            // A round that changed nothing here has nothing to commit: the commit would rewrite library.json and wake
+            // sync for another round.
+            if merged != snapshot.library || !touched.isEmpty {
+                report.skippedWhileEditing = try await local.commit(expected: taken.library, merged: merged, touched: touched, reloadOpenNotebook: safePoint)
+            }
             committed = true
             if !report.skippedWhileEditing.isEmpty {
                 logger.notice("Edited while syncing, merged next time: \(report.skippedWhileEditing.map(\.uuidString).sorted().joined(separator: ", "), privacy: .public)")
@@ -221,7 +225,7 @@ actor SyncEngine {
                     try await writeFolderMetadata(plan, state: &state, report: &report)
                 } catch {
                     report.failures.append("folder \(plan.id.uuidString): \(error.localizedDescription)")
-                    logger.error("Sync couldn't write folder \(plan.id.uuidString, privacy: .public) to iCloud: \(String(reflecting: error), privacy: .public)")
+                    logger.error("Sync couldn't write folder \(plan.id.uuidString, privacy: .public) to the server: \(String(reflecting: error), privacy: .public)")
                 }
             }
             for plan in notebookPlans where !plan.failed && !report.skippedWhileEditing.contains(plan.id) {
@@ -229,7 +233,7 @@ actor SyncEngine {
                     try await writeNotebookMetadata(plan, state: &state, bases: &newDrawingBases, report: &report)
                 } catch {
                     report.failures.append("notebook \(plan.id.uuidString): \(error.localizedDescription)")
-                    logger.error("Sync couldn't write notebook \(plan.id.uuidString, privacy: .public) to iCloud: \(String(reflecting: error), privacy: .public)")
+                    logger.error("Sync couldn't write notebook \(plan.id.uuidString, privacy: .public) to the server: \(String(reflecting: error), privacy: .public)")
                 }
             }
         }
@@ -257,7 +261,7 @@ actor SyncEngine {
             report.failures.append("saving sync state: \(error.localizedDescription)")
             logger.error("Sync couldn't save its state: \(String(reflecting: error), privacy: .public)")
         }
-        logger.info("Sync round finished: \(report.pushed) up, \(report.pulled) down, \(report.conflicts.count) conflicts, \(report.deletedHere.count) deleted here, \(report.deletedInCloud.count) deleted in iCloud, \(report.waitingForDownload.count) waiting to download, held \(report.heldOpenNotebook?.uuidString ?? "nothing", privacy: .public), \(report.failures.count) failures")
+        logger.info("Sync round finished: \(report.pushed) up, \(report.pulled) down, \(report.conflicts.count) conflicts, \(report.deletedHere.count) deleted here, \(report.deletedInCloud.count) deleted on the server, \(report.waitingForDownload.count) waiting to download, held \(report.heldOpenNotebook?.uuidString ?? "nothing", privacy: .public), \(report.failures.count) failures")
         for conflict in report.conflicts {
             logger.notice("Sync conflict: \(conflict, privacy: .public)")
         }
@@ -313,7 +317,7 @@ actor SyncEngine {
                 guard file.isDownloaded else {
                     await remote.startDownloading(path)
                     report.waitingForDownload.insert(path)
-                    logger.info("Folder \(id.uuidString, privacy: .public) waits for its iCloud file to download")
+                    logger.info("Folder \(id.uuidString, privacy: .public) waits for its server file to download")
                     continue
                 }
                 do {
@@ -333,7 +337,7 @@ actor SyncEngine {
                     }
                 } catch {
                     report.failures.append("folder \(id.uuidString): \(error.localizedDescription)")
-                    logger.error("Folder \(id.uuidString, privacy: .public) in iCloud couldn't be read; leaving it: \(String(reflecting: error), privacy: .public)")
+                    logger.error("Folder \(id.uuidString, privacy: .public) on the server couldn't be read; leaving it: \(String(reflecting: error), privacy: .public)")
                     continue
                 }
             }
@@ -367,7 +371,7 @@ actor SyncEngine {
                     plan.upload = true
                 case let (nil, theirs?):
                     if let base, base == theirs {
-                        logger.info("Folder \(id.uuidString, privacy: .public) was deleted here; recording the delete in iCloud")
+                        logger.info("Folder \(id.uuidString, privacy: .public) was deleted here; recording the delete on the server")
                         plan.writeTombstone = true
                         plan.forgetBase = true
                         report.deletedInCloud.append(id)
@@ -394,7 +398,7 @@ actor SyncEngine {
                 guard file.isDownloaded else {
                     await remote.startDownloading(documentPath)
                     report.waitingForDownload.insert(documentPath)
-                    logger.info("Notebook \(id.uuidString, privacy: .public) waits for its iCloud file to download")
+                    logger.info("Notebook \(id.uuidString, privacy: .public) waits for its server file to download")
                     return nil
                 }
                 let data: Data
@@ -497,7 +501,7 @@ actor SyncEngine {
             // The open notebook takes the cloud's pages and ink as they come: the editor follows the library, and ink
             // written under its pages reaches it as strokes (SyncLocal.writeDrawing). Only deleting it waits.
             if plan.frozen, tombstoned {
-                logger.info("Open notebook \(id.uuidString, privacy: .public) was deleted in iCloud; holding it until a safe point")
+                logger.info("Open notebook \(id.uuidString, privacy: .public) was deleted on the server; holding it until a safe point")
                 report.heldOpenNotebook = id
                 return nil
             }
@@ -514,18 +518,18 @@ actor SyncEngine {
                     report.deletedHere.append(id)
                     return plan
                 }
-                logger.notice("Notebook \(id.uuidString, privacy: .public) was deleted on another device but changed here; keeping it and bringing it back in iCloud")
+                logger.notice("Notebook \(id.uuidString, privacy: .public) was deleted on another device but changed here; keeping it and bringing it back on the server")
                 report.conflicts.append("notebook \(id.uuidString) deleted elsewhere, edited here: kept")
                 plan.removeTombstone = true
             } else if plan.local == nil, base != nil {
                 if remoteUnchanged {
-                    logger.info("Notebook \(id.uuidString, privacy: .public) was deleted here; recording the delete in iCloud")
+                    logger.info("Notebook \(id.uuidString, privacy: .public) was deleted here; recording the delete on the server")
                     plan.writeTombstone = true
                     plan.forgetBase = true
                     report.deletedInCloud.append(id)
                     return plan
                 }
-                logger.notice("Notebook \(id.uuidString, privacy: .public) was deleted here but changed in iCloud; bringing it back")
+                logger.notice("Notebook \(id.uuidString, privacy: .public) was deleted here but changed on the server; bringing it back")
                 report.conflicts.append("notebook \(id.uuidString) deleted here, edited elsewhere: restored")
             }
 
@@ -538,7 +542,7 @@ actor SyncEngine {
                 report.heldOpenNotebook = id
                 return nil
             }
-            // Writes iCloud kept aside go on pages of their own, after the page they were for; on a shared page they
+            // Writes the server kept aside go on pages of their own, after the page they were for; on a shared page they
             // merge into it.
             for (pageID, versions) in plan.conflictVersions where plan.mergesInk {
                 plan.versionMerges[pageID] = versions
@@ -553,7 +557,7 @@ actor SyncEngine {
                 for data in versions where known.insert(SyncHash.of(data)).inserted {
                     guard let copyID = insertCopy(after: pageID, in: &merge.notebook) else { continue }
                     plan.versionCopies.append((copyID, data))
-                    merge.conflicts.append("page \(pageID.uuidString) had a simultaneous iCloud write; it is on new page \(copyID.uuidString)")
+                    merge.conflicts.append("page \(pageID.uuidString) had a simultaneous server write; it is on new page \(copyID.uuidString)")
                 }
             }
             report.conflicts += merge.conflicts.map { "notebook \(id.uuidString) \($0)" }
@@ -728,7 +732,7 @@ actor SyncEngine {
                 try await placeCopy(data, notebookID: id, copyID: copyID, bases: &bases, pulled: &pulled)
                 plan.conflictPushes.append(page.id)
                 touched.insert(id)
-                logger.notice("Page \(page.id.uuidString, privacy: .public) of notebook \(id.uuidString, privacy: .public) changed on both sides; iCloud's ink is on page \(copyID.uuidString, privacy: .public)")
+                logger.notice("Page \(page.id.uuidString, privacy: .public) of notebook \(id.uuidString, privacy: .public) changed on both sides; the server's ink is on page \(copyID.uuidString, privacy: .public)")
             }
         }
         for copy in plan.versionCopies {
@@ -783,7 +787,7 @@ actor SyncEngine {
     private func placeCopy(_ data: Data, notebookID: UUID, copyID: UUID, bases: inout [String: SyncState.Drawing], pulled: inout [(notebookID: UUID, pageID: UUID, hash: String, stamp: FileStamp)]) async throws {
         let remoteStamp = try await remote.write(data, to: SyncPaths.drawing(notebookID, copyID))
         guard let stamp = try await local.writeDrawing(data, notebookID: notebookID, pageID: copyID) else {
-            logger.error("Conflicted copy page \(copyID.uuidString, privacy: .public) couldn't be written here; it is in iCloud and comes down next time")
+            logger.error("Conflicted copy page \(copyID.uuidString, privacy: .public) couldn't be written here; it is on the server and comes down next time")
             return
         }
         let hash = SyncHash.of(data)
@@ -882,7 +886,7 @@ actor SyncEngine {
     private func writeTombstone(_ kind: SyncTombstone.Kind, _ id: UUID) async throws {
         let tombstone = SyncTombstone(kind: kind, id: id, deletedAt: clock(), deletedBy: deviceName)
         _ = try await remote.write(try SyncCoding.encoder().encode(tombstone), to: SyncPaths.tombstone(kind, id))
-        logger.info("Recorded in iCloud that \(kind.rawValue, privacy: .public) \(id.uuidString, privacy: .public) was deleted")
+        logger.info("Recorded on the server that \(kind.rawValue, privacy: .public) \(id.uuidString, privacy: .public) was deleted")
     }
 
     private func orderedUnion(_ lists: [UUID]...) -> [UUID] {

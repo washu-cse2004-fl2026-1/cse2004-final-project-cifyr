@@ -74,6 +74,9 @@ final class SharedSync: ObservableObject {
     private var lastVersion: Int?
     private var lastVersionCheck: Date?
     static let versionCheckInterval: TimeInterval = 60
+    private var lastInboxRead: Date?
+    // Shares change rarely; an edit round reuses the inbox read within this long, a safe point always reads it.
+    static let inboxInterval: TimeInterval = 60
 
     init(client: WorkerSyncRemote, engine: SyncEngine, cache: SharedInboxCache,
          reconcile: @escaping @MainActor ([SharedNotebookEntry]) async -> Void, hasSharedNotebooks: @escaping @MainActor () -> Bool) {
@@ -87,25 +90,11 @@ final class SharedSync: ObservableObject {
     var api: WorkerSyncRemote { client }
 
     // After each round of the account's own library. Failures here are reported, never thrown into that round.
-    func run(safePoint: Bool) async -> SyncReport? {
-        let inbox: [SharedNotebookEntry]
-        do {
-            inbox = try await client.sharedWithMe()
-            problem = nil
-        } catch WorkerSyncRemote.Failure.refused(_, 403, let message) {
-            logger.notice("The server won't list shared notebooks: \(message, privacy: .public)")
-            problem = message
-            return nil
-        } catch {
-            logger.error("Couldn't read the notebooks shared with this account: \(String(reflecting: error), privacy: .public)")
-            problem = error.localizedDescription
-            return nil
+    func run(safePoint: Bool, now: Date = .now) async -> SyncReport? {
+        if safePoint || lastInboxRead.map({ now.timeIntervalSince($0) >= Self.inboxInterval }) ?? true {
+            guard await readInbox(now: now) else { return nil }
         }
-        if inbox != entries { logger.info("\(inbox.count) notebooks are shared with this account") }
-        entries = inbox
-        await cache.set(inbox)
-        await reconcile(inbox)
-        guard !inbox.isEmpty || hasSharedNotebooks() else { return nil }
+        guard !entries.isEmpty || hasSharedNotebooks() else { return nil }
         do {
             let report = try await engine.run(safePoint: safePoint)
             if let failure = report.failures.first { problem = failure }
@@ -115,6 +104,29 @@ final class SharedSync: ObservableObject {
             problem = error.localizedDescription
             return nil
         }
+    }
+
+    // False when it couldn't be read, with the reason in `problem`.
+    private func readInbox(now: Date) async -> Bool {
+        let inbox: [SharedNotebookEntry]
+        do {
+            inbox = try await client.sharedWithMe()
+            problem = nil
+        } catch WorkerSyncRemote.Failure.refused(_, 403, let message) {
+            logger.notice("The server won't list shared notebooks: \(message, privacy: .public)")
+            problem = message
+            return false
+        } catch {
+            logger.error("Couldn't read the notebooks shared with this account: \(String(reflecting: error), privacy: .public)")
+            problem = error.localizedDescription
+            return false
+        }
+        lastInboxRead = now
+        if inbox != entries { logger.info("\(inbox.count) notebooks are shared with this account") }
+        entries = inbox
+        await cache.set(inbox)
+        await reconcile(inbox)
+        return true
     }
 
     // Whether any library a shared notebook lives in changed; asked at most once a minute, and not at all with none.

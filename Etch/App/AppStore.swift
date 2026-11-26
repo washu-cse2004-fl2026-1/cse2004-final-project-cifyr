@@ -70,7 +70,7 @@ final class AppStore: ObservableObject {
     private var suspendPreparation: (owner: UUID, run: @MainActor () async -> Void)?
     private(set) var suspendTaskID: UIBackgroundTaskIdentifier = .invalid
     private var suspendSaveAgain = false
-    // Bumped when iCloud sync wrote the open notebook's ink underneath the editor, so RootView builds a fresh one.
+    // Bumped when sync wrote the open notebook's ink underneath the editor, so RootView builds a fresh one.
     @Published private(set) var editorGeneration = 0
     // A page the open editor should scroll to: pages a PDF added to the notebook that's already open.
     @Published var pageToReveal: PageReveal?
@@ -371,8 +371,9 @@ final class AppStore: ObservableObject {
 
     func openNotebook(id: UUID) async {
         guard library.notebooks.contains(where: { $0.id == id }) else { return }
-        // Whatever the last notebook still holds goes to disk before the next one reads anything.
-        await saveUnsavedDrawings(reason: "opening notebook \(id.uuidString)")
+        // Whatever the last notebook still holds goes to disk before the next one reads anything. Its pages are recorded
+        // below with the open time, so library.json is written once.
+        await saveUnsavedDrawings(reason: "opening notebook \(id.uuidString)", whileWriting: true)
         // Looked up again: the library can change while the ink saves.
         guard let index = library.notebooks.firstIndex(where: { $0.id == id }) else {
             logger.error("Notebook \(id.uuidString, privacy: .public) went away while opening it")
@@ -381,7 +382,11 @@ final class AppStore: ObservableObject {
         library.notebooks[index].lastOpenedAt = .now
         selectedNotebookID = id
         UserDefaults.standard.set(id.uuidString, forKey: Self.lastNotebookKey)
-        await persistLibrary(operation: "record recent notebook \(id.uuidString)")
+        if unrecordedSaves.isEmpty {
+            await persistLibrary(operation: "record recent notebook \(id.uuidString)", notifySync: false)
+        } else {
+            await recordSavedPages()
+        }
     }
 
     func closeNotebook() {
@@ -1574,11 +1579,12 @@ final class AppStore: ObservableObject {
     }
 
     // Every library save goes through here: the snapshot is numbered as it's taken, on the main actor, so the
-    // repository can drop one that reaches it after a newer one.
-    private func writeLibrary() async throws {
+    // repository can drop one that reaches it after a newer one. `notifySync` false for writes sync has nothing to
+    // send for: its own merge, or the open time, which never syncs.
+    private func writeLibrary(notifySync: Bool = true) async throws {
         librarySequence += 1
         try await repository.saveLibrary(library, sequence: librarySequence)
-        onLocalChange()
+        if notifySync { onLocalChange() }
     }
 
     // Called after every saved change to the library or a page; sync uses it to send edits soon after they're made.
@@ -1586,25 +1592,25 @@ final class AppStore: ObservableObject {
     // The worker told the open notebook's live room it was saved; set by sync to fetch it now.
     var onPeerSaved: () -> Void = {}
 
-    private func persistLibrary(operation: String) async {
+    private func persistLibrary(operation: String, notifySync: Bool = true) async {
         guard !libraryLoadFailed else {
             logger.error("Not saving the library to \(operation, privacy: .public): it failed to load, and saving would overwrite it")
             presentedError = AppError(title: "Library not saved", message: "Your library couldn't be read, so changes to it aren't saved. Restart Etch to try reading it again.")
             return
         }
         do {
-            try await writeLibrary()
+            try await writeLibrary(notifySync: notifySync)
         } catch {
             report("Could not \(operation)", error)
         }
     }
 
-    // MARK: iCloud sync hooks (Etch/Sync)
+    // MARK: Sync hooks (Etch/Sync)
 
     func syncSnapshot(flushingInk: Bool) async throws -> LocalSnapshot {
         // An unread library looks empty; syncing it would read as every notebook deleted.
         guard isLoaded, !libraryLoadFailed else { throw SyncError.libraryNotReady }
-        if flushingInk { await saveUnsavedDrawings(reason: "iCloud sync at a safe point") }
+        if flushingInk { await saveUnsavedDrawings(reason: "sync at a safe point") }
         return LocalSnapshot(library: library, openNotebookID: selectedNotebookID)
     }
 
@@ -1655,8 +1661,11 @@ final class AppStore: ObservableObject {
         var delta: (added: [PKStroke], erased: [UUID])?
         if absorb != nil {
             let before = try await repository.loadDrawing(notebookID: notebookID, pageID: pageID)
-            let shown = (try? before.map { try PKDrawing(data: $0) }) ?? PKDrawing()
-            let change = InkMerge.delta(from: shown, to: try PKDrawing(data: data))
+            // Both decodes and the diff run off the main actor, where a full page's took long enough to drop strokes.
+            var shown = PKDrawing()
+            if let before, let decoded = try? await Self.decoded(before) { shown = decoded }
+            let incoming = try await Self.decoded(data)
+            let change = await Task.detached(priority: .userInitiated) { [shown] in InkMerge.delta(from: shown, to: incoming) }.value
             // Waiting before the file is written, so a save the editor makes meanwhile already carries it.
             if !change.added.isEmpty || !change.erased.isEmpty {
                 delta = change
@@ -1696,16 +1705,16 @@ final class AppStore: ObservableObject {
         for notebook in rebased.notebooks where before[notebook.id] != notebook { changed.insert(notebook.id) }
         let removed = Set(before.keys).subtracting(rebased.notebooks.map(\.id))
         if rebased != library {
-            logger.info("iCloud sync changed \(changed.count) notebooks, removed \(removed.count), folders \(self.library.folders.count) -> \(rebased.folders.count)")
+            logger.info("Sync changed \(changed.count) notebooks, removed \(removed.count), folders \(self.library.folders.count) -> \(rebased.folders.count)")
             library = rebased
-            try await writeLibrary()
+            try await writeLibrary(notifySync: false)
         }
         if let open = selectedNotebookID {
             if removed.contains(open) {
                 logger.info("The open notebook \(open.uuidString, privacy: .public) was deleted on another device; going to Quick Notes")
                 await openQuickNote()
             } else if reloadOpenNotebook, touched.contains(open) || before[open]?.pages.map(\.id) != library.notebooks.first(where: { $0.id == open })?.pages.map(\.id) {
-                logger.info("iCloud sync rewrote the open notebook \(open.uuidString, privacy: .public); rebuilding the editor")
+                logger.info("Sync rewrote the open notebook \(open.uuidString, privacy: .public); rebuilding the editor")
                 editorGeneration &+= 1
             }
         }
