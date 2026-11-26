@@ -1,6 +1,8 @@
 import { env, exports } from "cloudflare:workers";
 import { describe, expect, it } from "vitest";
 import { issueSession } from "../src/auth";
+import { clock } from "../src/clock";
+import { accountBytes } from "../src/files";
 import { recount } from "../src/index";
 import { budgets, meter, type UsageMeter } from "../src/meter";
 
@@ -85,5 +87,27 @@ describe("the guard on the API", () => {
     } finally {
       await recount(testEnv as never);
     }
+  });
+
+  it("moves a writer's version and size together with each write, and refuses one past their share", async () => {
+    const user = `apple.share-${crypto.randomUUID()}`;
+    const token = await issueSession(user, testEnv);
+    const library = clock(testEnv as never, user);
+    const write = (path: string, body: string, ifMatch?: string) => exports.default.fetch(new Request(`https://sync.etch.test/v1/files/${path}`, {
+      method: "PUT", body, headers: { authorization: `Bearer ${token}`, ...(ifMatch ? { "if-match": ifMatch } : {}) },
+    }));
+    const first = (await (await write("folders/A.json", "x".repeat(5000))).json()) as { etag: string };
+    expect([await library.current(), await library.bytes()]).toEqual([1, 5000]);
+    await write("folders/A.json", "x".repeat(3000));
+    expect([await library.current(), await library.bytes()], "a file replaced only counts its new size").toEqual([2, 3000]);
+    await write("folders/A.json", "x".repeat(1000), first.etag);
+    expect([await library.current(), await library.bytes()], "the replaced version is kept, and counted").toEqual([3, 4000]);
+
+    await library.bump(accountBytes - 4000 - 10);
+    const over = await write("folders/B.json", "x".repeat(100));
+    expect(over.status).toBe(507);
+    expect(((await over.json()) as { error: string }).error).toContain("byte share");
+    expect(await library.current(), "nothing written, so nothing moved").toBe(4);
+    expect(await testEnv.FILES.head(`users/${user}/files/folders/B.json`)).toBeNull();
   });
 });

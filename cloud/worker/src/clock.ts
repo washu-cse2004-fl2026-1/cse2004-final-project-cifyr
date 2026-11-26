@@ -8,9 +8,11 @@ export class LibraryClock extends DurableObject {
     return (await this.ctx.storage.get<number>("version")) ?? 0;
   }
 
-  async bump(): Promise<number> {
-    const next = (await this.current()) + 1;
-    await this.ctx.storage.put("version", next);
+  // A change to the library: the version moves, and the size by what a write added, in one request.
+  async bump(addedBytes = 0): Promise<number> {
+    const stored = await this.ctx.storage.get<number>(["version", "bytes"]);
+    const next = (stored.get("version") ?? 0) + 1;
+    await this.ctx.storage.put({ version: next, bytes: Math.max(0, (stored.get("bytes") ?? 0) + addedBytes) });
     return next;
   }
 
@@ -18,12 +20,6 @@ export class LibraryClock extends DurableObject {
   // bucket everyone shares.
   async bytes(): Promise<number> {
     return (await this.ctx.storage.get<number>("bytes")) ?? 0;
-  }
-
-  async addBytes(delta: number): Promise<number> {
-    const next = Math.max(0, (await this.bytes()) + delta);
-    await this.ctx.storage.put("bytes", next);
-    return next;
   }
 }
 
