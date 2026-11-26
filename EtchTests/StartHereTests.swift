@@ -7,15 +7,23 @@ import UIKit
 @MainActor
 @Suite(.serialized)
 struct StartHereTests {
+    // The guide's lifecycle doesn't depend on what a page shows; everyGuidePageDrawsAtThePageSize draws the real ones.
+    private static let placeholderPage = UIGraphicsImageRenderer(size: CGSize(width: 1, height: 1)).pngData { context in
+        UIColor.white.setFill()
+        context.fill(CGRect(x: 0, y: 0, width: 1, height: 1))
+    }
+
     private func launch(root: URL) async -> AppStore {
-        let store = AppStore(repository: NoteRepository(rootURL: root), makesStartHere: true)
+        let store = AppStore(repository: NoteRepository(rootURL: root), makesStartHere: true) { index in
+            StartHereGuide.pages.indices.contains(index) ? Self.placeholderPage : nil
+        }
         await store.load()
         await store.startHereTask?.value
         return store
     }
 
     private func newRoot() -> URL {
-        TestScratch.directory()
+        TestScratch.directory("start-here")
     }
 
     @Test func everyGuidePageDrawsAtThePageSize() throws {

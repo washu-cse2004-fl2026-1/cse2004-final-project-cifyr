@@ -78,13 +78,17 @@ final class AppStore: ObservableObject {
     private let handwriting: HandwritingStore?
     private var handwritingBackfill: Task<Void, Never>?
     static let backfillDelay: Duration = .seconds(10)
+    // Draws a Start here page's PNG; tests of the guide's lifecycle swap in a tiny one, as drawing every page in
+    // synthesized handwriting takes seconds.
+    private let startHereRenderer: (Int) -> Data?
 
     init(repository: NoteRepository = NoteRepository(), autosaveInterval: Duration = .seconds(5), makesStartHere: Bool = false,
-         handwriting: HandwritingStore? = nil) {
+         handwriting: HandwritingStore? = nil, startHereRenderer: @escaping (Int) -> Data? = { StartHereGuide.renderPNG(page: $0) }) {
         self.repository = repository
         self.autosaveInterval = autosaveInterval
         self.makesStartHere = makesStartHere
         self.handwriting = handwriting
+        self.startHereRenderer = startHereRenderer
     }
 
     var hasUnsavedDrawings: Bool { !unsavedDrawings.isEmpty || !pageWrites.isEmpty }
@@ -811,7 +815,7 @@ final class AppStore: ObservableObject {
 
     private func startHereAsset(page index: Int, notebookID: UUID) async -> PageBackgroundAsset? {
         let started = ProcessInfo.processInfo.systemUptime
-        guard let png = StartHereGuide.renderPNG(page: index) else {
+        guard let png = startHereRenderer(index) else {
             logger.error("Start here page \(index + 1) rendered no PNG data")
             return nil
         }
