@@ -193,9 +193,9 @@ enum StartHereGuide {
                        tryIt: "write 23 x 4 =") { rect in
                     let baseline = rect.minY + rect.height * 0.5
                     let sum = InkGestureSynthesizer.handwriting("12+7", origin: CGPoint(x: rect.minX + 30, y: baseline), style: hand)
-                    let equals = InkGestureSynthesizer.handwriting("=", origin: CGPoint(x: InkGestureSynthesizer.bounds(of: sum).maxX + 14, y: baseline), style: hand)
-                    let answer = InkGestureSynthesizer.handwriting("19", origin: CGPoint(x: InkGestureSynthesizer.bounds(of: equals).maxX + 18, y: baseline), style: hand)
-                    let tap = InkGestureSynthesizer.bounds(of: equals)
+                    let equals = InkGestureSynthesizer.handwriting("=", origin: CGPoint(x: sum.renderBounds.maxX + 14, y: baseline), style: hand)
+                    let answer = InkGestureSynthesizer.handwriting("19", origin: CGPoint(x: equals.renderBounds.maxX + 18, y: baseline), style: hand)
+                    let tap = equals.renderBounds
                     return [.ink(sum, .writing), .ink(equals, .gesture), .ink(answer, .result),
                             .tap(CGPoint(x: tap.midX, y: tap.maxY + 70), fingers: 1, caption: "tap, tap")]
                 },
@@ -204,7 +204,7 @@ enum StartHereGuide {
                        tryIt: "loop 5 ft to cm") { rect in
                     let baseline = rect.minY + rect.height * 0.42
                     let phrase = InkGestureSynthesizer.handwriting("30 mph to km/h", origin: CGPoint(x: rect.minX + 30, y: baseline), style: smallHand)
-                    let area = InkGestureSynthesizer.bounds(of: phrase)
+                    let area = phrase.renderBounds
                     let answer = InkGestureSynthesizer.handwriting("= 48.28 km/h", origin: CGPoint(x: rect.minX + 30, y: area.maxY + 100), style: smallHand)
                     return [.ink(phrase, .writing),
                             .ink([InkGestureSynthesizer.loop(around: area, padding: 18, seed: 3)], .gesture),
@@ -278,7 +278,7 @@ enum StartHereGuide {
                        detail: "Scribble hard over ink and lift: it's erased. A light zigzag needs a moment's hold first.",
                        tryIt: "write, then scribble it out") { rect in
                     let word = InkGestureSynthesizer.handwriting("oops", origin: CGPoint(x: rect.minX + 40, y: rect.midY + 20), style: hand)
-                    let area = InkGestureSynthesizer.bounds(of: word).insetBy(dx: -10, dy: -10)
+                    let area = word.renderBounds.insetBy(dx: -10, dy: -10)
                     let zigzag = (0...13).map { index in
                         CGPoint(x: area.minX + area.width * CGFloat(index) / 13, y: index % 2 == 0 ? area.minY : area.maxY)
                     }
@@ -556,7 +556,7 @@ enum StartHereGuide {
     // The word, a loop around it, and a finger tapping inside.
     private static func circled(_ word: String, in rect: CGRect, x: CGFloat = 0.04, tapped: Bool = true) -> [Mark] {
         let strokes = words(word, in: rect, at: 0.58, x: x)
-        let area = InkGestureSynthesizer.bounds(of: strokes)
+        let area = strokes.renderBounds
         let marks: [Mark] = [
             .ink(strokes, .writing),
             .ink([InkGestureSynthesizer.loop(around: area, padding: 20, seed: UInt64(word.count))], .gesture)

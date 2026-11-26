@@ -21,7 +21,7 @@ import Testing
         harness.session.plainInk = true
         let word = InkGestureSynthesizer.handwriting("red", origin: CGPoint(x: 120, y: 200), style: .neat)
         harness.pencil(word)
-        harness.pencil([InkGestureSynthesizer.loop(around: InkGestureSynthesizer.bounds(of: word))])
+        harness.pencil([InkGestureSynthesizer.loop(around: word.renderBounds)])
         try await Task.sleep(for: .milliseconds(300))
         #expect(harness.session.proposal == nil, "a loop on the phone stays ink")
         #expect(harness.drawing.strokes.count == word.count + 1)
@@ -34,7 +34,7 @@ import Testing
         harness.session.fingerIsPen = true
         let word = InkGestureSynthesizer.handwriting("red", origin: CGPoint(x: 120, y: 200), style: .neat)
         harness.pencil(word)
-        harness.pencil([InkGestureSynthesizer.loop(around: InkGestureSynthesizer.bounds(of: word))])
+        harness.pencil([InkGestureSynthesizer.loop(around: word.renderBounds)])
         try await Task.sleep(for: .milliseconds(300))
         #expect(harness.session.proposal != nil || harness.session.selection != nil)
         let waiting = harness.drawing.strokes.count
@@ -97,7 +97,7 @@ import Testing
         let harness = phoneHarness()
         let word = InkGestureSynthesizer.handwriting("red", origin: CGPoint(x: 120, y: 200), style: .neat)
         harness.pencil(word)
-        harness.pencil([InkGestureSynthesizer.loop(around: InkGestureSynthesizer.bounds(of: word))])
+        harness.pencil([InkGestureSynthesizer.loop(around: word.renderBounds)])
         try await Task.sleep(for: .milliseconds(300))
         #expect(harness.session.proposal != nil || harness.session.selection != nil, "the loop is read as a selection")
         #expect(harness.drawing.strokes.count == word.count, "and doesn't stay on the page as ink")

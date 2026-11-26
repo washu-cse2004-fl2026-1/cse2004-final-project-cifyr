@@ -72,17 +72,17 @@ struct MathHandwritingBenchmarkTests {
     // mid-height, or for an equation as "x =" under its left edge.
     static func page(for sample: Sample) -> (ink: [PKStroke], all: [PKStroke]) {
         let ink = humanStrokes(sample)
-        let frame = InkGestureSynthesizer.bounds(of: ink)
+        let frame = ink.renderBounds
         let lastStart = ink.last?.path.creationDate ?? Date()
         let clock = lastStart.addingTimeInterval(1.2)
         guard sample.isEquation else {
             let drawn = InkGestureSynthesizer.handwriting("=", origin: .zero, style: equalsStyle, start: clock)
-            let box = InkGestureSynthesizer.bounds(of: drawn)
+            let box = drawn.renderBounds
             let shift = CGAffineTransform(translationX: frame.maxX + 22 - box.minX, y: frame.midY - box.midY)
             return (ink, ink + drawn.map { PKStroke(ink: $0.ink, path: $0.path, transform: shift, mask: nil) })
         }
         let drawn = InkGestureSynthesizer.handwriting("x =", origin: .zero, style: equalsStyle, start: clock)
-        let box = InkGestureSynthesizer.bounds(of: drawn)
+        let box = drawn.renderBounds
         let shift = CGAffineTransform(translationX: frame.minX - box.minX, y: frame.maxY + 56 - box.minY)
         return (ink, ink + drawn.map { PKStroke(ink: $0.ink, path: $0.path, transform: shift, mask: nil) })
     }
@@ -323,7 +323,7 @@ struct MathHandwritingBenchmarkTests {
             if !missing.isEmpty || region.request != expectedRequest {
                 misses.append(sample.id)
                 let box = missing.reduce(CGRect.null) { $0.union($1.bounds) }
-                let ink = InkGestureSynthesizer.bounds(of: ink)
+                let ink = ink.renderBounds
                 print("ETCH-BENCH CROP-MISS \(sample.id) [\(sample.category)] \(sample.label): \(missing.count) of \(records.count) strokes outside the crop, request \(region.request), missing at x \(Int(box.minX - ink.minX))...\(Int(box.maxX - ink.minX)) y \(Int(box.minY - ink.minY))...\(Int(box.maxY - ink.minY)) of an ink \(Int(ink.width))x\(Int(ink.height)) pt")
             }
         }

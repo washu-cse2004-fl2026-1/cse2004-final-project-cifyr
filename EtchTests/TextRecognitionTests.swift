@@ -86,7 +86,7 @@ struct HandwritingSearchTests {
         let strokes = InkGestureSynthesizer.handwriting(word, origin: CGPoint(x: 120, y: 200), style: .init(xHeight: 34), ink: ink, width: width)
         harness.pencil(strokes)
         harness.session.flushDeferred()
-        harness.pencil([InkGestureSynthesizer.loop(around: InkGestureSynthesizer.bounds(of: strokes))])
+        harness.pencil([InkGestureSynthesizer.loop(around: strokes.renderBounds)])
         await harness.waitForRecognition()
         guard case .semantic(let action) = harness.session.proposal?.proposal.kind else {
             Issue.record("\(word) offered \(String(describing: harness.session.proposal?.proposal.kind))")

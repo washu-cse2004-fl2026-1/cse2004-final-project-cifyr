@@ -109,7 +109,7 @@ struct MathSessionTests {
         let answer = Array(harness.drawing.strokes.dropFirst(written.count))
         #expect(!answer.isEmpty, "the second tap writes the answer")
         let answerBounds = PKDrawing(strokes: answer).bounds
-        #expect(answerBounds.minX > InkGestureSynthesizer.bounds(of: written).maxX, "written right of the =")
+        #expect(answerBounds.minX > written.renderBounds.maxX, "written right of the =")
         let ghostBounds = ghost.flatMap { $0 }.reduce(CGRect.null) { $0.union(CGRect(origin: $1, size: .zero)) }
         #expect(abs(answerBounds.midX - ghostBounds.midX) < 6 && abs(answerBounds.midY - ghostBounds.midY) < 6,
                 "the ink lands where the preview was")
@@ -123,7 +123,7 @@ struct MathSessionTests {
             Self.reading(kind: .arithmetic, variable: nil, expression: "12+7", display: ["19"], values: ["19"])
         }
         let problem = InkGestureSynthesizer.handwriting("12+7", origin: CGPoint(x: 100, y: 300))
-        let equals = InkGestureSynthesizer.handwriting("=", origin: CGPoint(x: InkGestureSynthesizer.bounds(of: problem).maxX + 12, y: 300))
+        let equals = InkGestureSynthesizer.handwriting("=", origin: CGPoint(x: problem.renderBounds.maxX + 12, y: 300))
         harness.pencil(problem + equals)
         await waitUntil { stage(harness) == .offered }
         #expect(stage(harness) == .offered)
@@ -160,7 +160,7 @@ struct MathSessionTests {
             Self.reading(kind: .indefiniteIntegral, expression: "x^2", display: ["x^3/3 + C"], answerExpression: "x^3/3")
         }
         let written = InkGestureSynthesizer.handwriting("x2=", origin: CGPoint(x: 100, y: 300))
-        let page = CGRect(x: 0, y: 0, width: InkGestureSynthesizer.bounds(of: written).maxX + 30, height: 2048)
+        let page = CGRect(x: 0, y: 0, width: written.renderBounds.maxX + 30, height: 2048)
         harness.session.environment.pageBounds = { _ in page }
         harness.pencil(written)
         await ask(harness)
@@ -169,7 +169,7 @@ struct MathSessionTests {
         let answer = PKDrawing(strokes: Array(harness.drawing.strokes.dropFirst(written.count))).bounds
         #expect(!answer.isNull)
         #expect(answer.maxX <= page.maxX, "on the sheet: \(answer) in \(page)")
-        #expect(answer.minY > InkGestureSynthesizer.bounds(of: written).maxY - 4, "under the problem")
+        #expect(answer.minY > written.renderBounds.maxY - 4, "under the problem")
     }
 
     @Test func theWritersOwnOllamaIsReadAheadSoTheTapShowsTheAnswerAtOnce() async {
@@ -231,7 +231,7 @@ struct MathSessionTests {
         harness.session.dismissProposal(reason: "the writer tapped away")
         #expect(harness.session.proposal == nil)
 
-        harness.pencil([InkGestureSynthesizer.loop(around: InkGestureSynthesizer.bounds(of: written))])
+        harness.pencil([InkGestureSynthesizer.loop(around: written.renderBounds)])
         await harness.waitForRecognition()
         #expect(harness.session.selectionAsk == .solve)
         guard case .selection = harness.session.proposal?.proposal.kind else {
@@ -260,14 +260,14 @@ struct MathSessionTests {
         harness.pencil(written)
         await waitUntil { stage(harness) == .offered }
         harness.session.dismissProposal(reason: "the writer tapped away")
-        harness.pencil([InkGestureSynthesizer.loop(around: InkGestureSynthesizer.bounds(of: written))])
+        harness.pencil([InkGestureSynthesizer.loop(around: written.renderBounds)])
         await harness.waitForRecognition()
 
         harness.session.grabPendingSelection()
         #expect(harness.session.adoptGrabbedSelection(draggedBy: 40))
         harness.session.moveSelection(by: CGPoint(x: 0, y: 120), finished: true)
         let moved = PKDrawing(strokes: harness.drawing.strokes).bounds
-        #expect(abs(moved.minY - (InkGestureSynthesizer.bounds(of: written).minY + 120)) < 6, "dragged down the page")
+        #expect(abs(moved.minY - (written.renderBounds.minY + 120)) < 6, "dragged down the page")
         #expect(harness.drawing.strokes.count == written.count, "moved whole, loop gone")
         #expect(stage(harness) == nil, "dragging it asked nothing")
         #expect(await calls.hints.isEmpty)
@@ -285,7 +285,7 @@ struct MathSessionTests {
         let written = InkGestureSynthesizer.handwriting("2x+1", origin: CGPoint(x: 100, y: 300))
         harness.pencil(written)
         harness.session.flushDeferred()
-        harness.pencil([InkGestureSynthesizer.loop(around: InkGestureSynthesizer.bounds(of: written))])
+        harness.pencil([InkGestureSynthesizer.loop(around: written.renderBounds)])
         await harness.waitForRecognition()
         #expect(harness.session.adoptPendingSelection())
         let selected = try #require(harness.session.selection)
@@ -310,7 +310,7 @@ struct MathSessionTests {
         let written = InkGestureSynthesizer.handwriting("x2", origin: CGPoint(x: 100, y: 300))
         harness.pencil(written)
         harness.session.flushDeferred()
-        harness.pencil([InkGestureSynthesizer.loop(around: InkGestureSynthesizer.bounds(of: written))])
+        harness.pencil([InkGestureSynthesizer.loop(around: written.renderBounds)])
         await harness.waitForRecognition()
         harness.session.adoptPendingSelection()
         harness.session.solveSelection()
@@ -325,7 +325,7 @@ struct MathSessionTests {
         let written = InkGestureSynthesizer.handwriting("3+2", origin: CGPoint(x: 100, y: 300))
         harness.pencil(written)
         harness.session.flushDeferred()
-        harness.pencil([InkGestureSynthesizer.loop(around: InkGestureSynthesizer.bounds(of: written))])
+        harness.pencil([InkGestureSynthesizer.loop(around: written.renderBounds)])
         await harness.waitForRecognition()
         #expect(harness.session.selectionLooksLikeMath)
         #expect(harness.session.adoptPendingSelection())
@@ -341,7 +341,7 @@ struct MathSessionTests {
         let written = InkGestureSynthesizer.handwriting("3+2", origin: CGPoint(x: 100, y: 300))
         harness.pencil(written)
         harness.session.flushDeferred()
-        harness.pencil([InkGestureSynthesizer.loop(around: InkGestureSynthesizer.bounds(of: written))])
+        harness.pencil([InkGestureSynthesizer.loop(around: written.renderBounds)])
         await harness.waitForRecognition()
         #expect(harness.session.selectionAsk == .solve)
         harness.session.askSelection(explains: true)
@@ -357,7 +357,7 @@ struct MathSessionTests {
         let written = InkGestureSynthesizer.handwriting("23x2", origin: CGPoint(x: 100, y: 300))
         harness.pencil(written)
         harness.session.flushDeferred()
-        harness.pencil([InkGestureSynthesizer.loop(around: InkGestureSynthesizer.bounds(of: written))])
+        harness.pencil([InkGestureSynthesizer.loop(around: written.renderBounds)])
         await harness.waitForRecognition()
         #expect(harness.session.adoptPendingSelection())
         harness.session.solveSelection()
@@ -374,7 +374,7 @@ struct MathSessionTests {
         let written = InkGestureSynthesizer.handwriting("1234+56789", origin: CGPoint(x: 100, y: 300))
         harness.pencil(written)
         harness.session.flushDeferred()
-        harness.pencil([InkGestureSynthesizer.loop(around: InkGestureSynthesizer.bounds(of: written))])
+        harness.pencil([InkGestureSynthesizer.loop(around: written.renderBounds)])
         await harness.waitForRecognition()
         #expect(harness.session.adoptPendingSelection())
         harness.session.solveSelection()
@@ -393,7 +393,7 @@ struct MathSessionTests {
         let written = InkGestureSynthesizer.handwriting("hi", origin: CGPoint(x: 100, y: 300))
         harness.pencil(written)
         harness.session.flushDeferred()
-        harness.pencil([InkGestureSynthesizer.loop(around: InkGestureSynthesizer.bounds(of: written))])
+        harness.pencil([InkGestureSynthesizer.loop(around: written.renderBounds)])
         await harness.waitForRecognition()
         #expect(!harness.session.selectionLooksLikeMath, "the iPad read \"hi\" as \"ni\"")
     }
@@ -468,10 +468,10 @@ struct MathSessionTests {
         harness.pencil(written)
         await waitUntil { stage(harness) == .offered }
         harness.session.dismissProposal(reason: "the writer tapped away")
-        let answer = InkGestureSynthesizer.handwriting("2x", origin: CGPoint(x: InkGestureSynthesizer.bounds(of: written).maxX + 12, y: 300))
+        let answer = InkGestureSynthesizer.handwriting("2x", origin: CGPoint(x: written.renderBounds.maxX + 12, y: 300))
         harness.pencil(answer)
         harness.session.flushDeferred()
-        harness.pencil([InkGestureSynthesizer.loop(around: InkGestureSynthesizer.bounds(of: written + answer))])
+        harness.pencil([InkGestureSynthesizer.loop(around: (written + answer).renderBounds)])
         await harness.waitForRecognition()
         guard case .selection = harness.session.proposal?.proposal.kind else {
             Issue.record("expected a selection, got \(String(describing: harness.session.proposal?.proposal.kind))")
