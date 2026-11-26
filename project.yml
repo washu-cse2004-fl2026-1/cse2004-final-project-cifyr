@@ -44,6 +44,13 @@ targets:
         ETCH_ICLOUD_ENTITLEMENTS_NO: ""
         CODE_SIGN_ENTITLEMENTS: $(ETCH_ICLOUD_ENTITLEMENTS_$(ETCH_ICLOUD_SIGNING))
         "CODE_SIGN_ENTITLEMENTS[sdk=iphonesimulator*]": Config/Etch.entitlements
+      configs:
+        # A plain `xcodebuild build` (how device installs are made) doesn't strip, which left 8.9 MB of symbols in the
+        # 16.7 MB binary; the dSYM keeps crash symbolication.
+        Release:
+          DEPLOYMENT_POSTPROCESSING: YES
+          STRIP_INSTALLED_PRODUCT: YES
+          STRIP_STYLE: all
     scheme:
       testTargets:
         - EtchTests

@@ -1561,6 +1561,7 @@
 				CODE_SIGN_ENTITLEMENTS = "$(ETCH_ICLOUD_ENTITLEMENTS_$(ETCH_ICLOUD_SIGNING))";
 				"CODE_SIGN_ENTITLEMENTS[sdk=iphonesimulator*]" = Config/Etch.entitlements;
 				CODE_SIGN_IDENTITY = "iPhone Developer";
+				DEPLOYMENT_POSTPROCESSING = YES;
 				ETCH_ICLOUD_ENTITLEMENTS_NO = "";
 				ETCH_ICLOUD_ENTITLEMENTS_YES = Config/Etch.entitlements;
 				ETCH_ICLOUD_SIGNING = NO;
@@ -1579,6 +1580,8 @@
 				PRODUCT_BUNDLE_IDENTIFIER = com.cadenwarren.etch;
 				PRODUCT_NAME = Etch;
 				SDKROOT = iphoneos;
+				STRIP_INSTALLED_PRODUCT = YES;
+				STRIP_STYLE = all;
 				TARGETED_DEVICE_FAMILY = "1,2";
 			};
 			name = Release;
