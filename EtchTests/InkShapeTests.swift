@@ -186,8 +186,7 @@ struct HeldStrokeSessionTests {
     }
 
     @Test func realScribbleFromTheIPadErasesTheWordUnderIt() async throws {
-        let url = try #require(Bundle(for: ShapeFixtureMarker.self).url(forResource: "ipad-air-scribble", withExtension: "drawing"))
-        let strokes = try PKDrawing(data: Data(contentsOf: url)).strokes.sorted { $0.path.creationDate < $1.path.creationDate }
+        let strokes = try Fixture.strokes("ipad-air-scribble")
         let harness = GestureHarness()
         harness.drawing = PKDrawing(strokes: Array(strokes[..<20]))
         let word = Set(strokes[10..<20].map(\.id))
@@ -300,8 +299,6 @@ struct ProposalOutlineTests {
     }
 }
 
-private final class ShapeFixtureMarker {}
-
 // Strokes from the iPad's gesture trace with the ink that lay under them: piled-loop scratch-outs that failed on the
 // device, loops drawn around an equation to select it, and writing beside ink, some of which the old rule erased.
 struct TraceScratchCase: Decodable, CustomTestStringConvertible, Sendable {
@@ -314,12 +311,7 @@ struct TraceScratchCase: Decodable, CustomTestStringConvertible, Sendable {
 
     var testDescription: String { "\(name): \(note)" }
 
-    static let all: [TraceScratchCase] = {
-        guard let url = Bundle(for: ShapeFixtureMarker.self).url(forResource: "ipad-trace-scratch-outs", withExtension: "json"),
-              let data = try? Data(contentsOf: url),
-              let cases = try? JSONDecoder().decode([TraceScratchCase].self, from: data) else { return [] }
-        return cases
-    }()
+    static let all: [TraceScratchCase] = (try? Fixture.json("ipad-trace-scratch-outs")) ?? []
 
     static func points(_ raw: [[Double]]) -> [CGPoint] { raw.map { CGPoint(x: $0[0], y: $0[1]) } }
 }
@@ -858,7 +850,7 @@ struct InkShapeFollowTests {
 // gesture trace (2026-11-22): W's over a line drawn for the menu, W's over blank paper, and "12+7=" written by hand.
 @MainActor
 struct QuickWScratchTests {
-    struct Fixture: Decodable {
+    struct Trace: Decodable {
         struct Stroke: Decodable {
             let id: String
             let role: String
@@ -869,13 +861,12 @@ struct QuickWScratchTests {
         let strokes: [Stroke]
     }
 
-    private func fixture() throws -> [Fixture.Stroke] {
-        let url = try #require(Bundle(for: ShapeFixtureMarker.self).url(forResource: "ipad-w-scratch", withExtension: "json"))
-        return try JSONDecoder().decode(Fixture.self, from: Data(contentsOf: url)).strokes
+    private func fixture() throws -> [Trace.Stroke] {
+        try Fixture.json("ipad-w-scratch", as: Trace.self).strokes
     }
 
     // Drawn at the speed it was on the iPad, so its duration matches.
-    private func stroke(_ traced: Fixture.Stroke) -> PKStroke {
+    private func stroke(_ traced: Trace.Stroke) -> PKStroke {
         let points = traced.points.map { CGPoint(x: $0[0], y: $0[1]) }
         let length = zip(points, points.dropFirst()).reduce(0) { $0 + $1.0.distance(to: $1.1) }
         return InkGestureSynthesizer.polyline(points, pointsPerSecond: max(1, length / traced.duration))
@@ -958,8 +949,7 @@ struct QuickWScratchTests {
 @MainActor
 struct LoopAfterWordTests {
     @Test func theWordJustWrittenIsInsideTheLoopNotPartOfIt() async throws {
-        let url = try #require(Bundle(for: ShapeFixtureMarker.self).url(forResource: "ipad-loop-after-word", withExtension: "json"))
-        let traced = try JSONDecoder().decode(QuickWScratchTests.Fixture.self, from: Data(contentsOf: url)).strokes
+        let traced = try Fixture.json("ipad-loop-after-word", as: QuickWScratchTests.Trace.self).strokes
         let harness = GestureHarness()
         harness.session.environment.gestureScale = { InkGestureSession.gestureScale(forZoom: traced[0].zoom) }
         var written: [UUID] = []

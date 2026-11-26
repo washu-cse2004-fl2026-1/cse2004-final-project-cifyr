@@ -7,8 +7,21 @@ import UIKit
 
 @MainActor
 struct AppStoreTests {
+    // Library dates are saved to the second. A notebook stamped a minute ago lets a save's new stamp read as newer on
+    // disk without the test sleeping past a second boundary.
+    private func storeWithMinuteOldNotebook(_ name: String, pages: Int = 1) async throws -> (AppStore, NoteRepository, UUID) {
+        let repository = NoteRepository(rootURL: TestScratch.directory("app-store"))
+        let then = Date.now.addingTimeInterval(-60)
+        var notebook = Notebook.make(name: name, paper: .ruled, now: then)
+        for order in 1..<pages { notebook.pages.append(.make(order: order, paper: .ruled, now: then)) }
+        try await repository.saveLibrary(LibrarySnapshot(notebooks: [notebook]))
+        let store = AppStore(repository: repository)
+        await store.load()
+        return (store, repository, notebook.id)
+    }
+
     @Test func firstLaunchOpensQuickNotes() async throws {
-        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        let root = TestScratch.directory()
         let store = AppStore(repository: NoteRepository(rootURL: root))
 
         await store.load()
@@ -22,7 +35,7 @@ struct AppStoreTests {
     // Each library write used to wake sync, so applying a round's merge, or opening a notebook, scheduled a round that
     // found nothing; and opening wrote library.json twice when ink was waiting.
     @Test func onlyChangesSyncCanSendWakeIt() async throws {
-        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        let root = TestScratch.directory()
         let store = AppStore(repository: NoteRepository(rootURL: root))
         await store.load()
         var changes = 0
@@ -47,26 +60,8 @@ struct AppStoreTests {
         #expect(changes == 2, "the page's save and one library write recording it with the open time")
     }
 
-    // No home screen: a launch goes back to the notebook open last, never a second Quick Notes.
-    @Test func aLaunchReopensTheLastNotebookAndMakesNoSecondQuickNotes() async throws {
-        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
-        let first = AppStore(repository: NoteRepository(rootURL: root))
-        await first.load()
-        let other = try #require(await first.createNotebook(name: "MEC", paper: .ruled))
-        // Opening dates are saved to the second.
-        try await Task.sleep(for: .seconds(1.1))
-        await first.openNotebook(id: other)
-        #expect(first.selectedNotebookID == other)
-
-        let relaunched = AppStore(repository: NoteRepository(rootURL: root))
-        await relaunched.load()
-
-        #expect(relaunched.selectedNotebookID == other)
-        #expect(relaunched.library.notebooks.filter(\.isQuickNote).count == 1, "launching again never makes a second one")
-    }
-
     @Test func deletingTheOpenNotebookGoesBackToQuickNotesWhichCannotBeDeleted() async throws {
-        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        let root = TestScratch.directory()
         let store = AppStore(repository: NoteRepository(rootURL: root))
         await store.load()
         let quick = try #require(store.selectedNotebookID)
@@ -82,7 +77,7 @@ struct AppStoreTests {
     }
 
     @Test func createsMovesAndPersistsNotebook() async throws {
-        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        let root = TestScratch.directory()
         let repository = NoteRepository(rootURL: root)
         let store = AppStore(repository: repository)
         await store.load()
@@ -98,7 +93,7 @@ struct AppStoreTests {
     }
 
     @Test func renamedFolderKeepsItsNotebooks() async throws {
-        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        let root = TestScratch.directory()
         let repository = NoteRepository(rootURL: root)
         let store = AppStore(repository: repository)
         await store.load()
@@ -116,7 +111,7 @@ struct AppStoreTests {
     }
 
     @Test func deletingAFolderKeepsEverythingInsideIt() async throws {
-        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        let root = TestScratch.directory()
         let repository = NoteRepository(rootURL: root)
         let store = AppStore(repository: repository)
         await store.load()
@@ -137,7 +132,7 @@ struct AppStoreTests {
     }
 
     @Test func deletedPageComesBackWhereItWas() async throws {
-        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        let root = TestScratch.directory()
         let repository = NoteRepository(rootURL: root)
         let store = AppStore(repository: repository)
         await store.load()
@@ -163,7 +158,7 @@ struct AppStoreTests {
     }
 
     @Test func aNotebooksOnlyPageIsNotDeleted() async throws {
-        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        let root = TestScratch.directory()
         let store = AppStore(repository: NoteRepository(rootURL: root))
         await store.load()
         let notebookID = try #require(await store.createNotebook(name: "Single", paper: .ruled))
@@ -173,7 +168,7 @@ struct AppStoreTests {
     }
 
     @Test func createsCanvasNotebookWithSelectedPaper() async throws {
-        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        let root = TestScratch.directory()
         let repository = NoteRepository(rootURL: root)
         let store = AppStore(repository: repository)
         await store.load()
@@ -193,7 +188,7 @@ struct AppStoreTests {
     // Saves while writing land on disk every time but never republish the library, since each republish re-renders
     // the editor under the next word. Leaving the notebook records them.
     @Test func savesWhileWritingDoNotRepublishTheLibraryEachTime() async throws {
-        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        let root = TestScratch.directory()
         let repository = NoteRepository(rootURL: root)
         let store = AppStore(repository: repository)
         await store.load()
@@ -202,12 +197,12 @@ struct AppStoreTests {
         let created = store.library.notebooks.first { $0.id == notebookID }?.updatedAt
         let first = PKDrawing(strokes: [InkGestureSynthesizer.line(from: CGPoint(x: 10, y: 10), to: CGPoint(x: 200, y: 40))])
         store.scheduleDrawingSave(notebookID: notebookID, pageID: pageID, drawing: first)
-        try await Task.sleep(for: .milliseconds(800))
+        #expect(await waitUntil { !store.hasUnsavedDrawings }, "the 450 ms debounced save ran")
         #expect(store.library.notebooks.first { $0.id == notebookID }?.updatedAt == created)
 
         let second = PKDrawing(strokes: first.strokes + [InkGestureSynthesizer.tap(at: CGPoint(x: 300, y: 300))])
         store.scheduleDrawingSave(notebookID: notebookID, pageID: pageID, drawing: second)
-        try await Task.sleep(for: .milliseconds(800))
+        #expect(await waitUntil { !store.hasUnsavedDrawings })
         #expect(store.library.notebooks.first { $0.id == notebookID }?.updatedAt == created)
         #expect(await store.loadDrawing(notebookID: notebookID, pageID: pageID).strokes.count == 2, "the ink itself is saved")
 
@@ -218,17 +213,11 @@ struct AppStoreTests {
     // The app leaving the foreground (or another notebook opening) records pages saved while writing, even when
     // nothing is left to write.
     @Test func leavingRecordsPagesSavedWhileWriting() async throws {
-        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
-        let repository = NoteRepository(rootURL: root)
-        let store = AppStore(repository: repository)
-        await store.load()
-        let notebookID = try #require(await store.createNotebook(name: "Away", paper: .ruled))
+        let (store, repository, notebookID) = try await storeWithMinuteOldNotebook("Away")
         let pageID = try #require(store.library.notebooks.first { $0.id == notebookID }?.pages.first?.id)
         let created = store.library.notebooks.first { $0.id == notebookID }?.updatedAt
         store.scheduleDrawingSave(notebookID: notebookID, pageID: pageID, drawing: PKDrawing(strokes: [InkGestureSynthesizer.line(from: CGPoint(x: 10, y: 10), to: CGPoint(x: 200, y: 40))]))
-        // Past a whole second, so the library file's whole-second dates can tell the new stamp from the old.
-        try await Task.sleep(for: .milliseconds(1200))
-        #expect(!store.hasUnsavedDrawings)
+        #expect(await waitUntil { !store.hasUnsavedDrawings }, "the 450 ms debounced save ran")
 
         await store.saveUnsavedDrawings(reason: "app left the foreground")
         let recorded = try #require(store.library.notebooks.first { $0.id == notebookID }?.updatedAt)
@@ -239,17 +228,11 @@ struct AppStoreTests {
 
     // An editor flushing several pages writes the library once, after the last.
     @Test func pagesSavedTogetherAreRecordedOnceAtTheEnd() async throws {
-        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
-        let repository = NoteRepository(rootURL: root)
-        let store = AppStore(repository: repository)
-        await store.load()
-        let notebookID = try #require(await store.createNotebook(name: "Batch", paper: .ruled))
-        let secondPage = try #require(await store.addPage(to: notebookID))
-        let firstPage = try #require(store.library.notebooks.first { $0.id == notebookID }?.pages.first?.id)
+        let (store, repository, notebookID) = try await storeWithMinuteOldNotebook("Batch", pages: 2)
+        let seeded = try #require(store.library.notebooks.first { $0.id == notebookID }?.pages)
+        let firstPage = seeded[0].id, secondPage = seeded[1].id
         let before = store.library.notebooks.first { $0.id == notebookID }?.updatedAt
         let ink = PKDrawing(strokes: [InkGestureSynthesizer.line(from: CGPoint(x: 10, y: 10), to: CGPoint(x: 200, y: 40))])
-        // Past a whole second, so the library file's whole-second dates can tell the new stamp from the old.
-        try await Task.sleep(for: .milliseconds(1200))
 
         await store.recordingSavesTogether {
             await store.saveDrawingImmediately(notebookID: notebookID, pageID: firstPage, drawing: ink)
@@ -264,7 +247,7 @@ struct AppStoreTests {
 
     // No timer runs while nothing waits to be saved; the first change arms one.
     @Test func autosaveSleepsUntilThereIsInkToSave() async throws {
-        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        let root = TestScratch.directory()
         let store = AppStore(repository: NoteRepository(rootURL: root), autosaveInterval: .milliseconds(200))
         await store.load()
         let notebookID = try #require(store.library.notebooks.first?.id)
@@ -273,13 +256,12 @@ struct AppStoreTests {
 
         store.scheduleDrawingSave(notebookID: notebookID, pageID: pageID, drawing: PKDrawing(strokes: [InkGestureSynthesizer.tap(at: CGPoint(x: 5, y: 5))]))
         #expect(store.isAutosaveArmed)
-        try await Task.sleep(for: .milliseconds(900))
-        #expect(!store.hasUnsavedDrawings)
+        #expect(await waitUntil { !store.hasUnsavedDrawings && !store.isAutosaveArmed })
         #expect(!store.isAutosaveArmed, "everything saved: nothing left to wake for")
     }
 
     @Test func switchingNotebooksSavesInkStillWaitingToSave() async throws {
-        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        let root = TestScratch.directory()
         let repository = NoteRepository(rootURL: root)
         let store = AppStore(repository: repository)
         await store.load()
@@ -297,7 +279,7 @@ struct AppStoreTests {
     }
 
     @Test func writingNonstopStillSavesEveryFewSeconds() async throws {
-        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        let root = TestScratch.directory()
         let repository = NoteRepository(rootURL: root)
         let store = AppStore(repository: repository, autosaveInterval: .milliseconds(300))
         await store.load()
@@ -317,7 +299,7 @@ struct AppStoreTests {
     }
 
     @Test func aFailedSaveStaysQueuedForTheNextTry() async throws {
-        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        let root = TestScratch.directory()
         let repository = NoteRepository(rootURL: root)
         let store = AppStore(repository: repository)
         await store.load()
@@ -342,7 +324,7 @@ struct AppStoreTests {
 
     // Each window's root view loads the store; a second load used to replace the library being edited.
     @Test func aSecondLoadKeepsTheLibraryAlreadyOpen() async throws {
-        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        let root = TestScratch.directory()
         let repository = NoteRepository(rootURL: root)
         let store = AppStore(repository: repository)
         await store.load()
@@ -356,7 +338,7 @@ struct AppStoreTests {
 
     // The editor watches the store; loading a library mustn't re-render it once per notebook at launch.
     @Test func loadingDoesNotRepublishOncePerNotebook() async throws {
-        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        let root = TestScratch.directory()
         let first = AppStore(repository: NoteRepository(rootURL: root))
         await first.load()
         var ids: [UUID] = []
@@ -375,7 +357,7 @@ struct AppStoreTests {
     // Found in review: with a write failing, reopening the notebook read the older file, and the next stroke replaced
     // the queued ink with it.
     @Test func readingAPageReturnsInkStillWaitingToSave() async throws {
-        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        let root = TestScratch.directory()
         let store = AppStore(repository: NoteRepository(rootURL: root))
         await store.load()
         let notebookID = try #require(await store.createNotebook(name: "Queued", paper: .ruled))
@@ -395,7 +377,7 @@ struct AppStoreTests {
     }
 
     @Test func anUnreadablePageComesBackFromItsNewestKeptCopy() async throws {
-        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        let root = TestScratch.directory()
         let repository = NoteRepository(rootURL: root)
         let store = AppStore(repository: repository)
         let notebookID = UUID()
@@ -416,7 +398,7 @@ struct AppStoreTests {
     // Found in review: every read of a damaged page (the handwriting backfill 10 s after launch, each thumbnail) put up
     // the alert again, in whatever notebook was open.
     @Test func aDamagedPageIsAnnouncedOnceAndNeverFromTheBackground() async throws {
-        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        let root = TestScratch.directory()
         let repository = NoteRepository(rootURL: root)
         let store = AppStore(repository: repository)
         let notebookID = UUID()
@@ -434,7 +416,7 @@ struct AppStoreTests {
 
     // Found in review: a page that failed to decode loaded as empty, and the next stroke overwrote its file.
     @Test func anUnreadablePageWithNoCopyIsNotReadAsEmpty() async throws {
-        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        let root = TestScratch.directory()
         let repository = NoteRepository(rootURL: root)
         let store = AppStore(repository: repository)
         let notebookID = UUID()
@@ -448,7 +430,7 @@ struct AppStoreTests {
 
     // Found in review: with library.json and its backup both unreadable, the next save replaced both with an empty library.
     @Test func aLibraryThatFailedToLoadIsNeverOverwritten() async throws {
-        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        let root = TestScratch.directory()
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         let primary = root.appendingPathComponent("library.json")
         let backup = root.appendingPathComponent("library.backup.json")
@@ -470,7 +452,7 @@ struct AppStoreTests {
     // Found in review: after a failed load the binder still opened a new Quick Notes the library never recorded, so
     // its ink was lost on relaunch. Nothing opens now, and a retry reads the library once it's readable.
     @Test func aLibraryThatFailedToLoadOpensNothingUntilARetryReadsIt() async throws {
-        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        let root = TestScratch.directory()
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         let primary = root.appendingPathComponent("library.json")
         try Data("damaged primary".utf8).write(to: primary)
@@ -495,7 +477,7 @@ struct AppStoreTests {
 
     // Found in review: loading from the backup and then saving copied the damaged library.json over the only good copy.
     @Test func aDamagedLibraryIsNotCopiedOverTheBackup() async throws {
-        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        let root = TestScratch.directory()
         let notebook = Notebook.make(name: "Biology", paper: .ruled)
         try await NoteRepository(rootURL: root).saveLibrary(LibrarySnapshot(notebooks: [notebook]))
         let primary = root.appendingPathComponent("library.json")
@@ -520,7 +502,7 @@ struct AppStoreTests {
 
     // The editor's settle (putting back ink a gesture holds) runs inside the suspend save's background time.
     @Test func suspendSaveRunsTheEditorsPreparationFirstAndEndsItsTask() async throws {
-        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        let root = TestScratch.directory()
         let repository = NoteRepository(rootURL: root)
         let store = AppStore(repository: repository)
         await store.load()
@@ -558,7 +540,7 @@ struct AppStoreTests {
     // Found in a hunt: leaving again (inactive, back, written, background) while the first suspend save still ran was
     // dropped, so that save ended its background time with the new ink unwritten and the app could be suspended on it.
     @Test func leavingAgainWhileASuspendSaveRunsSavesTheNewInkToo() async throws {
-        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        let root = TestScratch.directory()
         let repository = NoteRepository(rootURL: root)
         let store = AppStore(repository: repository)
         await store.load()
@@ -592,7 +574,7 @@ struct AppStoreTests {
     // Found in review: openNotebook held the notebook's index across the save, so a notebook deleted meanwhile made it
     // stamp the wrong notebook or index past the end.
     @Test func openingANotebookSurvivesTheLibraryChangingMeanwhile() async throws {
-        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        let root = TestScratch.directory()
         let store = AppStore(repository: NoteRepository(rootURL: root))
         await store.load()
         let starterPage = try #require(store.library.notebooks.first?.pages.first?.id)
@@ -615,7 +597,7 @@ struct AppStoreTests {
     // Found in a hunt: importImage held the notebook's index across copying the picture, so a notebook before it
     // deleted meanwhile put the picture page in the next notebook (or indexed past the end and crashed).
     @Test func anImagePageLandsInItsNotebookWhenAnotherIsDeletedMeanwhile() async throws {
-        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        let root = TestScratch.directory()
         let store = AppStore(repository: NoteRepository(rootURL: root))
         await store.load()
         let doomed = try #require(await store.createNotebook(name: "Doomed", paper: .ruled))
@@ -643,11 +625,11 @@ struct AppStoreTests {
     }
 
     @Test func importsMultipagePDFAndExportsEveryPage() async throws {
-        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        let root = TestScratch.directory()
         let repository = NoteRepository(rootURL: root)
         let store = AppStore(repository: repository)
         await store.load()
-        let sourceURL = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID().uuidString).pdf")
+        let sourceURL = TestScratch.uniqueFile(fileExtension: "pdf")
         let renderer = UIGraphicsPDFRenderer(bounds: CGRect(x: 0, y: 0, width: 300, height: 400))
         try renderer.writePDF(to: sourceURL) { context in
             context.beginPage()
@@ -667,7 +649,7 @@ struct AppStoreTests {
     }
 
     @Test func remembersLastPagePerNotebook() async throws {
-        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        let root = TestScratch.directory()
         let store = AppStore(repository: NoteRepository(rootURL: root))
         await store.load()
         let notebookID = try #require(await store.createNotebook(name: "Long Notes"))
@@ -684,7 +666,7 @@ extension AppStoreTests {
     // highest priority first. An older snapshot queued at low priority then landed after a newer one.
     @Test func aLibrarySaveQueuedAtLowPriorityNeverLandsOverANewerOne() async throws {
         for attempt in 0..<5 {
-            let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+            let root = TestScratch.directory()
             let files = RepositoryGate()
             let repository = NoteRepository(rootURL: root, fileManager: files.fileManager())
             let store = AppStore(repository: repository)
@@ -715,7 +697,7 @@ extension AppStoreTests {
     // another iPad's ink under a page after its last save, the flush wrote the editor's older copy back, and the
     // next round pushed it as a local edit.
     @Test func aFlushOfUnchangedInkNeverWritesOverInkSyncPulledUnderIt() async throws {
-        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        let root = TestScratch.directory()
         let repository = NoteRepository(rootURL: root)
         let store = AppStore(repository: repository)
         await store.load()
@@ -764,7 +746,7 @@ extension AppStoreTests {
 
     // One finished debounce task per page used to stay in the store for the app's life.
     @Test func debouncedSavesLeaveNoTasksBehind() async throws {
-        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        let root = TestScratch.directory()
         let store = AppStore(repository: NoteRepository(rootURL: root))
         await store.load()
         let notebookID = try #require(store.selectedNotebookID)
@@ -840,7 +822,7 @@ extension JSONDecoder {
 @MainActor
 struct RecentlyDeletedTests {
     private func freshStore() async -> (AppStore, NoteRepository) {
-        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        let root = TestScratch.directory()
         let repository = NoteRepository(rootURL: root)
         let store = AppStore(repository: repository)
         await store.load()

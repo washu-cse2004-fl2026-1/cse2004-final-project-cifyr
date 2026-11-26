@@ -26,7 +26,7 @@ final class EtchUITests: XCTestCase {
     @MainActor
     func testIndexMakesANotebookAndChoosesItsFormat() throws {
         XCUIDevice.shared.orientation = .portrait
-        let app = launchApp(hasCompletedInkGuide: true)
+        let app = launchApp()
         XCTAssertTrue(app.otherElements["notebook-pages-workspace"].waitForExistence(timeout: 5))
 
         openIndex(in: app)
@@ -71,7 +71,7 @@ final class EtchUITests: XCTestCase {
     @MainActor
     func testPagesNotebookAndLandscapeEditor() throws {
         XCUIDevice.shared.orientation = .landscapeLeft
-        let app = launchApp(hasCompletedInkGuide: true)
+        let app = launchApp()
         XCTAssertTrue(app.otherElements["notebook-pages-workspace"].waitForExistence(timeout: 5))
 
         openIndex(in: app)
@@ -99,7 +99,7 @@ final class EtchUITests: XCTestCase {
     @MainActor
     func testCircledRedBecomesAButtonThatSetsRed() throws {
         XCUIDevice.shared.orientation = .portrait
-        let app = launchApp(hasCompletedInkGuide: true, syntheticGesture: "red")
+        let app = launchApp(syntheticGesture: "red")
 
         let label = app.buttons["ink-proposal"]
         XCTAssertTrue(label.waitForExistence(timeout: 8))
@@ -118,7 +118,7 @@ final class EtchUITests: XCTestCase {
     @MainActor
     func testCircledDeleteRemovesThePageAndUndoBringsItBack() throws {
         XCUIDevice.shared.orientation = .portrait
-        let app = launchApp(hasCompletedInkGuide: true, syntheticGesture: "@deletepage")
+        let app = launchApp(syntheticGesture: "@deletepage")
         let workspace = app.otherElements["notebook-pages-workspace"]
         let label = app.buttons["ink-proposal"]
         XCTAssertTrue(label.waitForExistence(timeout: 10))
@@ -129,7 +129,7 @@ final class EtchUITests: XCTestCase {
 
         tapCenter(of: app.descendants(matching: .any)["ink-proposal-glow"], in: app)
         XCTAssertTrue(waitForValue(containing: "Page 1 of 1, 0 strokes", of: workspace), "the page and its ink are gone: \(workspace.value ?? "nil")")
-        // The editor records the delete once the store has removed the page.
+        // The editor records the delete once the store has removed the page, which nothing on screen shows.
         sleep(1)
 
         app.buttons["undo"].tap()
@@ -141,30 +141,11 @@ final class EtchUITests: XCTestCase {
         XCTAssertTrue(waitForValue(containing: ", \(written) strokes", of: workspace), "the next undo brings back the circled word: \(workspace.value ?? "nil")")
     }
 
-    private func strokeCount(of workspace: XCUIElement) -> Int? {
-        guard let value = workspace.value as? String, let range = value.range(of: #"\d+(?= strokes)"#, options: .regularExpression) else { return nil }
-        return Int(value[range])
-    }
-
-    @MainActor
-    func testCircledConversionWritesTheResult() throws {
-        XCUIDevice.shared.orientation = .portrait
-        let app = launchApp(hasCompletedInkGuide: true, syntheticGesture: "30 mph to km/h")
-
-        let label = app.buttons["ink-proposal"]
-        XCTAssertTrue(label.waitForExistence(timeout: 8))
-        XCTAssertTrue(waitForValue(containing: "48.28 km/h", of: label), "proposal read: \(label.value ?? "nil")")
-        keepScreenshot(of: app, named: "Etch Conversion Proposal")
-        tapCenter(of: app.descendants(matching: .any)["ink-proposal-glow"], in: app)
-        XCTAssertTrue(label.waitForNonExistence(timeout: 3))
-        keepScreenshot(of: app, named: "Etch Conversion Written")
-    }
-
     @MainActor
     func testCircledDictateStartsAndATapStopsListening() throws {
         XCUIDevice.shared.orientation = .portrait
         let springboard = XCUIApplication(bundleIdentifier: "com.apple.springboard")
-        let app = launchApp(hasCompletedInkGuide: true, syntheticGesture: "dictate")
+        let app = launchApp(syntheticGesture: "dictate")
 
         let label = app.buttons["ink-proposal"]
         XCTAssertTrue(label.waitForExistence(timeout: 8))
@@ -195,22 +176,9 @@ final class EtchUITests: XCTestCase {
     }
 
     @MainActor
-    func testCircledWidthSetsPenWidth() throws {
-        XCUIDevice.shared.orientation = .portrait
-        let app = launchApp(hasCompletedInkGuide: true, syntheticGesture: "12 point")
-
-        let label = app.buttons["ink-proposal"]
-        XCTAssertTrue(label.waitForExistence(timeout: 8))
-        XCTAssertTrue(waitForValue("Tap for 12 point", of: label), "proposal read: \(label.value ?? "nil")")
-        label.tap()
-
-        XCTAssertTrue(waitForValue(containing: "12 point", of: app.buttons["Writing controls"]))
-    }
-
-    @MainActor
     func testCircledInkBecomesMovableSelection() throws {
         XCUIDevice.shared.orientation = .portrait
-        let app = launchApp(hasCompletedInkGuide: true, syntheticGesture: "hello")
+        let app = launchApp(syntheticGesture: "hello")
 
         let outline = app.descendants(matching: .any)["ink-proposal-glow"]
         XCTAssertTrue(outline.waitForExistence(timeout: 8))
@@ -225,8 +193,7 @@ final class EtchUITests: XCTestCase {
         let start = selection.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
         start.press(forDuration: 0.15, thenDragTo: start.withOffset(CGVector(dx: 140, dy: 90)))
         XCTAssertGreaterThan(selection.frame.minX, before.minX + 60, "selection should follow the finger")
-        Thread.sleep(forTimeInterval: 1.5)
-        keepScreenshot(of: app, named: "Etch Moved Selection")
+        keepScreenshot(of: app, named: "Etch Moved Selection", settle: 1.5)
         selection.tap()
         XCTAssertTrue(selection.waitForNonExistence(timeout: 2), "tapping the selection lets it go")
     }
@@ -235,7 +202,7 @@ final class EtchUITests: XCTestCase {
     @MainActor
     func testHelpListsEveryWordFromTheNotebookList() throws {
         XCUIDevice.shared.orientation = .portrait
-        let app = launchApp(hasCompletedInkGuide: true)
+        let app = launchApp()
         openIndex(in: app)
         let help = app.buttons["switcher-help"]
         XCTAssertTrue(help.waitForExistence(timeout: 3), "the index's footer offers help")
@@ -250,7 +217,7 @@ final class EtchUITests: XCTestCase {
     @MainActor
     func testHandwritingLessonOpensFromSettings() throws {
         XCUIDevice.shared.orientation = .portrait
-        let app = launchApp(hasCompletedInkGuide: true)
+        let app = launchApp()
         openIndex(in: app)
         app.buttons["switcher-settings"].tap()
         let page = app.descendants(matching: .any)["settings-page"]
@@ -273,7 +240,7 @@ final class EtchUITests: XCTestCase {
     @MainActor
     func testDrawnLineOpensMenuThatSwitchesQuickly() throws {
         XCUIDevice.shared.orientation = .portrait
-        let app = launchApp(hasCompletedInkGuide: true, syntheticGesture: "@line")
+        let app = launchApp(syntheticGesture: "@line")
 
         let label = app.buttons["ink-proposal"]
         XCTAssertTrue(label.waitForExistence(timeout: 8))
@@ -305,7 +272,7 @@ final class EtchUITests: XCTestCase {
     @MainActor
     func testLineDrawnOnTheCanvasOffersTheMenu() throws {
         XCUIDevice.shared.orientation = .portrait
-        let app = launchApp(hasCompletedInkGuide: true, fingerDrawing: true)
+        let app = launchApp(fingerDrawing: true)
         let workspace = app.otherElements["notebook-pages-workspace"]
         XCTAssertTrue(workspace.waitForExistence(timeout: 5))
 
@@ -329,7 +296,7 @@ final class EtchUITests: XCTestCase {
     @MainActor
     func testAHeldLineStaysOnThePageAfterLifting() throws {
         XCUIDevice.shared.orientation = .portrait
-        let app = launchApp(hasCompletedInkGuide: true, fingerDrawing: true, extraArguments: ["-EtchUITestFingerIsPencil", "YES"])
+        let app = launchApp(fingerDrawing: true, extraArguments: ["-EtchUITestFingerIsPencil", "YES"])
         let workspace = app.otherElements["notebook-pages-workspace"]
         XCTAssertTrue(workspace.waitForExistence(timeout: 5))
 
@@ -339,6 +306,7 @@ final class EtchUITests: XCTestCase {
         XCTAssertTrue(waitForValue(containing: "1 strokes", of: workspace), "the snapped line is the page's one stroke")
         XCTAssertTrue(app.descendants(matching: .any)["shape-handle-0"].waitForExistence(timeout: 3), "the placed line offers its handles")
 
+        // The line once vanished at the editor's next update after the lift; a second gives that update time to come.
         Thread.sleep(forTimeInterval: 1)
         XCTAssertTrue(waitForValue(containing: "1 strokes", of: workspace), "a second after the lift the line is still there")
         let middle = CGPoint(x: (start.screenPoint.x + end.screenPoint.x) / 2, y: (start.screenPoint.y + end.screenPoint.y) / 2)
@@ -349,7 +317,7 @@ final class EtchUITests: XCTestCase {
     @MainActor
     func testUndoAndRedoButtonsTakeBackAndRestoreInk() throws {
         XCUIDevice.shared.orientation = .portrait
-        let app = launchApp(hasCompletedInkGuide: true, fingerDrawing: true)
+        let app = launchApp(fingerDrawing: true)
         let workspace = app.otherElements["notebook-pages-workspace"]
         XCTAssertTrue(workspace.waitForExistence(timeout: 5))
         let undo = app.buttons["undo"]
@@ -372,7 +340,7 @@ final class EtchUITests: XCTestCase {
     @MainActor
     func testFreshLaunchLandsInQuickNotes() throws {
         XCUIDevice.shared.orientation = .portrait
-        let app = launchApp(hasCompletedInkGuide: true)
+        let app = launchApp()
         XCTAssertTrue(app.otherElements["notebook-pages-workspace"].waitForExistence(timeout: 5))
         XCTAssertTrue(waitForLabel(binderTitle("Quick Notes"), of: app.buttons["binder-title"], timeout: 5))
         XCTAssertFalse(app.staticTexts["Library"].exists, "there is no library screen")
@@ -390,9 +358,15 @@ final class EtchUITests: XCTestCase {
         XCTAssertTrue(app.buttons["switcher-import-pdf"].exists)
         XCTAssertTrue(app.buttons["switcher-new-folder"].exists)
 
-        // Choosing the open notebook just closes the index.
-        app.buttons["switcher-quick-notes"].tap()
+        // The corner stays above the index, so the same corner closes it.
+        let dogEar = app.buttons["binder-dog-ear"]
+        XCTAssertEqual(dogEar.label, "Close the notebook index")
+        XCTAssertLessThanOrEqual(dogEar.frame.height, 61, "just the folded corner, no close label under it: \(dogEar.frame)")
+        keepScreenshot(of: app, named: "Etch Dog-Ear Index")
+        dogEar.tap()
         XCTAssertTrue(index.waitForNonExistence(timeout: 3))
+
+        // Choosing the open notebook just closes the index.
         openIndex(in: app, using: "binder-title")
         app.buttons["switcher-quick-notes"].tap()
         XCTAssertTrue(index.waitForNonExistence(timeout: 3))
@@ -400,38 +374,9 @@ final class EtchUITests: XCTestCase {
     }
 
     @MainActor
-    func testDogEarOpensAndClosesTheIndex() throws {
-        XCUIDevice.shared.orientation = .portrait
-        let app = launchApp(hasCompletedInkGuide: true)
-        let title = app.buttons["binder-title"]
-        let dogEar = app.buttons["binder-dog-ear"]
-        createNotebook(named: "Errands", in: app)
-        XCTAssertTrue(waitForLabel(binderTitle("Errands"), of: title, timeout: 5))
-
-        // The corner opens the index, and stays above it so the same corner closes it.
-        let index = openIndex(in: app, using: "binder-dog-ear")
-        XCTAssertEqual(dogEar.label, "Close the notebook index")
-        XCTAssertLessThanOrEqual(dogEar.frame.height, 61, "just the folded corner, no close label under it: \(dogEar.frame)")
-        keepScreenshot(of: app, named: "Etch Dog-Ear Index")
-        dogEar.tap()
-        XCTAssertTrue(index.waitForNonExistence(timeout: 3))
-
-        // Quick Notes is the index's first row, and from there the notebook just left is the first recent one.
-        openIndex(in: app, using: "binder-dog-ear")
-        app.buttons["switcher-quick-notes"].tap()
-        XCTAssertTrue(index.waitForNonExistence(timeout: 3))
-        XCTAssertTrue(waitForLabel(binderTitle("Quick Notes"), of: title, timeout: 5))
-        openIndex(in: app, using: "binder-dog-ear")
-        XCTAssertTrue(app.staticTexts["Recent"].exists)
-        notebookRow("Errands", in: app).tap()
-        XCTAssertTrue(index.waitForNonExistence(timeout: 3))
-        XCTAssertTrue(waitForLabel(binderTitle("Errands"), of: title, timeout: 5))
-    }
-
-    @MainActor
     func testSidebarSwitchesNotebooksWithoutTheLibrary() throws {
         XCUIDevice.shared.orientation = .portrait
-        let app = launchApp(hasCompletedInkGuide: true)
+        let app = launchApp()
         let workspace = app.otherElements["notebook-pages-workspace"]
         XCTAssertTrue(workspace.waitForExistence(timeout: 5))
 
@@ -466,7 +411,7 @@ final class EtchUITests: XCTestCase {
     @MainActor
     func testSidebarGroupsNotebooksByFolder() throws {
         XCUIDevice.shared.orientation = .portrait
-        let app = launchApp(hasCompletedInkGuide: true, sampleImport: true)
+        let app = launchApp(sampleImport: true)
         XCTAssertTrue(app.navigationBars["Import PDF"].waitForExistence(timeout: 8))
         let newFolder = app.textFields["import-new-folder"]
         newFolder.tap()
@@ -486,8 +431,7 @@ final class EtchUITests: XCTestCase {
         XCTAssertEqual(rows.allElementsBoundByIndex.map(\.label), ["Cell Biology Slides"])
         XCTAssertEqual(app.buttons["switcher-new-notebook"].label, "New notebook in Biology")
         XCTAssertFalse(app.buttons["switcher-quick-notes"].exists, "a section shows only its own notebooks")
-        sleep(1)
-        keepScreenshot(of: app, named: "Etch Notebook Index Section")
+        keepScreenshot(of: app, named: "Etch Notebook Index Section", settle: 1)
 
         // The front: Quick Notes, then sections. The open notebook isn't repeated under Recent, and with
         // nothing loose there's no loose-sheets section.
@@ -498,8 +442,7 @@ final class EtchUITests: XCTestCase {
         let folders = app.buttons.matching(identifier: "switcher-folder")
         XCTAssertEqual(folders.allElementsBoundByIndex.map(\.label), ["Section Biology, 1 notebook"])
         XCTAssertEqual(app.buttons["switcher-new-notebook"].label, "New notebook")
-        sleep(1)
-        keepScreenshot(of: app, named: "Etch Notebook Index Front")
+        keepScreenshot(of: app, named: "Etch Notebook Index Front", settle: 1)
 
         app.buttons["switcher-quick-notes"].tap()
         XCTAssertTrue(switcher.waitForNonExistence(timeout: 3))
@@ -524,7 +467,7 @@ final class EtchUITests: XCTestCase {
     @MainActor
     func testIndexSearchListsAtMostSixRows() throws {
         XCUIDevice.shared.orientation = .portrait
-        let app = launchApp(hasCompletedInkGuide: true)
+        let app = launchApp()
         XCTAssertTrue(app.otherElements["notebook-pages-workspace"].waitForExistence(timeout: 5))
         // Seven notebooks, all named "Notebook N" by the sheet's suggestion.
         for number in 1...7 {
@@ -554,11 +497,14 @@ final class EtchUITests: XCTestCase {
     @MainActor
     func testCommandKOpensAndClosesTheIndex() throws {
         XCUIDevice.shared.orientation = .portrait
-        let app = launchApp(hasCompletedInkGuide: true)
+        let app = launchApp()
         XCTAssertTrue(app.otherElements["notebook-pages-workspace"].waitForExistence(timeout: 5))
-        sleep(1)
         let index = app.descendants(matching: .any)["notebook-switcher"]
-        app.typeKey("k", modifierFlags: .command)
+        // Key commands reach the editor only once it's first responder, a moment after it appears.
+        for _ in 0..<5 where !index.exists {
+            app.typeKey("k", modifierFlags: .command)
+            _ = index.waitForExistence(timeout: 1)
+        }
         XCTAssertTrue(index.waitForExistence(timeout: 3), "Cmd-K opens the index")
 
         let search = app.textFields["switcher-search"]
@@ -579,7 +525,7 @@ final class EtchUITests: XCTestCase {
     @MainActor
     func testWrittenSumOffersTheAnswerAndWritesIt() throws {
         XCUIDevice.shared.orientation = .portrait
-        let app = launchApp(hasCompletedInkGuide: true, syntheticGesture: "@write:12+7=")
+        let app = launchApp(syntheticGesture: "@write:12+7=")
         let workspace = app.otherElements["notebook-pages-workspace"]
         let label = app.buttons["ink-proposal"]
         XCTAssertTrue(label.waitForExistence(timeout: 10), "an = after a sum should be offered for solving")
@@ -604,7 +550,7 @@ final class EtchUITests: XCTestCase {
     @MainActor
     func testCircledSumWaitsAndSlidingUpExplains() throws {
         XCUIDevice.shared.orientation = .portrait
-        let app = launchApp(hasCompletedInkGuide: true, syntheticGesture: "12+7")
+        let app = launchApp(syntheticGesture: "12+7")
         let ask = app.buttons["selection-ask"]
         XCTAssertTrue(ask.waitForExistence(timeout: 10), "circled math offers to solve")
         XCTAssertTrue(waitForValue("Tap to solve", of: ask), "offered \(ask.value ?? "nil")")
@@ -625,7 +571,7 @@ final class EtchUITests: XCTestCase {
     @MainActor
     func testTappedShapePinchesLargerAndCanBeCaptured() throws {
         XCUIDevice.shared.orientation = .portrait
-        let app = launchApp(hasCompletedInkGuide: true, syntheticGesture: "@square")
+        let app = launchApp(syntheticGesture: "@square")
         let workspace = app.otherElements["notebook-pages-workspace"]
         XCTAssertTrue(waitForValue(containing: "1 strokes", of: workspace, timeout: 8))
 
@@ -648,11 +594,10 @@ final class EtchUITests: XCTestCase {
         // The capture lands beside the square, already selected, so a drag places it.
         let placed = predicateWait { selection.exists && abs(selection.frame.minX - resized.minX) > 40 }
         XCTAssertTrue(placed, "the captured picture is selected next to the original: \(selection.frame) vs \(resized)")
-        sleep(1)
         keepScreenshot(of: app, named: "Etch Captured Square")
 
         // The overlay pads the picture's frame by 14 pt; the square's left side sits just inside the picture.
-        let picture = selection.frame.insetBy(dx: 14, dy: 14)
+        let picture = settledFrame(of: selection).insetBy(dx: 14, dy: 14)
         // Tapping what's selected lets it go.
         selection.tap()
         XCTAssertTrue(selection.waitForNonExistence(timeout: 3))
@@ -664,7 +609,7 @@ final class EtchUITests: XCTestCase {
     @MainActor
     func testATappedSquareFillsWithAnInkAndClears() throws {
         XCUIDevice.shared.orientation = .portrait
-        let app = launchApp(hasCompletedInkGuide: true, syntheticGesture: "@square")
+        let app = launchApp(syntheticGesture: "@square")
         let workspace = app.otherElements["notebook-pages-workspace"]
         XCTAssertTrue(waitForValue(containing: "1 strokes", of: workspace, timeout: 8))
         workspace.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
@@ -678,9 +623,12 @@ final class EtchUITests: XCTestCase {
         let middle = CGPoint(x: selection.frame.midX, y: selection.frame.midY)
         selection.tap()
         XCTAssertTrue(selection.waitForNonExistence(timeout: 3))
-        sleep(1)
-        let pixel = color(at: middle, in: app.screenshot().image)
-        XCTAssertGreaterThan(Int(pixel.blue) - Int(pixel.red), 25, "the square is tinted blue inside: \(pixel)")
+        var pixel = color(at: middle, in: app.screenshot().image)
+        let tinted = predicateWait {
+            pixel = self.color(at: middle, in: app.screenshot().image)
+            return Int(pixel.blue) - Int(pixel.red) > 25
+        }
+        XCTAssertTrue(tinted, "the square is tinted blue inside: \(pixel)")
         keepScreenshot(of: app, named: "Etch Filled Square")
 
         workspace.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
@@ -692,7 +640,7 @@ final class EtchUITests: XCTestCase {
     @MainActor
     func testSelectionBarRecolorsAndReweightsASnappedShape() throws {
         XCUIDevice.shared.orientation = .portrait
-        let app = launchApp(hasCompletedInkGuide: true, syntheticGesture: "@heldsquare")
+        let app = launchApp(syntheticGesture: "@heldsquare")
         let workspace = app.otherElements["notebook-pages-workspace"]
         XCTAssertTrue(waitForValue(containing: "1 strokes", of: workspace, timeout: 8))
         // Held, the square snapped clean, and its corners can be dragged with the Pencil for a moment.
@@ -739,7 +687,7 @@ final class EtchUITests: XCTestCase {
     @MainActor
     func testSelectionFanTapDuplicatesAndHoldSlidesToAPicture() throws {
         XCUIDevice.shared.orientation = .portrait
-        let app = launchApp(hasCompletedInkGuide: true, syntheticGesture: "@square")
+        let app = launchApp(syntheticGesture: "@square")
         let workspace = app.otherElements["notebook-pages-workspace"]
         XCTAssertTrue(waitForValue(containing: "1 strokes", of: workspace, timeout: 8))
         workspace.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
@@ -754,6 +702,7 @@ final class EtchUITests: XCTestCase {
 
         // A press held still and let go near the button picks nothing.
         fan.press(forDuration: 0.8)
+        // Nothing to wait on when nothing is picked: a grace in which a late pick would still show.
         Thread.sleep(forTimeInterval: 0.5)
         XCTAssertTrue((workspace.value as? String ?? "").contains("2 strokes"), "letting go on the button picks nothing")
         XCTAssertFalse(app.descendants(matching: .any)["selection-fan-picture"].exists, "the fan closes")
@@ -768,7 +717,7 @@ final class EtchUITests: XCTestCase {
     @MainActor
     func testFirstLaunchAsksForTheWritingHandAndMovesTheRail() throws {
         XCUIDevice.shared.orientation = .portrait
-        let app = launchApp(hasCompletedInkGuide: true, writingHand: nil)
+        let app = launchApp(writingHand: nil)
         let question = app.descendants(matching: .any)["hand-question"]
         XCTAssertTrue(question.waitForExistence(timeout: 5))
         keepScreenshot(of: app, named: "Etch Hand Question")
@@ -789,7 +738,7 @@ final class EtchUITests: XCTestCase {
     @MainActor
     func testRightHandedRailSitsOnTheLeftAndOpensTheMenuBesideIt() throws {
         XCUIDevice.shared.orientation = .portrait
-        let app = launchApp(hasCompletedInkGuide: true)
+        let app = launchApp()
         let controls = app.buttons["Writing controls"]
         XCTAssertTrue(controls.waitForExistence(timeout: 5))
         let width = app.windows.firstMatch.frame.width
@@ -805,7 +754,7 @@ final class EtchUITests: XCTestCase {
     @MainActor
     func testIslandCanBeThrownToTheTopEdge() throws {
         XCUIDevice.shared.orientation = .portrait
-        let app = launchApp(hasCompletedInkGuide: true)
+        let app = launchApp()
         let island = app.descendants(matching: .any)["tool-rail"]
         XCTAssertTrue(island.waitForExistence(timeout: 5))
         let before = island.frame
@@ -813,6 +762,7 @@ final class EtchUITests: XCTestCase {
         // Dragging the pen button leaves the island where it is.
         let pen = app.buttons["Writing controls"].coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
         pen.press(forDuration: 0.05, thenDragTo: pen.withOffset(CGVector(dx: 260, dy: -520)), withVelocity: 1600, thenHoldForDuration: 0)
+        // A grace in which a wrongly thrown island would still be flying.
         sleep(1)
         XCTAssertEqual(island.frame, before, "only the divider carries the island")
         XCTAssertFalse(app.buttons["open-switcher"].exists, "the notebooks are behind the dog-ear, not on the island")
@@ -840,7 +790,7 @@ final class EtchUITests: XCTestCase {
     @MainActor
     func testTwoFingerTwistTurnsTheSelection() throws {
         XCUIDevice.shared.orientation = .portrait
-        let app = launchApp(hasCompletedInkGuide: true, syntheticGesture: "@square")
+        let app = launchApp(syntheticGesture: "@square")
         let workspace = app.otherElements["notebook-pages-workspace"]
         XCTAssertTrue(waitForValue(containing: "1 strokes", of: workspace, timeout: 8))
         workspace.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
@@ -856,7 +806,7 @@ final class EtchUITests: XCTestCase {
     @MainActor
     func testShareSendsTheSelectedAreaToOtherApps() throws {
         XCUIDevice.shared.orientation = .portrait
-        let app = launchApp(hasCompletedInkGuide: true, syntheticGesture: "@square")
+        let app = launchApp(syntheticGesture: "@square")
         let workspace = app.otherElements["notebook-pages-workspace"]
         XCTAssertTrue(waitForValue(containing: "1 strokes", of: workspace, timeout: 8))
         workspace.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
@@ -869,7 +819,7 @@ final class EtchUITests: XCTestCase {
     @MainActor
     func testSwipeFromTheLeftEdgeOpensTheNotebookList() throws {
         XCUIDevice.shared.orientation = .portrait
-        let app = launchApp(hasCompletedInkGuide: true)
+        let app = launchApp()
         XCTAssertTrue(app.otherElements["notebook-pages-workspace"].waitForExistence(timeout: 5))
         let edge = app.coordinate(withNormalizedOffset: CGVector(dx: 0, dy: 0.5)).withOffset(CGVector(dx: 2, dy: 0))
         edge.press(forDuration: 0.05, thenDragTo: edge.withOffset(CGVector(dx: 260, dy: 0)), withVelocity: 800, thenHoldForDuration: 0)
@@ -880,10 +830,9 @@ final class EtchUITests: XCTestCase {
     @MainActor
     func testUndoneInkStaysGoneWhenWritingResumes() throws {
         XCUIDevice.shared.orientation = .portrait
-        let app = launchApp(hasCompletedInkGuide: true, fingerDrawing: true)
+        let app = launchApp(fingerDrawing: true)
         let workspace = app.otherElements["notebook-pages-workspace"]
         XCTAssertTrue(workspace.waitForExistence(timeout: 5))
-        sleep(1)
         func draw(_ from: CGVector, _ to: CGVector) {
             let start = workspace.coordinate(withNormalizedOffset: from)
             start.press(forDuration: 0.05, thenDragTo: workspace.coordinate(withNormalizedOffset: to), withVelocity: 400, thenHoldForDuration: 0)
@@ -892,6 +841,7 @@ final class EtchUITests: XCTestCase {
         XCTAssertTrue(waitForValue(containing: ", 1 strokes", of: workspace))
         draw(CGVector(dx: 0.62, dy: 0.47), CGVector(dx: 0.64, dy: 0.50))
         XCTAssertTrue(waitForValue(containing: ", 2 strokes", of: workspace), "value: \(workspace.value ?? "nil")")
+        // Past the 450 ms ink save each time, as when the comma came back on the iPad.
         sleep(1)
 
         app.buttons["Undo"].tap()
@@ -899,6 +849,7 @@ final class EtchUITests: XCTestCase {
         sleep(1)
         draw(CGVector(dx: 0.3, dy: 0.60), CGVector(dx: 0.6, dy: 0.68))
         XCTAssertTrue(waitForValue(containing: ", 2 strokes", of: workspace), "value: \(workspace.value ?? "nil")")
+        // A grace past the ink save in which the comma would come back.
         sleep(1)
         XCTAssertTrue(workspace.value.map { "\($0)".contains(", 2 strokes") } ?? false, "the comma must not come back: \(workspace.value ?? "nil")")
 
@@ -907,6 +858,7 @@ final class EtchUITests: XCTestCase {
         XCTAssertTrue(waitForValue(containing: ", 0 strokes", of: workspace), "value: \(workspace.value ?? "nil")")
         draw(CGVector(dx: 0.3, dy: 0.75), CGVector(dx: 0.6, dy: 0.82))
         XCTAssertTrue(waitForValue(containing: ", 1 strokes", of: workspace), "value: \(workspace.value ?? "nil")")
+        // A grace past the ink save in which undone ink would come back.
         sleep(1)
         XCTAssertTrue(workspace.value.map { "\($0)".contains(", 1 strokes") } ?? false, "nothing undone comes back: \(workspace.value ?? "nil")")
     }
@@ -915,14 +867,17 @@ final class EtchUITests: XCTestCase {
     @MainActor
     func testIslandStaysFullyVisibleWhileWriting() throws {
         XCUIDevice.shared.orientation = .portrait
-        let app = launchApp(hasCompletedInkGuide: true, fingerDrawing: true)
+        let app = launchApp(fingerDrawing: true)
         let workspace = app.otherElements["notebook-pages-workspace"]
         XCTAssertTrue(workspace.waitForExistence(timeout: 5))
         let controls = app.buttons["Writing controls"]
         XCTAssertTrue(controls.waitForExistence(timeout: 3))
-        sleep(1)
-        let rest = darkPixelCount(in: XCUIScreen.main.screenshot().image, rect: controls.frame)
-        XCTAssertGreaterThan(rest, 20, "the pen glyph and its ink dot are drawn dark")
+        var rest = 0
+        let drawn = predicateWait {
+            rest = self.darkPixelCount(in: XCUIScreen.main.screenshot().image, rect: controls.frame)
+            return rest > 20
+        }
+        XCTAssertTrue(drawn, "the pen glyph and its ink dot are drawn dark: \(rest)")
 
         workspace.coordinate(withNormalizedOffset: CGVector(dx: 0.35, dy: 0.4))
             .press(forDuration: 0.05, thenDragTo: workspace.coordinate(withNormalizedOffset: CGVector(dx: 0.7, dy: 0.45)),
@@ -938,17 +893,9 @@ final class EtchUITests: XCTestCase {
     @MainActor
     func testInkLandsUnderTheFingerInAZoomedCanvas() throws {
         XCUIDevice.shared.orientation = .portrait
-        let root = "EtchUITests-\(UUID().uuidString)"
-        let first = launchApp(hasCompletedInkGuide: true, root: root, fingerDrawing: true)
-        createCanvasNotebook(named: "Zoomed Canvas", in: first)
-        first.terminate()
-
-        // The launch reopens the canvas, which takes the test zoom as it opens.
-        let app = launchApp(hasCompletedInkGuide: true, root: root, fingerDrawing: true, zoom: 3)
-        openNotebook(named: "Zoomed Canvas", in: app)
-        let workspace = app.otherElements["notebook-canvas-workspace"]
-        XCTAssertTrue(workspace.waitForExistence(timeout: 8))
-        sleep(2)
+        // The seeded canvas opens at launch and takes the test zoom as it opens.
+        let app = launchApp(fingerDrawing: true, zoom: 3, seedCanvas: "Zoomed Canvas")
+        let workspace = openSeededCanvas("Zoomed Canvas", in: app, atTestView: true)
         let frame = workspace.frame
         let strokes: [(CGVector, CGVector)] = [
             (CGVector(dx: 0.30, dy: 0.50), CGVector(dx: 0.70, dy: 0.60)),
@@ -959,15 +906,7 @@ final class EtchUITests: XCTestCase {
             workspace.coordinate(withNormalizedOffset: stroke.0)
                 .press(forDuration: 0.05, thenDragTo: workspace.coordinate(withNormalizedOffset: stroke.1), withVelocity: 400, thenHoldForDuration: 0)
             XCTAssertTrue(waitForValue(containing: "\(index + 1) strokes", of: workspace), "value: \(workspace.value ?? "nil")")
-            sleep(1)
-            let shot = XCUIScreen.main.screenshot().image
-            for along in [0.25, 0.5, 0.75] {
-                let point = CGPoint(
-                    x: frame.minX + frame.width * (stroke.0.dx + (stroke.1.dx - stroke.0.dx) * along),
-                    y: frame.minY + frame.height * (stroke.0.dy + (stroke.1.dy - stroke.0.dy) * along)
-                )
-                XCTAssertTrue(hasInk(near: point, in: shot, radius: 10), "stroke \(index + 1): no ink under the finger at \(along)")
-            }
+            assertInkUnder(stroke, in: frame, stroke: index + 1)
         }
         keepScreenshot(of: app, named: "Etch Zoomed Canvas Strokes")
     }
@@ -978,15 +917,8 @@ final class EtchUITests: XCTestCase {
     func testInkLandsUnderTheFingerLeftOfAndAboveTheCanvasStart() throws {
         XCUIDevice.shared.orientation = .portrait
         let root = "EtchUITests-\(UUID().uuidString)"
-        let first = launchApp(hasCompletedInkGuide: true, root: root, fingerDrawing: true)
-        createCanvasNotebook(named: "Endless Canvas", in: first)
-        first.terminate()
-
-        let app = launchApp(hasCompletedInkGuide: true, root: root, fingerDrawing: true, canvasCenter: "-2500,-3000")
-        openNotebook(named: "Endless Canvas", in: app)
-        let workspace = app.otherElements["notebook-canvas-workspace"]
-        XCTAssertTrue(workspace.waitForExistence(timeout: 8))
-        sleep(2)
+        let app = launchApp(root: root, fingerDrawing: true, canvasCenter: "-2500,-3000", seedCanvas: "Endless Canvas")
+        let workspace = openSeededCanvas("Endless Canvas", in: app, atTestView: true)
         let frame = workspace.frame
         let opening = XCUIScreen.main.screenshot().image
         let gutters = paperGutters(in: opening)
@@ -1001,28 +933,18 @@ final class EtchUITests: XCTestCase {
             workspace.coordinate(withNormalizedOffset: stroke.0)
                 .press(forDuration: 0.05, thenDragTo: workspace.coordinate(withNormalizedOffset: stroke.1), withVelocity: 400, thenHoldForDuration: 0)
             XCTAssertTrue(waitForValue(containing: "\(index + 1) strokes", of: workspace), "value: \(workspace.value ?? "nil")")
-            sleep(1)
-            let shot = XCUIScreen.main.screenshot().image
-            for along in [0.25, 0.5, 0.75] {
-                let point = CGPoint(
-                    x: frame.minX + frame.width * (stroke.0.dx + (stroke.1.dx - stroke.0.dx) * along),
-                    y: frame.minY + frame.height * (stroke.0.dy + (stroke.1.dy - stroke.0.dy) * along)
-                )
-                XCTAssertTrue(hasInk(near: point, in: shot, radius: 10), "stroke \(index + 1): no ink under the finger at \(along)")
-            }
+            assertInkUnder(stroke, in: frame, stroke: index + 1)
         }
         keepScreenshot(of: app, named: "Etch Canvas Ink Above And Left")
+        // Past the 450 ms ink save: terminate is a force quit.
         sleep(1)
         app.terminate()
 
         // Sent back to the opening sheet (a plain launch would reopen where the ink is), the ink is out of sight;
         // Recenter brings it back.
-        let reopened = launchApp(hasCompletedInkGuide: true, root: root, fingerDrawing: true, canvasCenter: "768,1024")
-        openNotebook(named: "Endless Canvas", in: reopened)
-        let again = reopened.otherElements["notebook-canvas-workspace"]
-        XCTAssertTrue(again.waitForExistence(timeout: 8))
+        let reopened = launchApp(root: root, fingerDrawing: true, canvasCenter: "768,1024", seedCanvas: "Endless Canvas")
+        let again = openSeededCanvas("Endless Canvas", in: reopened, atTestView: true)
         XCTAssertTrue(waitForValue(containing: "2 strokes", of: again), "value: \(again.value ?? "nil")")
-        sleep(2)
         let middle = again.frame.insetBy(dx: again.frame.width * 0.2, dy: again.frame.height * 0.2)
         XCTAssertEqual(darkPixelCount(in: XCUIScreen.main.screenshot().image, rect: middle), 0, "the ink isn't on the opening sheet")
         reopened.buttons["recenter"].tap()
@@ -1033,9 +955,8 @@ final class EtchUITests: XCTestCase {
     func testRecenterBringsInkBackAfterScrollingAway() throws {
         XCUIDevice.shared.orientation = .portrait
         let root = "EtchUITests-\(UUID().uuidString)"
-        let first = launchApp(hasCompletedInkGuide: true, root: root, fingerDrawing: true)
-        let workspace = createCanvasNotebook(named: "Recenter Canvas", paper: "Grid", in: first)
-        sleep(1)
+        let first = launchApp(root: root, fingerDrawing: true, seedCanvas: "Recenter Canvas", seedCanvasPaper: "grid")
+        let workspace = openSeededCanvas("Recenter Canvas", in: first)
         let strokes: [(CGVector, CGVector)] = [
             (CGVector(dx: 0.30, dy: 0.40), CGVector(dx: 0.70, dy: 0.50)),
             (CGVector(dx: 0.35, dy: 0.62), CGVector(dx: 0.60, dy: 0.72))
@@ -1044,17 +965,15 @@ final class EtchUITests: XCTestCase {
             workspace.coordinate(withNormalizedOffset: stroke.0)
                 .press(forDuration: 0.05, thenDragTo: workspace.coordinate(withNormalizedOffset: stroke.1), withVelocity: 400, thenHoldForDuration: 0)
             XCTAssertTrue(waitForValue(containing: "\(index + 1) strokes", of: workspace), "value: \(workspace.value ?? "nil")")
-            sleep(1)
         }
+        // Past the 450 ms ink save: terminate is a force quit.
+        sleep(1)
         first.terminate()
 
         // Far off to the right and above, nothing is in view until Recenter.
-        let app = launchApp(hasCompletedInkGuide: true, root: root, fingerDrawing: true, canvasCenter: "30000,-20000")
-        openNotebook(named: "Recenter Canvas", in: app)
-        let away = app.otherElements["notebook-canvas-workspace"]
-        XCTAssertTrue(away.waitForExistence(timeout: 8))
+        let app = launchApp(root: root, fingerDrawing: true, canvasCenter: "30000,-20000", seedCanvas: "Recenter Canvas")
+        let away = openSeededCanvas("Recenter Canvas", in: app, atTestView: true)
         XCTAssertTrue(waitForValue(containing: "2 strokes", of: away), "value: \(away.value ?? "nil")")
-        sleep(2)
         let middle = away.frame.insetBy(dx: away.frame.width * 0.2, dy: away.frame.height * 0.2)
         XCTAssertEqual(darkPixelCount(in: XCUIScreen.main.screenshot().image, rect: middle), 0, "no ink this far away")
         app.buttons["recenter"].tap()
@@ -1063,11 +982,8 @@ final class EtchUITests: XCTestCase {
         app.terminate()
 
         // Zoomed all the way out the paper still fills the screen, and Recenter comes back in to the ink.
-        let far = launchApp(hasCompletedInkGuide: true, root: root, fingerDrawing: true, zoom: 0.05)
-        openNotebook(named: "Recenter Canvas", in: far)
-        let farWorkspace = far.otherElements["notebook-canvas-workspace"]
-        XCTAssertTrue(farWorkspace.waitForExistence(timeout: 8))
-        sleep(2)
+        let far = launchApp(root: root, fingerDrawing: true, zoom: 0.05, seedCanvas: "Recenter Canvas")
+        let farWorkspace = openSeededCanvas("Recenter Canvas", in: far, atTestView: true)
         let farShot = XCUIScreen.main.screenshot().image
         keepScreenshot(of: far, named: "Etch Canvas Zoomed Far Out")
         let gutters = paperGutters(in: farShot)
@@ -1076,17 +992,17 @@ final class EtchUITests: XCTestCase {
         far.buttons["recenter"].tap()
         let farMiddle = farWorkspace.frame.insetBy(dx: farWorkspace.frame.width * 0.2, dy: farWorkspace.frame.height * 0.2)
         XCTAssertTrue(predicateWait(timeout: 5) { self.darkPixelCount(in: XCUIScreen.main.screenshot().image, rect: farMiddle) > 50 }, "recentering zooms back in to the ink")
-        sleep(1)
-        keepScreenshot(of: far, named: "Etch Canvas Recentered From Far Out")
+        keepScreenshot(of: far, named: "Etch Canvas Recentered From Far Out", settle: 1)
     }
 
     // Ink is rendered at the page's zoom, so after zooming a new stroke must still land exactly under the finger.
     @MainActor
     func testInkLandsUnderTheFingerAfterZoomingIn() throws {
         XCUIDevice.shared.orientation = .portrait
-        let app = launchApp(hasCompletedInkGuide: true, fingerDrawing: true, zoom: 2)
+        let app = launchApp(fingerDrawing: true, zoom: 2)
         let workspace = app.otherElements["notebook-pages-workspace"]
         XCTAssertTrue(workspace.waitForExistence(timeout: 5))
+        // The test zoom lands after the page's first real layout, which nothing on screen reports.
         sleep(1)
 
         // Slanted rather than level, so it stays ink instead of being offered as the menu line.
@@ -1094,15 +1010,18 @@ final class EtchUITests: XCTestCase {
         let end = workspace.coordinate(withNormalizedOffset: CGVector(dx: 0.7, dy: 0.6))
         start.press(forDuration: 0.05, thenDragTo: end, withVelocity: 500, thenHoldForDuration: 0)
         XCTAssertTrue(waitForValue(containing: "1 strokes", of: workspace))
-        sleep(1)
-        let shot = app.screenshot()
-        keepScreenshot(of: app, named: "Etch Zoomed Stroke")
         let frame = workspace.frame
-        for fraction in [0.4, 0.5, 0.6] {
-            let along = (fraction - 0.3) / 0.4
-            let point = CGPoint(x: frame.minX + frame.width * fraction, y: frame.minY + frame.height * (0.5 + 0.1 * along))
-            XCTAssertTrue(hasInk(near: point, in: shot.image), "no ink under the finger at \(fraction) of the way along")
+        let points = [0.4, 0.5, 0.6].map { fraction in
+            CGPoint(x: frame.minX + frame.width * fraction, y: frame.minY + frame.height * (0.5 + 0.1 * (fraction - 0.3) / 0.4))
         }
+        var missing: [CGPoint] = []
+        let drawn = predicateWait(timeout: 3) {
+            let shot = app.screenshot().image
+            missing = points.filter { !self.hasInk(near: $0, in: shot) }
+            return missing.isEmpty
+        }
+        keepScreenshot(of: app, named: "Etch Zoomed Stroke")
+        XCTAssertTrue(drawn, "no ink under the finger at \(missing)")
     }
 
     @MainActor
@@ -1177,7 +1096,7 @@ final class EtchUITests: XCTestCase {
     @MainActor
     func testSharedPDFAsksForAFolderBeforeImporting() throws {
         XCUIDevice.shared.orientation = .portrait
-        let app = launchApp(hasCompletedInkGuide: true, sampleImport: true)
+        let app = launchApp(sampleImport: true)
         XCTAssertTrue(app.navigationBars["Import PDF"].waitForExistence(timeout: 8))
         XCTAssertTrue(app.staticTexts["3 pages"].exists)
         let importButton = app.buttons["import-confirm"]
@@ -1194,8 +1113,7 @@ final class EtchUITests: XCTestCase {
         let workspace = app.otherElements["notebook-pages-workspace"]
         XCTAssertTrue(workspace.waitForExistence(timeout: 8))
         XCTAssertTrue(waitForValue(containing: "of 3", of: workspace), "value: \(workspace.value ?? "nil")")
-        sleep(1)
-        keepScreenshot(of: app, named: "Etch Imported PDF")
+        keepScreenshot(of: app, named: "Etch Imported PDF", settle: 1)
 
         // The import was filed in the new section.
         openIndex(in: app)
@@ -1210,7 +1128,7 @@ final class EtchUITests: XCTestCase {
     @MainActor
     func testSettingsOverANotebookAddsAnImagePage() throws {
         XCUIDevice.shared.orientation = .portrait
-        let app = launchApp(hasCompletedInkGuide: true)
+        let app = launchApp()
         let index = openIndex(in: app)
         app.buttons["switcher-settings"].tap()
         let page = app.descendants(matching: .any)["settings-page"]
@@ -1231,7 +1149,7 @@ final class EtchUITests: XCTestCase {
     @MainActor
     func testLoopOnAPDFPageCapturesThatArea() throws {
         XCUIDevice.shared.orientation = .portrait
-        let app = launchApp(hasCompletedInkGuide: true, syntheticGesture: "@area", sampleImport: true)
+        let app = launchApp(syntheticGesture: "@area", sampleImport: true)
         XCTAssertTrue(app.navigationBars["Import PDF"].waitForExistence(timeout: 8))
         let newFolder = app.textFields["import-new-folder"]
         newFolder.tap()
@@ -1266,7 +1184,7 @@ final class EtchUITests: XCTestCase {
     @MainActor
     func testHoldingThePenButtonFansInksToSlideTo() throws {
         XCUIDevice.shared.orientation = .portrait
-        let app = launchApp(hasCompletedInkGuide: true)
+        let app = launchApp()
         let controls = app.buttons["Writing controls"]
         XCTAssertTrue(controls.waitForExistence(timeout: 5))
         XCTAssertTrue(waitForValue(containing: "Black", of: controls))
@@ -1305,6 +1223,7 @@ final class EtchUITests: XCTestCase {
 
         // A slide that lets go still close to the button opens the fan but picks nothing, nor opens the menu.
         start.press(forDuration: 0.05, thenDragTo: start.withOffset(CGVector(dx: 20, dy: 0)), withVelocity: .slow, thenHoldForDuration: 0.1)
+        // A grace in which a late pick or the menu would still show.
         Thread.sleep(forTimeInterval: 0.5)
         XCTAssertFalse(app.descendants(matching: .any)["ink-menu"].exists, "a slide doesn't open the menu")
         XCTAssertTrue((controls.value as? String ?? "").contains("Red"), "letting go near the button picks nothing")
@@ -1322,7 +1241,7 @@ final class EtchUITests: XCTestCase {
     @MainActor
     func testMenuPicksAnyColorFromThePicker() throws {
         XCUIDevice.shared.orientation = .portrait
-        let app = launchApp(hasCompletedInkGuide: true)
+        let app = launchApp()
         let controls = app.buttons["Writing controls"]
         XCTAssertTrue(controls.waitForExistence(timeout: 5))
         controls.tap()
@@ -1342,15 +1261,14 @@ final class EtchUITests: XCTestCase {
             more.tap()
         }
         XCTAssertTrue(picker.waitForExistence(timeout: 10), "the color picker opens")
-        Thread.sleep(forTimeInterval: 1)
+        // Measured once its popover has finished growing in.
+        let frame = settledFrame(of: picker)
         keepScreenshot(of: app, named: "Etch Ink Color Picker")
         // A cell of the picker's grid (its first tab) well away from black, red and blue: orange, in the middle rows.
-        let frame = picker.frame
         let cell = app.coordinate(withNormalizedOffset: .zero)
             .withOffset(CGVector(dx: frame.minX + frame.width * 0.55, dy: frame.minY + frame.height * 0.48))
         cell.tap()
-        Thread.sleep(forTimeInterval: 0.8)
-        keepScreenshot(of: app, named: "Etch Ink Color Picked")
+        keepScreenshot(of: app, named: "Etch Ink Color Picked", settle: 0.8)
         // Closing the popover by tapping the page applies the pick.
         app.coordinate(withNormalizedOffset: CGVector(dx: 0.85, dy: 0.15)).tap()
         XCTAssertTrue(picker.waitForNonExistence(timeout: 3))
@@ -1369,7 +1287,7 @@ final class EtchUITests: XCTestCase {
     @MainActor
     func testMenuScrollsWhenTheScreenIsShort() throws {
         XCUIDevice.shared.orientation = .portrait
-        let app = launchApp(hasCompletedInkGuide: true, extraArguments: ["-EtchInkMenuMaxHeight", "230"])
+        let app = launchApp(extraArguments: ["-EtchInkMenuMaxHeight", "230"])
         let controls = app.buttons["Writing controls"]
         XCTAssertTrue(controls.waitForExistence(timeout: 5))
         controls.tap()
@@ -1395,7 +1313,7 @@ final class EtchUITests: XCTestCase {
     @MainActor
     func testToolGlyphOpensTheSameMenu() throws {
         XCUIDevice.shared.orientation = .landscapeLeft
-        let app = launchApp(hasCompletedInkGuide: true)
+        let app = launchApp()
         let controls = app.buttons["Writing controls"]
         XCTAssertTrue(controls.waitForExistence(timeout: 5))
         controls.tap()
@@ -1412,42 +1330,18 @@ final class EtchUITests: XCTestCase {
         XCUIDevice.shared.orientation = .portrait
     }
 
-    @MainActor
-    func testInkSurvivesForceQuitAndRelaunch() throws {
-        XCUIDevice.shared.orientation = .portrait
-        let root = "EtchUITests-\(UUID().uuidString)"
-        let app = launchApp(hasCompletedInkGuide: true, syntheticGesture: "@write:keep this", root: root)
-        let workspace = app.otherElements["notebook-pages-workspace"]
-        XCTAssertTrue(workspace.waitForExistence(timeout: 5))
-        XCTAssertTrue(waitForValue(containing: "strokes", of: workspace))
-        let written = NSPredicate(format: "NOT (value CONTAINS %@)", " 0 strokes")
-        XCTAssertEqual(XCTWaiter().wait(for: [expectation(for: written, evaluatedWith: workspace)], timeout: 8), .completed)
-        Thread.sleep(forTimeInterval: 1.5)
-        let before = workspace.value as? String
-        app.terminate()
-
-        let relaunched = launchApp(hasCompletedInkGuide: true, root: root)
-        let reopened = relaunched.otherElements["notebook-pages-workspace"]
-        XCTAssertTrue(reopened.waitForExistence(timeout: 5))
-        let restored = NSPredicate(format: "value == %@", before ?? "")
-        XCTAssertEqual(
-            XCTWaiter().wait(for: [expectation(for: restored, evaluatedWith: reopened)], timeout: 8),
-            .completed,
-            "before quit: \(before ?? "nil"), after relaunch: \(reopened.value ?? "nil")"
-        )
-    }
-
     // Each completed pull-and-hold adds exactly one page; a short pull adds none.
     @MainActor
     func testPullAndHoldAddsExactlyOnePageEachTime() throws {
         XCUIDevice.shared.orientation = .portrait
-        let app = launchApp(hasCompletedInkGuide: true)
+        let app = launchApp()
         let workspace = app.otherElements["notebook-pages-workspace"]
         XCTAssertTrue(workspace.waitForExistence(timeout: 5))
         XCTAssertTrue(waitForValue(containing: "Page 1 of 1", of: workspace))
 
         let start = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.8))
         start.press(forDuration: 0.05, thenDragTo: start.withOffset(CGVector(dx: 0, dy: -90)), withVelocity: 300, thenHoldForDuration: 0.1)
+        // A grace in which a page wrongly added would show.
         Thread.sleep(forTimeInterval: 1)
         XCTAssertTrue(waitForValue(containing: "of 1", of: workspace), "a short pull must not add a page: \(workspace.value ?? "nil")")
 
@@ -1460,14 +1354,13 @@ final class EtchUITests: XCTestCase {
                 "after pull \(expected - 1): \(workspace.value ?? "nil")"
             )
         }
-        Thread.sleep(forTimeInterval: 0.6)
-        keepScreenshot(of: app, named: "Etch Third Page")
+        keepScreenshot(of: app, named: "Etch Third Page", settle: 0.6)
     }
 
     @MainActor
     func testRotationKeepsTheCurrentPage() throws {
         XCUIDevice.shared.orientation = .portrait
-        let app = launchApp(hasCompletedInkGuide: true)
+        let app = launchApp()
         let workspace = app.otherElements["notebook-pages-workspace"]
         XCTAssertTrue(workspace.waitForExistence(timeout: 5))
         for expected in 2...3 {
@@ -1491,10 +1384,12 @@ final class EtchUITests: XCTestCase {
         XCTAssertTrue(page().contains("Page 1 of"), "scrolled back to the top: \(page())")
         drag(-300)
         XCTAssertTrue(waitForValue(containing: "Page 2 of 3", of: workspace), "value: \(page())")
-        sleep(3)
+        // Lets the scroll and the 600 ms page memory settle before the turn.
+        sleep(1)
 
         for orientation in [UIDeviceOrientation.landscapeLeft, .portrait, .landscapeRight, .portrait] {
             XCUIDevice.shared.orientation = orientation
+            // The page reads "Page 2 of 3" before the rotation too, so the rotation is waited out, not polled.
             Thread.sleep(forTimeInterval: 1.2)
             XCTAssertTrue(
                 waitForValue(containing: "Page 2 of 3", of: workspace),
@@ -1509,9 +1404,8 @@ final class EtchUITests: XCTestCase {
     @MainActor
     func testCircledCommandWorksInCanvasNotebook() throws {
         XCUIDevice.shared.orientation = .portrait
-        let app = launchApp(hasCompletedInkGuide: true, syntheticGesture: "blue")
-        // Quick Notes also receives the synthetic ink; leaving it keeps that loop as plain ink.
-        createCanvasNotebook(named: "Canvas Gestures", in: app)
+        let app = launchApp(syntheticGesture: "blue", seedCanvas: "Canvas Gestures")
+        openSeededCanvas("Canvas Gestures", in: app)
 
         let label = app.buttons["ink-proposal"]
         XCTAssertTrue(label.waitForExistence(timeout: 8))
@@ -1525,7 +1419,7 @@ final class EtchUITests: XCTestCase {
     func testFolderRenameMoveSearchAndConfirmedDelete() throws {
         XCUIDevice.shared.orientation = .landscapeLeft
         defer { XCUIDevice.shared.orientation = .portrait }
-        let app = launchApp(hasCompletedInkGuide: true)
+        let app = launchApp()
         let title = app.buttons["binder-title"]
         createNotebook(named: "Draft", in: app)
         XCTAssertTrue(waitForLabel(binderTitle("Draft"), of: title, timeout: 5))
@@ -1633,7 +1527,7 @@ final class EtchUITests: XCTestCase {
     @MainActor
     func testALongIndexInLandscapeScrollsInsideItsCard() throws {
         XCUIDevice.shared.orientation = .landscapeLeft
-        let app = launchApp(hasCompletedInkGuide: true)
+        let app = launchApp()
         openIndex(in: app)
         for index in 1...22 {
             app.buttons["switcher-new-folder"].tap()
@@ -1646,10 +1540,9 @@ final class EtchUITests: XCTestCase {
             XCTAssertTrue(back.waitForExistence(timeout: 3))
             back.tap()
         }
-        sleep(1)
-        keepScreenshot(of: app, named: "Etch Long Index Landscape")
         let settings = app.buttons["switcher-settings"]
-        let footerTop = settings.frame.minY
+        let footerTop = settledFrame(of: settings).minY
+        keepScreenshot(of: app, named: "Etch Long Index Landscape")
         let rows = app.buttons.matching(identifier: "switcher-folder")
         XCTAssertTrue(rows.allElementsBoundByIndex.contains { !$0.isHittable }, "the list is long enough here to scroll")
         // Rows past the list's edge are clipped; the one cut by the edge may reach below it, but no row sits in the footer.
@@ -1664,7 +1557,7 @@ final class EtchUITests: XCTestCase {
     @MainActor
     func testIndexFooterOpensTheSettingsPage() throws {
         XCUIDevice.shared.orientation = .portrait
-        let app = launchApp(hasCompletedInkGuide: true)
+        let app = launchApp()
         openIndex(in: app)
         let settingsButton = app.buttons["switcher-settings"]
         XCTAssertTrue(settingsButton.exists, "settings sits beside import pdf and new section")
@@ -1741,7 +1634,7 @@ final class EtchUITests: XCTestCase {
     @MainActor
     func testColoredSectionLettersItsNotebooksInItsInk() throws {
         XCUIDevice.shared.orientation = .portrait
-        let app = launchApp(hasCompletedInkGuide: true)
+        let app = launchApp()
         createNotebook(named: "Lab", in: app)
         XCTAssertTrue(waitForLabel(binderTitle("Lab"), of: app.buttons["binder-title"], timeout: 5))
 
@@ -1820,41 +1713,6 @@ final class EtchUITests: XCTestCase {
         return count
     }
 
-    @MainActor
-    private func launchApp(
-        hasCompletedInkGuide: Bool,
-        syntheticGesture: String? = nil,
-        root: String? = nil,
-        fingerDrawing: Bool = false,
-        zoom: Double? = nil,
-        canvasCenter: String? = nil,
-        sampleImport: Bool = false,
-        writingHand: String? = "right",
-        extraArguments: [String] = []
-    ) -> XCUIApplication {
-        let app = XCUIApplication()
-        app.launchEnvironment["ETCH_UI_TEST_ROOT"] = root ?? "EtchUITests-\(UUID().uuidString)"
-        app.launchArguments += ["-hasCompletedInkGuide", hasCompletedInkGuide ? "YES" : "NO"]
-        app.launchArguments += ["-favoriteColorIndex", "0", "-inkColor", "black", "-penWidth", "7", "-gestureDiagnostics", "YES", "-EtchStillMotion", "YES", "-EtchResetIsland", "YES",
-                                "-EtchResetRecentInks", "YES"]
-        if let syntheticGesture { app.launchArguments += ["-EtchSyntheticGesture", syntheticGesture] }
-        if fingerDrawing { app.launchArguments += ["-EtchUITestFingerDrawing", "YES"] }
-        if let zoom { app.launchArguments += ["-EtchUITestZoom", "\(zoom)"] }
-        // Quoted so a leading minus isn't read as another argument's name.
-        if let canvasCenter { app.launchArguments += ["-EtchUITestCanvasCenter", "\"\(canvasCenter)\""] }
-        if sampleImport { app.launchArguments += ["-EtchSampleImport", "YES"] }
-        if let writingHand {
-            app.launchArguments += ["-writingHand", writingHand]
-        } else {
-            app.launchArguments += ["-EtchResetWritingHand", "YES"]
-        }
-        app.launchArguments += extraArguments
-        // For A/B runs from the command line: TEST_RUNNER_ETCH_UI_EXTRA="-EtchCanvasZoomOne YES".
-        if let extra = ProcessInfo.processInfo.environment["ETCH_UI_EXTRA"] { app.launchArguments += extra.split(separator: " ").map(String.init) }
-        app.launch()
-        return app
-    }
-
     // Presses the selection bar's fan button, slides to option `index` of the `count` fanned upward, and lets go.
     @MainActor
     private func pickFromSelectionFan(_ index: Int, of count: Int = 3, in app: XCUIApplication) {
@@ -1866,6 +1724,18 @@ final class EtchUITests: XCTestCase {
         let start = button.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
         start.press(forDuration: 0.6, thenDragTo: start.withOffset(CGVector(dx: 100 * cos(angle), dy: 100 * sin(angle))),
                     withVelocity: .slow, thenHoldForDuration: 0.3)
+    }
+
+    // The element's frame once two reads 0.2 s apart agree, so a measurement doesn't catch it mid-animation.
+    @MainActor
+    private func settledFrame(of element: XCUIElement) -> CGRect {
+        var last: CGRect?
+        _ = predicateWait(timeout: 3) {
+            let now = element.frame
+            defer { last = now }
+            return now == last && !now.isEmpty
+        }
+        return element.frame
     }
 
     // A red ink pixel somewhere along a short horizontal run (in screen points) of a screenshot.
@@ -1925,39 +1795,6 @@ final class EtchUITests: XCTestCase {
         return stride(from: 0, to: pixels.count, by: 4).filter { pixels[$0] < 90 && pixels[$0 + 1] < 90 && pixels[$0 + 2] < 90 }.count
     }
 
-    @MainActor
-    @discardableResult
-    private func createCanvasNotebook(named title: String, paper: String? = nil, in app: XCUIApplication) -> XCUIElement {
-        createNotebook(named: title, canvas: true, paper: paper, in: app)
-        let workspace = app.otherElements["notebook-canvas-workspace"]
-        XCTAssertTrue(workspace.waitForExistence(timeout: 5))
-        sleep(1)
-        return workspace
-    }
-
-    // Makes a notebook through the index's New notebook row; a nil name keeps the sheet's suggestion.
-    @MainActor
-    private func createNotebook(named title: String?, canvas: Bool = false, paper: String? = nil, in app: XCUIApplication) {
-        let workspace = app.otherElements.matching(NSPredicate(format: "identifier IN %@", ["notebook-pages-workspace", "notebook-canvas-workspace"]))
-        XCTAssertTrue(workspace.firstMatch.waitForExistence(timeout: 5))
-        let index = openIndex(in: app)
-        app.buttons.matching(identifier: "switcher-new-notebook").firstMatch.tap()
-        XCTAssertTrue(app.navigationBars["New Notebook"].waitForExistence(timeout: 3))
-        if canvas { app.buttons["notebook-layout-canvas"].tap() }
-        if let paper {
-            let style = app.buttons[paper].firstMatch
-            XCTAssertTrue(style.waitForExistence(timeout: 3), "\(paper) paper choice")
-            style.tap()
-        }
-        if let title {
-            let name = app.textFields["new-notebook-name"]
-            name.tap()
-            name.typeText(title)
-        }
-        app.buttons["new-notebook-create"].tap()
-        XCTAssertTrue(index.waitForNonExistence(timeout: 5), "making a notebook opens it")
-    }
-
     // Finds the cream paper along the middle row of a screenshot and returns the empty margin on each side in pixels.
     private func paperGutters(in image: UIImage) -> (left: Int, right: Int)? {
         guard let cgImage = image.cgImage else { return nil }
@@ -1989,106 +1826,31 @@ final class EtchUITests: XCTestCase {
         return (first, width - 1 - last)
     }
 
-    @MainActor
-    private func tapCenter(of element: XCUIElement, in app: XCUIApplication) {
-        XCTAssertTrue(element.waitForExistence(timeout: 2))
-        let frame = element.frame
-        app.coordinate(withNormalizedOffset: .zero)
-            .withOffset(CGVector(dx: frame.midX, dy: frame.midY))
-            .tap()
-    }
-
-    @MainActor
-    private func predicateWait(timeout: TimeInterval = 5, _ condition: @escaping () -> Bool) -> Bool {
-        let deadline = Date().addingTimeInterval(timeout)
-        while Date() < deadline {
-            if condition() { return true }
-            RunLoop.current.run(until: Date().addingTimeInterval(0.2))
-        }
-        return condition()
-    }
-
-    private func waitForLabel(_ expected: String, of element: XCUIElement, timeout: TimeInterval) -> Bool {
-        let predicate = NSPredicate(format: "label == %@", expected)
-        return XCTWaiter().wait(for: [XCTNSPredicateExpectation(predicate: predicate, object: element)], timeout: timeout) == .completed
-    }
-
-    private func waitForValue(_ expected: String, of element: XCUIElement, timeout: TimeInterval = 8) -> Bool {
-        let predicate = NSPredicate(format: "value == %@", expected)
-        return XCTWaiter().wait(for: [expectation(for: predicate, evaluatedWith: element)], timeout: timeout) == .completed
-    }
-
-    @MainActor
-    private func waitForValue(containing expected: String, of element: XCUIElement, timeout: TimeInterval = 5) -> Bool {
-        let predicate = NSPredicate(format: "value CONTAINS %@", expected)
-        return XCTWaiter().wait(for: [expectation(for: predicate, evaluatedWith: element)], timeout: timeout) == .completed
-    }
-
-    private func binderTitle(_ notebook: String) -> String {
-        "\(notebook). Open the notebook index"
-    }
-
-    private func notebookRow(_ name: String, in app: XCUIApplication) -> XCUIElement {
-        app.buttons.matching(identifier: "switcher-notebook").matching(NSPredicate(format: "label == %@", name)).firstMatch
-    }
-
-    private func sectionRow(_ name: String, in app: XCUIApplication) -> XCUIElement {
-        app.buttons.matching(identifier: "switcher-folder").matching(NSPredicate(format: "label BEGINSWITH %@", "Section \(name),")).firstMatch
-    }
-
+    // The canvas -EtchSeedCanvas opened at launch.
     @MainActor
     @discardableResult
-    private func openIndex(in app: XCUIApplication, using opener: String = "binder-dog-ear") -> XCUIElement {
-        let button = app.buttons[opener]
-        XCTAssertTrue(button.waitForExistence(timeout: 5))
-        button.tap()
-        let index = app.descendants(matching: .any)["notebook-switcher"]
-        XCTAssertTrue(index.waitForExistence(timeout: 3), "\(opener) opens the index")
-        return index
+    private func openSeededCanvas(_ name: String, in app: XCUIApplication, atTestView: Bool = false) -> XCUIElement {
+        let workspace = app.otherElements["notebook-canvas-workspace"]
+        XCTAssertTrue(workspace.waitForExistence(timeout: 8))
+        XCTAssertTrue(waitForLabel(binderTitle(name), of: app.buttons["binder-title"], timeout: 8))
+        // The test zoom or center lands after the canvas's first real layout, which nothing on screen reports.
+        if atTestView { sleep(2) }
+        return workspace
     }
 
+    // Ink under the finger a quarter, half and three quarters along a stroke drawn in the workspace's `frame`.
     @MainActor
-    private func openNotebook(named name: String, in app: XCUIApplication) {
-        // A launch reopens the notebook that was open last, which may be this one already.
-        let title = app.buttons["binder-title"]
-        XCTAssertTrue(title.waitForExistence(timeout: 8))
-        if waitForLabel(binderTitle(name), of: title, timeout: 2) { return }
-        let index = openIndex(in: app)
-        let row = notebookRow(name, in: app)
-        if !row.waitForExistence(timeout: 1) {
-            let search = app.textFields["switcher-search"]
-            search.tap()
-            search.typeText(name)
+    private func assertInkUnder(_ stroke: (CGVector, CGVector), in frame: CGRect, stroke number: Int) {
+        let points = [0.25, 0.5, 0.75].map { along in
+            CGPoint(x: frame.minX + frame.width * (stroke.0.dx + (stroke.1.dx - stroke.0.dx) * along),
+                    y: frame.minY + frame.height * (stroke.0.dy + (stroke.1.dy - stroke.0.dy) * along))
         }
-        XCTAssertTrue(row.waitForExistence(timeout: 3), "\(name) is in the index")
-        row.tap()
-        XCTAssertTrue(index.waitForNonExistence(timeout: 5))
-        XCTAssertTrue(waitForLabel(binderTitle(name), of: app.buttons["binder-title"], timeout: 5))
-    }
-
-    @MainActor
-    private func keepScreenshot(of app: XCUIApplication, named name: String) {
-        // The whole screen: an app screenshot on a rotated iPad simulator comes back cropped with a black band.
-        let attachment = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
-        attachment.name = name
-        attachment.lifetime = .keepAlways
-        add(attachment)
-    }
-}
-
-private extension XCUIElement {
-    func clearAndType(_ text: String) {
-        tap()
-        if let current = value as? String, !current.isEmpty {
-            typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: current.count))
+        var missing: [CGPoint] = []
+        let drawn = predicateWait(timeout: 3) {
+            let shot = XCUIScreen.main.screenshot().image
+            missing = points.filter { !self.hasInk(near: $0, in: shot, radius: 10) }
+            return missing.isEmpty
         }
-        typeText(text)
-    }
-}
-
-private extension XCUIElement {
-    func waitForEnabled(timeout: TimeInterval) -> Bool {
-        let predicate = NSPredicate(format: "isEnabled == true")
-        return XCTWaiter().wait(for: [XCTNSPredicateExpectation(predicate: predicate, object: self)], timeout: timeout) == .completed
+        XCTAssertTrue(drawn, "stroke \(number): no ink under the finger at \(missing)")
     }
 }

@@ -5,95 +5,6 @@ import UIKit
 
 // MARK: Fakes
 
-// One iPad's library and files, in memory. Stamps move on every write, as file modification dates do.
-actor MemoryLocal: SyncLocal {
-    var library: LibrarySnapshot
-    var openNotebookID: UUID?
-    private(set) var drawings: [String: (data: Data, stamp: FileStamp)] = [:]
-    private(set) var assets: [UUID: [String: Data]] = [:]
-    private(set) var reloadedOpenNotebook = 0
-    private(set) var commits = 0
-    var pendingInk: Set<String> = []
-    // Ink the writer saves to a page right after sync writes it, before the round ends.
-    var savedRightAfterPull: [String: Data] = [:]
-    var editDuringRound: (@Sendable (inout LibrarySnapshot) -> Void)?
-    private var tick = 0
-
-    init(_ library: LibrarySnapshot = LibrarySnapshot()) {
-        self.library = library
-    }
-
-    func setOpen(_ id: UUID?) { openNotebookID = id }
-    func setPendingInk(_ keys: Set<String>) { pendingInk = keys }
-    func setSavedRightAfterPull(_ ink: [String: Data]) { savedRightAfterPull = ink }
-    func setEditDuringRound(_ edit: (@Sendable (inout LibrarySnapshot) -> Void)?) { editDuringRound = edit }
-    func add(_ notebook: Notebook) { library.notebooks.append(notebook) }
-    func edit(_ change: (inout LibrarySnapshot) -> Void) { change(&library) }
-
-    private func nextStamp(_ data: Data) -> FileStamp {
-        tick += 1
-        return FileStamp(size: data.count, modified: Date(timeIntervalSince1970: 1_800_000_000 + Double(tick)))
-    }
-
-    func draw(_ data: Data, notebookID: UUID, pageID: UUID) {
-        drawings[SyncState.drawingKey(notebookID, pageID)] = (data, nextStamp(data))
-    }
-
-    func drawing(_ notebookID: UUID, _ pageID: UUID) -> Data? {
-        drawings[SyncState.drawingKey(notebookID, pageID)]?.data
-    }
-
-    func addAsset(_ data: Data, notebookID: UUID, filename: String) {
-        assets[notebookID, default: [:]][filename] = data
-    }
-
-    func asset(_ notebookID: UUID, _ filename: String) -> Data? { assets[notebookID]?[filename] }
-
-    func snapshot(flushingInk: Bool) async throws -> LocalSnapshot {
-        LocalSnapshot(library: library, openNotebookID: openNotebookID)
-    }
-
-    func drawingStamp(notebookID: UUID, pageID: UUID) async -> FileStamp? {
-        drawings[SyncState.drawingKey(notebookID, pageID)]?.stamp
-    }
-
-    func readDrawing(notebookID: UUID, pageID: UUID) async throws -> Data? {
-        drawings[SyncState.drawingKey(notebookID, pageID)]?.data
-    }
-
-    func writeDrawing(_ data: Data, notebookID: UUID, pageID: UUID) async throws -> FileStamp? {
-        let key = SyncState.drawingKey(notebookID, pageID)
-        guard !pendingInk.contains(key) else { return nil }
-        let stamp = nextStamp(data)
-        drawings[key] = (data, stamp)
-        if let mine = savedRightAfterPull.removeValue(forKey: key) { draw(mine, notebookID: notebookID, pageID: pageID) }
-        return stamp
-    }
-
-    func assetNames(notebookID: UUID) async throws -> Set<String> { Set(assets[notebookID].map { Array($0.keys) } ?? []) }
-
-    func readAsset(notebookID: UUID, filename: String) async throws -> Data {
-        guard let data = assets[notebookID]?[filename] else { throw CocoaError(.fileNoSuchFile) }
-        return data
-    }
-
-    func writeAsset(_ data: Data, notebookID: UUID, filename: String) async throws {
-        assets[notebookID, default: [:]][filename] = data
-    }
-
-    func commit(expected: LibrarySnapshot, merged: LibrarySnapshot, touched: Set<UUID>, reloadOpenNotebook: Bool) async throws -> Set<UUID> {
-        commits += 1
-        if let editDuringRound {
-            self.editDuringRound = nil
-            editDuringRound(&library)
-        }
-        let (rebased, skipped) = SyncMerge.rebase(current: library, expected: expected, merged: merged)
-        library = rebased
-        if reloadOpenNotebook, let open = openNotebookID, touched.contains(open) { reloadedOpenNotebook += 1 }
-        return skipped
-    }
-}
-
 // iCloud as a dictionary of files, with switches for the ways it misbehaves.
 actor MemoryRemote: SyncRemote {
     private(set) var files: [String: (data: Data, stamp: FileStamp)] = [:]
@@ -177,27 +88,6 @@ actor MemoryRemote: SyncRemote {
     func conflictVersions(of path: String) async throws -> [Data] { conflictVersionsByPath[path] ?? [] }
 
     func markConflictVersionsResolved(of path: String) async throws { conflictVersionsByPath[path] = nil }
-}
-
-struct SyncDevice {
-    let local: MemoryLocal
-    let engine: SyncEngine
-    let stateURL: URL
-
-    init(_ name: String, _ remote: any SyncRemote, _ library: LibrarySnapshot = LibrarySnapshot()) {
-        local = MemoryLocal(library)
-        stateURL = FileManager.default.temporaryDirectory.appendingPathComponent("sync-tests-\(UUID().uuidString)/state.json")
-        engine = SyncEngine(local: local, remote: remote, stateStore: SyncStateStore(url: stateURL), deviceName: name)
-    }
-
-    @discardableResult
-    func sync(safePoint: Bool = true) async throws -> SyncReport {
-        try await engine.run(safePoint: safePoint)
-    }
-
-    func notebook(_ id: UUID) async -> Notebook? {
-        await local.library.notebooks.first { $0.id == id }
-    }
 }
 
 private let day = Date(timeIntervalSince1970: 1_790_000_000)
@@ -1050,7 +940,7 @@ struct SyncMergeTests {
 
 struct FileSyncRemoteTests {
     private func temporaryFolder() -> URL {
-        FileManager.default.temporaryDirectory.appendingPathComponent("file-remote-\(UUID().uuidString)", isDirectory: true)
+        TestScratch.directory("file-remote")
     }
 
     @Test func listsFilesAndPlaceholdersByTheirRealPaths() async throws {
@@ -1087,7 +977,7 @@ struct FileSyncRemoteTests {
 @MainActor
 struct AppStoreSyncTests {
     private func temporaryFolder(_ name: String) -> URL {
-        FileManager.default.temporaryDirectory.appendingPathComponent("\(name)-\(UUID().uuidString)", isDirectory: true)
+        TestScratch.directory(name)
     }
 
     private func engine(for store: AppStore, repository: NoteRepository, cloud: URL, name: String) -> SyncEngine {
@@ -1183,13 +1073,13 @@ struct AppStoreSyncTests {
         let controller = SyncController(engine: engine, defaults: defaults)
         controller.libraryDidLoad()
         controller.isEnabled = true
-        try await waitUntil { controller.status == .upToDate }
+        #expect(await waitUntil(timeout: .seconds(5)) { controller.status == .upToDate })
 
         let before = controller.lastSyncedAt
         let added = Notebook.make(name: "Written meanwhile", now: day)
         await local.add(added)
         controller.peerSaved()
-        try await waitUntil { controller.lastSyncedAt != before && controller.status == .upToDate }
+        #expect(await waitUntil(timeout: .seconds(5)) { controller.lastSyncedAt != before && controller.status == .upToDate })
         #expect(try await remote.document(added.id) != nil, "a peer's save started a round at once")
     }
 
@@ -1224,12 +1114,12 @@ struct AppStoreSyncTests {
 
         controller.isEnabled = true
         #expect(defaults.bool(forKey: SyncController.enabledKey))
-        try await waitUntil { controller.status == .noAccount }
+        #expect(await waitUntil(timeout: .seconds(5)) { controller.status == .noAccount })
         #expect(controller.statusText.contains("Sign in with Google"))
 
         await remote.setAccount(.available)
         controller.syncNow()
-        try await waitUntil { controller.status == .upToDate }
+        #expect(await waitUntil(timeout: .seconds(5)) { controller.status == .upToDate })
         #expect(controller.lastSyncedAt != nil)
         let id = await local.library.notebooks[0].id
         #expect(try await remote.document(id) != nil)
@@ -1237,13 +1127,6 @@ struct AppStoreSyncTests {
         controller.isEnabled = false
         #expect(controller.status == .off)
         #expect(!defaults.bool(forKey: SyncController.enabledKey))
-    }
-
-    private func waitUntil(_ condition: () -> Bool) async throws {
-        for _ in 0..<200 where !condition() {
-            try await Task.sleep(for: .milliseconds(25))
-        }
-        #expect(condition())
     }
 }
 
@@ -1414,7 +1297,7 @@ struct ScopedSyncTests {
         theirs.sharedFrom = origin
         let local = MemoryLocal(LibrarySnapshot(notebooks: [mine, theirs]))
         let engine = SyncEngine(local: ScopedSyncLocal(base: local, sharedOnly: false), remote: remote,
-                                stateStore: SyncStateStore(url: FileManager.default.temporaryDirectory.appendingPathComponent("scoped-\(UUID().uuidString)/s.json")),
+                                stateStore: SyncStateStore(url: TestScratch.directory("scoped").appendingPathComponent("s.json")),
                                 deviceName: "A")
         try await engine.run(safePoint: true)
         #expect(await remote.data(SyncPaths.notebook(mine.id)) != nil)
@@ -1434,7 +1317,7 @@ struct ScopedSyncTests {
         let local = MemoryLocal(LibrarySnapshot(notebooks: [mine]))
         let origins = [shared.id: origin]
         let engine = SyncEngine(local: ScopedSyncLocal(base: local, sharedOnly: true, origins: { origins }), remote: ownerRemote,
-                                stateStore: SyncStateStore(url: FileManager.default.temporaryDirectory.appendingPathComponent("scoped-\(UUID().uuidString)/s.json")),
+                                stateStore: SyncStateStore(url: TestScratch.directory("scoped").appendingPathComponent("s.json")),
                                 deviceName: "B", mergesAllInk: true)
         try await engine.run(safePoint: true)
         let library = await local.library

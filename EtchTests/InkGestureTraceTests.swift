@@ -8,8 +8,7 @@ struct InkGestureTraceTests {
         let suite = "EtchTraceTests-\(UUID().uuidString)"
         let defaults = UserDefaults(suiteName: suite)!
         defaults.set(enabled, forKey: InkGestureTrace.enabledKey)
-        let url = file ?? FileManager.default.temporaryDirectory
-            .appendingPathComponent(suite, isDirectory: true)
+        let url = file ?? TestScratch.directory(suite)
             .appendingPathComponent("gesture-trace.jsonl")
         return (InkGestureTrace(defaults: defaults, fileURL: url), url)
     }

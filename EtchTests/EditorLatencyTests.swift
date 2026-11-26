@@ -110,7 +110,7 @@ struct EditorLatencyTests {
     // must hold exactly the strokes a full shift of the canvas would, and save and load the same.
     @Test(arguments: Array(UInt64(1)...4))
     func endlessCanvasPageMatchesAFullShiftThroughAnyEdits(seed: UInt64) throws {
-        var random = StoreFuzzTests.SeededRandom(state: seed &* 104_729)
+        var random = SeededRandom(state: seed &* 104_729)
         let offset = NotebookCanvasLayout.canvasInkOffset
         let surface = NotebookPageSurfaceView(pageID: UUID())
         surface.isEndless = true

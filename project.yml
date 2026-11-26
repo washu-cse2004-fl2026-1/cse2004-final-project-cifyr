@@ -51,20 +51,41 @@ targets:
           DEPLOYMENT_POSTPROCESSING: YES
           STRIP_INSTALLED_PRODUCT: YES
           STRIP_STYLE: all
+    # Unit tests only; the iPad UI tests take about 20 minutes and run from the EtchUI scheme.
     scheme:
       testTargets:
         - EtchTests
-        - EtchUITests
   EtchTests:
     type: bundle.unit-test
     platform: iOS
+    # Support and Fixtures are listed apart because EtchLiveTests shares them; a group can't sit in two parents.
     sources:
       - path: EtchTests
+        excludes:
+          - Support
+          - Fixtures
+      - path: EtchTests/Support
+      - path: EtchTests/Fixtures
     dependencies:
       - target: Etch
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.cadenwarren.etch.tests
+        TARGETED_DEVICE_FAMILY: "1,2"
+        GENERATE_INFOPLIST_FILE: YES
+  # Live readers, hand-run probes and benchmarks: env-gated or slow, so outside the Etch scheme (run from EtchLive).
+  EtchLiveTests:
+    type: bundle.unit-test
+    platform: iOS
+    sources:
+      - path: EtchLiveTests
+      - path: EtchTests/Support
+      - path: EtchTests/Fixtures
+    dependencies:
+      - target: Etch
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.cadenwarren.etch.live-tests
         TARGETED_DEVICE_FAMILY: "1,2"
         GENERATE_INFOPLIST_FILE: YES
   EtchUITests:
@@ -79,3 +100,22 @@ targets:
         PRODUCT_BUNDLE_IDENTIFIER: com.cadenwarren.etch.ui-tests
         TARGETED_DEVICE_FAMILY: "1,2"
         GENERATE_INFOPLIST_FILE: YES
+schemes:
+  EtchUI:
+    build:
+      targets:
+        Etch: all
+        EtchUITests: [test]
+    test:
+      config: Debug
+      targets:
+        - EtchUITests
+  EtchLive:
+    build:
+      targets:
+        Etch: all
+        EtchLiveTests: [test]
+    test:
+      config: Debug
+      targets:
+        - EtchLiveTests

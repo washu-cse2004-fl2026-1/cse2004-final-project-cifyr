@@ -50,17 +50,6 @@
                ReferencedContainer = "container:Etch.xcodeproj">
             </BuildableReference>
          </TestableReference>
-         <TestableReference
-            skipped = "NO"
-            parallelizable = "NO">
-            <BuildableReference
-               BuildableIdentifier = "primary"
-               BlueprintIdentifier = "BFF1D8949F7748EC9AF9B7DE"
-               BuildableName = "EtchUITests.xctest"
-               BlueprintName = "EtchUITests"
-               ReferencedContainer = "container:Etch.xcodeproj">
-            </BuildableReference>
-         </TestableReference>
       </Testables>
       <CommandLineArguments>
       </CommandLineArguments>

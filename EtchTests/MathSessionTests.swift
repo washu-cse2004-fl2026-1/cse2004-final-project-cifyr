@@ -52,10 +52,8 @@ struct MathSessionTests {
         return harness
     }
 
-    private func waitUntil(_ condition: () -> Bool) async {
-        // Up to 8 s: a loaded machine (UI tests running alongside) once took past 4 s to show a failure.
-        for _ in 0..<400 where !condition() { try? await Task.sleep(for: .milliseconds(20)) }
-    }
+    // A loaded machine (UI tests running alongside) once took past 4 s to show a failure.
+    private static let patience: Duration = .seconds(8)
 
     private func stage(_ harness: GestureHarness) -> MathStage? { harness.session.proposal?.mathStage }
 
@@ -72,7 +70,7 @@ struct MathSessionTests {
 
     // Waits for the "=" to be offered, then taps it to ask for the answer.
     private func ask(_ harness: GestureHarness) async {
-        await waitUntil { stage(harness) == .offered }
+        await waitUntil(timeout: Self.patience) { stage(harness) == .offered }
         await harness.tapProposal()
     }
 
@@ -84,7 +82,7 @@ struct MathSessionTests {
         let written = InkGestureSynthesizer.handwriting("x2=", origin: CGPoint(x: 100, y: 300))
         harness.pencil(written)
 
-        await waitUntil { stage(harness) == .offered }
+        await waitUntil(timeout: Self.patience) { stage(harness) == .offered }
         #expect(harness.session.proposal?.label == "Tap to solve")
         try await Task.sleep(for: .milliseconds(150))
         #expect(await calls.hints.isEmpty, "nothing is sent before the writer asks")
@@ -95,7 +93,7 @@ struct MathSessionTests {
         await harness.tapProposal()
         #expect(harness.drawing.strokes.count == written.count, "a tap while it's being worked out writes nothing")
 
-        await waitUntil { readyLines(harness) != nil }
+        await waitUntil(timeout: Self.patience) { readyLines(harness) != nil }
         #expect(readyLines(harness) == ["2x"])
         #expect(harness.session.proposal?.label == "Read d/dx x^2 · tap to write", "the label names the problem as read")
         #expect(harness.session.proposal?.ghost.isEmpty == false, "the answer shows faintly before it's ink")
@@ -125,7 +123,7 @@ struct MathSessionTests {
         let problem = InkGestureSynthesizer.handwriting("12+7", origin: CGPoint(x: 100, y: 300))
         let equals = InkGestureSynthesizer.handwriting("=", origin: CGPoint(x: problem.renderBounds.maxX + 12, y: 300))
         harness.pencil(problem + equals)
-        await waitUntil { stage(harness) == .offered }
+        await waitUntil(timeout: Self.patience) { stage(harness) == .offered }
         #expect(stage(harness) == .offered)
 
         harness.tools.tool = .eraser
@@ -149,7 +147,7 @@ struct MathSessionTests {
         harness.session.mathSolveDeadline = .milliseconds(300)
         harness.pencil(InkGestureSynthesizer.handwriting("x2=", origin: CGPoint(x: 100, y: 300)))
         await ask(harness)
-        await waitUntil { failure(harness) != nil }
+        await waitUntil(timeout: Self.patience) { failure(harness) != nil }
         #expect(failure(harness) == "That took too long to work out")
     }
 
@@ -164,7 +162,7 @@ struct MathSessionTests {
         harness.session.environment.pageBounds = { _ in page }
         harness.pencil(written)
         await ask(harness)
-        await waitUntil { readyLines(harness) != nil }
+        await waitUntil(timeout: Self.patience) { readyLines(harness) != nil }
         await harness.tapProposal()
         let answer = PKDrawing(strokes: Array(harness.drawing.strokes.dropFirst(written.count))).bounds
         #expect(!answer.isNull)
@@ -178,8 +176,8 @@ struct MathSessionTests {
             Self.reading(kind: .derivative, expression: "x^2", display: ["2x"], answerExpression: "2*x")
         }
         harness.pencil(InkGestureSynthesizer.handwriting("x2=", origin: CGPoint(x: 100, y: 300)))
-        await waitUntil { stage(harness) == .offered }
-        await waitUntil { harness.session.hasMathOutcome }
+        await waitUntil(timeout: Self.patience) { stage(harness) == .offered }
+        await waitUntil(timeout: Self.patience) { harness.session.hasMathOutcome }
         #expect(stage(harness) == .offered, "read ahead, but not shown until asked")
         await harness.tapProposal()
         #expect(readyLines(harness) == ["2x"], "no wait after the tap")
@@ -197,8 +195,8 @@ struct MathSessionTests {
         try await Task.sleep(for: .milliseconds(150))
         #expect(await calls.hints.count == 1, "the picture went out during the pause")
         #expect(harness.session.proposal == nil, "but nothing is offered yet")
-        await waitUntil { stage(harness) == .offered }
-        await waitUntil { harness.session.hasMathOutcome }
+        await waitUntil(timeout: Self.patience) { stage(harness) == .offered }
+        await waitUntil(timeout: Self.patience) { harness.session.hasMathOutcome }
         await harness.tapProposal()
         #expect(readyLines(harness) == ["2x"])
         #expect(await calls.hints.count == 1, "the early read is the one used, not repeated")
@@ -227,7 +225,7 @@ struct MathSessionTests {
         }
         let written = InkGestureSynthesizer.handwriting("x2=", origin: CGPoint(x: 100, y: 300))
         harness.pencil(written)
-        await waitUntil { stage(harness) == .offered }
+        await waitUntil(timeout: Self.patience) { stage(harness) == .offered }
         harness.session.dismissProposal(reason: "the writer tapped away")
         #expect(harness.session.proposal == nil)
 
@@ -243,7 +241,7 @@ struct MathSessionTests {
         #expect(await calls.hints.isEmpty, "nothing is asked until the tap")
 
         harness.session.askSelection()
-        await waitUntil { readyLines(harness) != nil }
+        await waitUntil(timeout: Self.patience) { readyLines(harness) != nil }
         #expect(readyLines(harness) == ["2x"])
         #expect(await calls.hints == [.equals], "asked about the =, as written")
         #expect(harness.drawing.strokes.count == written.count, "the loop leaves the page")
@@ -258,7 +256,7 @@ struct MathSessionTests {
         }
         let written = InkGestureSynthesizer.handwriting("x2=", origin: CGPoint(x: 100, y: 300))
         harness.pencil(written)
-        await waitUntil { stage(harness) == .offered }
+        await waitUntil(timeout: Self.patience) { stage(harness) == .offered }
         harness.session.dismissProposal(reason: "the writer tapped away")
         harness.pencil([InkGestureSynthesizer.loop(around: written.renderBounds)])
         await harness.waitForRecognition()
@@ -293,7 +291,7 @@ struct MathSessionTests {
         harness.session.solveSelection()
         #expect(harness.session.selection == nil, "the selection gives way to the answer")
         #expect(stage(harness) == .working, "worked out at once, no second tap to ask")
-        await waitUntil { readyLines(harness) != nil }
+        await waitUntil(timeout: Self.patience) { readyLines(harness) != nil }
         #expect(readyLines(harness) == ["x = 3"])
         #expect(await calls.hints == [.circled])
 
@@ -364,7 +362,7 @@ struct MathSessionTests {
         #expect(readyLines(harness) != ["6"])
         for _ in 0..<200 where await calls.hints.isEmpty { try? await Task.sleep(for: .milliseconds(20)) }
         #expect(await calls.hints == [.circled], "sent to the reader instead")
-        await waitUntil { stage(harness) != .working }
+        await waitUntil(timeout: Self.patience) { stage(harness) != .working }
         #expect(readyLines(harness) == ["6 ?"], "the reader failed; the page's own sum is offered, marked")
     }
 
@@ -416,9 +414,7 @@ struct MathSessionTests {
     // Gemini read the writer's "13+2" as "(3+2" and gave up; the device's recognizer read it right.
     @Test func aSumTheReaderCantReadIsWorkedOutFromThePageMarkedUnsure() async throws {
         let strokes = InkGestureSynthesizer.handwriting("13+2=", origin: CGPoint(x: 100, y: 300), style: .init(xHeight: 20))
-        let records = strokes.map(InkGestureSession.record(for:))
-        let equals = Array(records.suffix(2))
-        let region = try #require(MathRegion.region(leftOf: equals.reduce(CGRect.null) { $0.union($1.bounds) }, equalsStrokes: equals, in: Array(records.dropLast(2))))
+        let region = try #require(EqualsFixture.region(of: strokes))
         let unreadable = MathReading(readable: false, kind: .arithmetic, latex: "(3+2", variable: nil, expression: nil, equation: nil,
                                      lower: nil, upper: nil, matrixOperation: nil, matrices: nil, answer: nil)
         let result = await MathSolver.solve(strokes: strokes, region: region, reader: { _, _ in unreadable }, secondLook: false,
@@ -434,9 +430,7 @@ struct MathSessionTests {
     // Gemini read the writer's "13+2" as "3+2", again on the reread; the recognizer's "13+2" is the sum written.
     @Test func aSumMissingADigitThePageHasUsesThePagesSum() async throws {
         let strokes = InkGestureSynthesizer.handwriting("13+2=", origin: CGPoint(x: 100, y: 300), style: .init(xHeight: 20))
-        let records = strokes.map(InkGestureSession.record(for:))
-        let equals = Array(records.suffix(2))
-        let region = try #require(MathRegion.region(leftOf: equals.reduce(CGRect.null) { $0.union($1.bounds) }, equalsStrokes: equals, in: Array(records.dropLast(2))))
+        let region = try #require(EqualsFixture.region(of: strokes))
         let short = MathReading(readable: true, kind: .arithmetic, latex: "3+2", variable: nil, expression: "3+2", equation: nil, lower: nil,
                                 upper: nil, matrixOperation: nil, matrices: nil,
                                 answer: MathReading.Answer(displayLines: ["5"], values: ["5"], expression: nil, matrix: nil))
@@ -466,7 +460,7 @@ struct MathSessionTests {
         }
         let written = InkGestureSynthesizer.handwriting("x2=", origin: CGPoint(x: 100, y: 300))
         harness.pencil(written)
-        await waitUntil { stage(harness) == .offered }
+        await waitUntil(timeout: Self.patience) { stage(harness) == .offered }
         harness.session.dismissProposal(reason: "the writer tapped away")
         let answer = InkGestureSynthesizer.handwriting("2x", origin: CGPoint(x: written.renderBounds.maxX + 12, y: 300))
         harness.pencil(answer)
@@ -507,7 +501,7 @@ struct MathSessionTests {
         let harness = secondLookHarness([Self.integral, Self.integral], calls: calls)
         harness.pencil(InkGestureSynthesizer.handwriting("x2=", origin: CGPoint(x: 100, y: 300)))
         await ask(harness)
-        await waitUntil { readyLines(harness) != nil }
+        await waitUntil(timeout: Self.patience) { readyLines(harness) != nil }
         #expect(readyLines(harness) == ["x^2 + C"])
         let pictures = await calls.pictures
         #expect(pictures.count == 2)
@@ -520,7 +514,7 @@ struct MathSessionTests {
         let harness = secondLookHarness([Self.integral, Self.misread], calls: calls)
         harness.pencil(InkGestureSynthesizer.handwriting("x2=", origin: CGPoint(x: 100, y: 300)))
         await ask(harness)
-        await waitUntil { readyLines(harness) != nil }
+        await waitUntil(timeout: Self.patience) { readyLines(harness) != nil }
         #expect(readyLines(harness) == ["x^2 + C ?"])
     }
 
@@ -529,7 +523,7 @@ struct MathSessionTests {
         let harness = secondLookHarness([Self.integral, Self.unreadable, Self.integral], calls: calls)
         harness.pencil(InkGestureSynthesizer.handwriting("x2=", origin: CGPoint(x: 100, y: 300)))
         await ask(harness)
-        await waitUntil { readyLines(harness) != nil }
+        await waitUntil(timeout: Self.patience) { readyLines(harness) != nil }
         #expect(readyLines(harness) == ["x^2 + C"])
         #expect(await calls.pictures.count == 3)
     }
@@ -538,9 +532,7 @@ struct MathSessionTests {
     // written with a "?" after it (asked for on the iPad: marked, not withheld).
     @Test func theDevicesRecognizerMarksDigitsTheModelMisread() async throws {
         let strokes = InkGestureSynthesizer.handwriting("1/1000000=", origin: CGPoint(x: 100, y: 300), style: .init(xHeight: 20))
-        let records = strokes.map(InkGestureSession.record(for:))
-        let equals = Array(records.suffix(2))
-        let region = try #require(MathRegion.region(leftOf: equals.reduce(CGRect.null) { $0.union($1.bounds) }, equalsStrokes: equals, in: Array(records.dropLast(2))))
+        let region = try #require(EqualsFixture.region(of: strokes))
         let misread = Self.reading(kind: .arithmetic, display: ["1/1600000"], values: ["1/1600000"])
         let reading = MathReading(readable: true, kind: .arithmetic, latex: "\\frac{1}{1600000}", variable: nil, expression: "1/1600000",
                                   equation: nil, lower: nil, upper: nil, matrixOperation: nil, matrices: nil, answer: misread.answer)
@@ -570,9 +562,7 @@ struct MathSessionTests {
     // so the picture is read once more with its text, and that reading's 6 is written.
     @Test func aReadingThatLostDigitsIsReadAgainWithThePagesText() async throws {
         let strokes = InkGestureSynthesizer.handwriting("3x4/2=", origin: CGPoint(x: 100, y: 300), style: .init(xHeight: 20))
-        let records = strokes.map(InkGestureSession.record(for:))
-        let equals = Array(records.suffix(2))
-        let region = try #require(MathRegion.region(leftOf: equals.reduce(CGRect.null) { $0.union($1.bounds) }, equalsStrokes: equals, in: Array(records.dropLast(2))))
+        let region = try #require(EqualsFixture.region(of: strokes))
         let page = "3x4:1 / 2"
         let topOnly = MathReading(readable: true, kind: .arithmetic, latex: "3\\times 4\\div 1", variable: nil, expression: "3*4/1",
                                   equation: nil, lower: nil, upper: nil, matrixOperation: nil, matrices: nil,
@@ -601,9 +591,7 @@ struct MathSessionTests {
     // The page's recognizer reads once, while the model does, not after it.
     @Test func theRecognizerReadsOnceWhileTheModelReads() async throws {
         let strokes = InkGestureSynthesizer.handwriting("3x4=", origin: CGPoint(x: 100, y: 300), style: .init(xHeight: 20))
-        let records = strokes.map(InkGestureSession.record(for:))
-        let equals = Array(records.suffix(2))
-        let region = try #require(MathRegion.region(leftOf: equals.reduce(CGRect.null) { $0.union($1.bounds) }, equalsStrokes: equals, in: Array(records.dropLast(2))))
+        let region = try #require(EqualsFixture.region(of: strokes))
         let events = Events()
         let reading = MathReading(readable: true, kind: .arithmetic, latex: "3\\times 4", variable: nil, expression: "3*4",
                                   equation: nil, lower: nil, upper: nil, matrixOperation: nil, matrices: nil,
@@ -629,9 +617,7 @@ struct MathSessionTests {
     // two read differently isn't a dropped one, so there's no reread and the first reading is written, marked.
     @Test func aDigitReadDifferentlyIsNotReadAgain() async throws {
         let strokes = InkGestureSynthesizer.handwriting("3/4x100=", origin: CGPoint(x: 100, y: 300), style: .init(xHeight: 20))
-        let records = strokes.map(InkGestureSession.record(for:))
-        let equals = Array(records.suffix(2))
-        let region = try #require(MathRegion.region(leftOf: equals.reduce(CGRect.null) { $0.union($1.bounds) }, equalsStrokes: equals, in: Array(records.dropLast(2))))
+        let region = try #require(EqualsFixture.region(of: strokes))
         func reading(_ latex: String, _ expression: String, _ answer: String) -> MathReading {
             MathReading(readable: true, kind: .arithmetic, latex: latex, variable: nil, expression: expression, equation: nil, lower: nil,
                         upper: nil, matrixOperation: nil, matrices: nil, answer: Self.reading(kind: .arithmetic, display: [answer], values: [answer]).answer)
@@ -670,9 +656,7 @@ struct MathSessionTests {
     @Test func aRootMisreadIsReadAgainWithItsBarPointedOut() async throws {
         let strokes = MathAnswerWriter.strokes(lines: ["√(9 + 7) ="], origin: CGPoint(x: 100, y: 300), xHeight: 20,
                                                ink: PKInk(.pen, color: .black), width: 3)
-        let records = strokes.map(InkGestureSession.record(for:))
-        let equals = Array(records.suffix(2))
-        let region = try #require(MathRegion.region(leftOf: equals.reduce(CGRect.null) { $0.union($1.bounds) }, equalsStrokes: equals, in: Array(records.dropLast(2))))
+        let region = try #require(EqualsFixture.region(of: strokes))
         let misread = MathReading(readable: true, kind: .evaluate, latex: "sqrt(9) + 7", variable: nil, expression: "sqrt(9) + 7", equation: nil,
                                   lower: nil, upper: nil, matrixOperation: nil, matrices: nil,
                                   answer: MathReading.Answer(displayLines: ["10"], values: ["10"], expression: nil, matrix: nil))
@@ -701,9 +685,7 @@ struct MathSessionTests {
     // device's own 24-digit answer turned out to be uncheckable; now the device's six figures are written instead.
     @Test func anAnswerTheDevicesMathContradictsIsNotWritten() async throws {
         let strokes = InkGestureSynthesizer.handwriting("3^50=", origin: CGPoint(x: 100, y: 300), style: .init(xHeight: 20))
-        let records = strokes.map(InkGestureSession.record(for:))
-        let equals = Array(records.suffix(2))
-        let region = try #require(MathRegion.region(leftOf: equals.reduce(CGRect.null) { $0.union($1.bounds) }, equalsStrokes: equals, in: Array(records.dropLast(2))))
+        let region = try #require(EqualsFixture.region(of: strokes))
         let wrong = Self.reading(kind: .arithmetic, display: ["123"], values: ["123"])
         let reading = MathReading(readable: true, kind: .arithmetic, latex: "3^{50}", variable: nil, expression: "3^50",
                                   equation: nil, lower: nil, upper: nil, matrixOperation: nil, matrices: nil, answer: wrong.answer)
@@ -716,9 +698,7 @@ struct MathSessionTests {
     // a "?": only the reader vouches for it ("3 mph to kph" with units the device doesn't know was written as certain).
     @Test func anAnswerTheDeviceCantCheckIsWrittenMarked() async throws {
         let strokes = InkGestureSynthesizer.handwriting("2+2=", origin: CGPoint(x: 100, y: 300), style: .init(xHeight: 20))
-        let records = strokes.map(InkGestureSession.record(for:))
-        let equals = Array(records.suffix(2))
-        let region = try #require(MathRegion.region(leftOf: equals.reduce(CGRect.null) { $0.union($1.bounds) }, equalsStrokes: equals, in: Array(records.dropLast(2))))
+        let region = try #require(EqualsFixture.region(of: strokes))
         let other = Self.reading(kind: .other, display: ["a pretty answer"], values: [])
         let reading = MathReading(readable: true, kind: .other, latex: "2+2", variable: nil, expression: nil,
                                   equation: nil, lower: nil, upper: nil, matrixOperation: nil, matrices: nil, answer: other.answer)
@@ -855,7 +835,7 @@ struct MathSessionTests {
         let exponent = InkGestureSynthesizer.handwriting("2", origin: CGPoint(x: 168, y: 268), style: .init(xHeight: 12))
         harness.pencil(row + exponent)
         harness.pencil(InkGestureSynthesizer.handwriting("=", origin: CGPoint(x: 200, y: 300), style: style, start: Date().addingTimeInterval(60)))
-        await harness.askForAnswer(polls: 40)
+        await harness.askForAnswer(within: .seconds(1))
         #expect(readyLines(harness) == nil, "7 would answer a different problem")
     }
 
@@ -876,10 +856,10 @@ struct MathSessionTests {
         }
         harness.pencil(InkGestureSynthesizer.handwriting("x2=", origin: CGPoint(x: 100, y: 300)))
         await ask(harness)
-        await waitUntil { failure(harness) != nil }
+        await waitUntil(timeout: Self.patience) { failure(harness) != nil }
         #expect(failure(harness) == "No answer I could check")
         #expect(readyLines(harness) == nil)
-        await waitUntil { harness.session.proposal == nil }
+        await waitUntil(timeout: Self.patience) { harness.session.proposal == nil }
         #expect(harness.session.proposal == nil, "the failure steps back on its own")
     }
 
@@ -889,8 +869,8 @@ struct MathSessionTests {
             Self.reading(kind: .other, display: [], readable: false)
         }
         harness.pencil(InkGestureSynthesizer.handwriting("cats=", origin: CGPoint(x: 100, y: 300)))
-        await waitUntil { stage(harness) == .offered }
-        await waitUntil { harness.session.proposal == nil }
+        await waitUntil(timeout: Self.patience) { stage(harness) == .offered }
+        await waitUntil(timeout: Self.patience) { harness.session.proposal == nil }
         #expect(await calls.hints.count == 1)
         #expect(harness.session.proposal == nil)
     }
@@ -905,12 +885,12 @@ struct MathSessionTests {
             return Self.reading(kind: .derivative, expression: "x^2", display: ["2x"], answerExpression: "2*x")
         }
         harness.pencil(InkGestureSynthesizer.handwriting("x2=", origin: CGPoint(x: 100, y: 300)))
-        await waitUntil { stage(harness) == .offered }
-        await waitUntil { attempts.withLock { $0 } >= 1 }
+        await waitUntil(timeout: Self.patience) { stage(harness) == .offered }
+        await waitUntil(timeout: Self.patience) { attempts.withLock { $0 } >= 1 }
         try? await Task.sleep(for: .milliseconds(300))
         #expect(stage(harness) == .offered, "still offered after the read ahead failed")
         await harness.tapProposal()
-        await waitUntil { readyLines(harness) != nil || failure(harness) != nil }
+        await waitUntil(timeout: Self.patience) { readyLines(harness) != nil || failure(harness) != nil }
         #expect(readyLines(harness) == ["2x"], "the tap read it again and got through")
         #expect(attempts.withLock { $0 } == 2)
     }
@@ -922,7 +902,7 @@ struct MathSessionTests {
         }
         harness.pencil(InkGestureSynthesizer.handwriting("x2=", origin: CGPoint(x: 100, y: 300)))
         await ask(harness)
-        await waitUntil { failure(harness) != nil }
+        await waitUntil(timeout: Self.patience) { failure(harness) != nil }
         #expect(failure(harness) == "Math: API key rejected")
     }
 
@@ -951,7 +931,7 @@ struct MathSessionTests {
         }
         harness.pencil(InkGestureSynthesizer.handwriting("12+7=", origin: CGPoint(x: 100, y: 300)))
         await ask(harness)
-        await waitUntil { readyLines(harness) != nil }
+        await waitUntil(timeout: Self.patience) { readyLines(harness) != nil }
         #expect(readyLines(harness) == ["19"])
         #expect(harness.session.proposal?.label == "Tap to write")
         #expect(await calls.hints.isEmpty)
@@ -968,7 +948,7 @@ struct MathSessionTests {
         // Synthesized strokes are stamped seconds ahead; the request line must come after the equation's.
         harness.pencil(InkGestureSynthesizer.handwriting("x=", origin: CGPoint(x: 100, y: 360), style: style, start: Date().addingTimeInterval(60)))
         await ask(harness)
-        await waitUntil { readyLines(harness) != nil }
+        await waitUntil(timeout: Self.patience) { readyLines(harness) != nil }
         #expect(readyLines(harness) == ["2"], "the writer already wrote \"x =\"")
         #expect(await calls.hints.last == .solveFor(variable: nil))
     }
@@ -1011,7 +991,7 @@ struct MathSessionTests {
         harness.pencil(integrand + [sign] + upper + lower)
         harness.pencil(InkGestureSynthesizer.handwriting("=", origin: CGPoint(x: 250, y: 300), style: style, start: later))
         await ask(harness)
-        await waitUntil { failure(harness) != nil }
+        await waitUntil(timeout: Self.patience) { failure(harness) != nil }
         #expect(await calls.hints.count == 1)
         #expect(failure(harness) == "No answer I could check")
     }

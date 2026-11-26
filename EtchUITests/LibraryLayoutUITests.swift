@@ -14,7 +14,7 @@ final class LibraryLayoutUITests: XCTestCase {
     @MainActor
     func testALongSearchStaysInsideTheIndexCard() throws {
         XCUIDevice.shared.orientation = .portrait
-        let app = launch()
+        let app = launchApp()
         let index = openIndex(in: app)
         let search = app.textFields["switcher-search"]
         search.tap()
@@ -23,8 +23,7 @@ final class LibraryLayoutUITests: XCTestCase {
         XCTAssertTrue(heading.waitForExistence(timeout: 3))
         let offer = app.buttons["switcher-new-notebook"]
         XCTAssertTrue(offer.waitForExistence(timeout: 3), "a search that finds nothing offers a new notebook")
-        sleep(1)
-        keep(app, "Etch Index Long Search")
+        keepScreenshot(of: app, named: "Etch Index Long Search", settle: 1)
         assertInside(heading, index, "the heading")
         assertInside(offer, index, "the new-notebook row")
 
@@ -37,7 +36,7 @@ final class LibraryLayoutUITests: XCTestCase {
     @MainActor
     func testLongSectionAndNotebookNamesStayInsideTheIndex() throws {
         XCUIDevice.shared.orientation = .landscapeLeft
-        let app = launch()
+        let app = launchApp()
         let longSection = "Organic Chemistry Two Lecture Recordings And Problem Sets For The Spring Semester"
         let longNotebook = "Midterm Two Review Of Reaction Mechanisms And Stereochemistry Practice Exam Answers"
         var index = openIndex(in: app)
@@ -57,17 +56,17 @@ final class LibraryLayoutUITests: XCTestCase {
 
         for orientation in [UIDeviceOrientation.landscapeLeft, .portrait] {
             XCUIDevice.shared.orientation = orientation
+            // The rotation animates with nothing to wait on, and the dog-ear moves with it.
             sleep(1)
             index = openIndex(in: app)
             let section = app.buttons.matching(identifier: "switcher-folder").firstMatch
             XCTAssertTrue(section.waitForExistence(timeout: 3))
-            keep(app, "Etch Index Long Names Front \(orientation.rawValue)")
+            keepScreenshot(of: app, named: "Etch Index Long Names Front \(orientation.rawValue)")
             assertInside(section, index, "the section row")
             section.tap()
             let notebook = app.buttons.matching(identifier: "switcher-notebook").firstMatch
             XCTAssertTrue(notebook.waitForExistence(timeout: 3))
-            sleep(1)
-            keep(app, "Etch Index Long Names Section \(orientation.rawValue)")
+            keepScreenshot(of: app, named: "Etch Index Long Names Section \(orientation.rawValue)", settle: 1)
             assertInside(app.buttons["switcher-back"], index, "the crumb")
             assertInside(notebook, index, "the notebook row")
             assertInside(app.buttons["switcher-new-notebook"], index, "the new-notebook row")
@@ -83,7 +82,7 @@ final class LibraryLayoutUITests: XCTestCase {
     @MainActor
     func testEveryPageActionFitsTheEditorInBothOrientations() throws {
         XCUIDevice.shared.orientation = .landscapeLeft
-        let app = launch(extra: ["-EtchSyntheticGesture", "pages", "-EtchSyntheticConfirm", "YES", "-EtchStubPhotoPick", "YES"])
+        let app = launchApp(syntheticGesture: "pages", extraArguments: ["-EtchSyntheticConfirm", "YES", "-EtchStubPhotoPick", "YES"])
         let editor = app.descendants(matching: .any)["page-editor"]
         XCTAssertTrue(editor.waitForExistence(timeout: 12), "the page editor opens")
         // A picture behind the page adds "plain", the widest the row gets.
@@ -93,8 +92,9 @@ final class LibraryLayoutUITests: XCTestCase {
                    "page-editor-picture", "page-editor-plain", "page-editor-pdf", "page-editor-delete", "page-editor-done"]
         for orientation in [UIDeviceOrientation.landscapeLeft, .portrait] {
             XCUIDevice.shared.orientation = orientation
+            // The editor's frames are right in the old orientation too, so the rotation is waited out, not polled.
             sleep(2)
-            keep(app, "Etch Page Editor Actions \(orientation.rawValue)")
+            keepScreenshot(of: app, named: "Etch Page Editor Actions \(orientation.rawValue)")
             for id in ids {
                 let element = app.buttons[id]
                 XCTAssertTrue(element.exists, "\(id) in \(orientation.rawValue)")
@@ -105,41 +105,13 @@ final class LibraryLayoutUITests: XCTestCase {
 
     // MARK: Helpers
 
+    // Waits out a card's slide-in rather than sleeping before measuring.
     @MainActor
-    private func launch(extra: [String] = []) -> XCUIApplication {
-        let app = XCUIApplication()
-        app.launchEnvironment["ETCH_UI_TEST_ROOT"] = "EtchUITests-\(UUID().uuidString)"
-        app.launchArguments += ["-hasCompletedInkGuide", "YES", "-writingHand", "right", "-favoriteColorIndex", "0", "-inkColor", "black",
-                                "-penWidth", "7", "-EtchStillMotion", "YES", "-EtchResetIsland", "YES"]
-        app.launchArguments += extra
-        app.launch()
-        return app
-    }
-
-    @MainActor
-    @discardableResult
-    private func openIndex(in app: XCUIApplication) -> XCUIElement {
-        let button = app.buttons["binder-dog-ear"]
-        XCTAssertTrue(button.waitForExistence(timeout: 8))
-        button.tap()
-        let index = app.descendants(matching: .any)["notebook-switcher"]
-        XCTAssertTrue(index.waitForExistence(timeout: 3))
-        return index
-    }
-
     private func assertInside(_ element: XCUIElement, _ container: XCUIElement, _ what: String, landscapeToo: Bool = false, file: StaticString = #filePath, line: UInt = #line) {
         // The index card reports its accessibility frame unturned in a landscape window, so only portrait is measured;
         // landscape is checked by its screenshot.
         guard landscapeToo || XCUIDevice.shared.orientation.isPortrait else { return }
-        let inner = element.frame, outer = container.frame
-        XCTAssertTrue(outer.insetBy(dx: -0.5, dy: -0.5).contains(inner), "\(what) \(inner) runs outside \(outer)", file: file, line: line)
-    }
-
-    @MainActor
-    private func keep(_ app: XCUIApplication, _ name: String) {
-        let attachment = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
-        attachment.name = name
-        attachment.lifetime = .keepAlways
-        add(attachment)
+        let inside = predicateWait(timeout: 3) { container.frame.insetBy(dx: -0.5, dy: -0.5).contains(element.frame) }
+        XCTAssertTrue(inside, "\(what) \(element.frame) runs outside \(container.frame)", file: file, line: line)
     }
 }

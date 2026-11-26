@@ -6,7 +6,7 @@ import UIKit
 @MainActor
 struct PDFImportTests {
     private func makeStore() async -> AppStore {
-        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        let root = TestScratch.directory()
         let store = AppStore(repository: NoteRepository(rootURL: root))
         await store.load()
         UserDefaults.standard.removeObject(forKey: AppStore.lastImportFolderKey)
@@ -15,7 +15,7 @@ struct PDFImportTests {
 
     // A Safari download handed to Etch: a copy in an Inbox folder that Etch owns.
     private func handedOverPDF(pages: Int, size: CGSize = CGSize(width: 792, height: 612)) throws -> URL {
-        let inbox = FileManager.default.temporaryDirectory.appendingPathComponent("Inbox-\(UUID().uuidString)/Inbox", isDirectory: true)
+        let inbox = TestScratch.directory("Inbox").appendingPathComponent("Inbox", isDirectory: true)
         try FileManager.default.createDirectory(at: inbox, withIntermediateDirectories: true)
         let url = inbox.appendingPathComponent("Lecture 5.pdf")
         try UIGraphicsPDFRenderer(bounds: CGRect(origin: .zero, size: size)).writePDF(to: url) { context in
@@ -122,7 +122,7 @@ struct PDFImportTests {
 
     @Test func aFileThatIsNotAPDFIsRefused() async throws {
         let store = await makeStore()
-        let url = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID().uuidString).pdf")
+        let url = TestScratch.uniqueFile(fileExtension: "pdf")
         try Data("not a pdf".utf8).write(to: url)
         store.preparePDFImport(url, ownsFile: false)
         #expect(store.pendingImport == nil)
@@ -138,7 +138,7 @@ struct PDFImportTests {
     }
 
     private func lockedPDF() throws -> URL {
-        let url = FileManager.default.temporaryDirectory.appendingPathComponent("Locked-\(UUID().uuidString).pdf")
+        let url = TestScratch.uniqueFile("Locked", fileExtension: "pdf")
         let format = UIGraphicsPDFRendererFormat()
         format.documentInfo = [kCGPDFContextUserPassword as String: "secret", kCGPDFContextOwnerPassword as String: "owner"]
         try UIGraphicsPDFRenderer(bounds: CGRect(x: 0, y: 0, width: 400, height: 600), format: format).writePDF(to: url) { context in

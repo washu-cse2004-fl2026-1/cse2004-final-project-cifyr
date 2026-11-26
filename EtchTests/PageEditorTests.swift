@@ -8,10 +8,21 @@ import UIKit
 @MainActor
 struct PageEditorTests {
     private func makeStore(root: URL? = nil) async -> (AppStore, URL) {
-        let root = root ?? FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        let root = root ?? TestScratch.directory("page-editor")
         let store = AppStore(repository: NoteRepository(rootURL: root))
         await store.load()
         return (store, root)
+    }
+
+    // Opening dates are saved to the second. Rather than sleep past one, every notebook but `newest` is opened a minute
+    // earlier on disk, before the next launch reads it.
+    private func makeNewestOpened(_ newest: UUID, root: URL) async throws {
+        let repository = NoteRepository(rootURL: root)
+        var library = try await repository.loadLibrary()
+        for index in library.notebooks.indices where library.notebooks[index].id != newest {
+            library.notebooks[index].lastOpenedAt = library.notebooks[index].lastOpenedAt?.addingTimeInterval(-60)
+        }
+        try await repository.saveLibrary(library)
     }
 
     private func pages(_ store: AppStore, _ id: UUID) -> [NotePage] {
@@ -20,7 +31,7 @@ struct PageEditorTests {
 
     // Pages of three shapes: a landscape slide, a tall receipt, and a portrait page turned 90 degrees, which shows wide.
     private func mixedPDF() throws -> URL {
-        let url = FileManager.default.temporaryDirectory.appendingPathComponent("Mixed-\(UUID().uuidString).pdf")
+        let url = TestScratch.uniqueFile("Mixed", fileExtension: "pdf")
         try UIGraphicsPDFRenderer(bounds: CGRect(x: 0, y: 0, width: 792, height: 612)).writePDF(to: url) { context in
             context.beginPage()
             context.beginPage(withBounds: CGRect(x: 0, y: 0, width: 300, height: 900), pageInfo: [:])
@@ -52,7 +63,7 @@ struct PageEditorTests {
     // A page iCloud sync made for the other side of a conflict keeps saying so when pages around it are added, moved
     // or deleted, as sync's own renumbering keeps it.
     @Test func renumberingKeepsAConflictedCopysMark() async throws {
-        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        let root = TestScratch.directory()
         var notebook = Notebook.make(name: "Synced")
         notebook.pages.append(.make(order: 1))
         notebook.pages[1].title = "Page 2" + SyncMerge.conflictSuffix
@@ -141,7 +152,7 @@ struct PageEditorTests {
         let (store, _) = await makeStore()
         let id = try #require(await store.createNotebook(name: "Biology", paper: .ruled))
         let before = pages(store, id).map(\.id)
-        let inbox = FileManager.default.temporaryDirectory.appendingPathComponent("Inbox-\(UUID().uuidString)/Inbox", isDirectory: true)
+        let inbox = TestScratch.directory("Inbox").appendingPathComponent("Inbox", isDirectory: true)
         try FileManager.default.createDirectory(at: inbox, withIntermediateDirectories: true)
         let url = inbox.appendingPathComponent("Lecture 6.pdf")
         try FileManager.default.copyItem(at: try mixedPDF(), to: url)
@@ -175,21 +186,20 @@ struct PageEditorTests {
         let (first, root) = await makeStore()
         #expect(first.selectedNotebook?.isQuickNote == true, "a new binder opens on Quick Notes")
         let other = try #require(await first.createNotebook(name: "MEC", paper: .ruled))
-        // Opening dates are saved to the second.
-        try await Task.sleep(for: .seconds(1.1))
         await first.openNotebook(id: other)
+        try await makeNewestOpened(other, root: root)
 
         let (relaunched, _) = await makeStore(root: root)
         #expect(relaunched.selectedNotebookID == other)
         #expect(relaunched.library.notebooks.filter(\.isQuickNote).count == 1)
 
-        try await Task.sleep(for: .seconds(1.1))
         await relaunched.openQuickNote()
+        let quickNotes = try #require(relaunched.selectedNotebookID)
+        try await makeNewestOpened(quickNotes, root: root)
         let (again, _) = await makeStore(root: root)
         #expect(again.selectedNotebook?.isQuickNote == true, "Quick Notes when it was the last one open")
 
         // A notebook deleted since falls back to the next most recent.
-        try await Task.sleep(for: .seconds(1.1))
         await again.openNotebook(id: other)
         await again.deleteNotebook(id: other)
         let (afterDelete, _) = await makeStore(root: root)

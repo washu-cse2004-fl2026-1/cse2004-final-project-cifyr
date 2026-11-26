@@ -5,7 +5,7 @@ import UIKit
 
 struct NoteRepositoryTests {
     @Test func libraryRoundTripPreservesFoldersPagesAndMetadata() async throws {
-        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        let root = TestScratch.directory()
         let repository = NoteRepository(rootURL: root)
         let fixedDate = Date(timeIntervalSince1970: 1_700_000_000)
         let folder = NotebookFolder(id: UUID(), name: "School", parentID: nil, createdAt: fixedDate)
@@ -20,7 +20,7 @@ struct NoteRepositoryTests {
     }
 
     @Test func notebookWithoutLayoutModeMigratesToPages() async throws {
-        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        let root = TestScratch.directory()
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         let notebook = Notebook.make(name: "Legacy", paper: .ruled, now: Date(timeIntervalSince1970: 1_700_000_000))
         let encoder = JSONEncoder()
@@ -38,7 +38,7 @@ struct NoteRepositoryTests {
     }
 
     @Test func drawingRoundTripIsIndependentFromLibraryMetadata() async throws {
-        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        let root = TestScratch.directory()
         let repository = NoteRepository(rootURL: root)
         let notebookID = UUID()
         let pageID = UUID()
@@ -51,7 +51,7 @@ struct NoteRepositoryTests {
     }
 
     @Test func missingDrawingReturnsNilWithoutDamagingLibrary() async throws {
-        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        let root = TestScratch.directory()
         let repository = NoteRepository(rootURL: root)
         let notebook = Notebook.make(name: "Research", now: Date(timeIntervalSince1970: 1_700_000_000))
         let snapshot = LibrarySnapshot(notebooks: [notebook])
@@ -65,8 +65,8 @@ struct NoteRepositoryTests {
     }
 
     @Test func importedAssetIsCopiedIntoNotebookStorage() async throws {
-        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
-        let source = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID().uuidString).png")
+        let root = TestScratch.directory()
+        let source = TestScratch.uniqueFile(fileExtension: "png")
         let expected = Data([1, 2, 3, 4, 5])
         try expected.write(to: source)
         let repository = NoteRepository(rootURL: root)
@@ -80,7 +80,7 @@ struct NoteRepositoryTests {
     }
 
     @Test func corruptPrimaryMetadataFallsBackToLastSnapshot() async throws {
-        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        let root = TestScratch.directory()
         let repository = NoteRepository(rootURL: root)
         let fixedDate = Date(timeIntervalSince1970: 1_700_000_000)
         let first = LibrarySnapshot(notebooks: [Notebook.make(name: "Recover Me", now: fixedDate)])
@@ -95,7 +95,7 @@ struct NoteRepositoryTests {
     }
 
     @Test func pencilKitDrawingRoundTripPreservesStrokes() async throws {
-        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        let root = TestScratch.directory()
         let repository = NoteRepository(rootURL: root)
         let notebookID = UUID()
         let pageID = UUID()
@@ -118,7 +118,7 @@ struct NoteRepositoryTests {
     }
 
     @Test func aSaveThatDropsMostOfAPageKeepsTheOldCopy() async throws {
-        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        let root = TestScratch.directory()
         let repository = NoteRepository(rootURL: root)
         let notebookID = UUID()
         let pageID = UUID()
@@ -140,7 +140,7 @@ struct NoteRepositoryTests {
     }
 
     @Test func keepsOnlyTheNewestVersions() async throws {
-        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        let root = TestScratch.directory()
         let repository = NoteRepository(rootURL: root)
         let notebookID = UUID()
         let pageID = UUID()
@@ -159,7 +159,7 @@ struct NoteRepositoryTests {
     // Found in review: "...Z-2.drawing" sorted before "...Z.drawing", so two copies kept in one second were listed (and
     // pruned) oldest first.
     @Test func copiesKeptInOneSecondListNewestFirstAndPruneTheOldest() async throws {
-        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        let root = TestScratch.directory()
         let repository = NoteRepository(rootURL: root)
         let notebookID = UUID()
         let pageID = UUID()
@@ -181,7 +181,7 @@ struct NoteRepositoryTests {
 
     // The repository remembers the folders it made; one removed behind its back must not cost a save.
     @Test func aDrawingsFolderRemovedMeanwhileIsMadeAgain() async throws {
-        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        let root = TestScratch.directory()
         let repository = NoteRepository(rootURL: root)
         let notebookID = UUID()
         let pageID = UUID()
@@ -193,7 +193,7 @@ struct NoteRepositoryTests {
     }
 
     @Test func savingTheLibraryKeepsThePreviousOneAsItsBackup() async throws {
-        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        let root = TestScratch.directory()
         let repository = NoteRepository(rootURL: root)
         let fixedDate = Date(timeIntervalSince1970: 1_700_000_000)
         let first = LibrarySnapshot(notebooks: [Notebook.make(name: "First", now: fixedDate)])
@@ -210,7 +210,7 @@ struct NoteRepositoryTests {
 
     // A save that dies after backing up the library but before writing the new one leaves only the backup.
     @Test func aMissingLibraryFileLoadsItsBackup() async throws {
-        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        let root = TestScratch.directory()
         let repository = NoteRepository(rootURL: root)
         let fixedDate = Date(timeIntervalSince1970: 1_700_000_000)
         let first = LibrarySnapshot(notebooks: [Notebook.make(name: "Backed Up", now: fixedDate)])
@@ -222,7 +222,7 @@ struct NoteRepositoryTests {
     }
 
     @Test func aLibrarySnapshotOlderThanTheOneWrittenIsDropped() async throws {
-        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        let root = TestScratch.directory()
         let repository = NoteRepository(rootURL: root)
         let older = LibrarySnapshot(notebooks: [Notebook.make(name: "Older")])
         let newer = LibrarySnapshot(notebooks: [Notebook.make(name: "Newer")])

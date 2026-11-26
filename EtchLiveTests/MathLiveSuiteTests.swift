@@ -232,24 +232,13 @@ struct MathLiveSuiteTests {
 
     // Through Ollama (ETCH_OLLAMA_URL), or Gemini as the iPad reads it (ETCH_LIVE_READER=gemini with ETCH_GEMINI_KEY,
     // paced by ETCH_LIVE_PACE seconds for the free tier).
-    @Test(.enabled(if: ProcessInfo.processInfo.environment["ETCH_OLLAMA_URL"] != nil || ProcessInfo.processInfo.environment["ETCH_LIVE_READER"] == "gemini"),
+    @Test(.enabled(if: LiveEnv.hasOllama || LiveEnv.usesGemini),
           .timeLimit(.minutes(120)))
     func everyKindThroughTheTunnel() async throws {
         let environment = ProcessInfo.processInfo.environment
-        let gemini = environment["ETCH_LIVE_READER"] == "gemini"
-        let model: String
-        let read: MathSolver.Reader
-        if gemini {
-            // As a new iPad asks: with the learner note of an empty profile, so steps come back as they would there.
-            let reader = GeminiMathReader(key: try #require(environment["ETCH_GEMINI_KEY"]), learner: LearnerProfile().note)
-            model = reader.model
-            read = { try await reader.read(image: $0, hint: $1) }
-        } else {
-            let url = try #require(MathEngine.normalizedURL(environment["ETCH_OLLAMA_URL"] ?? "") ?? URL(string: environment["ETCH_OLLAMA_URL"] ?? ""))
-            model = environment["ETCH_OLLAMA_MODEL"].flatMap { $0.isEmpty ? nil : $0 } ?? OllamaMathReader.defaultModel
-            let reader = OllamaMathReader(server: .init(baseURL: url, model: model, token: environment["ETCH_OLLAMA_TOKEN"]))
-            read = { try await reader.read(image: $0, hint: $1) }
-        }
+        let gemini = LiveEnv.usesGemini
+        // Gemini as a new iPad asks: with the learner note of an empty profile, so steps come back as they would there.
+        let (model, read) = try LiveEnv.reader(learner: gemini ? LearnerProfile().note : nil)
         let pace = Double(environment["ETCH_LIVE_PACE"] ?? "") ?? (gemini ? 9 : 0)
         let folder = FileManager.default.temporaryDirectory.appending(path: "etch-live")
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
@@ -260,9 +249,7 @@ struct MathLiveSuiteTests {
             if tried > 0, pace > 0 { try await Task.sleep(for: .seconds(pace)) }
             tried += 1
             let records = problem.strokes.map(InkGestureSession.record(for:))
-            let equals = Array(records.suffix(2))
-            let equalsBounds = equals.reduce(CGRect.null) { $0.union($1.bounds) }
-            guard let region = MathRegion.region(leftOf: equalsBounds, equalsStrokes: equals, in: Array(records.dropLast(2))) else {
+            guard let region = EqualsFixture.region(of: records) else {
                 refused += 1
                 print("ETCH-SUITE MISS  [\(problem.level)] \(problem.name): no region found before the =")
                 continue
@@ -283,7 +270,7 @@ struct MathLiveSuiteTests {
                     region: region,
                     reader: read,
                     secondLook: !gemini && environment["ETCH_SECOND_LOOK"] != "0",
-                    transcribe: Self.transcriber(environment),
+                    transcribe: MathGrading.transcriber(environment),
                     note: { event, fields in
                         guard environment["ETCH_LIVE_TRACE"] == "1", fields["unchecked"] != nil || fields["issue"] != nil else { return }
                         print("ETCH-SUITE   trace \(event) \(fields.sorted { $0.key < $1.key }.map { "\($0.key)=\($0.value)" }.joined(separator: " "))")
@@ -296,10 +283,10 @@ struct MathLiveSuiteTests {
                     let offered = MathSolver.unmarked(marked)
                     if unsure { unsureCount += 1 }
                     let read = (reading.plainProblem ?? reading.latex) + (unsure ? " [?]" : "")
-                    if Self.grade(offered, against: problem.expected) {
+                    if MathGrading.grade(offered, against: problem.expected) {
                         right += 1
                         print("ETCH-SUITE RIGHT \(context) read \(read) -> \(offered.joined(separator: "; "))")
-                    } else if Self.unitlessMatch(offered, against: problem.expected) {
+                    } else if MathGrading.unitlessMatch(offered, against: problem.expected) {
                         // The number is right but the units the writer wrote were dropped: not wrong, not complete.
                         unitless.append(problem.name)
                         print("ETCH-SUITE UNITLESS \(context) read \(read) -> \(offered.joined(separator: "; ")) for \(problem.expected.joined(separator: "; "))")
@@ -381,10 +368,7 @@ struct MathLiveSuiteTests {
         where only.map({ $0.split(separator: "|").contains { problem.name.contains($0) || problem.level.contains($0) } }) ?? true {
             if tried > 0 { try await Task.sleep(for: .seconds(pace)) }
             tried += 1
-            let records = problem.strokes.map(InkGestureSession.record(for:))
-            let equals = Array(records.suffix(2))
-            guard let region = MathRegion.region(leftOf: equals.reduce(CGRect.null) { $0.union($1.bounds) }, equalsStrokes: equals,
-                                                 in: Array(records.dropLast(2))) else {
+            guard let region = EqualsFixture.region(of: problem.strokes) else {
                 refused.append(problem.name)
                 print("ETCH-COLLEGE MISS  [\(problem.level)] \(problem.name): no region before the =")
                 continue
@@ -396,7 +380,7 @@ struct MathLiveSuiteTests {
                 region: region,
                 reader: { try await reader.read(image: $0, hint: $1) },
                 secondLook: false,
-                transcribe: Self.transcriber(environment)
+                transcribe: MathGrading.transcriber(environment)
             )
             let context = "[\(problem.level)] \(problem.name) (\(ContinuousClock.now - started))"
             switch result {
@@ -404,7 +388,7 @@ struct MathLiveSuiteTests {
                 let unsure = offered.last?.hasSuffix(" " + MathSolver.unsureMark) == true
                 let lines = unsure ? MathSolver.unmarked(offered) : offered
                 let read = reading.plainProblem ?? reading.latex
-                switch (Self.grade(lines, against: problem.expected), unsure) {
+                switch (MathGrading.grade(lines, against: problem.expected), unsure) {
                 case (true, false): right += 1; print("ETCH-COLLEGE RIGHT \(context) read \(read) -> \(offered.joined(separator: "; "))")
                 case (true, true): unsureRight += 1; print("ETCH-COLLEGE RIGHT? \(context) read \(read) -> \(offered.joined(separator: "; "))")
                 case (false, true):
@@ -508,9 +492,7 @@ struct MathLiveSuiteTests {
             if item.request == .question {
                 region = MathRegion.Region(request: .question, strokes: records, problem: records)
             } else {
-                let equals = Array(records.suffix(2))
-                guard let found = MathRegion.region(leftOf: equals.reduce(CGRect.null) { $0.union($1.bounds) }, equalsStrokes: equals,
-                                                    in: Array(records.dropLast(2))) else {
+                guard let found = EqualsFixture.region(of: records) else {
                     findings.append("\(item.name): no region before the =")
                     continue
                 }
@@ -520,7 +502,7 @@ struct MathLiveSuiteTests {
             let started = ContinuousClock.now
             let result = await MathSolver.solve(strokes: item.strokes.filter { ids.contains(InkGestureSession.record(for: $0).id) },
                                                 region: region, reader: { try await reader.read(image: $0, hint: $1) }, secondLook: false,
-                                                transcribe: Self.transcriber(environment),
+                                                transcribe: MathGrading.transcriber(environment),
                                                 note: { event, fields in
                                                     guard event != "math-remote" || fields["error"] != nil || fields["unchecked"] != nil else { return }
                                                     print("ETCH-LEARNER   trace \(event) \(fields.sorted { $0.key < $1.key }.map { "\($0.key)=\($0.value)" }.joined(separator: " "))")
@@ -535,8 +517,8 @@ struct MathLiveSuiteTests {
                 print("ETCH-LEARNER \(item.name) (\(took)) [\(reading.kind.rawValue)] -> \(offered.joined(separator: "; ")) skills \(reading.skills ?? [])")
                 for step in steps { print("ETCH-LEARNER     \(step.math)\(step.why.isEmpty ? "" : "  [\(step.why)]")") }
                 if item.quiet { issues.append("answered prose that asks nothing: \(lines.joined(separator: "; "))") }
-                if unsure, item.answer.map({ Self.grade(lines, against: $0) }) == true { issues.append("right but marked ?") }
-                if let expected = item.answer, !Self.grade(lines, against: expected) {
+                if unsure, item.answer.map({ MathGrading.grade(lines, against: $0) }) == true { issues.append("right but marked ?") }
+                if let expected = item.answer, !MathGrading.grade(lines, against: expected) {
                     if unsure { issues.append("wrong with ?: \(lines.joined(separator: "; "))") } else { wrong.append(item.name) }
                 }
                 if !item.says.isEmpty, !item.says.contains(where: { word in lines.joined(separator: " ").localizedCaseInsensitiveContains(word) }) {
@@ -576,126 +558,5 @@ struct MathLiveSuiteTests {
     // Whatever the device does to a reading before checking it, as the session does.
     private static func prepared(_ reading: MathReading) -> MathReading {
         reading.recomputingOnDevice()
-    }
-
-    // A bare number offered for an answer with units ("21.6" for "21.6 N"), equal to it within 0.5%.
-    static func unitlessMatch(_ offered: [String], against expected: [String]) -> Bool {
-        guard offered.count == expected.count, !expected.isEmpty else { return false }
-        return zip(offered, expected).allSatisfy { shown, wanted in
-            guard let unit = MathQuantity.unit(of: wanted), !unit.isEmpty, MathQuantity.unit(of: shown) == nil,
-                  let number = Double(shown.trimmingCharacters(in: .whitespaces)),
-                  let wantedNumber = Double(wanted.trimmingCharacters(in: .whitespaces).dropLast(unit.count).trimmingCharacters(in: .whitespaces))
-            else { return false }
-            return abs(number - wantedNumber) <= 5e-3 * max(abs(number), abs(wantedNumber))
-        }
-    }
-
-    // Offered and expected agree as multisets of items; items split on ", " (a solve line "2, -3") and compare by
-    // value at sample points, so "x + 1" matches "1 + x" and "(x - 1)e^x" matches "x e^x - e^x".
-    static func grade(_ offered: [String], against expected: [String]) -> Bool {
-        func items(_ lines: [String]) -> [String] {
-            lines.flatMap { line -> [String] in
-                line.hasPrefix("[") || line.hasPrefix("(") ? [line] : line.components(separatedBy: ", ")
-            }
-            .map { item in
-                var item = item.trimmingCharacters(in: .whitespaces)
-                if let range = item.range(of: #"\s*\+\s*C$"#, options: .regularExpression) { item.removeSubrange(range) }
-                return item
-            }
-        }
-        var remaining = items(expected)
-        for item in items(offered) {
-            guard let match = remaining.firstIndex(where: { same(item, $0) }) else { return false }
-            remaining.remove(at: match)
-        }
-        return remaining.isEmpty
-    }
-
-    static func same(_ a: String, _ b: String) -> Bool {
-        if a.replacingOccurrences(of: " ", with: "") == b.replacingOccurrences(of: " ", with: "") { return true }
-        // "λ = 3" against a bare "3": a single named value answers it.
-        if a.contains("=") != b.contains("="), let named = [a, b].first(where: { $0.contains("=") }), let bare = [a, b].first(where: { !$0.contains("=") }) {
-            let parts = named.split(separator: "=", maxSplits: 1).map { $0.trimmingCharacters(in: .whitespaces) }
-            if parts.count == 2, parts[0].count <= 2, parts[0].allSatisfy(\.isLetter) { return same(parts[1], bare) }
-        }
-        // "y = 1" against "y = 1": the names must agree, the values by value.
-        if let ae = a.firstIndex(of: "="), let be = b.firstIndex(of: "=") {
-            return a[..<ae].trimmingCharacters(in: .whitespaces) == b[..<be].trimmingCharacters(in: .whitespaces)
-                && same(String(a[a.index(after: ae)...]), String(b[b.index(after: be)...]))
-        }
-        // Rows "[1 -1]" and tuples "(2x, 2y)": entry by entry.
-        for (open, close, separator) in [("[", "]", " "), ("(", ")", ",")] where a.hasPrefix(open) && b.hasPrefix(open) && a.hasSuffix(close) && b.hasSuffix(close) {
-            let split = { (s: String) in s.dropFirst().dropLast().components(separatedBy: separator).map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty } }
-            let (left, right) = (split(a), split(b))
-            if left.count == right.count, left.count > 1 { return zip(left, right).allSatisfy { same($0, $1) } }
-        }
-        // Quantities in the same unit ("21.57 N" and "21.6 N") match to 0.5%; their figures depend on the data.
-        let quantity = try! Regex(#"^\s*([+\-−]?(?:\d+\.?\d*|\.\d+)(?:[eE][+\-]?\d+)?)\s*([A-Za-zμΩ][A-Za-zμΩ0-9/^*() ]*)$"#)
-        if let qa = a.wholeMatch(of: quantity), let qb = b.wholeMatch(of: quantity),
-           let na = Double(String(qa.output[1].substring ?? "")), let nb = Double(String(qb.output[1].substring ?? "")) {
-            let ua = String(qa.output[2].substring ?? "").replacingOccurrences(of: " ", with: "")
-            let ub = String(qb.output[2].substring ?? "").replacingOccurrences(of: " ", with: "")
-            return ua == ub && abs(na - nb) <= 5e-3 * max(abs(na), abs(nb))
-        }
-        // Arbitrary constants match whatever they're called: "C1*cos(x) + C2*sin(x)" against "A*cos(x) + B*sin(x)".
-        func renamed(_ text: String) -> String {
-            var names: [String] = []
-            let numbered = MathVerifier.numberedConstants(text)
-            for match in numbered.matches(of: /\b[A-Z](?:_\d+)?\b/) where !names.contains(String(match.output)) { names.append(String(match.output)) }
-            return names.enumerated().reduce(numbered) { text, item in
-                text.replacingOccurrences(of: "\\b\(item.element)\\b", with: "K_\(item.offset + 1)", options: .regularExpression)
-            }
-        }
-        guard let left = try? MathExpression(MathLatex.calculatorSyntax(renamed(a))), let right = try? MathExpression(MathLatex.calculatorSyntax(renamed(b))) else { return false }
-        // A decimal to 4 or more figures ("1.64493" for pi^2/6) matches to its own last digit.
-        for (text, other) in [(a, right), (b, left)] {
-            // literal.value, not Double(text): "1.204×10^24" is a literal Double can't read.
-            if let literal = DecimalLiteral(text), literal.isApproximation, other.variables.isEmpty,
-               let exact = try? other.evaluate() {
-                return abs(literal.value - exact) <= literal.halfUnit * (1 + 1e-9)
-            }
-        }
-        let names = left.variables.union(right.variables).sorted()
-        for sample in 0..<4 {
-            var bindings: [String: Double] = [:]
-            for (index, name) in names.enumerated() { bindings[name] = 0.37 + Double(sample) * 0.61 + Double(index) * 0.29 }
-            guard let x = try? left.evaluate(bindings), let y = try? right.evaluate(bindings), x.isFinite, y.isFinite else { return false }
-            if abs(x - y) > 1e-6 * max(1, abs(x), abs(y)) { return false }
-        }
-        return true
-    }
-
-    @Test func gradingMatchesEquivalentFormsAndCatchesWrongOnes() {
-        #expect(Self.grade(["x^3/3 + C"], against: ["x^3/3"]))
-        #expect(Self.grade(["x e^x - e^x + C"], against: ["(x - 1)e^x"]))
-        #expect(Self.grade(["-3, 3"], against: ["3", "-3"]))
-        #expect(Self.grade(["1, y = 1, z = 4"], against: ["1", "y = 1", "z = 4"]))
-        #expect(Self.grade(["[1 -1]", "[-1 2]"], against: ["[1 -1]", "[-1 2]"]))
-        #expect(Self.grade(["1.204×10^24"], against: ["1.2044e24"]), "rounded to its last figure")
-        #expect(!Self.grade(["1.21×10^24"], against: ["1.2044e24"]))
-        #expect(Self.grade(["0.5"], against: ["1/2"]))
-        #expect(!Self.grade(["7a^2 + C"], against: ["196"]))
-        #expect(!Self.grade(["162"], against: ["486"]))
-        #expect(!Self.grade(["3"], against: ["3", "-3"]))
-        #expect(Self.grade(["21.57 N"], against: ["21.6 N"]))
-        #expect(!Self.grade(["21.6 J"], against: ["21.6 N"]))
-        #expect(!Self.grade(["2.16 N"], against: ["21.6 N"]))
-        #expect(Self.grade(["1.64493"], against: ["pi^2/6"]))
-        #expect(!Self.grade(["1.6"], against: ["pi^2/6"]))
-        #expect(Self.grade(["C1*cos(x) + C2*sin(x)"], against: ["A*cos(x) + B*sin(x)"]))
-        #expect(!Self.grade(["21.6"], against: ["21.6 N"]))
-        #expect(Self.unitlessMatch(["21.6"], against: ["21.6 N"]))
-        #expect(!Self.unitlessMatch(["22.6"], against: ["21.6 N"]))
-        #expect(!Self.unitlessMatch(["21.6 J"], against: ["21.6 N"]))
-        #expect(!Self.grade(["C1*cos(x) + C2*cos(x)"], against: ["A*cos(x) + B*sin(x)"]))
-        #expect(!Self.grade(["[7 5]", "[10 11]"], against: ["[7 5]", "[10 10]"]))
-    }
-
-    // The device's own recognizer, as the notebook passes it; ETCH_DIGIT_CHECK=0 measures without it.
-    static func transcriber(_ environment: [String: String]) -> MathSolver.Transcriber? {
-        guard environment["ETCH_DIGIT_CHECK"] != "0" else { return nil }
-        return { strokes in
-            await InkGestureTextRecognizer().recognizedText(drawing: PKDrawing(strokes: strokes), strokeIDs: Set(strokes.map(\.id)))
-        }
     }
 }

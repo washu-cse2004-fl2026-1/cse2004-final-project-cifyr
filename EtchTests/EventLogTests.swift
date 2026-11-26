@@ -7,7 +7,7 @@ import Testing
 // compressed chunks for upload, with strokes kept point by point so a session can be replayed.
 struct EventLogTests {
     private func log() -> (EventLog, URL) {
-        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("eventlog-\(UUID().uuidString)", isDirectory: true)
+        let folder = TestScratch.directory("eventlog")
         return (EventLog(directory: folder, device: "test-device", enabled: true), folder)
     }
 
@@ -160,7 +160,7 @@ struct EventLogTests {
 
     // Asked for 2026-11-26: a device offline or signed out piled chunks up to 300 MB, trimmed only at launch.
     @Test func theOutboxIsTrimmedAfterEveryChunk() throws {
-        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("eventlog-trim-\(UUID().uuidString)", isDirectory: true)
+        let folder = TestScratch.directory("eventlog-trim")
         let log = EventLog(directory: folder, device: "test-device", enabled: true, outboxLimit: 6_000)
         for _ in 0..<8 {
             // Random text barely compresses, so each chunk packs to a couple of kilobytes.
@@ -187,7 +187,7 @@ struct EventLogTests {
     }
 
     @Test func aDisabledLogRecordsNothing() throws {
-        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("eventlog-off-\(UUID().uuidString)", isDirectory: true)
+        let folder = TestScratch.directory("eventlog-off")
         let log = EventLog(directory: folder, device: "x", enabled: false)
         log.record("tool.change")
         log.drain()

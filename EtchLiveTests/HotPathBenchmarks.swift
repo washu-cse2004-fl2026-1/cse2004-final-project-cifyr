@@ -23,7 +23,7 @@ struct HotPathBenchmarks {
     }
 
     private func commitWriting(on page: BenchPage.Page, count: Int, traced: Bool) {
-        let harness = BenchHarness(traced: traced)
+        let harness = BenchPage.harness(traced: traced)
         harness.drawing = page.drawing
         let writing = BenchPage.lineOfWriting(at: CGPoint(x: 60, y: page.bounds.maxY + 50), strokes: 60)
         let clock = ContinuousClock()
@@ -52,7 +52,7 @@ struct HotPathBenchmarks {
         let suite = "EtchBenchTrace-\(UUID().uuidString)"
         let defaults = UserDefaults(suiteName: suite)!
         defaults.set(true, forKey: InkGestureTrace.enabledKey)
-        let trace = InkGestureTrace(defaults: defaults, fileURL: FileManager.default.temporaryDirectory.appendingPathComponent("\(suite).jsonl"))
+        let trace = InkGestureTrace(defaults: defaults, fileURL: TestScratch.file("\(suite).jsonl"))
         let records = BenchPage.lineOfWriting(at: CGPoint(x: 60, y: 200), strokes: 60).map { stroke in
             InkGestureStrokeRecord(points: stroke.path.map(\.location), beganAt: 0, endedAt: 0.2)
         }
@@ -73,7 +73,7 @@ struct HotPathBenchmarks {
         let end = ContinuousClock.now + .seconds(10)
         var rounds = 0
         while ContinuousClock.now < end {
-            let harness = BenchHarness(traced: false)
+            let harness = BenchPage.harness()
             harness.drawing = page.drawing
             harness.pencil(writing)
             harness.session.flushDeferred()
@@ -91,7 +91,7 @@ struct HotPathBenchmarks {
         var samples: [Duration] = []
         var offered = 0
         for _ in 0..<8 {
-            let harness = BenchHarness(traced: false)
+            let harness = BenchPage.harness()
             // A reader that is never asked (no read ahead) lets the = be offered whatever ink is above it.
             harness.session.environment.mathReader = { { _, _ in throw CancellationError() } }
             harness.drawing = page.drawing
@@ -119,7 +119,7 @@ struct HotPathBenchmarks {
         var cold: [Duration] = [], warm: [Duration] = []
         var struck = 0
         for round in 0..<6 {
-            let harness = BenchHarness(traced: false)
+            let harness = BenchPage.harness()
             harness.drawing = page.drawing
             let top = page.bounds.maxY + 80
             let box = InkGestureSynthesizer.polyline([
@@ -132,7 +132,7 @@ struct HotPathBenchmarks {
                 harness.pencil(InkGestureSynthesizer.handwriting("x", origin: CGPoint(x: 700, y: top + 200)))
                 harness.session.flushDeferred()
             }
-            let tick = CheckboxTests.tick(in: box.renderBounds)
+            let tick = InkGestureSynthesizer.tick(in: box.renderBounds)
             let before = harness.drawing
             let after = PKDrawing(strokes: before.strokes + [tick])
             harness.drawing = after
@@ -154,13 +154,13 @@ struct HotPathBenchmarks {
         var samples: [Duration] = []
         var erased = 0
         for _ in 0..<6 {
-            let harness = BenchHarness(traced: false)
+            let harness = BenchPage.harness()
             harness.drawing = page.drawing
             let word = InkGestureSynthesizer.handwriting("milk", origin: CGPoint(x: 140, y: page.bounds.maxY + 100))
             harness.pencil(word)
             harness.session.flushDeferred()
             let bounds = word.renderBounds
-            let wiggle = QuickWiggleEraseTests.wiggle(at: CGPoint(x: bounds.minX - 4, y: bounds.minY - 4), passes: 9,
+            let wiggle = InkGestureSynthesizer.wiggle(at: CGPoint(x: bounds.minX - 4, y: bounds.minY - 4), passes: 9,
                                                       amplitude: bounds.height + 8, width: bounds.width + 8, duration: 0.5)
             let before = harness.drawing
             let after = PKDrawing(strokes: before.strokes + [wiggle])
@@ -323,7 +323,7 @@ struct HotPathBenchmarks {
         let result = Bench.run("shape.record/\(count)pts", iterations: 20) { blackhole(InkGestureSession.record(for: stroke).points.count) }
 
         // A held circle on the page snaps to a clean shape in the commit itself.
-        let harness = BenchHarness(traced: false)
+        let harness = BenchPage.harness()
         let held = InkGestureSynthesizer.polyline(circle, hold: 0.6)
         let after = PKDrawing(strokes: [held])
         harness.drawing = after
@@ -426,43 +426,6 @@ struct HotPathBenchmarks {
     }
 }
 
-// GestureHarness's session and page, with the gesture trace off as it is in the app unless diagnostics are on.
-@MainActor
-final class BenchHarness {
-    let tools: InkToolState
-    let history = EditorHistoryController()
-    let session: InkGestureSession
-    let pageID = UUID()
-    var drawing = PKDrawing()
-
-    init(traced: Bool) {
-        let suite = "EtchBench-\(UUID().uuidString)"
-        let defaults = UserDefaults(suiteName: suite)!
-        defaults.set(traced, forKey: InkGestureTrace.enabledKey)
-        tools = InkToolState(defaults: defaults)
-        session = InkGestureSession(
-            tools: tools,
-            history: history,
-            recognizer: DelayedRecognizer(text: "", delay: .zero),
-            trace: InkGestureTrace(defaults: defaults, fileURL: FileManager.default.temporaryDirectory.appendingPathComponent("\(suite).jsonl"))
-        )
-        session.environment = InkGestureSession.Environment(
-            drawing: { [unowned self] _ in drawing },
-            applyDrawing: { [unowned self] updated, _ in drawing = updated }
-        )
-        session.remoteMathPause = .zero
-    }
-
-    func pencil(_ strokes: [PKStroke]) {
-        for stroke in strokes {
-            let before = drawing
-            let after = PKDrawing(strokes: before.strokes + [stroke])
-            drawing = after
-            session.strokeCommitted(pageID: pageID, before: before, after: after)
-        }
-    }
-}
-
 // Pages of synthesized writing laid out in rows and columns, as dense as a full lecture page.
 @MainActor
 enum BenchPage {
@@ -473,8 +436,13 @@ enum BenchPage {
     }
 
     private static var made: [Int: Page] = [:]
-    // Set true locally to run profileWritingCommits; left off so the suite stays quick.
-    nonisolated static let profiling = false
+    // TEST_RUNNER_ETCH_BENCH_PROFILE=1 runs profileWritingCommits; off, the suite stays quick.
+    nonisolated static let profiling = ProcessInfo.processInfo.environment["ETCH_BENCH_PROFILE"] == "1"
+
+    // A session whose reads come back empty at once, so only the commit path is timed.
+    static func harness(traced: Bool = false) -> GestureHarness {
+        GestureHarness(recognizer: DelayedRecognizer(text: "", delay: .zero), traced: traced)
+    }
 
     static func make(_ count: Int) -> Page {
         if let page = made[count] { return page }

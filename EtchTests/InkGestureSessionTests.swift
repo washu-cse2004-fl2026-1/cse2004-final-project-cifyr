@@ -1538,111 +1538,12 @@ struct AreaSelectionTests {
     }
 }
 
-@MainActor
-final class GestureHarness {
-    let tools: InkToolState
-    let history = EditorHistoryController()
-    let session: InkGestureSession
-    let pageID = UUID()
-    var drawing = PKDrawing()
-    var paper = PaperStyle.blank
-    var now: TimeInterval = 1_000
-
-    init(recognizer: any InkGestureTextRecognizing = InkGestureTextRecognizer()) {
-        let suite = "EtchTests-\(UUID().uuidString)"
-        let defaults = UserDefaults(suiteName: suite)!
-        defaults.set(true, forKey: InkGestureTrace.enabledKey)
-        tools = InkToolState(defaults: defaults)
-        session = InkGestureSession(
-            tools: tools,
-            history: history,
-            recognizer: recognizer,
-            trace: InkGestureTrace(
-                defaults: defaults,
-                fileURL: FileManager.default.temporaryDirectory.appendingPathComponent("\(suite).jsonl")
-            )
-        )
-        session.environment = InkGestureSession.Environment(
-            drawing: { [unowned self] _ in drawing },
-            applyDrawing: { [unowned self] updated, _ in drawing = updated },
-            paper: { [unowned self] _ in paper },
-            setPaper: { [unowned self] updated, _ in paper = updated },
-            now: { [unowned self] in now }
-        )
-        session.remoteMathPause = .zero
-    }
-
-    func pencil(_ strokes: [PKStroke]) {
-        for stroke in strokes {
-            let before = drawing
-            let after = PKDrawing(strokes: before.strokes + [stroke])
-            drawing = after
-            session.strokeCommitted(pageID: pageID, before: before, after: after)
-        }
-    }
-
-    @discardableResult
-    func writeAndCircleAt(_ text: String) async -> [PKStroke] {
-        let strokes = InkGestureSynthesizer.handwriting(text, origin: CGPoint(x: 120, y: 200))
-        pencil(strokes)
-        session.flushDeferred()
-        pencil([InkGestureSynthesizer.loop(around: strokes.renderBounds)])
-        await waitForRecognition()
-        return strokes
-    }
-
-    func writeAndCircle(_ text: String, style: InkGestureSynthesizer.Style = .neat) async -> InkGestureActiveProposal? {
-        let strokes = InkGestureSynthesizer.handwriting(text, origin: CGPoint(x: 120, y: 200), style: style)
-        pencil(strokes)
-        session.flushDeferred()
-        pencil([InkGestureSynthesizer.loop(around: strokes.renderBounds)])
-        await waitForRecognition()
-        return session.proposal
-    }
-
-    func waitForRecognition() async {
-        for _ in 0..<200 where session.proposal?.isReading == true {
-            try? await Task.sleep(for: .milliseconds(25))
-        }
-    }
-
-    // Waits for an "=" to be offered, taps it, and waits for its answer or failure to show; returns at once if nothing
-    // is offered in time.
-    // `explains` slides up onto Explain instead of tapping.
-    func askForAnswer(polls: Int = 160, explains: Bool = false) async {
-        for _ in 0..<polls where session.proposal?.mathStage != .offered { try? await Task.sleep(for: .milliseconds(25)) }
-        guard session.proposal?.mathStage == .offered else { return }
-        if explains { await session.confirmProposal(explains: true) } else { await tapProposal() }
-        for _ in 0..<polls where session.proposal?.mathStage == .working { try? await Task.sleep(for: .milliseconds(25)) }
-    }
-
-    func tapProposal() async {
-        guard let bounds = session.proposal?.proposal.bounds else {
-            Issue.record("no proposal to tap")
-            return
-        }
-        await session.fingerTap(pageID: pageID, point: CGPoint(x: bounds.midX, y: bounds.midY))
-    }
-}
-
 private extension InkGestureProposalKind {
     var isSemantic: Bool {
         if case .semantic = self { return true }
         return false
     }
 }
-
-// Stands in for a slow PencilKit read so the timing paths can be tested deterministically.
-struct DelayedRecognizer: InkGestureTextRecognizing {
-    let text: String
-    let delay: Duration
-
-    func recognizedText(drawing: PKDrawing, strokeIDs: Set<UUID>) async -> String? {
-        try? await Task.sleep(for: delay)
-        return text
-    }
-}
-
 
 @MainActor
 final class FakeDictation: DictationListening {

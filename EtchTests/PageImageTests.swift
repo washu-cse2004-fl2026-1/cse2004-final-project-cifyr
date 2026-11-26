@@ -135,7 +135,7 @@ struct CaptureRenderTests {
         #expect(alpha(of: plain, x: 20, y: 20) == 255, "the paper is behind the ink")
         #expect(alpha(of: plain, x: 100, y: 100) == 255, "the ink is there")
 
-        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        let folder = TestScratch.directory()
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         let png = folder.appendingPathComponent("slide.png")
         try UIGraphicsImageRenderer(size: CGSize(width: 64, height: 64)).pngData { context in
@@ -150,7 +150,7 @@ struct CaptureRenderTests {
 
     // A PDF cropped to its right half shows only that half on screen; a loop on the page captures what's shown.
     @Test func pdfCaptureDrawsTheCropBoxThePageShows() throws {
-        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        let folder = TestScratch.directory()
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         let url = folder.appendingPathComponent("cropped.pdf")
         var media = CGRect(x: 0, y: 0, width: 200, height: 200)

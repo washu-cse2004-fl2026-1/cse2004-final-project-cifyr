@@ -19,7 +19,7 @@ struct SyncTimingTests {
         let defaults = try #require(UserDefaults(suiteName: "SyncTimingTests-\(UUID().uuidString)"))
         let local = MemoryLocal(LibrarySnapshot(notebooks: [Notebook.make(name: "Mine", now: Date(timeIntervalSince1970: 1_790_000_000))]))
         let engine = SyncEngine(local: local, remote: remote,
-                                stateStore: SyncStateStore(url: FileManager.default.temporaryDirectory.appendingPathComponent("timing-\(UUID().uuidString)/state.json")),
+                                stateStore: SyncStateStore(url: TestScratch.directory("timing").appendingPathComponent("state.json")),
                                 deviceName: "Test")
         let controller = SyncController(engine: engine, defaults: defaults, periodicInterval: poll,
                                         libraryVersion: { await version.read() }, fullRoundInterval: fullRound, maxEditWait: maxEditWait)

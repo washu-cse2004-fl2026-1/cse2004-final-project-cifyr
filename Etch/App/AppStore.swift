@@ -78,13 +78,17 @@ final class AppStore: ObservableObject {
     private let handwriting: HandwritingStore?
     private var handwritingBackfill: Task<Void, Never>?
     static let backfillDelay: Duration = .seconds(10)
+    // Draws a Start here page's PNG; tests of the guide's lifecycle swap in a tiny one, as drawing every page in
+    // synthesized handwriting takes seconds.
+    private let startHereRenderer: (Int) -> Data?
 
     init(repository: NoteRepository = NoteRepository(), autosaveInterval: Duration = .seconds(5), makesStartHere: Bool = false,
-         handwriting: HandwritingStore? = nil) {
+         handwriting: HandwritingStore? = nil, startHereRenderer: @escaping (Int) -> Data? = { StartHereGuide.renderPNG(page: $0) }) {
         self.repository = repository
         self.autosaveInterval = autosaveInterval
         self.makesStartHere = makesStartHere
         self.handwriting = handwriting
+        self.startHereRenderer = startHereRenderer
     }
 
     var hasUnsavedDrawings: Bool { !unsavedDrawings.isEmpty || !pageWrites.isEmpty }
@@ -142,6 +146,7 @@ final class AppStore: ObservableObject {
             if let handwriting { startHandwritingBackfill(handwriting) }
             #if DEBUG
             await seedPerformanceNotebookIfRequested()
+            await seedCanvasNotebookIfRequested()
             offerSampleImportIfRequested()
             #endif
         } catch {
@@ -646,6 +651,23 @@ final class AppStore: ObservableObject {
         }
     }
 
+    // -EtchSeedCanvas <name> [-EtchSeedCanvasPaper grid] opens a canvas notebook of that name, made on the first launch,
+    // so canvas UI tests skip making one through the index and relaunching into it.
+    private func seedCanvasNotebookIfRequested() async {
+        guard let name = UserDefaults.standard.string(forKey: "EtchSeedCanvas"), !name.isEmpty else { return }
+        if let existing = library.notebooks.first(where: { $0.name == name }) {
+            await openNotebook(id: existing.id)
+            return
+        }
+        let paper = UserDefaults.standard.string(forKey: "EtchSeedCanvasPaper").flatMap(PaperStyle.init(rawValue:)) ?? .blank
+        guard let id = await createNotebook(name: name, paper: paper, layoutMode: .canvas) else {
+            logger.error("Could not seed the canvas notebook \(name, privacy: .public)")
+            return
+        }
+        logger.info("Seeded canvas notebook \(name, privacy: .public) \(id.uuidString, privacy: .public)")
+        await openNotebook(id: id)
+    }
+
     // -EtchPerfPDFPages N imports an N-page slide deck, the size of a semester's lecture PDF.
     private func seedPerformancePDF(pages: Int) async {
         let name = "PDF Test \(pages)"
@@ -811,7 +833,7 @@ final class AppStore: ObservableObject {
 
     private func startHereAsset(page index: Int, notebookID: UUID) async -> PageBackgroundAsset? {
         let started = ProcessInfo.processInfo.systemUptime
-        guard let png = StartHereGuide.renderPNG(page: index) else {
+        guard let png = startHereRenderer(index) else {
             logger.error("Start here page \(index + 1) rendered no PNG data")
             return nil
         }

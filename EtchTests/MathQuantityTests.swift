@@ -8,16 +8,6 @@ private func quantity(_ expression: String, _ answer: String, display: String? =
                 answer: .init(displayLines: [display ?? answer], values: [answer], expression: nil, matrix: nil))
 }
 
-private func isRejected(_ verdict: MathVerifier.Verdict) -> Bool {
-    if case .rejected = verdict { return true }
-    return false
-}
-
-private func isUnverifiable(_ verdict: MathVerifier.Verdict) -> Bool {
-    if case .unverifiable = verdict { return true }
-    return false
-}
-
 struct MathQuantityTests {
     private let coulomb = "(8.99e9 N*m^2/C^2)*(2e-6 C)*(3e-6 C)/(0.05 m)^2"
 
