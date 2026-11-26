@@ -93,6 +93,13 @@ final class GestureHarness {
         await waitUntil { session.proposal?.mathStage != .working }
     }
 
+    // For a case that must offer nothing: once `read` says the reading is done, a short grace in which a late offer is
+    // still taken up (and fails the test), instead of askForAnswer waiting out its whole timeout.
+    func askForAnswerExpectingNone(after read: () async -> Bool, grace: Duration = .milliseconds(300)) async {
+        await waitUntil(read)
+        await askForAnswer(within: grace)
+    }
+
     func tapProposal() async {
         guard let bounds = session.proposal?.proposal.bounds else {
             Issue.record("no proposal to tap")

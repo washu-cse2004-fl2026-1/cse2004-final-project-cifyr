@@ -258,7 +258,7 @@ struct InkMathSafetyTests {
         let harness = GestureHarness(recognizer: recognizer)
         harness.drawing = PKDrawing(strokes: lines.prefix(3).flatMap { $0 })
         harness.pencil(lines[3])
-        await waitForProposal(harness)
+        await harness.askForAnswerExpectingNone(after: { await !recognizer.asked.isEmpty })
         #expect(await recognizer.asked == [expressionIDs], "the whole last line is read, and only it")
         #expect(offered(harness) == nil)
     }
@@ -280,7 +280,9 @@ struct InkMathSafetyTests {
         let harness = GestureHarness()
         harness.drawing = PKDrawing(strokes: lines.prefix(3).flatMap { $0 })
         harness.pencil(lines[3])
-        try await Task.sleep(for: .milliseconds(1_500))
+        // The "=" is offered, or not, when the pause after it ends; any offer is then taken up to see what it writes.
+        await harness.session.mathOfferTask?.value
+        await harness.askForAnswer(within: .milliseconds(300))
         let answer = offered(harness)
         #expect(answer == nil || answer == "46", "offered \(answer ?? "nil")")
     }
@@ -319,7 +321,7 @@ struct InkMathSafetyTests {
         ])
         let harness = GestureHarness(recognizer: recognizer)
         harness.pencil(fraction.all)
-        try? await Task.sleep(for: .milliseconds(400))
+        await harness.askForAnswerExpectingNone(after: { await recognizer.asked.count >= 2 })
         #expect(await recognizer.asked.count == 2, "numerator and denominator are read separately")
         #expect(offered(harness) == nil)
     }
