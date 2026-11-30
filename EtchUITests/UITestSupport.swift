@@ -100,6 +100,21 @@ extension XCTestCase {
         return Int(value[range])
     }
 
+    // MARK: The ink menu
+
+    // Opens one of the menu's dropdowns ("width-menu", "paper-menu") and taps a choice in it, which closes it.
+    @MainActor
+    func pickFromDropdown(_ control: String, _ choice: String, in menu: XCUIElement) {
+        let button = menu.buttons[control]
+        XCTAssertTrue(button.waitForExistence(timeout: 3), "\(control) is in the menu")
+        button.tap()
+        let option = menu.buttons[choice]
+        XCTAssertTrue(option.waitForExistence(timeout: 3) && predicateWait(timeout: 3) { option.isHittable },
+                      "\(control) drops out \(choice)")
+        option.tap()
+        XCTAssertTrue(option.waitForNonExistence(timeout: 3), "picking \(choice) closes the dropdown")
+    }
+
     // MARK: The index
 
     func binderTitle(_ notebook: String) -> String {

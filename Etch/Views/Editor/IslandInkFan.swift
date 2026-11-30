@@ -115,7 +115,6 @@ struct IslandInkFanView: View {
                 let lit = fan.highlighted == index
                 bubble(fan.slots[index], lit: lit)
                     .frame(width: IslandInkFan.swatch, height: IslandInkFan.swatch)
-                    .background(GraphitePalette.sheet, in: Circle())
                     .scaleEffect(lit ? 1.3 : 1)
                     // Each scrap is sketched in from the button's side, a beat after the one before it.
                     .graphiteSketchIn(from: revealEdge(of: index), seed: "fan-reveal-\(index)", delay: Double(index) * 0.018)
@@ -133,17 +132,22 @@ struct IslandInkFanView: View {
     private func bubble(_ slot: IslandInkFan.Slot, lit: Bool) -> some View {
         switch slot {
         case .ink(let ink):
-            // A scrap of paper with the ink scribbled on it; the ink in use is circled in blue pencil.
-            PencilSwatch(color: ink.uiColor, seed: "fan-\(ink.key)", diameter: IslandInkFan.swatch - 16)
+            // Just the ink scribbled on the page, no scrap around it (asked for on the iPad); the frame keeps the slot
+            // as big to land on. The ink in use is circled in blue pencil, close around the swatch.
+            PencilSwatch(color: ink.uiColor, seed: "fan-\(ink.key)", diameter: IslandInkFan.swatch - 10)
                 .frame(width: IslandInkFan.swatch, height: IslandInkFan.swatch)
-                .overlay { SketchCircle(seed: "fan-edge-\(ink.key)", lineWidth: lit ? 1.6 : 1.3, ink: lit ? .graphite : .graphiteSoft) }
-                .graphiteCircled(ink == current, seed: "fan-current-\(ink.key)", lineWidth: 1.7)
+                .overlay {
+                    GraphiteCircleMark(isDrawn: ink == current, seed: "fan-current-\(ink.key)", lineWidth: 1.8)
+                        .padding(-1)
+                }
                 .accessibilityElement(children: .ignore)
                 .accessibilityLabel(ink.title)
                 .accessibilityIdentifier("ink-fan-\(ink.key)")
         case .tool(let tool):
+            // The tools keep their scrap: a bare pencil glyph would be lost against the ink under it.
             GraphiteIcon(tool.graphiteIcon, size: IslandInkFan.swatch - 14, seed: "fan-tool-\(tool.rawValue)")
                 .frame(width: IslandInkFan.swatch, height: IslandInkFan.swatch)
+                .background(GraphitePalette.sheet, in: Circle())
                 .overlay { SketchCircle(seed: "fan-edge-\(tool.rawValue)", lineWidth: lit ? 1.6 : 1.3, ink: lit ? .graphite : .graphiteSoft) }
                 .accessibilityElement(children: .ignore)
                 .accessibilityLabel(tool.title)

@@ -52,6 +52,10 @@ struct EtchApp: App {
         if UserDefaults.standard.bool(forKey: "EtchResetRecentInks") {
             UserDefaults.standard.removeObject(forKey: InkToolState.recentColorsKey)
         }
+        // Or with these, newest first, comma separated: "teal,plum,gold".
+        if let seeded = UserDefaults.standard.string(forKey: "EtchSeedRecentInks") {
+            UserDefaults.standard.set(seeded.split(separator: ",").map(String.init), forKey: InkToolState.recentColorsKey)
+        }
         #endif
     }
 

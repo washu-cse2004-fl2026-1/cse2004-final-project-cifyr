@@ -66,8 +66,8 @@ final class InkToolState: ObservableObject {
             rememberRecent(inkColor)
         }
     }
-    // The one extra ink beside the fixed few: the last picked color or written color name. The menu shows it after
-    // the fixed inks, and the next pick replaces it.
+    // Inks outside the fixed few (picked or written color names), newest first. The menu's + wears the newest, and
+    // holding it offers them all.
     @Published private(set) var recentColors: [InkNamedColor]
     @Published var penWidth: Double {
         didSet {
@@ -85,8 +85,8 @@ final class InkToolState: ObservableObject {
             ?? InkNamedColor.palette[paletteIndex % InkNamedColor.palette.count]
         recentColors = (defaults.stringArray(forKey: Self.recentColorsKey) ?? [])
             .compactMap(InkColorCatalog.color(named:))
-            .prefix(Self.recentLimit)
-            .map { $0 }
+            .reversed()
+            .reduce(into: []) { list, color in list = Self.recents(adding: color, to: list) }
         var width = (defaults.object(forKey: "penWidth") as? Double) ?? DrawingToolConfiguration.defaultPenWidth
         // 7 was the old default; anyone still on it never chose it, so they get the finer pen too.
         if !defaults.bool(forKey: Self.finePenMigrationKey) {
@@ -98,13 +98,17 @@ final class InkToolState: ObservableObject {
 
     static let finePenMigrationKey = "penWidthFinePenMigrated"
     static let recentColorsKey = "recentInkColors"
-    // One slot, asked for on the iPad: picks replace it instead of piling up in the menu.
-    static let recentLimit = 1
+    // Asked for on the iPad: holding the menu's + shows the three most recent.
+    static let recentLimit = 3
 
     private func rememberRecent(_ color: InkNamedColor) {
         guard !InkNamedColor.palette.contains(color), recentColors.first != color else { return }
-        recentColors = Array(([color] + recentColors.filter { $0.key != color.key }).prefix(Self.recentLimit))
+        recentColors = Self.recents(adding: color, to: recentColors)
         defaults.set(recentColors.map(\.key), forKey: Self.recentColorsKey)
+    }
+
+    static func recents(adding color: InkNamedColor, to list: [InkNamedColor]) -> [InkNamedColor] {
+        Array(([color] + list.filter { $0.key != color.key }).prefix(recentLimit))
     }
 
     // Remembers the tool it leaves, so the Pencil's "switch to previous" and the eraser toggle come back to it.

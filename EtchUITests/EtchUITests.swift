@@ -251,11 +251,13 @@ final class EtchUITests: XCTestCase {
         XCTAssertTrue(menu.waitForExistence(timeout: 3))
         keepScreenshot(of: app, named: "Etch Drawn Menu")
         menu.buttons["Red"].tap()
-        menu.buttons["12 point"].tap()
-        menu.buttons["Grid paper"].tap()
+        pickFromDropdown("width-menu", "12 point", in: menu)
+        pickFromDropdown("paper-menu", "Grid paper", in: menu)
         let controls = app.buttons["Writing controls"]
         XCTAssertTrue(waitForValue(containing: "Red", of: controls))
         XCTAssertTrue(waitForValue(containing: "12 point", of: controls))
+        XCTAssertTrue(waitForValue("12 point", of: menu.buttons["width-menu"]), "the width control shows the width chosen")
+        XCTAssertTrue(waitForValue("Grid paper", of: menu.buttons["paper-menu"]), "the paper control shows the paper chosen")
         keepScreenshot(of: app, named: "Etch Menu Picks Applied")
 
         // Settings live in the index's footer and the gesture help is gone, so the menu has no "…" or "?".
@@ -1237,7 +1239,7 @@ final class EtchUITests: XCTestCase {
         keepScreenshot(of: app, named: "Etch Upright Menu")
     }
 
-    // A color the menu doesn't show comes from the picker, becomes the ink, and stays in the menu as a recent ink.
+    // A color the menu doesn't show comes from the picker, becomes the ink, and the + wears it from then on.
     @MainActor
     func testMenuPicksAnyColorFromThePicker() throws {
         XCUIDevice.shared.orientation = .portrait
@@ -1247,10 +1249,9 @@ final class EtchUITests: XCTestCase {
         controls.tap()
         let menu = app.descendants(matching: .any)["ink-menu"]
         XCTAssertTrue(menu.waitForExistence(timeout: 3))
-        let inks = menu.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'color-#'"))
-        XCTAssertEqual(inks.count, 0, "no picked inks yet")
         let more = menu.buttons["More colors"]
         XCTAssertTrue(more.waitForExistence(timeout: 3) && predicateWait(timeout: 3) { more.isHittable }, "the menu has settled")
+        XCTAssertEqual(more.value as? String ?? "", "", "a plain + until an ink is picked")
         more.tap()
 
         let picker = app.descendants(matching: .any)["ink-color-picker"]
@@ -1276,11 +1277,66 @@ final class EtchUITests: XCTestCase {
         // The tap that closes the picker may close the menu too; the ink is kept for the next time it opens.
         if !menu.waitForExistence(timeout: 1) { controls.tap() }
         XCTAssertTrue(menu.waitForExistence(timeout: 3))
-        XCTAssertTrue(predicateWait(timeout: 3) { inks.count == 1 }, "the picked ink joins the menu")
         XCTAssertFalse(["Black", "Red", "Blue"].contains { (controls.value as? String ?? "").contains($0) },
                        "the pen took the picked ink: \(controls.value ?? "nil")")
-        XCTAssertTrue(inks.firstMatch.isSelected, "and it's circled as the current ink")
+        XCTAssertTrue(predicateWait(timeout: 3) { !(more.value as? String ?? "").isEmpty }, "the + wears the picked ink")
+        XCTAssertTrue((controls.value as? String ?? "").contains(more.value as? String ?? "-"), "the ink the pen took")
+        XCTAssertTrue(more.isSelected, "and it's circled as the current ink")
+        XCTAssertEqual(menu.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'color-#'")).count, 0,
+                       "the picked ink has no slot of its own beside the +")
         keepScreenshot(of: app, named: "Etch Menu Recent Ink")
+    }
+
+    // Held, the + offers the three newest picked inks and its own +; a tap or a slide onto one picks it, and a plain
+    // tap on the + always opens the picker.
+    @MainActor
+    func testHoldingThePlusOffersRecentInks() throws {
+        XCUIDevice.shared.orientation = .portrait
+        let app = launchApp(extraArguments: ["-EtchSeedRecentInks", "teal,plum,gold"])
+        let controls = app.buttons["Writing controls"]
+        XCTAssertTrue(controls.waitForExistence(timeout: 5))
+        controls.tap()
+        let menu = app.descendants(matching: .any)["ink-menu"]
+        XCTAssertTrue(menu.waitForExistence(timeout: 3))
+        let more = menu.buttons["color-picker"]
+        XCTAssertTrue(more.waitForExistence(timeout: 3) && predicateWait(timeout: 3) { more.isHittable }, "the menu has settled")
+        XCTAssertEqual(more.value as? String, "Teal", "the + wears the newest picked ink")
+        XCTAssertFalse(more.isSelected, "the pen is still black")
+
+        // Held still and let go: the row stays up to tap.
+        more.press(forDuration: 1.0)
+        let teal = menu.buttons["recent-color-teal"], plum = menu.buttons["recent-color-plum"]
+        let gold = menu.buttons["recent-color-gold"], newColor = menu.buttons["recent-color-picker"]
+        XCTAssertTrue(plum.waitForExistence(timeout: 3), "holding the + shows the recent inks")
+        XCTAssertTrue(teal.exists && gold.exists && newColor.exists, "three inks and a +")
+        XCTAssertLessThan(teal.frame.midX, plum.frame.midX, "newest first")
+        XCTAssertLessThan(gold.frame.midX, newColor.frame.midX, "the + last")
+        let goldPoint = CGVector(dx: gold.frame.midX - more.frame.midX, dy: gold.frame.midY - more.frame.midY)
+        keepScreenshot(of: app, named: "Etch Recent Inks")
+        XCTAssertTrue(predicateWait(timeout: 3) { plum.isHittable })
+        plum.tap()
+        XCTAssertTrue(waitForValue(containing: "Plum", of: controls), "tapping a recent ink picks it: \(controls.value ?? "nil")")
+        XCTAssertTrue(plum.waitForNonExistence(timeout: 3), "and closes the row")
+        XCTAssertTrue(waitForValue("Plum", of: more), "the + wears the ink just picked")
+
+        // Held and slid onto an ink, letting go there.
+        let start = more.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+        start.press(forDuration: 0.8, thenDragTo: start.withOffset(goldPoint), withVelocity: .slow, thenHoldForDuration: 0.3)
+        XCTAssertTrue(waitForValue(containing: "Gold", of: controls), "sliding onto gold and letting go picks it: \(controls.value ?? "nil")")
+        XCTAssertTrue(gold.waitForNonExistence(timeout: 3), "the row closes after a slide")
+
+        // The row's + opens the picker.
+        more.press(forDuration: 1.0)
+        XCTAssertTrue(newColor.waitForExistence(timeout: 3) && predicateWait(timeout: 3) { newColor.isHittable })
+        newColor.tap()
+        let picker = app.descendants(matching: .any)["ink-color-picker"]
+        // As in the picker test: on a loaded Mac a tap can land as a hold and be lost; the row still up says so.
+        if !picker.waitForExistence(timeout: 10), newColor.exists, newColor.isHittable {
+            print("ETCH-UI recent-color-picker tapped again: the row was still up after 10 s")
+            newColor.tap()
+        }
+        XCTAssertTrue(picker.waitForExistence(timeout: 15),
+                      "the row's + opens the picker (row still up: \(newColor.exists))")
     }
 
     // On a short screen the menu keeps to the room it has and scrolls to what's below.

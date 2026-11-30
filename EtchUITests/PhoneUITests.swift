@@ -128,11 +128,48 @@ final class PhoneUITests: XCTestCase {
         keepScreenshot(of: app, named: "Phone Settings")
     }
 
+    // The pen menu, its width and paper dropdowns, and the held +'s recent inks all fit across the phone.
+    @MainActor
+    func testThePenMenuAndItsDropdownsFitThePhone() throws {
+        let app = launch(extraArguments: ["-EtchSeedRecentInks", "teal,plum,gold"])
+        let controls = app.buttons["Writing controls"]
+        XCTAssertTrue(controls.waitForExistence(timeout: 10))
+        controls.tap()
+        let menu = app.descendants(matching: .any)["ink-menu"]
+        XCTAssertTrue(menu.waitForExistence(timeout: 3))
+        func onScreen(_ element: XCUIElement) -> Bool {
+            let frame = element.frame
+            return frame.minX >= 0 && frame.maxX <= app.frame.maxX && frame.minY >= 0 && frame.maxY <= app.frame.maxY
+        }
+        XCTAssertTrue(onScreen(menu), "the menu fits: \(menu.frame) in \(app.frame)")
+
+        menu.buttons["width-menu"].tap()
+        let widths = menu.descendants(matching: .any)["ink-menu-width"]
+        XCTAssertTrue(widths.waitForExistence(timeout: 3))
+        XCTAssertTrue(onScreen(widths), "the widths fit: \(widths.frame)")
+        keepScreenshot(of: app, named: "Phone Width Dropdown")
+        menu.buttons["2 point"].tap()
+        XCTAssertTrue(waitForValue(containing: "2 point", of: controls))
+
+        pickFromDropdown("paper-menu", "Grid paper", in: menu)
+        XCTAssertTrue(waitForValue("Grid paper", of: menu.buttons["paper-menu"]))
+
+        let more = menu.buttons["color-picker"]
+        XCTAssertTrue(predicateWait(timeout: 3) { more.isHittable })
+        more.press(forDuration: 1.0)
+        let recents = menu.descendants(matching: .any)["ink-menu-recents"]
+        XCTAssertTrue(recents.waitForExistence(timeout: 3), "holding the + shows the recent inks")
+        XCTAssertTrue(onScreen(recents), "the recent inks fit: \(recents.frame)")
+        keepScreenshot(of: app, named: "Phone Recent Inks")
+        menu.buttons["recent-color-gold"].tap()
+        XCTAssertTrue(waitForValue(containing: "Gold", of: controls))
+    }
+
     // MARK: Helpers
 
     @MainActor
-    private func launch(syntheticGesture: String? = nil) -> XCUIApplication {
+    private func launch(syntheticGesture: String? = nil, extraArguments: [String] = []) -> XCUIApplication {
         XCUIDevice.shared.orientation = .portrait
-        return launchApp(syntheticGesture: syntheticGesture, penWidth: "3.5")
+        return launchApp(syntheticGesture: syntheticGesture, penWidth: "3.5", extraArguments: extraArguments)
     }
 }

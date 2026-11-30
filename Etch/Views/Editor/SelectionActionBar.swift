@@ -359,14 +359,16 @@ private struct SelectionFanItem: View {
 }
 
 // Reports a tap, or a hold (0.3 s still, or sliding off at once) and then where the touch goes and lets go, in the
-// button's own points. A palm resting while writing is ignored, as on the island.
-private struct HoldFanTouchArea: UIViewRepresentable {
+// button's own points (or the window's). A palm resting while writing is ignored, as on the island.
+struct HoldFanTouchArea: UIViewRepresentable {
     let onPress: (Bool) -> Void
     let onTap: () -> Void
     let onOpen: () -> Void
     let onMove: (CGPoint) -> Void
     // nil when the touch was cancelled.
     let onRelease: (CGPoint?) -> Void
+    // Window points, for options laid out away from the button (the ink menu's recent inks).
+    var reportsWindowPoints = false
 
     static let holdDelay: Duration = .milliseconds(300)
 
@@ -409,7 +411,8 @@ private struct HoldFanTouchArea: UIViewRepresentable {
 
         @objc func pressed(_ recognizer: UILongPressGestureRecognizer) {
             guard let view = recognizer.view else { return }
-            let point = recognizer.location(in: view)
+            let local = recognizer.location(in: view)
+            let point = parent.reportsWindowPoints ? recognizer.location(in: nil) : local
             switch recognizer.state {
             case .began:
                 began = (ProcessInfo.processInfo.systemUptime, point)
@@ -431,7 +434,7 @@ private struct HoldFanTouchArea: UIViewRepresentable {
                 defer { began = nil; opened = false }
                 if opened {
                     parent.onRelease(point)
-                } else if let began, ProcessInfo.processInfo.systemUptime - began.time < 0.5, view.bounds.insetBy(dx: -12, dy: -12).contains(point) {
+                } else if let began, ProcessInfo.processInfo.systemUptime - began.time < 0.5, view.bounds.insetBy(dx: -12, dy: -12).contains(local) {
                     parent.onTap()
                 }
             default:
