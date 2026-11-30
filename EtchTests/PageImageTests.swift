@@ -173,6 +173,45 @@ struct CaptureRenderTests {
         #expect(pixel(of: image, x: 2, y: 2)[3] == 0, "outside the loop is clear")
     }
 
+    // From the iPad (2026-11-30): a photo looped on a canvas notebook said "Nothing to capture there". The canvas
+    // reaches past its opening sheet every way, and the loop was cut to the sheet.
+    @Test func aCanvasCapturesOutsideItsOpeningSheet() {
+        let sheet = CGSize(width: 820, height: 1180)
+        let leftAndAbove = InkGestureSelection(pageID: UUID(), strokeIDs: [], bounds: CGRect(x: -900, y: -600, width: 300, height: 200),
+                                               outline: [CGPoint(x: -900, y: -600), CGPoint(x: -600, y: -600), CGPoint(x: -600, y: -400)])
+        #expect(ExportService.captureArea(of: leftAndAbove, pageSize: sheet, endless: true) == CGRect(x: -900, y: -600, width: 300, height: 200))
+        #expect(ExportService.captureArea(of: leftAndAbove, pageSize: sheet, endless: false) == nil, "a page still keeps to its sheet")
+        let pastTheSheet = InkGestureSelection(pageID: UUID(), strokeIDs: [], bounds: CGRect(x: 700, y: 1100, width: 400, height: 300))
+        #expect(ExportService.captureArea(of: pastTheSheet, pageSize: sheet, endless: true) == CGRect(x: 688, y: 1088, width: 424, height: 324))
+        #expect(InkGestureSession.placement(for: CGSize(width: 300, height: 200), beside: CGRect(x: -900, y: -600, width: 300, height: 200), on: nil)
+                == CGRect(x: -576, y: -600, width: 300, height: 200), "the capture lands beside it, not pulled onto the sheet")
+    }
+
+    @Test func aCanvasCaptureDrawsThePicturePaperAndInkWhereverItIs() throws {
+        let folder = TestScratch.directory()
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let photo = folder.appendingPathComponent("photo.png")
+        try UIGraphicsImageRenderer(size: CGSize(width: 64, height: 64)).pngData { context in
+            UIColor.systemTeal.setFill()
+            context.fill(CGRect(x: 0, y: 0, width: 64, height: 64))
+        }.write(to: photo)
+        var page = NotePage.make(order: 0, paper: .dotted)
+        page.images = [PageImage(id: UUID(), filename: "photo.png", frame: CGRect(x: -1000, y: -800, width: 200, height: 100))]
+        let line = InkGestureSynthesizer.line(from: CGPoint(x: -1000, y: -650), to: CGPoint(x: -800, y: -650))
+        let rect = CGRect(x: -1050, y: -850, width: 300, height: 300)
+        let image = try #require(ExportService.areaImage(page: page, drawing: PKDrawing(strokes: [line]), assetURL: nil,
+                                                          imageURLs: ["photo.png": photo], rect: rect, scale: 1, endless: true).cgImage)
+        #expect(image.width == 300 && image.height == 300)
+        let inPhoto = pixel(of: image, x: 150, y: 100)
+        #expect(inPhoto[2] > 150 && inPhoto[0] < 120, "the photo at (-900, -750) is captured: \(inPhoto)")
+        let ink = pixel(of: image, x: 150, y: 200)
+        #expect(ink[0] < 90, "the ink at (-900, -650) is captured: \(ink)")
+        // -864 and -540 are multiples of the 54 pt spacing, where the canvas puts its dots.
+        let dot = pixel(of: image, x: -864 + 1050, y: -594 + 850)
+        let paper = pixel(of: image, x: -864 + 1050 + 20, y: -594 + 850)
+        #expect(Int(dot[0]) < Int(paper[0]) - 5, "a dot of the paper, on the canvas's grid: \(dot) vs \(paper)")
+    }
+
     private func alpha(of image: CGImage, x: Int, y: Int) -> UInt8 {
         pixel(of: image, x: x, y: y)[3]
     }

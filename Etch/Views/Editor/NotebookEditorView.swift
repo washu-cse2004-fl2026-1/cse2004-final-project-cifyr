@@ -1418,12 +1418,9 @@ struct NotebookEditorView: View {
     // before the selection's ink can move.
     private func selectionImage(_ selection: InkGestureSelection) -> (render: Task<UIImage, Never>, area: CGRect, page: NotePage)? {
         guard let page = orderedPages.first(where: { $0.id == selection.pageID }) else { return nil }
-        let pageBounds = CGRect(origin: .zero, size: page.size.cgSize)
-        let outlineBounds = selection.outline.map { points in
-            points.reduce(CGRect.null) { $0.union(CGRect(origin: $1, size: .zero)) }
-        }
-        let area = (outlineBounds ?? selection.bounds.insetBy(dx: -12, dy: -12)).intersection(pageBounds).integral
-        guard !area.isNull, area.width >= 4, area.height >= 4 else {
+        let endless = canvasMode == .canvas
+        guard let area = ExportService.captureArea(of: selection, pageSize: page.size.cgSize, endless: endless) else {
+            logger.info("Nothing to capture in \(String(describing: selection.bounds), privacy: .public) on \(endless ? "the canvas" : "a \(page.size.cgSize) page", privacy: .public)")
             showStatus("Nothing to capture there")
             return nil
         }
@@ -1431,7 +1428,7 @@ struct NotebookEditorView: View {
         current.images = liveImages[page.id] ?? page.images
         let (drawing, assetURL, urls, outline) = (drawings[page.id] ?? PKDrawing(), assetURLs[page.id], imageURLs, selection.outline)
         let render = Task.detached(priority: .userInitiated) {
-            ExportService.areaImage(page: current, drawing: drawing, assetURL: assetURL, imageURLs: urls, rect: area, outline: outline)
+            ExportService.areaImage(page: current, drawing: drawing, assetURL: assetURL, imageURLs: urls, rect: area, outline: outline, endless: endless)
         }
         return (render, area, page)
     }
@@ -1478,7 +1475,7 @@ struct NotebookEditorView: View {
             }
             guard let filename = await store.saveImageAsset(data, notebookID: notebookID) else { return }
             imageURLs[filename] = await store.imageURL(notebookID: notebookID, filename: filename)
-            let frame = InkGestureSession.placement(for: area.size, beside: area, on: page.size.cgSize)
+            let frame = InkGestureSession.placement(for: area.size, beside: area, on: canvasMode == .canvas ? nil : page.size.cgSize)
             session.placeImage(PageImage(id: UUID(), filename: filename, frame: frame), pageID: page.id)
             showStatus("Captured")
         }
