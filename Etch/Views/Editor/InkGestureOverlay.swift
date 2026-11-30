@@ -80,12 +80,15 @@ struct InkGestureOverlay: View {
                 // Every dashed line says what a tap will do; looped plain ink shows its selection and buttons instead.
                 // Finger only: the label sits over the line above, and the Pencil writing there must reach the page.
                 if proposal.mathStage == .offered {
-                    // "Tap to solve" after a written "=": sliding up onto Explain asks for the steps too.
-                    AskScrap(label: proposal.label, tint: tint, identifier: "ink-proposal",
-                             onTap: { Task { await session.confirmProposal() } },
-                             onExplain: { Task { await session.confirmProposal(explains: true) } })
-                        .graphiteSketchIn(from: .leading, seed: "proposal")
-                        .position(x: clampedX(rect.midX), y: max(92, rect.minY - 25))
+                    // "Tap to solve" after a written "=", once the "=" is tapped: sliding up onto Explain asks for the
+                    // steps too. Until then only the marked "=" shows.
+                    if proposal.showsMathAsk {
+                        AskScrap(label: proposal.label, tint: tint, identifier: "ink-proposal",
+                                 onTap: { Task { await session.confirmProposal() } },
+                                 onExplain: { Task { await session.confirmProposal(explains: true) } })
+                            .graphiteSketchIn(from: .leading, seed: "proposal")
+                            .position(x: clampedX(rect.midX), y: max(92, rect.minY - 25))
+                    }
                 } else if !proposal.isReading || proposal.mathStage == .working, session.pendingSelection == nil || !proposal.proposal.kind.isSelection {
                     Button {
                         Task { await session.confirmProposal() }

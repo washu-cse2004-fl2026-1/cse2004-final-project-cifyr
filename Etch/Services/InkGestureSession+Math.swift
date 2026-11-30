@@ -2,9 +2,10 @@ import OSLog
 import PencilKit
 
 extension InkGestureSession {
-    // "12+7=": once the writer pauses after an "=" that follows writing, it's offered with "Tap to solve". Sums are
-    // worked out on the iPad at once; a reader that costs nothing per read (MathEngine.readsAhead) reads the picture
-    // ahead, and Claude is asked only at the tap. The tap shows the answer faintly, a second tap writes it.
+    // "12+7=": once the writer pauses after an "=" that follows writing, the "=" is marked as one to tap; tapping it
+    // shows "Tap to solve" and "steps". Nothing pops up on its own. Sums are worked out on the iPad at once; a reader
+    // that costs nothing per read (MathEngine.readsAhead) reads the picture ahead, and Claude is asked only at the
+    // solve. That shows the answer faintly, a second tap writes it.
     func checkForEquation(_ record: InkGestureStrokeRecord, pageID: UUID, before: PKDrawing, written: PKStroke?) {
         // Most strokes aren't a bar, so the page isn't searched for the stroke before them.
         let zoom = environment.zoomScale()
@@ -26,10 +27,12 @@ extension InkGestureSession {
             logger.info("Reading the = at \(Self.describe(job.equals), privacy: .public) while waiting to offer it")
             startMath(allowRemote: true)
         }
+        pendingEquals = job
         mathOfferTask = Task { [weak self] in
             // "2x+3=" is often the start of "2x+3=7": the offer waits for a pause, so a writer still going sees nothing.
             try? await Task.sleep(for: self?.remoteMathPause ?? .zero)
             guard let self else { return }
+            if self.pendingEquals?.id == job.id { self.pendingEquals = nil }
             guard !Task.isCancelled, self.strokeSerial == serial, self.proposal == nil, self.selection == nil else {
                 self.logger.debug("Writing went on after the =; not offering to solve it")
                 if let early = self.mathJob, early.id == job.id, early.proposalID == nil {
@@ -204,6 +207,7 @@ extension InkGestureSession {
     private func cancelPendingMath() {
         mathOfferTask?.cancel()
         mathOfferTask = nil
+        pendingEquals = nil
         mathJob?.task?.cancel()
         mathJob = nil
     }
@@ -257,6 +261,33 @@ extension InkGestureSession {
     func askMath(_ job: MathJob) {
         offerMath(job)
         if let offered = proposal, offered.mathStage == .offered { requestMath(offered) }
+    }
+
+    // The "=" still in its pause before being offered, when `point` is on it (or the problem it ends).
+    func pendingEquals(at point: CGPoint, pageID: UUID?) -> MathJob? {
+        guard mathOfferTask != nil, let job = pendingEquals, job.pageID == pageID else { return nil }
+        let padding = 24 / max(environment.zoomScale(), 0.1)
+        return job.bounds.insetBy(dx: -padding, dy: -padding).contains(point) ? job : nil
+    }
+
+    // Tapped before the pause ended: offered now, with its chips, rather than after a read or a wait.
+    func offerEqualsNow(_ job: MathJob) {
+        logger.info("Tap on the = at \(Self.describe(job.equals), privacy: .public) before its pause; offering it now")
+        mathOfferTask?.cancel()
+        mathOfferTask = nil
+        pendingEquals = nil
+        offerMath(job)
+        showMathAsk()
+    }
+
+    // The tap on an offered "=": "Tap to solve" and "steps" show at once, whatever is still being read behind them.
+    func showMathAsk() {
+        guard var current = proposal, current.mathStage == .offered, !current.showsMathAsk else { return }
+        current.showsMathAsk = true
+        proposal = current
+        environment.feedback()
+        logger.info("Tap on the offered =; showing Tap to solve")
+        trace.log("math-ask-shown", pageID: current.pageID, fields: ["ready": mathJob?.outcome == nil ? "no" : "yes"])
     }
 
     // The offered "=" has its answer (or its failure) back, whether or not anyone has asked yet.

@@ -215,11 +215,13 @@ final class InkGestureSession: ObservableObject {
             return
         }
         let isNew = now.proposal.id != was?.proposal.id
-        guard isNew || now.label != was?.label || now.mathStage != was?.mathStage || now.isReading != was?.isReading else { return }
+        guard isNew || now.label != was?.label || now.mathStage != was?.mathStage || now.isReading != was?.isReading
+            || now.showsMathAsk != was?.showsMathAsk else { return }
         var event: [String: Any] = [
             "id": now.proposal.id.uuidString, "kind": now.proposal.kind.logName.prefix(300).description, "label": now.label,
             "stage": now.mathStage.map { String(describing: $0) } ?? "", "reading": now.isReading, "page": now.pageID.uuidString,
             "bounds": EventLog.rect(now.proposal.bounds), "text": now.recognizedText ?? "", "ghost": !now.ghost.isEmpty,
+            "asks": now.showsMathAsk,
         ]
         // The strokes don't change under a proposal's id; its later updates name only what did.
         if isNew {
@@ -295,6 +297,8 @@ final class InkGestureSession: ObservableObject {
     // The "=" being offered and the work behind it; the offer itself waits for the writer to pause.
     var mathJob: MathJob?
     var mathOfferTask: Task<Void, Never>?
+    // The "=" whose offer waits on mathOfferTask, so a tap on it during the pause offers it at once.
+    var pendingEquals: MathJob?
     // The "=" found in the last selection asked about, by stroke IDs: the overlay asks on every redraw.
     var circledEqualsMemo: (ids: Set<UUID>, bars: (InkGestureStrokeRecord, InkGestureStrokeRecord)?)?
     // The problem behind the answer on offer; writing the answer confirms the reading, so it becomes handwriting
@@ -711,7 +715,8 @@ final class InkGestureSession: ObservableObject {
             // The tap is also a dot of ink. With nothing waiting for a tap it's only a dot: an i's dot, a period, the
             // second dot of a colon. Remembered as a tap, the dot was taken off the page (and could untick a box or
             // pick up a drawn shape nearby), so writing on the phone lost its dots (found in review, 2026-11-23).
-            guard isDictating || menu != nil || selection != nil || proposal != nil else { return }
+            guard isDictating || menu != nil || selection != nil || proposal != nil
+                    || pendingEquals(at: point, pageID: pageID) != nil else { return }
             lastFingerTap = (pageID, point, environment.now())
         }
         if isDictating {
@@ -731,6 +736,10 @@ final class InkGestureSession: ObservableObject {
             return
         }
         guard let current = proposal else {
+            if let job = pendingEquals(at: point, pageID: pageID) {
+                offerEqualsNow(job)
+                return
+            }
             if let pageID, uncheck(at: point, pageID: pageID, padding: padding) { return }
             if openMenuFromRecentLine(pageID: pageID, point: point, padding: padding) { return }
             if selectsWritingOnTap, let pageID, selectWriting(at: point, pageID: pageID, tolerance: padding * 0.6) { return }
@@ -745,6 +754,10 @@ final class InkGestureSession: ObservableObject {
                 || (!answerArea.isNull && answerArea.insetBy(dx: -padding, dy: -padding).contains(point)) else {
             logger.info("Finger tap at \(Self.describe(point), privacy: .public) missed proposal \(Self.describe(current.proposal.bounds), privacy: .public); keeping marks as ink")
             dismissProposal(reason: "tap outside")
+            return
+        }
+        if current.mathStage == .offered, !current.showsMathAsk {
+            showMathAsk()
             return
         }
         await confirmProposal()

@@ -528,9 +528,17 @@ final class EtchUITests: XCTestCase {
         let app = launchApp(syntheticGesture: "@write:12+7=")
         let workspace = app.otherElements["notebook-pages-workspace"]
         let label = app.buttons["ink-proposal"]
-        XCTAssertTrue(label.waitForExistence(timeout: 10), "an = after a sum should be offered for solving")
-        XCTAssertTrue(waitForValue("Tap to solve", of: label), "offered \(label.value ?? "nil")")
+        // Asked on the iPad (2026-11-30): the written = only marks itself; its chips wait for a tap on it.
+        let equals = app.descendants(matching: .any)["ink-proposal-glow"]
+        XCTAssertTrue(equals.waitForExistence(timeout: 10), "an = after a sum should be marked for solving")
         XCTAssertTrue(waitForValue(containing: "7 strokes", of: workspace), "the sum and the = stay on the page")
+        XCTAssertFalse(label.waitForExistence(timeout: 2), "nothing pops up by itself")
+        keepScreenshot(of: app, named: "Etch Math Marked")
+
+        tapCenter(of: equals, in: app)
+        XCTAssertTrue(label.waitForExistence(timeout: 2), "tapping the = shows Tap to solve")
+        XCTAssertTrue(waitForValue("Tap to solve", of: label), "offered \(label.value ?? "nil")")
+        XCTAssertTrue(app.buttons["ink-proposal-steps"].exists, "and steps beside it")
         keepScreenshot(of: app, named: "Etch Math Offered")
 
         label.tap()

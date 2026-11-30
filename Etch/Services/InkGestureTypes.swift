@@ -32,6 +32,9 @@ struct InkGestureActiveProposal: Equatable {
     var mathProblemIDs: Set<UUID> = []
     // Worked steps shown with the answer and written with it.
     var mathWork: MathWorkLayout?
+    // An offered "=" shows "Tap to solve" and "steps" only once the "=" itself is tapped; written, it only marks itself
+    // (asked on the iPad, 2026-11-30: "get rid of = popping that up").
+    var showsMathAsk = false
 }
 
 struct InkMenuState: Equatable {

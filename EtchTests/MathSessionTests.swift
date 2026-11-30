@@ -68,10 +68,10 @@ struct MathSessionTests {
         return nil
     }
 
-    // Waits for the "=" to be offered, then taps it to ask for the answer.
+    // Waits for the "=" to be offered, then taps it and "Tap to solve" to ask for the answer.
     private func ask(_ harness: GestureHarness) async {
         await waitUntil(timeout: Self.patience) { stage(harness) == .offered }
-        await harness.tapProposal()
+        await harness.solveOfferedEquals()
     }
 
     @Test func anEqualsIsOfferedThenAskedThenPreviewedThenWritten() async throws {
@@ -86,8 +86,12 @@ struct MathSessionTests {
         #expect(harness.session.proposal?.label == "Tap to solve")
         try await Task.sleep(for: .milliseconds(150))
         #expect(await calls.hints.isEmpty, "nothing is sent before the writer asks")
+        #expect(harness.session.proposal?.showsMathAsk == false, "the = is marked, nothing pops up")
 
         await harness.tapProposal()
+        #expect(harness.session.proposal?.showsMathAsk == true, "tapping the = shows Tap to solve")
+        #expect(stage(harness) == .offered)
+        await harness.session.confirmProposal()
         #expect(stage(harness) == .working)
         #expect(harness.session.proposal?.label == "Working it out…")
         await harness.tapProposal()
@@ -111,6 +115,65 @@ struct MathSessionTests {
         let ghostBounds = ghost.flatMap { $0 }.reduce(CGRect.null) { $0.union(CGRect(origin: $1, size: .zero)) }
         #expect(abs(answerBounds.midX - ghostBounds.midX) < 6 && abs(answerBounds.midY - ghostBounds.midY) < 6,
                 "the ink lands where the preview was")
+    }
+
+    // From the iPad (2026-11-30): "get rid of = popping that up. Only show it if I click = immediately".
+    @Test func aWrittenEqualsShowsNothingUntilItIsTapped() async throws {
+        let calls = Calls()
+        let harness = harness(recognized: "ab", calls: calls, prefetch: true) { _ in
+            Self.reading(kind: .derivative, expression: "x^2", display: ["2x"], answerExpression: "2*x")
+        }
+        harness.pencil(InkGestureSynthesizer.handwriting("x2=", origin: CGPoint(x: 100, y: 300)))
+        await waitUntil(timeout: Self.patience) { harness.session.hasMathOutcome }
+        try await Task.sleep(for: .milliseconds(300))
+        let offered = try #require(harness.session.proposal)
+        #expect(offered.mathStage == .offered && !offered.showsMathAsk, "read and waiting, with no chips: \(String(describing: offered.mathStage))")
+        #expect(!offered.outline.isEmpty, "the = keeps its mark, so it reads as one to tap")
+
+        await harness.tapProposal()
+        #expect(harness.session.proposal?.showsMathAsk == true)
+        #expect(stage(harness) == .offered, "the tap shows the chips; it doesn't solve")
+        await harness.tapProposal()
+        #expect(readyLines(harness) == ["2x"], "a second tap on the = solves, as Tap to solve does")
+    }
+
+    // The chips show on the tap itself, not after a read: a reader that waits to be asked is still idle then.
+    @Test func tappingTheEqualsShowsItsChipsBeforeAnyRead() async throws {
+        let calls = Calls()
+        let harness = harness(recognized: "ab", calls: calls) { _ in
+            Self.reading(kind: .derivative, expression: "x^2", display: ["2x"], answerExpression: "2*x")
+        }
+        harness.pencil(InkGestureSynthesizer.handwriting("x2=", origin: CGPoint(x: 100, y: 300)))
+        await waitUntil(timeout: Self.patience) { stage(harness) == .offered }
+        await harness.tapProposal()
+        #expect(harness.session.proposal?.showsMathAsk == true)
+        #expect(await calls.hints.isEmpty, "shown without asking the reader")
+
+        await harness.session.confirmProposal(explains: true)
+        #expect(stage(harness) == .working, "steps asks for the answer")
+        await waitUntil(timeout: Self.patience) { readyLines(harness) != nil }
+        #expect(readyLines(harness) == ["2x"])
+    }
+
+    // A tap on the "=" before the pause ends doesn't wait out the pause or any read.
+    @Test func aTapDuringThePauseShowsTheChipsAtOnce() async throws {
+        let calls = Calls()
+        let harness = harness(recognized: "ab", calls: calls, prefetch: true) { _ in
+            Self.reading(kind: .derivative, expression: "x^2", display: ["2x"], answerExpression: "2*x")
+        }
+        harness.session.remoteMathPause = .seconds(30)
+        let written = InkGestureSynthesizer.handwriting("x2=", origin: CGPoint(x: 100, y: 300))
+        harness.pencil(written)
+        harness.session.flushDeferred()
+        #expect(harness.session.proposal == nil, "still in the pause")
+        let bars = written.suffix(2).reduce(CGRect.null) { $0.union($1.renderBounds) }
+        await harness.session.fingerTap(pageID: harness.pageID, point: CGPoint(x: bars.midX, y: bars.midY))
+        let offered = try #require(harness.session.proposal, "the tap offers it at once")
+        #expect(offered.mathStage == .offered && offered.showsMathAsk)
+        await waitUntil(timeout: Self.patience) { harness.session.hasMathOutcome }
+        #expect(await calls.hints.count == 1, "the read begun at the = carries on under the chips")
+        await harness.session.confirmProposal()
+        #expect(readyLines(harness) == ["2x"])
     }
 
     // Found in review: the offer leaves the "=" on the page, so erasing it looked like the offer hiding it, and the
@@ -179,7 +242,7 @@ struct MathSessionTests {
         await waitUntil(timeout: Self.patience) { stage(harness) == .offered }
         await waitUntil(timeout: Self.patience) { harness.session.hasMathOutcome }
         #expect(stage(harness) == .offered, "read ahead, but not shown until asked")
-        await harness.tapProposal()
+        await harness.solveOfferedEquals()
         #expect(readyLines(harness) == ["2x"], "no wait after the tap")
     }
 
@@ -197,7 +260,7 @@ struct MathSessionTests {
         #expect(harness.session.proposal == nil, "but nothing is offered yet")
         await waitUntil(timeout: Self.patience) { stage(harness) == .offered }
         await waitUntil(timeout: Self.patience) { harness.session.hasMathOutcome }
-        await harness.tapProposal()
+        await harness.solveOfferedEquals()
         #expect(readyLines(harness) == ["2x"])
         #expect(await calls.hints.count == 1, "the early read is the one used, not repeated")
     }
@@ -889,7 +952,7 @@ struct MathSessionTests {
         await waitUntil(timeout: Self.patience) { attempts.withLock { $0 } >= 1 }
         try? await Task.sleep(for: .milliseconds(300))
         #expect(stage(harness) == .offered, "still offered after the read ahead failed")
-        await harness.tapProposal()
+        await harness.solveOfferedEquals()
         await waitUntil(timeout: Self.patience) { readyLines(harness) != nil || failure(harness) != nil }
         #expect(readyLines(harness) == ["2x"], "the tap read it again and got through")
         #expect(attempts.withLock { $0 } == 2)
