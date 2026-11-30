@@ -18,8 +18,10 @@ extension InkGestureSession {
         }
     }
 
-    // Beside the captured area: right if it fits on the page, then left, below, above; otherwise nudged over it.
-    nonisolated static func placement(for size: CGSize, beside area: CGRect, on page: CGSize, gap: CGFloat = 24) -> CGRect {
+    // Beside the captured area: right if it fits on the page, then left, below, above; otherwise nudged over it. A nil
+    // page is the endless canvas, where the right always fits.
+    nonisolated static func placement(for size: CGSize, beside area: CGRect, on page: CGSize?, gap: CGFloat = 24) -> CGRect {
+        guard let page else { return CGRect(x: area.maxX + gap, y: area.minY, width: size.width, height: size.height) }
         let pageRect = CGRect(origin: .zero, size: page)
         let candidates = [
             CGRect(x: area.maxX + gap, y: area.minY, width: size.width, height: size.height),

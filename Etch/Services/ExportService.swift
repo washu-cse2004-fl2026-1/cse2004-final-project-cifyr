@@ -128,8 +128,21 @@ enum ExportService {
         return outputURL
     }
 
+    // What a capture of `selection` takes: the loop's box, or the selection's with a margin. A page's is cut to the
+    // sheet; an endless canvas's isn't, since its ink and pictures reach past the sheet every way. Nil when too small.
+    nonisolated static func captureArea(of selection: InkGestureSelection, pageSize: CGSize, endless: Bool) -> CGRect? {
+        let outlineBounds = selection.outline.map { points in
+            points.reduce(CGRect.null) { $0.union(CGRect(origin: $1, size: .zero)) }
+        }
+        let wanted = outlineBounds ?? selection.bounds.insetBy(dx: -12, dy: -12)
+        let area = (endless ? wanted : wanted.intersection(CGRect(origin: .zero, size: pageSize))).integral
+        guard !area.isNull, area.width >= 4, area.height >= 4 else { return nil }
+        return area
+    }
+
     // A picture of one area of a page like a screenshot: the paper, its rules or the slide behind, placed pictures and
     // ink. With `outline`, only what's inside it is kept, so a loop drawn around something captures exactly that shape.
+    // An `endless` canvas reaches past its opening sheet every way, so the area isn't cut to the sheet.
     nonisolated static func areaImage(
         page: NotePage,
         drawing: PKDrawing,
@@ -137,10 +150,11 @@ enum ExportService {
         imageURLs: [String: URL] = [:],
         rect: CGRect,
         outline: [CGPoint]? = nil,
-        scale: CGFloat = 2
+        scale: CGFloat = 2,
+        endless: Bool = false
     ) -> UIImage {
         let pageBounds = CGRect(origin: .zero, size: page.size.cgSize)
-        let area = rect.intersection(pageBounds).integral
+        let area = (endless ? rect : rect.intersection(pageBounds)).integral
         let format = UIGraphicsImageRendererFormat()
         format.scale = scale
         format.opaque = outline == nil
@@ -155,10 +169,26 @@ enum ExportService {
             } else {
                 context.cgContext.clip(to: area)
             }
-            renderBackground(page: page, assetURL: assetURL, in: context.cgContext, bounds: pageBounds)
+            if endless {
+                renderCanvasBackground(page: page, assetURL: assetURL, in: context.cgContext, area: area, sheet: pageBounds)
+            } else {
+                renderBackground(page: page, assetURL: assetURL, in: context.cgContext, bounds: pageBounds)
+            }
             renderImages(page.images, urls: imageURLs)
             renderInk(drawing, in: area, scale: scale)
         }
+    }
+
+    // The canvas's paper runs under the whole area, its pattern on every multiple of the spacing as on screen
+    // (NotebookCanvasLayout.paperFrame); a picture belongs to the opening sheet alone.
+    nonisolated private static func renderCanvasBackground(page: NotePage, assetURL: URL?, in context: CGContext, area: CGRect, sheet: CGRect) {
+        PaperBackgroundView.paperColor.setFill()
+        context.fill(area)
+        guard page.backgroundAsset == nil else {
+            renderBackground(page: page, assetURL: assetURL, in: context, bounds: sheet)
+            return
+        }
+        renderPaper(page.paper, context: context, bounds: area, everyMultiple: true)
     }
 
     nonisolated private static func renderImages(_ images: [PageImage], urls: [String: URL]) {
@@ -208,33 +238,38 @@ enum ExportService {
         }
     }
 
-    nonisolated private static func renderPaper(_ paper: PaperStyle, context: CGContext, bounds: CGRect) {
+    // A sheet's pattern starts a spacing in from its corner (ruled lines two); `everyMultiple` puts it on every
+    // multiple of the spacing inside `bounds`, wherever they are, as the endless canvas does.
+    nonisolated private static func renderPaper(_ paper: PaperStyle, context: CGContext, bounds: CGRect, everyMultiple: Bool = false) {
         let spacing: CGFloat = 54
         let lineColor = UIColor(red: 0.38, green: 0.43, blue: 0.44, alpha: 0.16).cgColor
         context.setStrokeColor(lineColor)
         context.setFillColor(lineColor)
         context.setLineWidth(1.4)
+        func marks(from start: CGFloat, to end: CGFloat, sheetOffset: CGFloat) -> StrideThrough<CGFloat> {
+            stride(from: everyMultiple ? (start / spacing).rounded(.up) * spacing : start + sheetOffset, through: end, by: spacing)
+        }
+        let xs = marks(from: bounds.minX, to: bounds.maxX, sheetOffset: spacing)
+        let ys = marks(from: bounds.minY, to: bounds.maxY, sheetOffset: spacing)
         switch paper {
         case .blank:
             break
         case .ruled:
-            stride(from: spacing * 2, through: bounds.height, by: spacing).forEach { y in
-                context.move(to: CGPoint(x: 0, y: y)); context.addLine(to: CGPoint(x: bounds.width, y: y))
+            marks(from: bounds.minY, to: bounds.maxY, sheetOffset: spacing * 2).forEach { y in
+                context.move(to: CGPoint(x: bounds.minX, y: y)); context.addLine(to: CGPoint(x: bounds.maxX, y: y))
             }
             context.strokePath()
         case .grid:
-            stride(from: spacing, through: bounds.width, by: spacing).forEach { x in
-                context.move(to: CGPoint(x: x, y: 0)); context.addLine(to: CGPoint(x: x, y: bounds.height))
+            xs.forEach { x in
+                context.move(to: CGPoint(x: x, y: bounds.minY)); context.addLine(to: CGPoint(x: x, y: bounds.maxY))
             }
-            stride(from: spacing, through: bounds.height, by: spacing).forEach { y in
-                context.move(to: CGPoint(x: 0, y: y)); context.addLine(to: CGPoint(x: bounds.width, y: y))
+            ys.forEach { y in
+                context.move(to: CGPoint(x: bounds.minX, y: y)); context.addLine(to: CGPoint(x: bounds.maxX, y: y))
             }
             context.strokePath()
         case .dotted:
-            stride(from: spacing, through: bounds.width, by: spacing).forEach { x in
-                stride(from: spacing, through: bounds.height, by: spacing).forEach { y in
-                    context.fillEllipse(in: CGRect(x: x - 1.8, y: y - 1.8, width: 3.6, height: 3.6))
-                }
+            for x in xs {
+                for y in ys { context.fillEllipse(in: CGRect(x: x - 1.8, y: y - 1.8, width: 3.6, height: 3.6)) }
             }
         }
     }

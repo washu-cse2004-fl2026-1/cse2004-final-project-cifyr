@@ -42,7 +42,7 @@ enum InkCommandGuide {
         Gesture(title: "Loop a word to use it", how: "Loop a word from the list above and tap the dashed outline. Nothing happens until you tap."),
         Gesture(title: "Scribble to erase", how: "Scribble loops or a zigzag over ink and lift. A light zigzag needs a moment's hold first."),
         Gesture(title: "Hold to snap a shape", how: "Draw a rough shape and keep the Pencil still until it snaps clean."),
-        Gesture(title: "Write = to solve", how: "Write 12+7= and tap the = to see the answer; tap again to write it in your hand."),
+        Gesture(title: "Write = to solve", how: "Write 12+7=, tap the =, then Tap to solve to see the answer; tap again to write it in your hand."),
         Gesture(title: "Slide up for Explain", how: "On Tap to solve, slide up onto Explain to get the answer with its steps."),
         Gesture(title: "Draw the menu", how: "Draw a long, flat line in open space, then tap it."),
         Gesture(title: "Next color", how: "Draw two short lines, ||, in open space, then tap them."),

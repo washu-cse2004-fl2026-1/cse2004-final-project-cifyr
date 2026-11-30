@@ -102,7 +102,7 @@ enum GestureTour {
         GestureTourStep(
             id: "math",
             title: "Solve math",
-            instruction: "Write 12+7=, then tap the = to see the answer and tap again to write it. Keep writing to ignore it.",
+            instruction: "Write 12+7=, tap the =, then Tap to solve to see the answer, and tap again to write it. Keep writing to ignore it.",
             demo: TourDemo(marks: TourDemo.words("12+7", at: CGPoint(x: 34, y: 76), role: .writing)
                 + TourDemo.words("=", at: CGPoint(x: 118, y: 76), role: .gesture)
                 + [.fingerTap(CGPoint(x: 126, y: 66)), .fingerTap(CGPoint(x: 126, y: 66))]

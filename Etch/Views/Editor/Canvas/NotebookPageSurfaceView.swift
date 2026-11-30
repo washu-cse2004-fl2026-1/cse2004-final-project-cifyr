@@ -267,7 +267,8 @@ final class NotebookPageSurfaceView: UIView, UIPencilInteractionDelegate {
         return Double(inkShown) >= Double(inkBefore) * redrawnInkShare
     }
     private(set) var redrawCover: UIView?
-    private var redrawCoverTimeout: Task<Void, Never>?
+    // Watches the redraw and lifts the still; internal so tests can cancel it.
+    private(set) var redrawCoverTimeout: Task<Void, Never>?
 
     // The part of the canvas on screen, in the canvas's own coordinates.
     private func canvasAreaOnScreen() -> CGRect? {
@@ -317,12 +318,17 @@ final class NotebookPageSurfaceView: UIView, UIPencilInteractionDelegate {
         Self.logger.debug("Page \(self.pageID.uuidString, privacy: .public) redraws (\(reason, privacy: .public)); covering \(onScreen.debugDescription, privacy: .public) until it's done")
         redrawCoverTimeout?.cancel()
         let started = ContinuousClock.now
-        redrawCoverTimeout = Task { @MainActor [weak self] in
+        redrawCoverTimeout = Task { @MainActor [weak self, weak still] in
             let ink = self?.canvasView.drawing.strokes.map(\.renderBounds) ?? []
             var polls = 0
-            while !Task.isCancelled {
+            while true {
                 try? await Task.sleep(for: Self.redrawPoll)
-                guard let self, !Task.isCancelled else { return }
+                guard let self else { return }
+                guard !Task.isCancelled else {
+                    // Whatever cancelled the watch, nothing else would ever lift this still.
+                    if let still, self.redrawCover === still { self.uncoverRedraw(reason: "its redraw watch was cancelled") }
+                    return
+                }
                 polls += 1
                 let elapsed = ContinuousClock.now - started
                 let blank = Self.blankInkedTiles(in: self.canvasView.layer, ink: ink, window: self.window?.layer).count
@@ -346,13 +352,24 @@ final class NotebookPageSurfaceView: UIView, UIPencilInteractionDelegate {
         Int(duration.components.seconds * 1000 + duration.components.attoseconds / 1_000_000_000_000_000)
     }
 
-    private func uncoverRedraw(reason: String) {
+    private func uncoverRedraw(reason: String, fades: Bool = true) {
         guard let still = redrawCover else { return }
         redrawCover = nil
         redrawCoverTimeout?.cancel()
         redrawCoverTimeout = nil
         Self.logger.debug("Page \(self.pageID.uuidString, privacy: .public) uncovered: \(reason, privacy: .public)")
+        guard fades, window != nil else {
+            still.removeFromSuperview()
+            return
+        }
         UIView.animate(withDuration: 0.2, animations: { still.alpha = 0 }, completion: { _ in still.removeFromSuperview() })
+    }
+
+    // A page taken off screen (removed, or its notebook closed) has no redraw to wait for, and a still kept until it
+    // comes back would show a picture of another moment.
+    override func didMoveToWindow() {
+        super.didMoveToWindow()
+        if window == nil { uncoverRedraw(reason: "the page left the screen", fades: false) }
     }
 
     func update(

@@ -125,6 +125,76 @@ struct CanvasRedrawCoverTests {
         #expect(surface.redrawCover == nil, "an erased stroke must not show through from the still")
     }
 
+    // From the iPad (2026-11-30): a washed, blurred copy of the notebook index stayed over a canvas notebook opened from
+    // it. The still must hold the page's own ink, never something drawn over the page when it was taken.
+    @Test func theStillHoldsNothingDrawnOverThePage() async throws {
+        let (window, _, surface) = try await shownPage()
+        defer { window.isHidden = true }
+        let sheet = UIView(frame: CGRect(x: 60, y: 60, width: 640, height: 260))
+        sheet.backgroundColor = UIColor(red: 1, green: 0, blue: 0, alpha: 1)
+        window.addSubview(sheet)
+        try await Task.sleep(for: .milliseconds(300))
+
+        surface.setRenderZoom(surface.renderZoom * 1.8)
+        surface.layoutIfNeeded()
+        let cover = try #require(surface.redrawCover)
+        sheet.removeFromSuperview()
+        surface.canvasView.isHidden = true
+        defer { surface.canvasView.isHidden = false }
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        let picture = UIGraphicsImageRenderer(bounds: window.bounds, format: format).image { _ in
+            _ = window.drawHierarchy(in: window.bounds, afterScreenUpdates: true)
+        }
+        #expect(cover.superview === surface)
+        let cg = try #require(picture.cgImage)
+        var red = 0, ink = 0
+        for y in stride(from: 70, to: 310, by: 4) {
+            for x in stride(from: 70, to: 690, by: 4) where Self.isRed(Self.pixel(of: cg, x: x, y: y)) { red += 1 }
+        }
+        for y in stride(from: 330, to: 600, by: 2) {
+            for x in stride(from: 100, to: 600, by: 4) where Self.pixel(of: cg, x: x, y: y)[0] < 90 { ink += 1 }
+        }
+        #expect(ink > 20, "the still shows the page's ink below the sheet: \(ink) dark samples")
+        #expect(red == 0, "the still holds the sheet that was over the page: \(red) red samples")
+    }
+
+    @Test func aCancelledWatchStillLiftsTheStill() async throws {
+        let (window, _, surface) = try await shownPage()
+        defer { window.isHidden = true }
+        surface.setRenderZoom(surface.renderZoom * 1.8)
+        surface.layoutIfNeeded()
+        let cover = try #require(surface.redrawCover)
+        surface.redrawCoverTimeout?.cancel()
+        for _ in 0..<10 where surface.redrawCover != nil { try await Task.sleep(for: .milliseconds(50)) }
+        #expect(surface.redrawCover == nil, "nothing else would ever lift it")
+        try await Task.sleep(for: .milliseconds(300))
+        #expect(cover.superview == nil)
+    }
+
+    // A page removed, or its notebook closed, mid-redraw.
+    @Test func aPageLeavingTheScreenDropsItsStillAtOnce() async throws {
+        let (window, container, surface) = try await shownPage()
+        defer { window.isHidden = true }
+        surface.setRenderZoom(surface.renderZoom * 1.8)
+        surface.layoutIfNeeded()
+        let cover = try #require(surface.redrawCover)
+        container.removeFromSuperview()
+        #expect(surface.redrawCover == nil)
+        #expect(cover.superview == nil, "gone, not fading over a page no one sees")
+        #expect(surface.redrawCoverTimeout == nil)
+    }
+
+    private static func isRed(_ pixel: [UInt8]) -> Bool { pixel[0] > 200 && pixel[1] < 80 && pixel[2] < 80 }
+
+    private static func pixel(of image: CGImage, x: Int, y: Int) -> [UInt8] {
+        var pixel = [UInt8](repeating: 0, count: 4)
+        let context = CGContext(data: &pixel, width: 1, height: 1, bitsPerComponent: 8, bytesPerRow: 4,
+                                space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
+        context.draw(image, in: CGRect(x: -x, y: -(image.height - 1 - y), width: image.width, height: image.height))
+        return pixel
+    }
+
     @Test func layoutThatChangesNothingTakesNoStill() async throws {
         let (window, _, surface) = try await shownPage()
         defer { window.isHidden = true }

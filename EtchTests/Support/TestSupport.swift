@@ -89,8 +89,22 @@ final class GestureHarness {
     func askForAnswer(within offerTimeout: Duration = .seconds(4), explains: Bool = false) async {
         await waitUntil(timeout: offerTimeout) { session.proposal?.mathStage == .offered }
         guard session.proposal?.mathStage == .offered else { return }
-        if explains { await session.confirmProposal(explains: true) } else { await tapProposal() }
+        await solveOfferedEquals(explains: explains)
         await waitUntil { session.proposal?.mathStage != .working }
+    }
+
+    // What the writer does to solve an offered "=": tap the "=" for its chips, then "Tap to solve" (or "steps").
+    func solveOfferedEquals(explains: Bool = false) async {
+        guard session.proposal?.mathStage == .offered else {
+            Issue.record("no offered = to solve")
+            return
+        }
+        await tapProposal()
+        guard session.proposal?.showsMathAsk == true else {
+            Issue.record("tapping the = didn't show Tap to solve")
+            return
+        }
+        await session.confirmProposal(explains: explains)
     }
 
     // For a case that must offer nothing: once `read` says the reading is done, a short grace in which a late offer is
