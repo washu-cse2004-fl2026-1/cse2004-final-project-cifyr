@@ -191,17 +191,19 @@ struct InkGestureOverlay: View {
                 // Upright, the pens column sits against the island; otherwise mirrored for left-handed writers, so
                 // pen, marker and eraser sit next to the right-side rail.
                 let mirrored = upright ? anchor.midX > canvasController.viewportSize.width / 2 : writingHand == WritingHand.left.rawValue
+                let position = menu.beside ? menuBeside(anchor) : menuPosition(anchor: anchor)
                 InkMenuView(
                     tools: session.tools,
                     currentPaper: currentPaper,
                     showsNewPage: showsNewPage,
                     onAction: { session.performMenuAction($0, pageID: pageID) },
                     vertical: upright,
-                    limit: menuLimit(anchor: anchor, beside: menu.beside)
+                    limit: menuLimit(anchor: anchor, beside: menu.beside),
+                    opensUp: position.y > canvasController.viewportSize.height / 2
                 )
                 .onGeometryChange(for: CGSize.self) { $0.size } action: { menuSize = $0 }
                 .environment(\.layoutDirection, mirrored ? .rightToLeft : .leftToRight)
-                .position(menu.beside ? menuBeside(anchor) : menuPosition(anchor: anchor))
+                .position(position)
                 .transition(.graphiteSketch(from: .top, seed: "ink-menu"))
             }
 

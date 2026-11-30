@@ -12,16 +12,36 @@ struct InkMenuView: View {
     // The most room the menu may take on screen, card included. Past it the menu scrolls instead of running off the
     // edge (a small iPad, or landscape beside a side-docked island).
     var limit = CGSize(width: CGFloat.infinity, height: .infinity)
+    // The menu sits in the lower half of the screen, so a row's dropdown opens upward.
+    var opensUp = false
+
+    // What drops out of a menu control: the line widths, the papers, or (held +) the recent inks.
+    enum Popout: Hashable {
+        case width, paper, recents
+    }
 
     @State private var contentSize: CGSize?
     @State private var pickingColor = false
+    @State private var popout: Popout?
+    // Where the + and the recent inks sit on screen, so a finger held on the + can slide onto one and let go.
+    @State private var plusFrame = CGRect.zero
+    @State private var recentFrames: [String: CGRect] = [:]
+    @State private var litRecent: String?
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-    // Ten 44 pt items, two dividers and the padding; placement uses it to keep the menu clear of the rail.
-    static let size = CGSize(width: 480, height: 120)
+    // Seven 44 pt items and a divider in the top row, two rows, and the padding; placement uses it to keep the menu clear
+    // of the rail until it's measured.
+    static let size = CGSize(width: 360, height: 120)
     // Fine pen first; 3.5 is the default.
     static let widths: [CGFloat] = [2, 3.5, 6, 12]
     // The card's padding around the items.
     static let inset: CGFloat = 8
+    static let itemSize: CGFloat = 44
+    static let itemSpacing: CGFloat = 2
+    // A dropdown's padding around its items, and its gap from the control it drops from.
+    static let popoutInset: CGFloat = 6
+    static let popoutGap: CGFloat = 4
+    static let recentPickerID = "recent-color-picker"
     private static let logger = Logger(subsystem: "com.cadenwarren.etch", category: "ink-menu")
     private static let glyphSize: CGFloat = 28
 
@@ -42,6 +62,17 @@ struct InkMenuView: View {
         .scrollIndicators(room == nil ? .hidden : .automatic)
         .padding(Self.inset)
         .etchFloatingCard()
+        // Outside the scroll view, so a dropdown reaching past the card is drawn whole and still takes taps.
+        .overlayPreferenceValue(InkMenuPopoutAnchors.self) { anchors in
+            GeometryReader { proxy in
+                if let popout, let anchor = anchors[popout] {
+                    let frame = Self.popoutFrame(popout, button: proxy[anchor], menu: CGRect(origin: .zero, size: proxy.size),
+                                                 count: popoutCount(popout), vertical: vertical, opensUp: opensUp)
+                    popoutCard(popout)
+                        .position(x: frame.midX, y: frame.midY)
+                }
+            }
+        }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("ink-menu")
         // Pointing at the menu it came from.
@@ -56,56 +87,101 @@ struct InkMenuView: View {
         return CGSize(width: min(content.width, room.width), height: min(content.height, room.height))
     }
 
-    // Tools and inks in one line, widths, paper and page actions in the other; upright beside a side island, two
-    // columns instead of two rows.
+    // Where a dropdown of `count` items sits, in the card's points. The widths and papers drop as a column: up or down
+    // from a row, or outward beside an upright menu's far column. The recent inks are a row ending in a +: over the
+    // menu's + from the row's end, or beside the + toward the middle of an upright menu. Direction comes from where
+    // the control sits in the menu, so a menu mirrored for left-handers mirrors its dropdowns too.
+    static func popoutFrame(_ popout: Popout, button: CGRect, menu: CGRect, count: Int, vertical: Bool, opensUp: Bool) -> CGRect {
+        let run = CGFloat(count) * itemSize + CGFloat(max(0, count - 1)) * itemSpacing + 2 * popoutInset
+        let across = itemSize + 2 * popoutInset
+        let towardMaxX = button.midX >= menu.midX
+        switch popout {
+        case .width, .paper:
+            let size = CGSize(width: across, height: run)
+            if vertical {
+                let x = towardMaxX ? button.maxX + popoutGap : button.minX - popoutGap - size.width
+                return CGRect(origin: CGPoint(x: x, y: button.minY - popoutInset), size: size)
+            }
+            let y = opensUp ? button.minY - popoutGap - size.height : button.maxY + popoutGap
+            return CGRect(origin: CGPoint(x: button.midX - size.width / 2, y: y), size: size)
+        case .recents:
+            let size = CGSize(width: run, height: across)
+            if vertical {
+                // Beside the + (first column), reaching over the second toward the page.
+                let x = towardMaxX ? button.minX - popoutGap - size.width : button.maxX + popoutGap
+                return CGRect(origin: CGPoint(x: x, y: button.midY - size.height / 2), size: size)
+            }
+            // The row's + lands on the menu's +, the inks running back along the row.
+            let x = towardMaxX ? button.maxX + popoutInset - size.width : button.minX - popoutInset
+            let y = opensUp ? button.minY - popoutGap - size.height : button.maxY + popoutGap
+            return CGRect(origin: CGPoint(x: x, y: y), size: size)
+        }
+    }
+
+    // The recent ink (or the row's +) under a finger, by the frames measured on screen.
+    static func recentSlot(at point: CGPoint, frames: [String: CGRect]) -> String? {
+        frames.first { $0.value.insetBy(dx: -itemSpacing, dy: -itemSpacing).contains(point) }?.key
+    }
+
+    private func popoutCount(_ popout: Popout) -> Int {
+        switch popout {
+        case .width: Self.widths.count
+        case .paper: PaperStyle.allCases.count
+        case .recents: tools.recentColors.count + 1
+        }
+    }
+
+    // Tools and inks in one line, then the width and paper dropdowns and page actions; upright beside a side island,
+    // two columns instead of two rows.
     private var items: some View {
         // Lines start at the same edge, beside the island, rather than centring the shorter one.
         let sections = vertical ? AnyLayout(HStackLayout(alignment: .top, spacing: 6))
             : AnyLayout(VStackLayout(alignment: .leading, spacing: 6))
-        let line = vertical ? AnyLayout(VStackLayout(spacing: 2)) : AnyLayout(HStackLayout(spacing: 2))
-        let inks = InkNamedColor.palette + tools.recentColors
+        let line = vertical ? AnyLayout(VStackLayout(spacing: Self.itemSpacing)) : AnyLayout(HStackLayout(spacing: Self.itemSpacing))
         return sections {
             line {
                 tool(.pen, icon: .pencil, label: "Pen")
                 tool(.marker, icon: .highlighter, label: "Highlighter")
                 tool(.eraser, icon: .eraser, label: "Eraser")
                 divider(0)
-                // The fixed inks first, then the ones picked lately, then the picker for any other.
-                ForEach(inks, id: \.key) { color in
+                // The fixed inks, then the + for any other: it wears the newest of those, and holding it offers the rest.
+                ForEach(InkNamedColor.palette, id: \.key) { color in
                     item(label: color.title, id: "color-\(color.key)", selected: tools.inkColor == color && tools.tool != .eraser) {
                         PencilSwatch(color: color.uiColor, seed: "menu-ink-\(color.key)", diameter: 22)
                     } action: {
                         onAction(.color(color))
                     }
                 }
-                item(label: "More colors", id: "color-picker", selected: false) {
-                    PencilPlusSwatch(seed: "menu-ink-picker", diameter: 22)
-                } action: {
-                    pickingColor = true
-                }
+                moreColors
             }
             line {
-                ForEach(Self.widths, id: \.self) { width in
-                    item(label: "\(inkWidthLabel(width)) point", id: "width-\(width)", selected: tools.penWidth == Double(width)) {
-                        // Drawn in the current ink, so the stroke previews the line.
-                        PencilWidthStroke(color: tools.color, weight: PencilWidthStroke.weight(for: width), seed: "menu-width-\(width)")
-                            .frame(width: 28, height: 22)
-                    } action: {
-                        onAction(.width(width))
+                // Asked for on the iPad: one control for the line width and one for the paper, each showing what's
+                // chosen and dropping out the choices.
+                item(label: "Line width", id: "width-menu", value: "\(inkWidthLabel(CGFloat(tools.penWidth))) point",
+                     selected: popout == .width, keepsPopout: true) {
+                    DropdownFace {
+                        PencilWidthStroke(color: tools.color, weight: PencilWidthStroke.weight(for: CGFloat(tools.penWidth)),
+                                          seed: "menu-width-current")
+                            .frame(width: 28, height: 20)
                     }
+                } action: {
+                    toggle(.width)
                 }
-                divider(1)
-                ForEach(PaperStyle.allCases) { paper in
-                    item(label: "\(paper.title) paper", id: "paper-\(paper.rawValue)", selected: currentPaper == paper) {
-                        ChromeGlyph(.paper(paper), size: Self.glyphSize, seed: "menu-paper-\(paper.rawValue)")
-                    } action: {
-                        onAction(.paper(Self.gesturePaper(paper)))
+                .anchorPreference(key: InkMenuPopoutAnchors.self, value: .bounds) { [.width: $0] }
+                let paper = currentPaper ?? .blank
+                item(label: "Paper", id: "paper-menu", value: currentPaper.map { "\($0.title) paper" } ?? "",
+                     selected: popout == .paper, keepsPopout: true) {
+                    DropdownFace {
+                        ChromeGlyph(.paper(paper), size: 26, seed: "menu-paper-\(paper.rawValue)")
                     }
+                } action: {
+                    toggle(.paper)
                 }
+                .anchorPreference(key: InkMenuPopoutAnchors.self, value: .bounds) { [.paper: $0] }
                 // Undo and redo live on the rail, always in reach; Paste shows only when there's ink to paste. Settings
                 // and help are in the index's footer, not here.
                 let canPaste = UIPasteboard.general.contains(pasteboardTypes: [InkGestureSession.inkPasteboardType])
-                if canPaste || showsNewPage { divider(2) }
+                if canPaste || showsNewPage { divider(1) }
                 if canPaste {
                     item(label: "Paste", id: "paste", selected: false) {
                         ChromeGlyph(.paste, size: Self.glyphSize, seed: "menu-paste")
@@ -122,6 +198,170 @@ struct InkMenuView: View {
                 }
             }
         }
+    }
+
+    // A plain + until an ink is picked from the picker (or a color name written); then that ink with a + on it. A tap
+    // always opens the picker; holding shows the recent inks to tap or slide onto.
+    @ViewBuilder
+    private var moreColors: some View {
+        if let newest = tools.recentColors.first {
+            let selected = tools.inkColor == newest && tools.tool != .eraser
+            let tapped = {
+                Self.logger.debug("Ink menu: More colors tapped, wearing \(newest.key, privacy: .public)")
+                openPicker()
+            }
+            Button(action: tapped) {
+                itemFace(id: "color-picker", selected: selected || popout == .recents) {
+                    ZStack(alignment: .bottomTrailing) {
+                        PencilSwatch(color: newest.uiColor, seed: "menu-ink-newest", diameter: 22)
+                        PencilPlusSwatch(seed: "menu-ink-picker-badge", diameter: 10)
+                            .background(GraphitePalette.sheet, in: Circle())
+                            .offset(x: 4, y: 4)
+                    }
+                }
+            }
+            .buttonStyle(.plain)
+            .allowsHitTesting(false)
+            .overlay {
+                HoldFanTouchArea(onPress: { _ in }, onTap: tapped, onOpen: openRecents, onMove: slideOverRecents,
+                                 onRelease: releaseOverRecents, reportsWindowPoints: true)
+            }
+            .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { plusFrame = $0 }
+            .anchorPreference(key: InkMenuPopoutAnchors.self, value: .bounds) { [.recents: $0] }
+            .accessibilityElement(children: .ignore)
+            .accessibilityAddTraits(.isButton)
+            .accessibilityLabel("More colors")
+            .accessibilityValue(newest.title)
+            .accessibilityIdentifier("color-picker")
+            .accessibilityHint("Hold for recent colors")
+            .accessibilityAddTraits(selected ? .isSelected : [])
+            .accessibilityAction { tapped() }
+            .accessibilityAction(named: Text("Recent colors")) { openRecents() }
+        } else {
+            item(label: "More colors", id: "color-picker", selected: false) {
+                PencilPlusSwatch(seed: "menu-ink-picker", diameter: 22)
+            } action: {
+                openPicker()
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func popoutCard(_ popout: Popout) -> some View {
+        let layout = popout == .recents ? AnyLayout(HStackLayout(spacing: Self.itemSpacing))
+            : AnyLayout(VStackLayout(spacing: Self.itemSpacing))
+        let edge: Edge = vertical ? .leading : (opensUp ? .bottom : .top)
+        layout {
+            switch popout {
+            case .width:
+                ForEach(Self.widths, id: \.self) { width in
+                    item(label: "\(inkWidthLabel(width)) point", id: "width-\(width)", selected: tools.penWidth == Double(width)) {
+                        // Drawn in the current ink, so the stroke previews the line.
+                        PencilWidthStroke(color: tools.color, weight: PencilWidthStroke.weight(for: width), seed: "menu-width-\(width)")
+                            .frame(width: 28, height: 22)
+                    } action: {
+                        onAction(.width(width))
+                    }
+                }
+            case .paper:
+                ForEach(PaperStyle.allCases) { paper in
+                    item(label: "\(paper.title) paper", id: "paper-\(paper.rawValue)", selected: currentPaper == paper) {
+                        ChromeGlyph(.paper(paper), size: Self.glyphSize, seed: "menu-paper-\(paper.rawValue)")
+                    } action: {
+                        onAction(.paper(Self.gesturePaper(paper)))
+                    }
+                }
+            case .recents:
+                ForEach(tools.recentColors, id: \.key) { color in
+                    let id = "recent-color-\(color.key)"
+                    item(label: color.title, id: id, selected: tools.inkColor == color && tools.tool != .eraser) {
+                        PencilSwatch(color: color.uiColor, seed: "menu-recent-\(color.key)", diameter: 22)
+                    } action: {
+                        pickRecent(color, how: "tap")
+                    }
+                    .scaleEffect(litRecent == id ? 1.18 : 1)
+                    .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { recentFrames[id] = $0 }
+                }
+                item(label: "New color", id: Self.recentPickerID, selected: false) {
+                    PencilPlusSwatch(seed: "menu-recent-picker", diameter: 22)
+                } action: {
+                    openPicker()
+                }
+                .scaleEffect(litRecent == Self.recentPickerID ? 1.18 : 1)
+                .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { recentFrames[Self.recentPickerID] = $0 }
+            }
+        }
+        .padding(Self.popoutInset)
+        .etchFloating(RoundedRectangle(cornerRadius: EtchTheme.Radius.card, style: .continuous), seed: "menu-popout-\(popout)")
+        .animation(GraphiteMotion.motion(GraphiteMotion.quick, reduceMotion: reduceMotion), value: litRecent)
+        .graphiteSketchIn(from: edge, seed: "menu-popout-\(popout)")
+        .transition(.asymmetric(insertion: .identity, removal: .graphiteSmudge))
+        .id(popout)
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("ink-menu-\(popout)")
+    }
+
+    private func toggle(_ next: Popout) {
+        let opening = popout != next
+        Self.logger.debug("Ink menu \(String(describing: next), privacy: .public) dropdown \(opening ? "opened" : "closed", privacy: .public)")
+        setPopout(opening ? next : nil)
+    }
+
+    private func setPopout(_ next: Popout?) {
+        if next != .recents { litRecent = nil }
+        withAnimation(GraphiteMotion.motion(GraphiteMotion.lift, reduceMotion: reduceMotion)) { popout = next }
+    }
+
+    private func openPicker() {
+        setPopout(nil)
+        pickingColor = true
+    }
+
+    private func openRecents() {
+        Self.logger.debug("Recent inks opened from the +: \(tools.recentColors.map(\.key).joined(separator: ","), privacy: .public)")
+        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        recentFrames = [:]
+        setPopout(.recents)
+    }
+
+    private func slideOverRecents(_ point: CGPoint) {
+        let slot = Self.recentSlot(at: point, frames: recentFrames)
+        guard slot != litRecent else { return }
+        litRecent = slot
+        if slot != nil { UISelectionFeedbackGenerator().selectionChanged() }
+    }
+
+    // Letting go on an ink picks it and on the row's + opens the picker; letting go on the + itself (a still hold)
+    // leaves the row up to tap. Anywhere else closes it.
+    private func releaseOverRecents(_ point: CGPoint?) {
+        litRecent = nil
+        guard let point else {
+            Self.logger.debug("Recent inks hold cancelled")
+            setPopout(nil)
+            return
+        }
+        if let slot = Self.recentSlot(at: point, frames: recentFrames) {
+            if slot == Self.recentPickerID {
+                Self.logger.info("Slid to the recent inks' + to open the picker")
+                openPicker()
+            } else if let color = tools.recentColors.first(where: { "recent-color-\($0.key)" == slot }) {
+                pickRecent(color, how: "slide")
+            } else {
+                Self.logger.error("Recent ink slot \(slot, privacy: .public) has no ink; closing the row")
+                setPopout(nil)
+            }
+        } else if plusFrame.insetBy(dx: -12, dy: -12).contains(point) {
+            Self.logger.debug("Recent inks left open after a still hold")
+        } else {
+            Self.logger.debug("Recent inks closed without a pick at \(point.debugDescription, privacy: .public)")
+            setPopout(nil)
+        }
+    }
+
+    private func pickRecent(_ color: InkNamedColor, how: String) {
+        Self.logger.info("Picked recent ink \(color.key, privacy: .public) by \(how, privacy: .public)")
+        setPopout(nil)
+        onAction(.color(color))
     }
 
     // One undo step for the whole visit to the picker, however many colors were tried in it.
@@ -156,35 +396,44 @@ struct InkMenuView: View {
         }
     }
 
+    // A pick closes any open dropdown, except on the control that opens it.
     private func item<Content: View>(
         label: String,
         id: String,
+        value: String? = nil,
         selected: Bool,
+        keepsPopout: Bool = false,
         @ViewBuilder content: () -> Content,
         action: @escaping () -> Void
     ) -> some View {
         let tapped = {
             Self.logger.debug("Ink menu pick: \(label, privacy: .public) (was selected: \(selected))")
+            if !keepsPopout, popout != nil { setPopout(nil) }
             action()
         }
         return Button(action: tapped) {
-            content()
-                // The menu may be laid out right to left for lefties; its glyphs keep their own direction.
-                .environment(\.layoutDirection, .leftToRight)
-                .frame(width: 44, height: 44)
-                // The chosen option is circled in blue pencil, as the switcher circles the open notebook.
-                .overlay {
-                    GraphiteCircleMark(isDrawn: selected, seed: "menu-chosen-\(id)", lineWidth: 1.7)
-                        .padding(-1)
-                }
-                .contentShape(Rectangle())
+            itemFace(id: id, selected: selected, content: content)
         }
         .buttonStyle(.plain)
         .accessibilityLabel(label)
+        .accessibilityValue(value ?? "")
         .accessibilityIdentifier(id)
         // Icons only; holding one names it. The Pencil that drew the menu's bar can pick from it too.
         .namedOnHold(label, action: tapped)
         .accessibilityAddTraits(selected ? .isSelected : [])
+    }
+
+    private func itemFace<Content: View>(id: String, selected: Bool, @ViewBuilder content: () -> Content) -> some View {
+        content()
+            // The menu may be laid out right to left for lefties; its glyphs keep their own direction.
+            .environment(\.layoutDirection, .leftToRight)
+            .frame(width: Self.itemSize, height: Self.itemSize)
+            // The chosen option is circled in blue pencil, as the switcher circles the open notebook.
+            .overlay {
+                GraphiteCircleMark(isDrawn: selected, seed: "menu-chosen-\(id)", lineWidth: 1.7)
+                    .padding(-1)
+            }
+            .contentShape(Rectangle())
     }
 
     private static func gesturePaper(_ paper: PaperStyle) -> InkGesturePaper {
@@ -193,6 +442,30 @@ struct InkMenuView: View {
         case .ruled: .ruled
         case .grid: .grid
         case .dotted: .dotted
+        }
+    }
+}
+
+// The menu controls a dropdown drops from, so the dropdown can be laid out over the card, outside its scroll view.
+struct InkMenuPopoutAnchors: PreferenceKey {
+    static let defaultValue: [InkMenuView.Popout: Anchor<CGRect>] = [:]
+    static func reduce(value: inout [InkMenuView.Popout: Anchor<CGRect>], nextValue: () -> [InkMenuView.Popout: Anchor<CGRect>]) {
+        value.merge(nextValue()) { $1 }
+    }
+}
+
+// A dropdown control's glyph with a small pencil caret under it, so it reads as opening choices rather than picking.
+private struct DropdownFace<Glyph: View>: View {
+    @ViewBuilder let glyph: () -> Glyph
+
+    var body: some View {
+        VStack(spacing: 3) {
+            glyph()
+            GraphiteSketchView(seed: "menu-dropdown-caret", ink: .graphiteSoft) { pen, size in
+                pen.poly([CGPoint(x: 0, y: 0), CGPoint(x: size.width / 2, y: size.height), CGPoint(x: size.width, y: 0)],
+                         closed: false, width: 1.2, roughness: 0.3)
+            }
+            .frame(width: 8, height: 4)
         }
     }
 }

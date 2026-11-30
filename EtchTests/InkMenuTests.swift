@@ -30,8 +30,8 @@ struct InkMenuTests {
         #expect(InkNamedColor(custom: UIColor(red: 0, green: 0, blue: 0.5, alpha: 1)).name == "navy")
     }
 
-    // Asked for on the iPad: one extra ink beside the fixed few, replaced by whichever is picked next.
-    @Test func oneExtraInkSlotTakesTheLatestPick() throws {
+    // Asked for on the iPad: holding the + offers the three newest inks picked outside the fixed few.
+    @Test func recentInksAreNewestFirstWithoutRepeatsAndCappedAtThree() throws {
         let defaults = freshDefaults()
         let tools = InkToolState(defaults: defaults)
         #expect(tools.recentColors.isEmpty)
@@ -39,26 +39,72 @@ struct InkMenuTests {
         let picked = InkNamedColor(custom: UIColor(red: 0.6, green: 0.3, blue: 0.1, alpha: 1))
         let teal = try #require(InkColorCatalog.color(named: "teal"))
         let plum = try #require(InkColorCatalog.color(named: "plum"))
+        let gold = try #require(InkColorCatalog.color(named: "gold"))
         tools.inkColor = picked
         tools.inkColor = .red
-        #expect(tools.recentColors == [picked], "a fixed ink is already in the menu and leaves the slot alone")
+        #expect(tools.recentColors == [picked], "a fixed ink is already in the menu and isn't a recent one")
         tools.inkColor = teal
-        #expect(tools.recentColors == [teal], "the next pick replaces the last")
         tools.inkColor = plum
-        #expect(tools.recentColors == [plum])
+        #expect(tools.recentColors == [plum, teal, picked], "newest first")
+        tools.inkColor = teal
+        #expect(tools.recentColors == [teal, plum, picked], "picked again, it moves to the front instead of repeating")
+        tools.inkColor = gold
+        #expect(tools.recentColors == [gold, teal, plum], "the oldest falls off past three")
+        // The same color from the picker twice is one entry: custom inks match by their hex key.
+        let again = InkNamedColor(custom: UIColor(red: 0.6, green: 0.3, blue: 0.1, alpha: 1))
+        tools.inkColor = again
+        tools.inkColor = .blue
+        tools.inkColor = again
+        #expect(tools.recentColors == [picked, gold, teal])
 
         let relaunched = InkToolState(defaults: defaults)
-        #expect(relaunched.recentColors == [plum], "kept between launches")
-        #expect(relaunched.inkColor == plum)
-        tools.inkColor = picked
-        #expect(InkToolState(defaults: defaults).inkColor == picked, "a picked ink is the pen's ink after a relaunch too")
+        #expect(relaunched.recentColors == [picked, gold, teal], "kept between launches, in order")
+        #expect(relaunched.inkColor == picked, "a picked ink is the pen's ink after a relaunch too")
     }
 
-    @Test func extraInksSavedByAnOlderBuildShowOnlyTheNewest() throws {
+    @Test func savedRecentInksAreReadBackCappedAndWithoutRepeats() throws {
         let defaults = freshDefaults()
-        defaults.set(["teal", "plum", "gold"], forKey: InkToolState.recentColorsKey)
-        let teal = try #require(InkColorCatalog.color(named: "teal"))
-        #expect(InkToolState(defaults: defaults).recentColors == [teal])
+        defaults.set(["teal", "plum", "teal", "not a color", "gold", "navy"], forKey: InkToolState.recentColorsKey)
+        let names = InkToolState(defaults: defaults).recentColors.map(\.name)
+        #expect(names == ["teal", "plum", "gold"])
+    }
+
+    // The width and paper dropdowns drop as a column from their row, and the recent inks run back along the top row
+    // from the +, so its own + lands over the menu's.
+    @Test func dropdownsOpenBesideTheirControl() {
+        let menu = CGRect(x: 0, y: 0, width: 360, height: 112)
+        let width = CGRect(x: 8, y: 60, width: 44, height: 44)
+        // Four items, three gaps, and the padding: 4 * 44 + 3 * 2 + 12.
+        let up = InkMenuView.popoutFrame(.width, button: width, menu: menu, count: 4, vertical: false, opensUp: true)
+        #expect(up == CGRect(x: 2, y: 60 - 4 - 194, width: 56, height: 194))
+        let down = InkMenuView.popoutFrame(.paper, button: width, menu: menu, count: 4, vertical: false, opensUp: false)
+        #expect(down.minY == width.maxY + 4 && down.midX == width.midX)
+
+        let plus = CGRect(x: 308, y: 8, width: 44, height: 44)
+        let recents = InkMenuView.popoutFrame(.recents, button: plus, menu: menu, count: 4, vertical: false, opensUp: true)
+        #expect(recents.size == CGSize(width: 194, height: 56))
+        #expect(recents.maxX - 6 == plus.maxX && recents.maxY == plus.minY - 4, "its last item sits over the +")
+        // Mirrored for a left-handed writer, the + is at the other end and the row runs the other way.
+        let mirrored = InkMenuView.popoutFrame(.recents, button: CGRect(x: 8, y: 8, width: 44, height: 44), menu: menu,
+                                               count: 4, vertical: false, opensUp: false)
+        #expect(mirrored.minX == 2 && mirrored.minY == 56)
+
+        // Upright beside a left island: the widths drop outward from the far column, the recents over it from the +.
+        let upright = CGRect(x: 0, y: 0, width: 112, height: 340)
+        let farColumn = CGRect(x: 60, y: 8, width: 44, height: 44)
+        let side = InkMenuView.popoutFrame(.width, button: farColumn, menu: upright, count: 4, vertical: true, opensUp: false)
+        #expect(side.minX == farColumn.maxX + 4 && side.minY == farColumn.minY - 6)
+        let uprightPlus = CGRect(x: 8, y: 288, width: 44, height: 44)
+        let row = InkMenuView.popoutFrame(.recents, button: uprightPlus, menu: upright, count: 2, vertical: true, opensUp: false)
+        #expect(row.minX == uprightPlus.maxX + 4 && row.midY == uprightPlus.midY && row.width == 2 * 44 + 2 + 12)
+    }
+
+    @Test func aFingerSlidingOverTheRecentInksFindsTheOneUnderIt() {
+        let frames = ["recent-color-teal": CGRect(x: 100, y: 10, width: 44, height: 44),
+                      InkMenuView.recentPickerID: CGRect(x: 146, y: 10, width: 44, height: 44)]
+        #expect(InkMenuView.recentSlot(at: CGPoint(x: 120, y: 30), frames: frames) == "recent-color-teal")
+        #expect(InkMenuView.recentSlot(at: CGPoint(x: 160, y: 50), frames: frames) == InkMenuView.recentPickerID)
+        #expect(InkMenuView.recentSlot(at: CGPoint(x: 120, y: 90), frames: frames) == nil, "below the row picks nothing")
     }
 
     @Test func menuScrollsOnlyWhenItsItemsOverflow() {
