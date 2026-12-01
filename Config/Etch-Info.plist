@@ -16,6 +16,44 @@
 				<string>com.adobe.pdf</string>
 			</array>
 		</dict>
+		<dict>
+			<key>CFBundleTypeName</key>
+			<string>Etch Notebook</string>
+			<key>CFBundleTypeRole</key>
+			<string>Editor</string>
+			<key>LSHandlerRank</key>
+			<string>Owner</string>
+			<key>LSItemContentTypes</key>
+			<array>
+				<string>com.cadenwarren.etch.notebook</string>
+			</array>
+		</dict>
+	</array>
+	<!-- One whole notebook in one file (Etch/Services/EtchNotebookFile.swift). -->
+	<key>UTExportedTypeDeclarations</key>
+	<array>
+		<dict>
+			<key>UTTypeIdentifier</key>
+			<string>com.cadenwarren.etch.notebook</string>
+			<key>UTTypeDescription</key>
+			<string>Etch Notebook</string>
+			<key>UTTypeConformsTo</key>
+			<array>
+				<string>public.data</string>
+				<string>public.content</string>
+			</array>
+			<key>UTTypeTagSpecification</key>
+			<dict>
+				<key>public.filename-extension</key>
+				<array>
+					<string>etch</string>
+				</array>
+				<key>public.mime-type</key>
+				<array>
+					<string>application/x-etch-notebook</string>
+				</array>
+			</dict>
+		</dict>
 	</array>
 	<key>EtchSyncURL</key>
 	<string>https://etch-sync.bearhug-api.workers.dev</string>

@@ -355,8 +355,9 @@ final class EtchUITests: XCTestCase {
         XCTAssertFalse(app.staticTexts["Recent"].exists)
         XCTAssertEqual(app.buttons["switcher-new-notebook"].label, "New notebook")
         XCTAssertFalse(app.buttons["switcher-back"].exists, "the front of the index has no crumb")
-        XCTAssertTrue(app.buttons["switcher-import-pdf"].exists)
-        XCTAssertTrue(app.buttons["switcher-new-folder"].exists)
+        XCTAssertTrue(app.buttons["switcher-import"].exists)
+        XCTAssertTrue(app.buttons["switcher-share"].exists)
+        XCTAssertTrue(app.buttons["switcher-new-folder"].exists, "+ section, on the sections line")
 
         // The corner stays above the index, so the same corner closes it.
         let dogEar = app.buttons["binder-dog-ear"]
@@ -1545,8 +1546,9 @@ final class EtchUITests: XCTestCase {
         keepScreenshot(of: app, named: "Etch Long Index Landscape")
         let rows = app.buttons.matching(identifier: "switcher-folder")
         XCTAssertTrue(rows.allElementsBoundByIndex.contains { !$0.isHittable }, "the list is long enough here to scroll")
-        // Rows past the list's edge are clipped; the one cut by the edge may reach below it, but no row sits in the footer.
-        let overlapping = rows.allElementsBoundByIndex.filter { $0.isHittable && $0.frame.midY > footerTop }
+        // Rows past the list's edge are clipped; the one cut by the edge may reach below it (its middle can fall in the
+        // gap above the footer, where nothing covers it, so it still counts as hittable), but no row starts in the footer.
+        let overlapping = rows.allElementsBoundByIndex.filter { $0.isHittable && $0.frame.minY >= footerTop }
         XCTAssertTrue(overlapping.isEmpty, "rows over the footer: \(overlapping.map(\.label))")
         XCTAssertLessThan(settings.frame.maxY, app.windows.firstMatch.frame.maxY, "the footer is on screen")
         settings.tap()
@@ -1560,8 +1562,8 @@ final class EtchUITests: XCTestCase {
         let app = launchApp()
         openIndex(in: app)
         let settingsButton = app.buttons["switcher-settings"]
-        XCTAssertTrue(settingsButton.exists, "settings sits beside import pdf and new section")
-        XCTAssertEqual(settingsButton.frame.midY, app.buttons["switcher-new-folder"].frame.midY, accuracy: 2, "on the same footer line")
+        XCTAssertTrue(settingsButton.exists, "settings sits beside import and share")
+        XCTAssertEqual(settingsButton.frame.midY, app.buttons["switcher-share"].frame.midY, accuracy: 2, "on the same footer line")
         keepScreenshot(of: app, named: "Etch Index Footer Settings")
         settingsButton.tap()
 

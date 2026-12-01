@@ -148,6 +148,7 @@ final class AppStore: ObservableObject {
             await seedPerformanceNotebookIfRequested()
             await seedCanvasNotebookIfRequested()
             offerSampleImportIfRequested()
+            offerSampleNotebookFileIfRequested()
             #endif
         } catch {
             libraryLoadFailed = true
@@ -648,6 +649,31 @@ final class AppStore: ObservableObject {
             preparePDFImport(url, ownsFile: true)
         } catch {
             logger.error("Could not write the sample PDF: \(String(reflecting: error), privacy: .public)")
+        }
+    }
+
+    // -EtchSampleNotebookFile YES hands the app a two-page "Field Notes.etch" with ink, filed under "Lab", the way
+    // Files would, so UI tests can drive a notebook file's import.
+    private func offerSampleNotebookFileIfRequested() {
+        guard UserDefaults.standard.bool(forKey: "EtchSampleNotebookFile") else { return }
+        let inbox = FileManager.default.temporaryDirectory.appendingPathComponent("Inbox", isDirectory: true)
+        let url = inbox.appendingPathComponent("Field Notes.etch")
+        var notebook = Notebook.make(name: "Field Notes", paper: .ruled)
+        notebook.pages.append(.make(order: 1, paper: .grid))
+        let section = EtchNotebookManifest.Section(id: UUID(), name: "Lab", path: "Lab")
+        notebook.folderID = section.id
+        let ink = PKDrawing(strokes: InkGestureSynthesizer.handwriting("field", origin: CGPoint(x: 120, y: 160)))
+        do {
+            try FileManager.default.createDirectory(at: inbox, withIntermediateDirectories: true)
+            let manifest = EtchNotebookManifest(exportedAt: .now, appVersion: nil, notebook: notebook, section: section)
+            let data = try EtchNotebookFile.encode([
+                .init(name: EtchNotebookFile.manifestName, data: try EtchNotebookFile.encoder().encode(manifest)),
+                .init(name: EtchNotebookFile.drawingName(notebook.pages[0].id), data: ink.dataRepresentation()),
+            ])
+            try data.write(to: url, options: .atomic)
+            openIncomingFile(url)
+        } catch {
+            logger.error("Could not write the sample notebook file: \(String(reflecting: error), privacy: .public)")
         }
     }
 
@@ -1515,6 +1541,95 @@ final class AppStore: ObservableObject {
             await persistLibrary(operation: "import image \(url.lastPathComponent)")
             return page.id
         } catch {
+            report("Could not import \(url.lastPathComponent)", error)
+            return nil
+        }
+    }
+
+    // MARK: Etch notebook files (.etch)
+
+    // A file another app handed over (Safari, Files, AirDrop): a copy in Documents/Inbox, which is ours to remove.
+    func openIncomingFile(_ url: URL) {
+        let ownsFile = url.pathComponents.contains("Inbox")
+        guard url.pathExtension.lowercased() == EtchNotebookFile.fileExtension else {
+            preparePDFImport(url, ownsFile: ownsFile)
+            return
+        }
+        Task {
+            guard let id = await importEtchNotebook(from: url, ownsFile: ownsFile) else { return }
+            await openNotebook(id: id)
+        }
+    }
+
+    // The notebook's entries as its files stand now: ink still waiting is written first.
+    func etchNotebookEntries(for notebookID: UUID) async throws -> (notebook: Notebook, entries: [EtchNotebookFile.Entry]) {
+        await saveUnsavedDrawings(reason: "packing notebook \(notebookID.uuidString) into a file")
+        guard let notebook = library.notebooks.first(where: { $0.id == notebookID }) else {
+            throw RepositoryError.missingNotebook(notebookID)
+        }
+        let manifest = EtchNotebookTransfer.manifest(for: notebook, in: library)
+        let repository = repository
+        let entries = try await EtchNotebookTransfer.entries(
+            manifest: manifest,
+            drawing: { try await repository.loadDrawing(notebookID: notebookID, pageID: $0) },
+            asset: { try await repository.loadAsset(notebookID: notebookID, filename: $0) }
+        )
+        return (notebook, entries)
+    }
+
+    // Brings a .etch file in as a new notebook, never over one that's here: one whose id is in the binder, in
+    // Recently Deleted or still on disk gets new ids. Returns its id, or nil after telling the writer why not.
+    @discardableResult
+    func importEtchNotebook(from url: URL, ownsFile: Bool = false) async -> UUID? {
+        logger.info("Importing notebook file \(url.lastPathComponent, privacy: .public), owned copy \(ownsFile)")
+        EventLog.shared.record("import.etch.start", ["file": url.lastPathComponent, "owned": ownsFile])
+        let didAccess = url.startAccessingSecurityScopedResource()
+        defer {
+            if didAccess { url.stopAccessingSecurityScopedResource() }
+            if ownsFile { removeHandedOverFile(url) }
+        }
+        guard !libraryLoadFailed else {
+            logger.error("Not importing \(url.lastPathComponent, privacy: .public): the library failed to load")
+            presentedError = AppError(title: "Library not saved", message: "Your library couldn't be read, so nothing can be added to it. Restart Etch to try reading it again.")
+            return nil
+        }
+        var writtenID: UUID?
+        do {
+            let entries = try await Task.detached(priority: .userInitiated) {
+                try EtchNotebookFile.decode(Data(contentsOf: url, options: .mappedIfSafe))
+            }.value
+            let sourceID = try EtchNotebookTransfer.readManifest(entries).notebook.id
+            let onDisk = await repository.hasNotebookFiles(id: sourceID)
+            let taken = onDisk || library.notebooks.contains { $0.id == sourceID }
+                || recentlyDeleted.contains { $0.notebook.id == sourceID }
+            let snapshot = library
+            let restored = try await Task.detached(priority: .userInitiated) {
+                try EtchNotebookTransfer.restore(entries, keepIDs: !taken, library: snapshot)
+            }.value
+            let notebook = restored.notebook
+            writtenID = notebook.id
+            for (filename, data) in restored.assets {
+                try await repository.writeAsset(data, filename: filename, notebookID: notebook.id)
+            }
+            for (pageID, data) in restored.drawings {
+                try await repository.saveDrawing(data, notebookID: notebook.id, pageID: pageID)
+            }
+            // Sync can add notebooks while the files are written; the id is checked again before it's recorded.
+            guard !library.notebooks.contains(where: { $0.id == notebook.id }) else {
+                throw RepositoryError.importFailed(url, CocoaError(.fileWriteFileExists))
+            }
+            var placed = notebook
+            if let folderID = placed.folderID, !library.folders.contains(where: { $0.id == folderID }) { placed.folderID = nil }
+            library.notebooks.append(placed)
+            logger.info("Imported notebook file \(url.lastPathComponent, privacy: .public) as \(placed.id.uuidString, privacy: .public) \(placed.name, privacy: .public) in \(placed.folderID?.uuidString ?? "Loose sheets", privacy: .public)")
+            EventLog.shared.record("import.etch.done", ["notebook": placed.id.uuidString, "pages": placed.pages.count,
+                                                        "newIDs": !restored.keptIDs, "section": placed.folderID != nil])
+            await persistLibrary(operation: "import notebook file \(url.lastPathComponent)")
+            return placed.id
+        } catch {
+            if let writtenID, !library.notebooks.contains(where: { $0.id == writtenID }) {
+                await repository.discardUnrecordedNotebookFiles(id: writtenID)
+            }
             report("Could not import \(url.lastPathComponent)", error)
             return nil
         }

@@ -19,7 +19,6 @@ struct NotebookEditorView: View {
     @StateObject private var sessionBox: Unwatched<InkGestureSession>
     // Writing live with whoever else is in the notebook: the people it's shared with, or this account's other devices.
     @StateObject private var liveWriting = LiveWriting()
-    @State private var sharingNotebook: Notebook?
     @State private var phoneMode: PhoneEditorMode = .read
     @State private var phoneText = ""
     // The typed block the composer is rewriting, when it was opened from Edit.
@@ -364,14 +363,6 @@ struct NotebookEditorView: View {
             Alert(title: Text(error.title), message: Text(error.message), dismissButton: .default(Text("OK")))
         }
         .modifier(TypingAlert(session: session))
-        .sheet(item: $sharingNotebook) { notebook in
-            if let api = SyncController.current?.shared?.api {
-                ShareNotebookSheet(notebook: notebook, api: api) { anyone in
-                    await store.setNotebookShared(notebook.id, anyone)
-                    if anyone { startLiveWriting() } else { liveWriting.stop() }
-                }
-            }
-        }
         // Only live writing reconnects here. Leaving the foreground is the store's suspend save, which runs this
         // editor's settle and flush inside its background time (configureSession).
         .onChange(of: scenePhase) { _, phase in
@@ -489,26 +480,12 @@ struct NotebookEditorView: View {
         showStatus("Drag it where you want it")
     }
 
-    // Who's here and the share button: shown for a shared notebook, and for one's own when signed in to sync.
+    // Who's here, for a notebook written in live. Sharing it is in the index's footer, not beside the dog-ear.
     @ViewBuilder
     private var livePresence: some View {
         if let live = liveWriting.live {
-            LivePresenceBar(live: live, role: liveWriting.role, onShare: liveWriting.role == nil ? { sharingNotebook = notebook } : nil)
-        } else if canShare {
-            Button { sharingNotebook = notebook } label: {
-                GraphiteIcon(.share, size: 22, ink: .graphiteSoft, seed: "editor-share")
-                    .frame(width: 44, height: 44)
-                    .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel("Share notebook")
-            .accessibilityIdentifier("editor-share")
+            LivePresenceBar(live: live, role: liveWriting.role)
         }
-    }
-
-    private var canShare: Bool {
-        guard let notebook, notebook.sharedFrom == nil, !notebook.isQuickNote else { return false }
-        return SyncController.current?.account?.session != nil && SyncController.current?.shared != nil
     }
 
     private func startLiveWriting() {

@@ -280,11 +280,10 @@ struct PeerBadge: View {
     }
 }
 
-// Who's in the notebook, and the way to share it, in the page's top corner beside the dog-ear.
+// Who's in the notebook, in the page's top corner beside the dog-ear. Sharing it is in the index's footer.
 struct LivePresenceBar: View {
     @ObservedObject var live: LiveSession
     let role: ShareRole?
-    let onShare: (() -> Void)?
 
     var body: some View {
         HStack(spacing: -6) {
@@ -294,16 +293,6 @@ struct LivePresenceBar: View {
             }
             statusChip
                 .padding(.leading, live.peers.isEmpty ? 0 : 12)
-            if let onShare {
-                Button(action: onShare) {
-                    GraphiteIcon(.share, size: 22, ink: .graphiteSoft, seed: "live-share")
-                        .frame(width: 44, height: 44)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel("Share notebook")
-                .accessibilityIdentifier("live-share")
-            }
         }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("live-presence")

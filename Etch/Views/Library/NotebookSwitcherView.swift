@@ -24,7 +24,10 @@ struct NotebookSwitcherView: View {
     @State private var place: BinderIndex.Place = .front
     @State private var highlighted: String?
     @State private var sheet: SwitcherSheet?
-    @State private var importingPDF = false
+    @State private var importing = false
+    @State private var shareMenuOpen = false
+    // What the share menu is making ("pdf", "etch"); the menu shows it and takes no second tap until it's done.
+    @State private var preparingShare: String?
     @State private var notebookToDelete: Notebook?
     @State private var notebookToLeave: Notebook?
     @State private var folderToDelete: NotebookFolder?
@@ -32,6 +35,8 @@ struct NotebookSwitcherView: View {
     @FocusState private var searchFocused: Bool
     // Not observed: it only remembers the last answer so a render that changed nothing in it doesn't sort again.
     @State private var index = BinderIndexCache()
+    // A PDF goes on to the folder question; an Etch notebook (.etch) is restored whole.
+    static let importTypes: [UTType] = [.pdf, .etchNotebook]
     private let logger = Logger(subsystem: "com.cadenwarren.etch", category: "notebook-switcher")
 
     private var groups: [BinderIndex.Group] {
@@ -45,7 +50,7 @@ struct NotebookSwitcherView: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 4) {
                     ForEach(groups) { group in
-                        if let title = group.title { groupHeading(title) }
+                        if let title = group.title { groupHeading(title, addsSection: title == "Sections" && place == .front && query.isEmpty) }
                         ForEach(group.rows) { row in rowView(row) }
                     }
                 }
@@ -65,6 +70,9 @@ struct NotebookSwitcherView: View {
             .padding(.horizontal, -8)
             footer
         }
+        .overlayPreferenceValue(ShareButtonBounds.self) { anchor in
+            if shareMenuOpen, let anchor { shareMenuLayer(anchor) }
+        }
         // The iPhone's index spans its screen.
         .frame(width: EtchDevice.isPhone ? nil : 500)
         .frame(maxWidth: EtchDevice.isPhone ? .infinity : nil)
@@ -82,15 +90,23 @@ struct NotebookSwitcherView: View {
         .sheet(item: $sheet, content: sheetContent)
         // A sheet takes over typing; the keyboard shouldn't come back up over the index when it closes.
         .onChange(of: sheet?.id) { _, presented in if presented != nil { searchFocused = false } }
-        .fileImporter(isPresented: $importingPDF, allowedContentTypes: [.pdf]) { result in
+        // One picker for both: a PDF goes on to the folder question, an Etch notebook comes back whole and opens.
+        .fileImporter(isPresented: $importing, allowedContentTypes: Self.importTypes) { result in
             switch result {
             case .success(let url):
                 logger.info("Importing \(url.lastPathComponent, privacy: .public) from the switcher")
                 onClose()
-                store.preparePDFImport(url, ownsFile: false)
+                if url.pathExtension.lowercased() == EtchNotebookFile.fileExtension {
+                    Task {
+                        guard let id = await store.importEtchNotebook(from: url) else { return }
+                        onSwitch(id)
+                    }
+                } else {
+                    store.preparePDFImport(url, ownsFile: false)
+                }
             case .failure(let error):
-                logger.error("PDF picker failed: \(String(reflecting: error), privacy: .public)")
-                store.presentedError = AppError(title: "PDF import failed", message: error.localizedDescription)
+                logger.error("Import picker failed: \(String(reflecting: error), privacy: .public)")
+                store.presentedError = AppError(title: "Import failed", message: error.localizedDescription)
             }
         }
         .confirmationDialog(
@@ -173,8 +189,10 @@ struct NotebookSwitcherView: View {
         }
     }
 
-    private func groupHeading(_ title: String) -> some View {
-        HStack(spacing: 10) {
+    // The sections line ends in "+ section", which makes one where the sections are listed.
+    @ViewBuilder
+    private func groupHeading(_ title: String, addsSection: Bool = false) -> some View {
+        let heading = HStack(spacing: 10) {
             Text(title.lowercased())
                 .font(.graphiteSmall)
                 .foregroundStyle(GraphitePalette.graphiteSoft)
@@ -182,11 +200,43 @@ struct NotebookSwitcherView: View {
             SketchLine(seed: "heading-\(title)", lineWidth: 0.8, ink: .faint, roughness: 0.3)
                 .frame(height: 6)
         }
-        .padding(.horizontal, 6)
-        .padding(.top, 10)
-        .accessibilityElement()
-        .accessibilityLabel(title)
-        .accessibilityAddTraits(.isHeader)
+        if addsSection {
+            HStack(spacing: 6) {
+                heading
+                    .accessibilityElement()
+                    .accessibilityLabel(title)
+                    .accessibilityAddTraits(.isHeader)
+                newSectionButton
+            }
+            .padding(.leading, 6)
+            .padding(.top, 2)
+        } else {
+            heading
+                .padding(.horizontal, 6)
+                .padding(.top, 10)
+                .accessibilityElement()
+                .accessibilityLabel(title)
+                .accessibilityAddTraits(.isHeader)
+        }
+    }
+
+    private var newSectionButton: some View {
+        Button { sheet = .newFolder } label: {
+            HStack(spacing: 3) {
+                GraphiteIcon(.plus, size: 15, ink: .graphiteSoft, seed: "heading-new-section")
+                    .frame(width: 16, height: 16)
+                Text("section")
+                    .font(Font.graphiteLabel(size: 15))
+                    .foregroundStyle(GraphitePalette.graphiteSoft)
+                    .fixedSize()
+            }
+            .padding(.horizontal, 6)
+            .frame(minHeight: 40)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("New section")
+        .accessibilityIdentifier("switcher-new-folder")
     }
 
     private var crumb: some View {
@@ -214,8 +264,9 @@ struct NotebookSwitcherView: View {
 
     private var footer: some View {
         HStack(spacing: 4) {
-            footerButton(EtchDevice.isPhone ? "pdf" : "import pdf", icon: .importPage, id: "switcher-import-pdf") { importingPDF = true }
-            footerButton(EtchDevice.isPhone ? "section" : "new section", icon: .newFolder, id: "switcher-new-folder") { sheet = .newFolder }
+            footerButton("import", icon: .importPage, id: "switcher-import", value: "PDF or Etch notebook") { importing = true }
+            footerButton("share", icon: .share, id: "switcher-share", value: shareMenuOpen ? "open" : nil) { toggleShareMenu() }
+                .anchorPreference(key: ShareButtonBounds.self, value: .bounds) { $0 }
             footerButton("settings", icon: .settings, id: "switcher-settings") { sheet = .settings }
             // In simulated first use (2026-11-23) everyone looking for help looked here, under the title.
             footerButton("help", icon: .more, id: "switcher-help") { sheet = .help }
@@ -237,7 +288,8 @@ struct NotebookSwitcherView: View {
         }
     }
 
-    private func footerButton(_ title: String, icon: GraphiteIconName, id: String, action: @escaping () -> Void) -> some View {
+    private func footerButton(_ title: String, icon: GraphiteIconName, id: String, value: String? = nil,
+                              action: @escaping () -> Void) -> some View {
         Button(action: action) {
             // Four across a phone's card only fit with the word under the icon, as the selection bar captions do.
             let layout = EtchDevice.isPhone ? AnyLayout(VStackLayout(spacing: 1)) : AnyLayout(HStackLayout(spacing: 6))
@@ -253,6 +305,88 @@ struct NotebookSwitcherView: View {
         }
         .buttonStyle(.plain)
         .accessibilityIdentifier(id)
+        .accessibilityValue(value ?? "")
+    }
+
+    // MARK: Share menu
+
+    private var currentNotebook: Notebook? {
+        store.library.notebooks.first { $0.id == currentNotebookID }
+    }
+
+    // Sharing with people goes through the sync account, and only for one's own notebook.
+    private var canShareWithPeople: Bool {
+        guard let notebook = currentNotebook, notebook.sharedFrom == nil, !notebook.isQuickNote else { return false }
+        return SyncController.current?.account?.session != nil && SyncController.current?.shared != nil
+    }
+
+    // Over the index, above the footer's share button; a tap anywhere else on the sheet puts it away.
+    private func shareMenuLayer(_ anchor: Anchor<CGRect>) -> some View {
+        GeometryReader { proxy in
+            let button = proxy[anchor]
+            ZStack(alignment: .bottomLeading) {
+                Color.clear
+                    .contentShape(Rectangle())
+                    .onTapGesture { closeShareMenu() }
+                    .accessibilityHidden(true)
+                shareMenu
+                    .padding(.leading, max(0, min(button.minX - 6, proxy.size.width - Self.shareMenuWidth)))
+                    .padding(.bottom, max(0, proxy.size.height - button.minY + 6))
+                    .transition(.graphiteSketch(from: .bottom, seed: "share-menu"))
+            }
+            .frame(width: proxy.size.width, height: proxy.size.height, alignment: .bottomLeading)
+        }
+    }
+
+    private static let shareMenuWidth: CGFloat = 250
+
+    private var shareMenu: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            Text(currentNotebook?.name ?? "")
+                .font(.graphiteSmall)
+                .foregroundStyle(GraphitePalette.faint)
+                .lineLimit(1)
+                .truncationMode(.middle)
+                .padding(.horizontal, 12)
+                .padding(.top, 8)
+                .padding(.bottom, 2)
+            shareMenuItem("share as pdf", icon: .share, id: "share-menu-pdf", busy: preparingShare == "pdf") { sharePDF() }
+            shareMenuItem("export pdf…", icon: .pdf, id: "share-menu-export-pdf") { exportPDF() }
+            shareMenuItem("export etch notebook", icon: .notebooks, id: "share-menu-etch", busy: preparingShare == "etch") { shareEtchFile() }
+            if canShareWithPeople {
+                SketchLine(seed: "share-menu-rule", lineWidth: 0.8, ink: .faint, roughness: 0.3)
+                    .frame(height: 6)
+                    .padding(.horizontal, 12)
+                    .accessibilityHidden(true)
+                shareMenuItem("share with people…", icon: .sync, id: "share-menu-people") { shareWithPeople() }
+            }
+        }
+        .padding(.vertical, 6)
+        .frame(width: Self.shareMenuWidth, alignment: .leading)
+        .etchFloating(RoundedRectangle(cornerRadius: EtchTheme.Radius.card, style: .continuous), seed: "share-menu")
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("switcher-share-menu")
+    }
+
+    private func shareMenuItem(_ title: String, icon: GraphiteIconName, id: String, busy: Bool = false,
+                               action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack(spacing: 10) {
+                GraphiteIcon(icon, size: 22, ink: .graphiteSoft, seed: "share-menu-\(id)")
+                    .frame(width: 26, height: 26)
+                Text(busy ? "preparing…" : title)
+                    .font(Font.graphiteLabel(size: 17))
+                    .foregroundStyle(busy ? GraphitePalette.faint : GraphitePalette.graphite)
+                    .lineLimit(1)
+                Spacer(minLength: 0)
+            }
+            .padding(.horizontal, 12)
+            .frame(minHeight: 44)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .disabled(preparingShare != nil)
+        .accessibilityIdentifier(id)
     }
 
     @ViewBuilder
@@ -265,6 +399,13 @@ struct NotebookSwitcherView: View {
                 open(notebook)
             }
             .accessibilityIdentifier("switcher-quick-notes")
+        case .current(let notebook):
+            rowButton(row, title: notebook.name, detail: "current book", icon: icon(for: notebook), isCurrent: true,
+                      isHighlighted: isHighlighted, ink: store.library.ink(forFolder: notebook.folderID)) {
+                open(notebook)
+            }
+            .accessibilityIdentifier("switcher-current-book")
+            .accessibilityLabel("Current book, \(notebook.name)")
         case .notebook(let notebook):
             rowButton(row, title: notebook.name, detail: detail(for: notebook),
                       icon: icon(for: notebook), isCurrent: notebook.id == currentNotebookID, isHighlighted: isHighlighted,
@@ -477,6 +618,8 @@ struct NotebookSwitcherView: View {
             if let api = SyncController.current?.shared?.api {
                 ShareNotebookSheet(notebook: notebook, api: api) { anyone in await store.setNotebookShared(notebook.id, anyone) }
             }
+        case .shareFile(let url):
+            ShareSheet(items: [url])
         case .export(let notebook):
             NotebookExportSheet(
                 notebook: notebook,
@@ -550,6 +693,73 @@ struct NotebookSwitcherView: View {
         Task { await store.moveNotebook(id: notebook.id, to: folderID) }
     }
 
+    private func toggleShareMenu() {
+        guard preparingShare == nil else { return }
+        logger.debug("Share menu \(shareMenuOpen ? "closed" : "opened", privacy: .public) for \(currentNotebookID.uuidString, privacy: .public)")
+        withAnimation(reduceMotion ? nil : .snappy(duration: 0.16)) { shareMenuOpen.toggle() }
+    }
+
+    private func closeShareMenu() {
+        guard preparingShare == nil else { return }
+        withAnimation(reduceMotion ? nil : .snappy(duration: 0.16)) { shareMenuOpen = false }
+    }
+
+    // The whole notebook as a PDF, straight to the share sheet; "export pdf…" is where pages and PNG are chosen.
+    private func sharePDF() {
+        prepareShare("pdf", failure: "PDF export failed") {
+            guard let notebook = store.library.notebooks.first(where: { $0.id == currentNotebookID }) else {
+                throw RepositoryError.missingNotebook(currentNotebookID)
+            }
+            return try await ExportService.notebookPDF(notebook: notebook, store: store)
+        }
+    }
+
+    private func shareEtchFile() {
+        prepareShare("etch", failure: "Notebook export failed") {
+            try await ExportService.notebookFile(notebookID: currentNotebookID, store: store)
+        }
+    }
+
+    private func exportPDF() {
+        guard let notebook = currentNotebook else { return }
+        logger.info("Export sheet for \(notebook.id.uuidString, privacy: .public) from the share menu")
+        shareMenuOpen = false
+        sheet = .export(notebook)
+    }
+
+    private func shareWithPeople() {
+        guard let notebook = currentNotebook else { return }
+        logger.info("Sharing \(notebook.id.uuidString, privacy: .public) with people from the share menu")
+        shareMenuOpen = false
+        sheet = .share(notebook)
+    }
+
+    // Saves the open notebook's ink first, so the file matches the page.
+    private func prepareShare(_ kind: String, failure title: String, make: @escaping () async throws -> URL) {
+        guard preparingShare == nil else { return }
+        preparingShare = kind
+        let notebookID = currentNotebookID
+        logger.info("Preparing \(kind, privacy: .public) of \(notebookID.uuidString, privacy: .public) to share")
+        EventLog.shared.record("share.\(kind).start", ["notebook": notebookID.uuidString])
+        Task {
+            await prepareExport()
+            do {
+                let url = try await make()
+                logger.info("Sharing \(url.lastPathComponent, privacy: .public)")
+                EventLog.shared.record("share.\(kind).ready", ["notebook": notebookID.uuidString, "file": url.lastPathComponent])
+                preparingShare = nil
+                shareMenuOpen = false
+                sheet = .shareFile(url)
+            } catch {
+                logger.error("Preparing \(kind, privacy: .public) of \(notebookID.uuidString, privacy: .public) failed: \(String(reflecting: error), privacy: .public)")
+                EventLog.shared.record("error", ["title": title, "message": error.localizedDescription])
+                preparingShare = nil
+                shareMenuOpen = false
+                store.presentedError = AppError(title: title, message: error.localizedDescription)
+            }
+        }
+    }
+
     private func moveHighlight(by step: Int) {
         let rows = BinderIndex.choosable(groups)
         guard !rows.isEmpty else { return }
@@ -560,7 +770,7 @@ struct NotebookSwitcherView: View {
     private func chooseHighlighted() {
         guard let row = BinderIndex.choosable(groups).first(where: { $0.id == highlighted }) else { return }
         switch row {
-        case .quickNotes(let notebook), .notebook(let notebook): open(notebook)
+        case .quickNotes(let notebook), .current(let notebook), .notebook(let notebook): open(notebook)
         case .folder(let id, _, _): step(into: id)
         case .newNotebook(let folderID): sheet = .newNotebook(folderID, name: "")
         case .newNamed(let name): sheet = .newNotebook(folderInView, name: name)
@@ -571,7 +781,9 @@ struct NotebookSwitcherView: View {
 
     // Like Arc: the first Escape clears what was typed, then backs out of a section, then closes.
     private func escape() {
-        if !query.isEmpty {
+        if shareMenuOpen {
+            closeShareMenu()
+        } else if !query.isEmpty {
             query = ""
         } else if place != .front {
             place = .front
@@ -611,7 +823,7 @@ struct NotebookSwitcherView: View {
         switch row {
         case .notebook: true
         case .folder(let id, _, _): id != nil
-        case .quickNotes, .newNotebook, .newNamed, .recentlyDeleted, .deleted: false
+        case .quickNotes, .current, .newNotebook, .newNamed, .recentlyDeleted, .deleted: false
         }
     }
 
@@ -621,6 +833,12 @@ struct NotebookSwitcherView: View {
     }
 }
 
+// Where the footer's share button is, so its menu can open just above it.
+private struct ShareButtonBounds: PreferenceKey {
+    static let defaultValue: Anchor<CGRect>? = nil
+    static func reduce(value: inout Anchor<CGRect>?, nextValue: () -> Anchor<CGRect>?) { value = value ?? nextValue() }
+}
+
 private enum SwitcherSheet: Identifiable {
     case newNotebook(UUID?, name: String)
     case newFolder
@@ -628,6 +846,8 @@ private enum SwitcherSheet: Identifiable {
     case renameFolder(NotebookFolder)
     case export(Notebook)
     case share(Notebook)
+    // A file the share menu made, handed to the system share sheet.
+    case shareFile(URL)
     case settings
     case help
 
@@ -639,6 +859,7 @@ private enum SwitcherSheet: Identifiable {
         case .renameFolder(let folder): "rename-folder-\(folder.id.uuidString)"
         case .export(let notebook): "export-\(notebook.id.uuidString)"
         case .share(let notebook): "share-\(notebook.id.uuidString)"
+        case .shareFile(let url): "share-file-\(url.path)"
         case .settings: "settings"
         case .help: "help"
         }

@@ -15,6 +15,8 @@ enum BinderIndex {
 
     enum Row: Equatable, Identifiable {
         case quickNotes(Notebook)
+        // The notebook that's open, under Quick Notes, since Recent leaves it out; not shown while Quick Notes is open.
+        case current(Notebook)
         case notebook(Notebook)
         case folder(id: UUID?, title: String, count: Int)
         case newNotebook(folderID: UUID?)
@@ -26,6 +28,7 @@ enum BinderIndex {
         var id: String {
             switch self {
             case .quickNotes(let notebook): "quick-\(notebook.id.uuidString)"
+            case .current(let notebook): "current-\(notebook.id.uuidString)"
             case .notebook(let notebook): "notebook-\(notebook.id.uuidString)"
             case .folder(let id, _, _): "folder-\(id?.uuidString ?? "loose")"
             case .newNotebook(let folderID): "new-\(folderID?.uuidString ?? "loose")"
@@ -81,9 +84,10 @@ enum BinderIndex {
 
     private static func front(of library: LibrarySnapshot, current: UUID?, deletedCount: Int) -> [Group] {
         var groups: [Group] = []
-        if let quickNotes = library.notebooks.first(where: \.isQuickNote) {
-            groups.append(Group(title: nil, rows: [.quickNotes(quickNotes)]))
-        }
+        var pinned: [Row] = []
+        if let quickNotes = library.notebooks.first(where: \.isQuickNote) { pinned.append(.quickNotes(quickNotes)) }
+        if let open = library.notebooks.first(where: { $0.id == current }), !open.isQuickNote { pinned.append(.current(open)) }
+        if !pinned.isEmpty { groups.append(Group(title: nil, rows: pinned)) }
         let recent = shelf(library)
             .filter { $0.lastOpenedAt != nil && $0.id != current }
             .prefix(recentLimit)
