@@ -8,7 +8,7 @@
     "start": "vite",
     "build": "vite build",
     "preview": "vite preview",
-    "test": "vitest run",
+    "test": "NODE_OPTIONS=--no-experimental-webstorage vitest run",
     "lint": "oxlint",
     "build:pages": "VITE_BASE=${VITE_BASE:-/cse2004-final-project-cifyr/} vite build"
   },
