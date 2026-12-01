@@ -108,7 +108,8 @@ struct InkMathSessionTests {
     @Test func equalsAfterWordsOffersNothing() async throws {
         let harness = GestureHarness(recognizer: DelayedRecognizer(text: "cats", delay: .milliseconds(10)))
         harness.pencil(InkGestureSynthesizer.handwriting("cats=", origin: CGPoint(x: 100, y: 300)))
-        try await Task.sleep(for: .milliseconds(200))
+        // The "=" is marked until its read finds words; a fixed 200 ms could end before a loaded machine read it.
+        await waitUntil { harness.session.proposal == nil }
         #expect(harness.session.proposal == nil)
     }
 }
@@ -191,12 +192,20 @@ enum MathPage {
 // Answers only for the exact strokes it was scripted with, and remembers every set it was asked to read.
 actor ScriptedRecognizer: InkGestureTextRecognizing {
     private let script: [Set<UUID>: String]
+    private let delay: Duration
     private(set) var asked: [Set<UUID>] = []
+    // Reads finished: `asked` counts them as they start, which is before the answer is back.
+    private(set) var answered = 0
 
-    init(_ script: [Set<UUID>: String]) { self.script = script }
+    init(_ script: [Set<UUID>: String], delay: Duration = .zero) {
+        self.script = script
+        self.delay = delay
+    }
 
     func recognizedText(drawing: PKDrawing, strokeIDs: Set<UUID>) async -> String? {
         asked.append(strokeIDs)
+        if delay > .zero { try? await Task.sleep(for: delay) }
+        answered += 1
         return script[strokeIDs]
     }
 }
@@ -245,8 +254,11 @@ struct InkMathSafetyTests {
         await harness.askForAnswer()
     }
 
+    // An answer the writer could put on the page. The "=" marked "Tap to solve", or failed, is a .writeAnswer with no
+    // lines, and confirming it writes nothing: under load the test's tap could land before the read withdrew that
+    // mark, and it was counted as an offer of "".
     private func offered(_ harness: GestureHarness) -> String? {
-        guard case .writeAnswer(let answer, _, _) = harness.session.proposal?.proposal.kind else { return nil }
+        guard case .writeAnswer(let answer, _, _) = harness.session.proposal?.proposal.kind, !answer.isEmpty else { return nil }
         return answer.joined(separator: "\n")
     }
 
@@ -258,7 +270,7 @@ struct InkMathSafetyTests {
         let harness = GestureHarness(recognizer: recognizer)
         harness.drawing = PKDrawing(strokes: lines.prefix(3).flatMap { $0 })
         harness.pencil(lines[3])
-        await harness.askForAnswerExpectingNone(after: { await !recognizer.asked.isEmpty })
+        await harness.askForAnswerExpectingNone(after: { await recognizer.answered >= 1 })
         #expect(await recognizer.asked == [expressionIDs], "the whole last line is read, and only it")
         #expect(offered(harness) == nil)
     }
@@ -321,9 +333,32 @@ struct InkMathSafetyTests {
         ])
         let harness = GestureHarness(recognizer: recognizer)
         harness.pencil(fraction.all)
-        await harness.askForAnswerExpectingNone(after: { await recognizer.asked.count >= 2 })
+        await harness.askForAnswerExpectingNone(after: { await recognizer.answered >= 2 })
         #expect(await recognizer.asked.count == 2, "numerator and denominator are read separately")
         #expect(offered(harness) == nil)
+    }
+
+    // The timing a loaded machine gave (full run on 7122ded): the "=" tapped and solved while the misread fraction was
+    // still being read. The read's rejection must still leave nothing to write, however late it lands.
+    @Test func aTapDuringTheReadOfAMisreadFractionWritesNothing() async {
+        let fraction = MathPage.fraction("32+41", over: "16")
+        let recognizer = ScriptedRecognizer([
+            Set(fraction.numerator.map(\.id)): "2+41",
+            Set(fraction.denominator.map(\.id)): "16"
+        ], delay: .milliseconds(150))
+        let harness = GestureHarness(recognizer: recognizer)
+        harness.pencil(fraction.all)
+        await waitUntil { await !recognizer.asked.isEmpty }
+        #expect(await recognizer.answered == 0, "the read is still out")
+        #expect(harness.session.proposal?.mathStage == .offered)
+        let before = harness.drawing.strokes.count
+        await harness.solveOfferedEquals()
+        #expect(harness.session.proposal?.mathStage == .working)
+        await waitUntil { harness.session.proposal?.mathStage != .working }
+        #expect(await recognizer.answered == 2)
+        #expect(offered(harness) == nil, "stage \(String(describing: harness.session.proposal?.mathStage))")
+        await harness.session.confirmProposal()
+        #expect(harness.drawing.strokes.count == before, "nothing written")
     }
 
     // The synthesized 4 reads as a 9 ("32+41" comes back "32+97"), so this 73 is written as 23+50.
