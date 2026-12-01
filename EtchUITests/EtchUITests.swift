@@ -726,6 +726,24 @@ final class EtchUITests: XCTestCase {
     }
 
     @MainActor
+    func testCopyTapsAsInkAndHoldSlidesToImage() throws {
+        XCUIDevice.shared.orientation = .portrait
+        let app = launchApp(syntheticGesture: "@square")
+        let workspace = app.otherElements["notebook-pages-workspace"]
+        XCTAssertTrue(waitForValue(containing: "1 strokes", of: workspace, timeout: 8))
+        workspace.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+        let copy = app.buttons["selection-copy"]
+        XCTAssertTrue(copy.waitForExistence(timeout: 3))
+        XCTAssertEqual(copy.label, "Copy as ink")
+        copy.tap()
+        XCTAssertTrue(app.staticTexts["Copied"].waitForExistence(timeout: 3), "a tap copies the ink")
+
+        pickFromSelectionFan(1, of: 2, button: "selection-copy", in: app)
+        XCTAssertTrue(app.staticTexts["Copied"].waitForExistence(timeout: 5), "sliding to image copies a picture")
+        XCTAssertFalse(app.descendants(matching: .any)["selection-fan-copyImage"].exists, "the fan closes")
+    }
+
+    @MainActor
     func testFirstLaunchAsksForTheWritingHandAndMovesTheRail() throws {
         XCUIDevice.shared.orientation = .portrait
         let app = launchApp(writingHand: nil)
@@ -1781,8 +1799,8 @@ final class EtchUITests: XCTestCase {
 
     // Presses the selection bar's fan button, slides to option `index` of the `count` fanned upward, and lets go.
     @MainActor
-    private func pickFromSelectionFan(_ index: Int, of count: Int = 3, in app: XCUIApplication) {
-        let button = app.buttons["selection-fan-button"]
+    private func pickFromSelectionFan(_ index: Int, of count: Int = 3, button identifier: String = "selection-fan-button", in app: XCUIApplication) {
+        let button = app.buttons[identifier]
         XCTAssertTrue(button.waitForExistence(timeout: 3), "the selection bar's fan button")
         // As IslandInkFan lays them out: spaced pi / 5.5 apart, centred on straight up.
         let spacing = Double.pi / 5.5

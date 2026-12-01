@@ -166,6 +166,8 @@ struct InkGestureOverlay: View {
                                 case .duplicate: session.duplicateSelection()
                                 case .picture: if let adopted = session.selection { onCapture(adopted) }
                                 case .share: if let adopted = session.selection { onShare(adopted) }
+                                case .copyInk: session.copySelection()
+                                case .copyImage: if let adopted = session.selection { onCopyPicture(adopted) }
                                 }
                             }
                         },
@@ -174,6 +176,7 @@ struct InkGestureOverlay: View {
                         fill: fillable.map { target in (target.ink, { ink in act { session.fillSelection(with: ink) } }) },
                         // Room above for the fan's captions, or it opens below.
                         fansDown: position.y - SelectionActionBar.height / 2 < 150,
+                        copyChoices: session.selection?.strokeIDs.isEmpty == false,
                         onEdit: typed.flatMap { block in onEditTyped.map { edit in { edit(block) } } }
                     )
                     .graphiteSketchIn(from: .top, seed: "selection-palette")
