@@ -63,6 +63,25 @@ struct ImageCommandTests {
         #expect(harness.drawing.strokes.isEmpty)
     }
 
+    @Test func aPhotoOnACanvasStaysAtTheWordPastTheOpeningSheet() {
+        let frame = PickedImage.frame(for: CGSize(width: 1200, height: 800), at: CGRect(x: 5282, y: 5884, width: 88, height: 61), on: nil)
+        #expect(frame == CGRect(x: 5282, y: 5884, width: 640, height: 427), "not pulled back onto the opening sheet: \(frame)")
+    }
+
+    @Test func placedToastOnlyShowsWhenThePhotoIsInView() async throws {
+        for (view, expected) in [(CGRect(x: 0, y: 0, width: 800, height: 1000), "Image placed"),
+                                 (CGRect(x: 5000, y: 5000, width: 800, height: 1000), "Image placed out of view")] {
+            let (harness, _) = harnessWithImages()
+            var said: [String] = []
+            harness.session.environment.showStatus = { said.append($0) }
+            harness.session.environment.visibleRect = { _ in view }
+            await harness.writeAndCircle("image")
+            await harness.tapProposal()
+            harness.session.finishImagePick(PageImage(id: UUID(), filename: "photo.jpg", frame: CGRect(x: 100, y: 150, width: 640, height: 427)))
+            #expect(said.last == expected)
+        }
+    }
+
     @Test func closingThePickerUsesTheWordUpButUndoBringsItBack() async throws {
         let (harness, box) = harnessWithImages()
         await harness.writeAndCircle("image")

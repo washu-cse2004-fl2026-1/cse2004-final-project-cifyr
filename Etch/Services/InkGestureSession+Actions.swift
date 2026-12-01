@@ -280,7 +280,12 @@ extension InkGestureSession {
         recordPageChange(pageID: pick.pageID, before: pick.before, after: pick.after, imagesBefore: images, imagesAfter: updated, name: "Place image")
         selection = InkGestureSelection(pageID: pick.pageID, strokeIDs: [], imageIDs: [image.id], bounds: image.frame)
         logger.info("Placed picked image \(image.filename, privacy: .public) at \(Self.describe(image.frame), privacy: .public)")
-        environment.showStatus("Image placed")
+        if let view = environment.visibleRect(pick.pageID), !view.intersects(image.frame) {
+            logger.notice("Placed image at \(Self.describe(image.frame), privacy: .public) is outside the view \(Self.describe(view), privacy: .public)")
+            environment.showStatus("Image placed out of view")
+        } else {
+            environment.showStatus("Image placed")
+        }
     }
 
     private func paste(at center: CGPoint, pageID: UUID, base: PKDrawing, before: PKDrawing) {

@@ -1058,7 +1058,7 @@ struct NotebookEditorView: View {
             return
         }
         imageURLs[filename] = await store.imageURL(notebookID: notebookID, filename: filename)
-        let frame = PickedImage.frame(for: prepared.pixelSize, at: pick.area, on: page.size.cgSize)
+        let frame = PickedImage.frame(for: prepared.pixelSize, at: pick.area, on: canvasMode == .canvas ? nil : page.size.cgSize)
         session.finishImagePick(PageImage(id: UUID(), filename: filename, frame: frame))
     }
 

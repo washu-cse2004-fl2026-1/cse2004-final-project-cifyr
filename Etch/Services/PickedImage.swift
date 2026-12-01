@@ -49,8 +49,13 @@ enum PickedImage {
 
     // Where a picture asked for at `area` goes: its top-left at the area's, its longest side `placedSide` (or less on a
     // small page), kept whole on the page.
-    nonisolated static func frame(for pixelSize: CGSize, at area: CGRect, on page: CGSize, side: CGFloat = placedSide) -> CGRect {
+    nonisolated static func frame(for pixelSize: CGSize, at area: CGRect, on page: CGSize?, side: CGFloat = placedSide) -> CGRect {
         guard pixelSize.width > 0, pixelSize.height > 0 else { return CGRect(origin: area.origin, size: .zero) }
+        // A canvas has no page edge: the picture stays at the word, wherever that is.
+        guard let page else {
+            let scale = side / max(pixelSize.width, pixelSize.height)
+            return CGRect(origin: area.origin, size: CGSize(width: (pixelSize.width * scale).rounded(), height: (pixelSize.height * scale).rounded()))
+        }
         let longest = min(side, page.width * 0.9, page.height * 0.9)
         let scale = longest / max(pixelSize.width, pixelSize.height)
         let size = CGSize(width: (pixelSize.width * scale).rounded(), height: (pixelSize.height * scale).rounded())
