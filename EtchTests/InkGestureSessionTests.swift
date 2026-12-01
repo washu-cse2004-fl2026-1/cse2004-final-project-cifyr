@@ -23,6 +23,35 @@ struct InkGestureSessionTests {
         #expect(harness.session.proposal == nil)
     }
 
+    // From the iPad (2026-11-30): "after circling something, the selection menu takes too long to appear". The loop
+    // was offered 15-60 ms after the lift but its buttons waited for the handwriting read, up to 670 ms more.
+    @Test func aLoopsButtonsShowBeforeItsHandwritingIsRead() async throws {
+        let harness = GestureHarness(recognizer: DelayedRecognizer(text: "how old is the sun", delay: .seconds(2)))
+        let word = InkGestureSynthesizer.handwriting("sun", origin: CGPoint(x: 120, y: 200))
+        harness.pencil(word)
+        harness.session.flushDeferred()
+        let loop = InkGestureSynthesizer.loop(around: word.renderBounds)
+        let lifted = ContinuousClock.now
+        harness.pencil([loop])
+        while !harness.session.showsSelectionBar, ContinuousClock.now - lifted < .milliseconds(500) { await Task.yield() }
+        let shown = ContinuousClock.now - lifted
+        #expect(harness.session.showsSelectionBar, "the buttons show while the loop is still read")
+        #expect(harness.session.proposal?.isReading == true)
+        #expect(shown < .milliseconds(150), "buttons took \(shown)")
+    }
+
+    @Test func aCircledCommandWordSwapsTheButtonsForItsScrap() async throws {
+        let harness = GestureHarness(recognizer: DelayedRecognizer(text: "red", delay: .milliseconds(200)))
+        let word = InkGestureSynthesizer.handwriting("red", origin: CGPoint(x: 120, y: 200))
+        harness.pencil(word)
+        harness.session.flushDeferred()
+        harness.pencil([InkGestureSynthesizer.loop(around: word.renderBounds)])
+        #expect(harness.session.showsSelectionBar)
+        await harness.waitForRecognition()
+        #expect(harness.session.proposal?.label == "Tap for red")
+        #expect(!harness.session.showsSelectionBar, "the scrap shows, not the buttons over it")
+    }
+
     @Test(arguments: [0, 1, 2])
     func circledColorWordTurnsIntoAButtonThatSetsTheColor(styleIndex: Int) async throws {
         let harness = GestureHarness()
