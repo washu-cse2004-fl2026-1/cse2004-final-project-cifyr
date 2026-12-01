@@ -243,6 +243,41 @@ actor NoteRepository {
             .appendingPathComponent(filename)
     }
 
+    // Nil when the page has no file or the asset isn't here (a synced one still downloading).
+    func loadAsset(notebookID: UUID, filename: String) throws -> Data? {
+        guard SyncPaths.isSafeFilename(filename) else { throw SyncError.unsafeFilename(filename) }
+        let url = try assetURL(notebookID: notebookID, filename: filename)
+        guard fileManager.fileExists(atPath: url.path) else { return nil }
+        return try Data(contentsOf: url, options: .mappedIfSafe)
+    }
+
+    // Keeps the name the pages already use, unlike saveAsset; a notebook file restores assets under their own names.
+    func writeAsset(_ data: Data, filename: String, notebookID: UUID) throws {
+        guard SyncPaths.isSafeFilename(filename) else { throw SyncError.unsafeFilename(filename) }
+        let directory = try notebookDirectory(id: notebookID).appendingPathComponent("Assets", isDirectory: true)
+        try ensureDirectory(directory)
+        try data.write(to: directory.appendingPathComponent(filename), options: .atomic)
+        logger.debug("Wrote \(data.count) byte asset \(filename, privacy: .public) for notebook \(notebookID.uuidString, privacy: .public)")
+    }
+
+    // Any files at all under this id, in the binder or left behind (sync removes a notebook but keeps its files).
+    func hasNotebookFiles(id: UUID) -> Bool {
+        fileManager.fileExists(atPath: notebookFilesURL(id: id).path)
+    }
+
+    // Only for a notebook this launch was making and never recorded in the library: an import that failed partway.
+    func discardUnrecordedNotebookFiles(id: UUID) {
+        let directory = notebookFilesURL(id: id)
+        do {
+            if fileManager.fileExists(atPath: directory.path) { try fileManager.removeItem(at: directory) }
+            knownDirectories = knownDirectories.filter { !$0.path.hasPrefix(directory.path) }
+            newestVersionDates = newestVersionDates.filter { !$0.key.path.hasPrefix(directory.path) }
+            logger.info("Removed the partial files of notebook \(id.uuidString, privacy: .public)")
+        } catch {
+            logger.error("Couldn't remove the partial files of notebook \(id.uuidString, privacy: .public): \(String(reflecting: error), privacy: .public)")
+        }
+    }
+
     func exportURL(filename: String) throws -> URL {
         let directory = rootURL.appendingPathComponent("Exports", isDirectory: true)
         try fileManager.createDirectory(at: directory, withIntermediateDirectories: true)

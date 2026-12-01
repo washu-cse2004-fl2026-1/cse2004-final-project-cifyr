@@ -32,7 +32,8 @@ targets:
         INFOPLIST_KEY_UISupportedInterfaceOrientations_iPhone: "UIInterfaceOrientationPortrait"
         INFOPLIST_KEY_UISupportedInterfaceOrientations_iPad: "UIInterfaceOrientationPortrait UIInterfaceOrientationPortraitUpsideDown UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight"
         GENERATE_INFOPLIST_FILE: YES
-        # Registers Etch as a place to open PDFs from Safari and Files; merged with the generated keys.
+        # Registers Etch as a place to open PDFs and .etch notebooks (its exported type) from Safari and Files; merged
+        # with the generated keys.
         INFOPLIST_FILE: Config/Etch-Info.plist
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         # The iCloud Drive container for notebook sync (Etch/Sync). Device builds sign with it only once

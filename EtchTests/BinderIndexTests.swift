@@ -19,6 +19,7 @@ struct BinderIndexTests {
         rows.map { row in
             switch row {
             case .quickNotes(let notebook), .notebook(let notebook): notebook.name
+            case .current(let notebook): "current \(notebook.name)"
             case .folder(_, let title, let count): "\(title) (\(count))"
             case .newNotebook: "+"
             case .newNamed(let name): "+\(name)"
@@ -44,7 +45,7 @@ struct BinderIndexTests {
         let groups = BinderIndex.groups(for: library, current: bank.id, place: .front, query: "")
 
         #expect(groups.map(\.title) == [nil, "Recent", "Sections"])
-        #expect(names(groups[0].rows) == ["Quick Notes"])
+        #expect(names(groups[0].rows) == ["Quick Notes", "current Question Bank"], "the open notebook sits under Quick Notes")
         #expect(names(groups[1].rows) == ["Least Squares", "Exam", "Old quiz", "Older quiz", "Oldest quiz"],
                 "five most recent, without the open notebook or Quick Notes")
         #expect(names(groups[2].rows) == ["MEC (1)", "MTX (2)", "Loose sheets (5)", "+"])
@@ -106,7 +107,26 @@ struct BinderIndexTests {
         let quick = notebook("Quick Notes", quick: true)
         let groups = BinderIndex.groups(for: LibrarySnapshot(folders: [], notebooks: [quick]), current: quick.id, place: .front, query: "")
         #expect(groups.map(\.title) == [nil, "Sections"])
+        #expect(groups[0].rows == [.quickNotes(quick)], "no current-book row while Quick Notes is the open book")
         #expect(groups[1].rows == [.newNotebook(folderID: nil)])
+    }
+
+    // Only the front carries it: inside a section or a search the open notebook is listed where it lives.
+    @Test func currentBookRowIsOnlyOnTheFront() {
+        let mtx = folder("MTX")
+        let quick = notebook("Quick Notes", quick: true)
+        let open = notebook("Ortho", folder: mtx.id, opened: 10)
+        let library = LibrarySnapshot(folders: [mtx], notebooks: [quick, open])
+
+        let front = BinderIndex.groups(for: library, current: open.id, place: .front, query: "")
+        #expect(front[0].rows == [.quickNotes(quick), .current(open)])
+        #expect(!front.dropFirst().flatMap(\.rows).contains(.notebook(open)), "not repeated under Recent")
+        let section = BinderIndex.groups(for: library, current: open.id, place: .folder(mtx.id), query: "")
+        #expect(!section.flatMap(\.rows).contains(.current(open)))
+        let found = BinderIndex.groups(for: library, current: open.id, place: .front, query: "ortho")
+        #expect(found.flatMap(\.rows) == [.notebook(open)])
+        #expect(BinderIndex.groups(for: library, current: UUID(), place: .front, query: "")[0].rows == [.quickNotes(quick)],
+                "a notebook id that's gone shows no row")
     }
 }
 

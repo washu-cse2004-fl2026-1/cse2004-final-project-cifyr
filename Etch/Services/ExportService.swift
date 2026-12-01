@@ -102,6 +102,21 @@ enum ExportService {
         return outputURL
     }
 
+    // The whole notebook as one .etch file (EtchNotebookFile): its pages, ink, pictures and PDFs, to import elsewhere.
+    static func notebookFile(notebookID: UUID, store: AppStore) async throws -> URL {
+        logger.info("Packing notebook \(notebookID.uuidString, privacy: .public) into an Etch notebook file")
+        let (notebook, entries) = try await store.etchNotebookEntries(for: notebookID)
+        let outputURL = try await store.repositoryExportURL(filename: "\(sanitized(notebook.name)).\(EtchNotebookFile.fileExtension)")
+        let started = ProcessInfo.processInfo.systemUptime
+        let bytes = try await Task.detached(priority: .userInitiated) {
+            let data = try EtchNotebookFile.encode(entries)
+            try data.write(to: outputURL, options: .atomic)
+            return data.count
+        }.value
+        logger.info("Wrote \(bytes) bytes, \(entries.count) entries, to \(outputURL.lastPathComponent, privacy: .public) in \(ProcessInfo.processInfo.systemUptime - started) s")
+        return outputURL
+    }
+
     static func pagePNG(notebook: Notebook, page: NotePage, drawing: PKDrawing, store: AppStore) async throws -> URL {
         let bounds = CGRect(origin: .zero, size: page.size.cgSize)
         let assetURL: URL? = if let asset = page.backgroundAsset {

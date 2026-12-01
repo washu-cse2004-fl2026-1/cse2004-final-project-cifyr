@@ -127,9 +127,9 @@ struct RootView: View {
             }
         }
         #endif
-        // PDFs shared from Safari or opened from Files arrive here as a copy in Documents/Inbox.
+        // PDFs and .etch notebooks shared from Safari or opened from Files arrive here as a copy in Documents/Inbox.
         .onOpenURL { url in
-            store.preparePDFImport(url, ownsFile: url.pathComponents.contains("Inbox"))
+            store.openIncomingFile(url)
         }
         .sheet(item: pendingImport) { pending in
             ImportPDFSheet(pending: pending, suggestedFolderID: store.suggestedImportFolderID)
