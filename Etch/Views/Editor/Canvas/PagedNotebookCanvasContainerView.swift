@@ -102,6 +102,8 @@ final class PagedNotebookCanvasContainerView: UIView {
     var isPencilDown = false
     var isPencilHovering = false
     var lastPencilLiftAt: TimeInterval = -.infinity
+    // When the page or a selection last began a pinch; a two-finger tap whose fingers were down then was that pinch.
+    var lastPinchBeganAt: TimeInterval = -.infinity
     var renderAfterLiftTask: Task<Void, Never>?
     // The scroll indicator sits under the writing palm, so it stays hidden while writing and a moment after.
     var hidesIndicatorForWriting = false

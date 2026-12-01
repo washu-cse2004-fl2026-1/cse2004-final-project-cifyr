@@ -649,6 +649,24 @@ struct WritingHandTests {
         #expect(PagedNotebookCanvasContainerView.historyTap(fingers: 4, held: 0.1) == nil)
     }
 
+    // From the iPad (2026-11-29, 16:01:22): a quick pinch out, fingers down at 17309.05 s and up 0.248 s later, undid a
+    // delete; the page's zoom began at 17309.08. Two empty undos on 2026-11-30 came the same way.
+    @Test func aQuickPinchIsntATwoFingerTap() {
+        #expect(PagedNotebookCanvasContainerView.historyTap(fingers: 2, held: 0.248, fingersDownAt: 17309.05, pinchBeganAt: 17309.08) == nil)
+        #expect(PagedNotebookCanvasContainerView.historyTap(fingers: 2, held: 0.297, fingersDownAt: 9.09, pinchBeganAt: 9.15) == nil)
+        #expect(PagedNotebookCanvasContainerView.historyTap(fingers: 3, held: 0.2, fingersDownAt: 9.09, pinchBeganAt: 9.15) == nil)
+        #expect(PagedNotebookCanvasContainerView.historyTap(fingers: 2, held: 0.15, fingersDownAt: 20, pinchBeganAt: 17309.08 - 17300) == .undo,
+                "a pinch that ended before the fingers came down doesn't stop a later tap")
+    }
+
+    @MainActor @Test func aPageZoomMarksWhenThePinchBegan() {
+        let container = PagedNotebookCanvasContainerView(frame: CGRect(x: 0, y: 0, width: 820, height: 1180))
+        let before = ProcessInfo.processInfo.systemUptime
+        container.scrollViewWillBeginZooming(container.scrollView, with: nil)
+        #expect(container.lastPinchBeganAt >= before)
+        #expect(PagedNotebookCanvasContainerView.historyTap(fingers: 2, held: 0.2, fingersDownAt: before, pinchBeganAt: container.lastPinchBeganAt) == nil)
+    }
+
     @Test func aPalmBesideAFingerJustAfterWritingIsntAnUndo() {
         let lift: TimeInterval = 100
         #expect(PagedNotebookCanvasContainerView.isPalmTap(touches: 2, beganAt: lift + 0.4, pencilDown: false, lastPencilLiftAt: lift, largestRadius: 41.6))

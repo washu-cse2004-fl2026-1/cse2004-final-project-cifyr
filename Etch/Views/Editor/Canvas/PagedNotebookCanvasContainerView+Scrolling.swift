@@ -510,6 +510,7 @@ extension PagedNotebookCanvasContainerView: UIScrollViewDelegate {
     func scrollViewWillBeginZooming(_ scrollView: UIScrollView, with view: UIView?) {
         guard scrollView === self.scrollView else { return }
         logViewport("view.zoom.begin")
+        lastPinchBeganAt = ProcessInfo.processInfo.systemUptime
         cancelCanvasFlight()
         // A pan that began with one finger may have locked to an axis; the pinch moves the page freely.
         scrollView.isDirectionalLockEnabled = false
