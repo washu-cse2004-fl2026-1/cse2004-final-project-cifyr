@@ -504,6 +504,8 @@ extension PagedNotebookCanvasContainerView: UIScrollViewDelegate {
     func scrollViewWillBeginDragging(_ scrollView: UIScrollView) {
         guard scrollView === self.scrollView else { return }
         logViewport("view.drag.begin", extra: ["touches": scrollView.panGestureRecognizer.numberOfTouches])
+        // A scroll whose second finger lands and lifts quickly reads as a two-finger tap too; like a pinch, it isn't one.
+        lastPinchBeganAt = ProcessInfo.processInfo.systemUptime
         cancelCanvasFlight()
     }
 

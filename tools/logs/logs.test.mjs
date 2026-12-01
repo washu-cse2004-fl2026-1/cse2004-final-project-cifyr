@@ -51,6 +51,22 @@ test("finds a second circle, an undo right after the app acted, and an eraser th
   assert.deepEqual(found, ["circled again", "undid what the app did", "erased nothing"]);
 });
 
+// 2026-11-30 15:33, E514D8AA: eight undos in a row were each listed as undoing the ink the undo before put back.
+test("undos in a row aren't undoing what the app did", () => {
+  seq = 0;
+  const events = [
+    at(1, "history.step", { name: "Write" }),
+    at(2, "history.undo", { name: "Write" }),
+    at(2.01, "ink.applied", {}),
+    at(2.5, "history.undo", { name: "Scratch out" }),
+    at(2.51, "ink.applied", {}),
+    at(3, "history.redo", { name: "Scratch out" }),
+    at(3.01, "ink.applied", {}),
+    at(3.4, "history.undo", { name: "Scratch out" }),
+  ];
+  assert.deepEqual(problems(events), []);
+});
+
 // 2026-11-30 20:17: "how old is the sun?" written, then circled at once, read as 19 tries at the circle.
 test("the words then circled, and dots, aren't tries at the circle", () => {
   seq = 0;

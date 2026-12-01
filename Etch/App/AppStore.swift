@@ -143,6 +143,7 @@ final class AppStore: ObservableObject {
             if startHere == nil, makesStartHere { await refreshStartHereIfOutdated() }
             logger.info("Library ready with \(self.library.notebooks.count) notebooks")
             await clearOldDeletedNotebooks()
+            relaxImportedFileProtectionOnce()
             if let handwriting { startHandwritingBackfill(handwriting) }
             #if DEBUG
             await seedPerformanceNotebookIfRequested()
@@ -1470,6 +1471,17 @@ final class AppStore: ObservableObject {
         if pending.ownsFile { removeHandedOverFile(pending.url) }
     }
 
+    // Imports before 2026-11-30 kept the .complete class other apps gave them; done once, and again after a failure.
+    private func relaxImportedFileProtectionOnce() {
+        guard !UserDefaults.standard.bool(forKey: LibraryFileProtection.migratedKey) else { return }
+        let repository = repository
+        let inbox = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0].appendingPathComponent("Inbox", isDirectory: true)
+        Task(priority: .utility) {
+            let result = await repository.relaxImportedFileProtection(inbox: inbox)
+            if result.failed == 0 { UserDefaults.standard.set(true, forKey: LibraryFileProtection.migratedKey) }
+        }
+    }
+
     // Other apps hand over a copy in Documents/Inbox; it's ours to clean up once imported or declined.
     private func removeHandedOverFile(_ url: URL) {
         do {
@@ -1577,8 +1589,8 @@ final class AppStore: ObservableObject {
         return (notebook, entries)
     }
 
-    // Brings a .etch file in as a new notebook, never over one that's here: one whose id is in the binder, in
-    // Recently Deleted or still on disk gets new ids. Returns its id, or nil after telling the writer why not.
+    // Brings a .etch file in as a new notebook with new ids, never over one that's here or one sync knows by the old
+    // ids. Returns its id, or nil after telling the writer why not.
     @discardableResult
     func importEtchNotebook(from url: URL, ownsFile: Bool = false) async -> UUID? {
         logger.info("Importing notebook file \(url.lastPathComponent, privacy: .public), owned copy \(ownsFile)")
@@ -1598,13 +1610,9 @@ final class AppStore: ObservableObject {
             let entries = try await Task.detached(priority: .userInitiated) {
                 try EtchNotebookFile.decode(Data(contentsOf: url, options: .mappedIfSafe))
             }.value
-            let sourceID = try EtchNotebookTransfer.readManifest(entries).notebook.id
-            let onDisk = await repository.hasNotebookFiles(id: sourceID)
-            let taken = onDisk || library.notebooks.contains { $0.id == sourceID }
-                || recentlyDeleted.contains { $0.notebook.id == sourceID }
             let snapshot = library
             let restored = try await Task.detached(priority: .userInitiated) {
-                try EtchNotebookTransfer.restore(entries, keepIDs: !taken, library: snapshot)
+                try EtchNotebookTransfer.restore(entries, library: snapshot)
             }.value
             let notebook = restored.notebook
             writtenID = notebook.id
@@ -1623,7 +1631,7 @@ final class AppStore: ObservableObject {
             library.notebooks.append(placed)
             logger.info("Imported notebook file \(url.lastPathComponent, privacy: .public) as \(placed.id.uuidString, privacy: .public) \(placed.name, privacy: .public) in \(placed.folderID?.uuidString ?? "Loose sheets", privacy: .public)")
             EventLog.shared.record("import.etch.done", ["notebook": placed.id.uuidString, "pages": placed.pages.count,
-                                                        "newIDs": !restored.keptIDs, "section": placed.folderID != nil])
+                                                        "section": placed.folderID != nil])
             await persistLibrary(operation: "import notebook file \(url.lastPathComponent)")
             return placed.id
         } catch {

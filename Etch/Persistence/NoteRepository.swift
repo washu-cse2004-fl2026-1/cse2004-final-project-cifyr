@@ -205,7 +205,12 @@ actor NoteRepository {
             .appendingPathComponent("Drawings", isDirectory: true)
             .appendingPathComponent("\(pageID.uuidString).drawing")
         guard fileManager.fileExists(atPath: url.path) else { return nil }
-        return try Data(contentsOf: url)
+        do {
+            return try Data(contentsOf: url)
+        } catch {
+            LibraryFileProtection.logReadFailure(error, url: url, logger: logger)
+            throw error
+        }
     }
 
     func importAsset(from sourceURL: URL, notebookID: UUID) throws -> String {
@@ -221,7 +226,11 @@ actor NoteRepository {
             try ensureDirectory(directory)
             let ext = sourceURL.pathExtension.isEmpty ? "asset" : sourceURL.pathExtension
             let filename = "\(UUID().uuidString).\(ext)"
-            try fileManager.copyItem(at: sourceURL, to: directory.appendingPathComponent(filename))
+            let target = directory.appendingPathComponent(filename)
+            try fileManager.copyItem(at: sourceURL, to: target)
+            // A copy keeps the source's protection, and files other apps hand over are often .complete: unreadable
+            // while the iPad is locked, so sync and live writing would fail on them.
+            try LibraryFileProtection.apply(to: target, fileManager: fileManager)
             return filename
         } catch {
             throw RepositoryError.importFailed(sourceURL, error)
@@ -232,7 +241,7 @@ actor NoteRepository {
         let directory = try notebookDirectory(id: notebookID).appendingPathComponent("Assets", isDirectory: true)
         try ensureDirectory(directory)
         let filename = "\(UUID().uuidString).\(fileExtension)"
-        try data.write(to: directory.appendingPathComponent(filename), options: .atomic)
+        try data.write(to: directory.appendingPathComponent(filename), options: LibraryFileProtection.writeOptions)
         logger.info("Saved \(data.count) byte asset \(filename, privacy: .public) for notebook \(notebookID.uuidString, privacy: .public)")
         return filename
     }
@@ -248,7 +257,12 @@ actor NoteRepository {
         guard SyncPaths.isSafeFilename(filename) else { throw SyncError.unsafeFilename(filename) }
         let url = try assetURL(notebookID: notebookID, filename: filename)
         guard fileManager.fileExists(atPath: url.path) else { return nil }
-        return try Data(contentsOf: url, options: .mappedIfSafe)
+        do {
+            return try Data(contentsOf: url, options: .mappedIfSafe)
+        } catch {
+            LibraryFileProtection.logReadFailure(error, url: url, logger: logger)
+            throw error
+        }
     }
 
     // Keeps the name the pages already use, unlike saveAsset; a notebook file restores assets under their own names.
@@ -256,13 +270,19 @@ actor NoteRepository {
         guard SyncPaths.isSafeFilename(filename) else { throw SyncError.unsafeFilename(filename) }
         let directory = try notebookDirectory(id: notebookID).appendingPathComponent("Assets", isDirectory: true)
         try ensureDirectory(directory)
-        try data.write(to: directory.appendingPathComponent(filename), options: .atomic)
+        try data.write(to: directory.appendingPathComponent(filename), options: LibraryFileProtection.writeOptions)
         logger.debug("Wrote \(data.count) byte asset \(filename, privacy: .public) for notebook \(notebookID.uuidString, privacy: .public)")
     }
 
-    // Any files at all under this id, in the binder or left behind (sync removes a notebook but keeps its files).
-    func hasNotebookFiles(id: UUID) -> Bool {
-        fileManager.fileExists(atPath: notebookFilesURL(id: id).path)
+    // Copied-in files (every notebook's Assets, and `inbox`) given the library's protection class. Only those folders
+    // are walked: everything else here is written by this app and already has the container's default class.
+    func relaxImportedFileProtection(inbox: URL) -> (changed: Int, failed: Int) {
+        let notebooks = rootURL.appendingPathComponent("Notebooks", isDirectory: true)
+        let ids = (try? fileManager.contentsOfDirectory(at: notebooks, includingPropertiesForKeys: nil)) ?? []
+        let folders = ids.map { $0.appendingPathComponent("Assets", isDirectory: true) } + [inbox]
+        let result = LibraryFileProtection.relax(folders: folders, fileManager: fileManager, logger: logger)
+        logger.info("File protection checked under \(folders.count) folders: \(result.changed) relaxed, \(result.failed) failed")
+        return result
     }
 
     // Only for a notebook this launch was making and never recorded in the library: an import that failed partway.

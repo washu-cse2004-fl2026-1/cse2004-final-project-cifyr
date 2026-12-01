@@ -79,6 +79,104 @@ struct NoteRepositoryTests {
         #expect(try Data(contentsOf: storedURL) == expected)
     }
 
+    // The simulator doesn't keep protection classes (a file written .complete reads back with none), so this keeps
+    // the class each file was given, as a device would, and reports it back.
+    private final class ProtectionClasses: @unchecked Sendable {
+        private let lock = NSLock()
+        private var classes: [String: FileProtectionType] = [:]
+
+        private static func key(_ path: String) -> String { URL(fileURLWithPath: path).resolvingSymlinksInPath().path }
+
+        func protection(of url: URL) -> FileProtectionType? { lock.withLock { classes[Self.key(url.path)] } }
+
+        func give(_ url: URL, _ protection: FileProtectionType) { lock.withLock { classes[Self.key(url.path)] = protection } }
+    }
+
+    private final class ProtectionFileManager: FileManager {
+        let classes: ProtectionClasses
+
+        init(_ classes: ProtectionClasses) { self.classes = classes }
+
+        private func protection(of url: URL) -> FileProtectionType? { classes.protection(of: url) }
+
+        private func give(_ url: URL, _ protection: FileProtectionType) { classes.give(url, protection) }
+
+        override func setAttributes(_ attributes: [FileAttributeKey: Any], ofItemAtPath path: String) throws {
+            try super.setAttributes(attributes, ofItemAtPath: path)
+            if let protection = attributes[.protectionKey] as? FileProtectionType { give(URL(fileURLWithPath: path), protection) }
+        }
+
+        override func attributesOfItem(atPath path: String) throws -> [FileAttributeKey: Any] {
+            var attributes = try super.attributesOfItem(atPath: path)
+            attributes[.protectionKey] = protection(of: URL(fileURLWithPath: path))
+            return attributes
+        }
+
+        // A copy keeps the source's class, as on the iPad.
+        override func copyItem(at srcURL: URL, to dstURL: URL) throws {
+            try super.copyItem(at: srcURL, to: dstURL)
+            if let protection = protection(of: srcURL) { give(dstURL, protection) }
+        }
+    }
+
+    // iPad, 2026-11-30: imported PDFs kept the .complete class Safari gave them, so a locked iPad couldn't read them.
+    @Test func importedAssetIsReadableWhileLockedAfterFirstUnlock() async throws {
+        let files = ProtectionClasses()
+        let source = TestScratch.uniqueFile(fileExtension: "pdf")
+        try Data([1, 2, 3]).write(to: source)
+        files.give(source, .complete)
+        let repository = NoteRepository(rootURL: TestScratch.directory(), fileManager: ProtectionFileManager(files))
+        let notebookID = UUID()
+
+        let imported = try await repository.importAsset(from: source, notebookID: notebookID)
+
+        let url = try await repository.assetURL(notebookID: notebookID, filename: imported)
+        #expect(files.protection(of: url) == .completeUntilFirstUserAuthentication)
+        #expect(try Data(contentsOf: url) == Data([1, 2, 3]))
+        #expect(LibraryFileProtection.writeOptions.contains(.completeFileProtectionUntilFirstUserAuthentication),
+                "assets written from data (pictures, synced files) get the same class")
+        #expect(LibraryFileProtection.writeOptions.contains(.atomic))
+    }
+
+    @Test func launchRelaxesFilesImportedBeforeTheFix() async throws {
+        let files = ProtectionClasses()
+        let root = TestScratch.directory()
+        let repository = NoteRepository(rootURL: root, fileManager: ProtectionFileManager(files))
+        let notebookID = UUID()
+        let filename = try await repository.saveAsset(Data([1]), fileExtension: "pdf", notebookID: notebookID)
+        let asset = try await repository.assetURL(notebookID: notebookID, filename: filename)
+        files.give(asset, .complete)
+        let inbox = root.appendingPathComponent("Inbox", isDirectory: true)
+        try FileManager.default.createDirectory(at: inbox, withIntermediateDirectories: true)
+        let handedOver = inbox.appendingPathComponent("paper.pdf")
+        try Data([2]).write(to: handedOver)
+        files.give(handedOver, .complete)
+        let drawings = root.appendingPathComponent("Notebooks/\(notebookID.uuidString)/Drawings", isDirectory: true)
+        try FileManager.default.createDirectory(at: drawings, withIntermediateDirectories: true)
+        let drawing = drawings.appendingPathComponent("kept.drawing")
+        try Data([3]).write(to: drawing)
+        files.give(drawing, .complete)
+
+        let first = await repository.relaxImportedFileProtection(inbox: inbox)
+        let second = await repository.relaxImportedFileProtection(inbox: inbox)
+
+        #expect(first.changed == 2 && first.failed == 0)
+        #expect(second.changed == 0 && second.failed == 0, "a file already relaxed isn't touched again")
+        #expect(files.protection(of: asset) == .completeUntilFirstUserAuthentication)
+        #expect(files.protection(of: handedOver) == .completeUntilFirstUserAuthentication)
+        #expect(files.protection(of: drawing) == .complete, "only Assets and the Inbox are walked")
+    }
+
+    @Test func aReadBlockedByDataProtectionIsRecognized() {
+        let locked = NSError(domain: NSCocoaErrorDomain, code: NSFileReadNoPermissionError,
+                             userInfo: [NSUnderlyingErrorKey: NSError(domain: NSPOSIXErrorDomain, code: Int(EPERM))])
+        let denied = NSError(domain: NSCocoaErrorDomain, code: NSFileReadNoPermissionError,
+                             userInfo: [NSUnderlyingErrorKey: NSError(domain: NSPOSIXErrorDomain, code: Int(EACCES))])
+        #expect(LibraryFileProtection.isLockedByProtection(locked))
+        #expect(!LibraryFileProtection.isLockedByProtection(denied))
+        #expect(!LibraryFileProtection.isLockedByProtection(NSError(domain: NSCocoaErrorDomain, code: NSFileReadNoSuchFileError)))
+    }
+
     @Test func corruptPrimaryMetadataFallsBackToLastSnapshot() async throws {
         let root = TestScratch.directory()
         let repository = NoteRepository(rootURL: root)

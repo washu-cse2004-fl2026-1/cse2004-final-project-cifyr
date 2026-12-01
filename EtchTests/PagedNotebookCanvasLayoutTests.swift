@@ -667,6 +667,17 @@ struct WritingHandTests {
         #expect(PagedNotebookCanvasContainerView.historyTap(fingers: 2, held: 0.2, fingersDownAt: before, pinchBeganAt: container.lastPinchBeganAt) == nil)
     }
 
+    // From the iPad (2026-11-30 20:30:23, 40EDE844): fingers down at 22.838, the page began scrolling at 22.855 and
+    // they lifted at 23.002; the tap undid a delete the user then made again by hand. 15:48:00 and 16:08:27 were redone.
+    @MainActor @Test func aQuickScrollIsntATwoFingerTap() {
+        let container = PagedNotebookCanvasContainerView(frame: CGRect(x: 0, y: 0, width: 820, height: 1180))
+        let fingersDown = ProcessInfo.processInfo.systemUptime
+        container.scrollViewWillBeginDragging(container.scrollView)
+        #expect(PagedNotebookCanvasContainerView.historyTap(fingers: 2, held: 0.164, fingersDownAt: fingersDown, pinchBeganAt: container.lastPinchBeganAt) == nil)
+        #expect(PagedNotebookCanvasContainerView.historyTap(fingers: 2, held: 0.1, fingersDownAt: container.lastPinchBeganAt + 0.5, pinchBeganAt: container.lastPinchBeganAt) == .undo,
+                "a scroll that began before the fingers came down doesn't stop the tap")
+    }
+
     @Test func aPalmBesideAFingerJustAfterWritingIsntAnUndo() {
         let lift: TimeInterval = 100
         #expect(PagedNotebookCanvasContainerView.isPalmTap(touches: 2, beganAt: lift + 0.4, pencilDown: false, lastPencilLiftAt: lift, largestRadius: 41.6))

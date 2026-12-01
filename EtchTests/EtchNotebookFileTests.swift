@@ -150,7 +150,8 @@ struct EtchNotebookFileTests {
         #expect(try await drawings(of: original, in: binder.repository) == originalInk)
     }
 
-    @Test func anotherBinderKeepsTheIDsAndFindsTheSectionByName() async throws {
+    // Even where nothing has the old ids, keeping them would put the copy on sync's records of the original.
+    @Test func anotherBinderGivesNewIDsAndFindsTheSectionByName() async throws {
         let source = await makeBinder("etch-source")
         let original = try await richNotebook(in: source)
         let file = try await ExportService.notebookFile(notebookID: original.id, store: source.store)
@@ -160,8 +161,9 @@ struct EtchNotebookFileTests {
         let id = try #require(await other.store.importEtchNotebook(from: file))
         let copy = try #require(other.store.library.notebooks.first { $0.id == id })
 
-        #expect(copy.id == original.id, "nothing here has that id, so it's kept")
-        #expect(copy.pages.map(\.id) == original.pages.map(\.id))
+        #expect(copy.id != original.id)
+        #expect(Set(copy.pages.map(\.id)).isDisjoint(with: original.pages.map(\.id)))
+        #expect(Set(copy.pages.flatMap(\.images).map(\.id)).isDisjoint(with: original.pages.flatMap(\.images).map(\.id)))
         #expect(copy.folderID == mtx, "the same section by name, though its id differs")
         #expect(Shape(copy) == Shape(original))
         #expect(try await drawings(of: copy, in: other.repository) == (try await drawings(of: original, in: source.repository)))
@@ -313,7 +315,7 @@ struct EtchNotebookFileTests {
         let pdfName = try #require(entries.first { $0.name.hasSuffix(".pdf") }).name
         let noPDF = entries.filter { $0.name != pdfName }
         #expect(throws: EtchNotebookFileError.missingEntry(pdfName)) {
-            try EtchNotebookTransfer.restore(noPDF, keepIDs: true, library: LibrarySnapshot())
+            try EtchNotebookTransfer.restore(noPDF, library: LibrarySnapshot())
         }
 
         expectDecodeFails(try EtchNotebookFile.encode(entries + [manifest]), with: .duplicateEntry("manifest.json"))
@@ -321,11 +323,11 @@ struct EtchNotebookFileTests {
         let drawing = try #require(entries.first { $0.name.hasPrefix("drawings/") })
         let damaged = entries.map { $0.name == drawing.name ? EtchNotebookFile.Entry(name: $0.name, data: Data("not ink".utf8)) : $0 }
         #expect(throws: EtchNotebookFileError.unreadableDrawing(drawing.name)) {
-            try EtchNotebookTransfer.restore(damaged, keepIDs: true, library: LibrarySnapshot())
+            try EtchNotebookTransfer.restore(damaged, library: LibrarySnapshot())
         }
 
         let badManifest = entries.map { $0.name == EtchNotebookFile.manifestName ? EtchNotebookFile.Entry(name: $0.name, data: Data("{".utf8)) : $0 }
-        #expect(throws: EtchNotebookFileError.self) { try EtchNotebookTransfer.restore(badManifest, keepIDs: true, library: LibrarySnapshot()) }
+        #expect(throws: EtchNotebookFileError.self) { try EtchNotebookTransfer.restore(badManifest, library: LibrarySnapshot()) }
     }
 
     @Test func anAssetNamedOutsideTheNotebookIsRefused() throws {
@@ -336,7 +338,7 @@ struct EtchNotebookFileTests {
             .init(name: "assets/../../library.json", data: Data("{}".utf8)),
         ]
         #expect(throws: EtchNotebookFileError.badEntryName("assets/../../library.json")) {
-            try EtchNotebookTransfer.restore(entries, keepIDs: true, library: LibrarySnapshot())
+            try EtchNotebookTransfer.restore(entries, library: LibrarySnapshot())
         }
     }
 

@@ -705,6 +705,8 @@ final class InkGestureSession: ObservableObject {
     // Whether a finger's tap mark is the tap, either about to be handled (something waits for a tap) or just handled.
     func fingerTapOwns(_ record: InkGestureStrokeRecord, pageID: UUID) -> Bool {
         if proposal != nil || menu != nil || selection != nil { return true }
+        // A tap on an "=" still in its pause is that tap whichever lands first, the tap or its dot.
+        if pendingEquals(at: CGPoint(x: record.bounds.midX, y: record.bounds.midY), pageID: pageID) != nil { return true }
         guard let last = lastFingerTap, environment.now() - last.at < 0.6, last.pageID == pageID else { return false }
         let reach = 30 / max(environment.zoomScale(), 0.1)
         return hypot(record.bounds.midX - last.point.x, record.bounds.midY - last.point.y) <= reach
