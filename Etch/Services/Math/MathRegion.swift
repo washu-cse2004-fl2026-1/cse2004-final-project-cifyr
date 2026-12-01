@@ -84,7 +84,7 @@ enum MathRegion {
             let bars = taken.map(\.bounds).filter { isFractionBar($0, line: line) }
             let signs = taken.map(\.bounds).filter { $0.height >= line * 1.6 }
             for stroke in pool where isNear(stroke.bounds, extent, gap: gapLimit, line: line)
-                && (!isStacked(stroke.bounds, extent) || stacksOn(stroke, taken, bodies: bodies, gap: gapLimit, line: line))
+                && (!isAbove(stroke.bounds, extent) || stacksOn(stroke, taken, bodies: bodies, gap: gapLimit, line: line))
                 || isOverOrUnder(stroke.bounds, bars, line: line) || isLimit(stroke.bounds, of: signs, line: line)
                 || opensRow(stroke.bounds, extent, line: line) {
                 taken.append(stroke)
@@ -113,9 +113,10 @@ enum MathRegion {
         return bodies
     }
 
-    // Wholly above or below what's taken: joining it adds a row.
-    private static func isStacked(_ bounds: CGRect, _ extent: CGRect) -> Bool {
-        bounds.maxY < extent.minY || bounds.minY > extent.maxY
+    // Wholly above what's taken: joining it adds a row on top. Only the line above hangs descenders into a problem; a
+    // row below (a sum's lower limit, written as far under a loose sigma as its own height) joins by nearness alone.
+    private static func isAbove(_ bounds: CGRect, _ extent: CGRect) -> Bool {
+        bounds.maxY < extent.minY
     }
 
     // A row joins only when its body, not a descender or ascender, stands within half a line of a taken stroke's body
@@ -156,10 +157,12 @@ enum MathRegion {
             && bounds.minY <= extent.midY && bounds.maxY >= extent.midY
     }
 
-    // A small mark over the top or under the foot of a tall sign (∫, Σ), within reach sideways: its limit.
+    // A small mark over the top or under the foot of a tall sign (∫, Σ), within reach sideways: its limit. A slanted
+    // integral's top hooks right, and its upper limit is written past the hook.
     private static func isLimit(_ bounds: CGRect, of signs: [CGRect], line: CGFloat) -> Bool {
         bounds.height < line * 1.2 && signs.contains { sign in
-            bounds.maxX >= sign.minX - line * 0.6 && bounds.minX <= sign.maxX + line * 0.6
+            let rightReach = bounds.maxY <= sign.minY ? line : line * 0.6
+            return bounds.maxX >= sign.minX - line * 0.6 && bounds.minX <= sign.maxX + rightReach
                 && max(sign.minY - bounds.maxY, bounds.minY - sign.maxY) <= line * 1.2
         }
     }
