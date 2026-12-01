@@ -285,11 +285,6 @@ actor NoteRepository {
         return result
     }
 
-    // Any files at all under this id, in the binder or left behind (sync removes a notebook but keeps its files).
-    func hasNotebookFiles(id: UUID) -> Bool {
-        fileManager.fileExists(atPath: notebookFilesURL(id: id).path)
-    }
-
     // Only for a notebook this launch was making and never recorded in the library: an import that failed partway.
     func discardUnrecordedNotebookFiles(id: UUID) {
         let directory = notebookFilesURL(id: id)

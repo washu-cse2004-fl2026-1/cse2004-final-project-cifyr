@@ -12,7 +12,6 @@ enum EtchNotebookTransfer {
         var notebook: Notebook
         var drawings: [UUID: Data]
         var assets: [String: Data]
-        var keptIDs: Bool
     }
 
     static func manifest(for notebook: Notebook, in library: LibrarySnapshot, now: Date = .now) -> EtchNotebookManifest {
@@ -68,12 +67,12 @@ enum EtchNotebookTransfer {
         }
     }
 
-    // `keepIDs` false gives the notebook, its pages and its pictures new ids, so a copy never lands on a notebook
-    // that's already here. It goes in its old section when that's in `library` (by id, else by the same path), else
+    // The notebook, its pages and its pictures always get new ids: a copy never lands on a notebook that's here, and
+    // never shares sync's records with the notebook it came from (on this iPad or any other). Asset names stay; sync
+    // keeps assets under the notebook's id. It goes in its old section when that's in `library` (by id, else by the same path), else
     // in Loose sheets. Every drawing is decoded first, so a damaged page fails the import rather than opening blank.
     static func restore(
         _ entries: [EtchNotebookFile.Entry],
-        keepIDs: Bool,
         library: LibrarySnapshot,
         now: Date = .now
     ) throws -> Restored {
@@ -91,11 +90,11 @@ enum EtchNotebookTransfer {
             assets[filename] = data
         }
 
-        let notebookID = keepIDs ? source.id : UUID()
+        let notebookID = UUID()
         var pageIDs: [UUID: UUID] = [:]
         var drawings: [UUID: Data] = [:]
         let pages = source.pages.map { page in
-            let id = keepIDs ? page.id : UUID()
+            let id = UUID()
             pageIDs[page.id] = id
             return NotePage(
                 id: id,
@@ -106,7 +105,7 @@ enum EtchNotebookTransfer {
                 backgroundAsset: page.backgroundAsset,
                 createdAt: page.createdAt,
                 updatedAt: page.updatedAt,
-                images: page.images.map { PageImage(id: keepIDs ? $0.id : UUID(), filename: $0.filename, frame: $0.frame) }
+                images: page.images.map { PageImage(id: UUID(), filename: $0.filename, frame: $0.frame) }
             )
         }
         for page in source.pages {
@@ -140,8 +139,8 @@ enum EtchNotebookTransfer {
             isShared: false,
             sharedFrom: nil
         )
-        logger.info("Restoring notebook \(source.id.uuidString, privacy: .public) as \(notebookID.uuidString, privacy: .public) (\(keepIDs ? "same ids" : "new ids", privacy: .public)): \(pages.count) pages, \(drawings.count) with ink, \(assets.count) assets")
-        return Restored(notebook: notebook, drawings: drawings, assets: assets, keptIDs: keepIDs)
+        logger.info("Restoring notebook \(source.id.uuidString, privacy: .public) as \(notebookID.uuidString, privacy: .public): \(pages.count) pages, \(drawings.count) with ink, \(assets.count) assets")
+        return Restored(notebook: notebook, drawings: drawings, assets: assets)
     }
 
     static func section(for section: EtchNotebookManifest.Section?, in library: LibrarySnapshot) -> UUID? {
