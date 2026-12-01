@@ -51,6 +51,24 @@ test("finds a second circle, an undo right after the app acted, and an eraser th
   assert.deepEqual(found, ["circled again", "undid what the app did", "erased nothing"]);
 });
 
+// 2026-11-30 20:17: "how old is the sun?" written, then circled at once, read as 19 tries at the circle.
+test("the words then circled, and dots, aren't tries at the circle", () => {
+  seq = 0;
+  const events = [
+    at(1, "gesture.stroke", { strokes: [{ bounds: [100, 100, 30, 28] }] }),
+    at(1, "gesture.enclosure", { rejection: "too small (25 < 30)" }),
+    at(2, "gesture.stroke", { strokes: [{ bounds: [140, 100, 40, 30] }] }),
+    at(2, "gesture.enclosure", { rejection: "loop open (gap 78 > 39)" }),
+    at(3, "gesture.stroke", { strokes: [{ bounds: [190, 110, 6, 6] }] }),
+    at(3, "gesture.enclosure", { rejection: "too few points (3)" }),
+    at(5, "gesture.stroke", { strokes: [{ bounds: [80, 80, 400, 70] }] }),
+    at(5, "gesture.enclosure", { rejection: "" }),
+  ];
+  assert.deepEqual(problems(events), []);
+  events.splice(6, 0, at(4, "gesture.stroke", { strokes: [{ bounds: [85, 82, 380, 66] }] }), at(4, "gesture.enclosure", { rejection: "loop open (gap 105 > 38)" }));
+  assert.deepEqual(problems(events).map((p) => p.detail), ["took 2 tries; missed: loop open (gap 105 > 38)"]);
+});
+
 test("looks only 1.5 s past an eraser lift for what it erased", () => {
   seq = 0;
   const events = [

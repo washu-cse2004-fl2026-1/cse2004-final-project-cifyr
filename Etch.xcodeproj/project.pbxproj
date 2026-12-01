@@ -116,6 +116,7 @@
 		539F462E99DDF792FD7434F2 /* PagedNotebookCanvasContainerView+AutoScroll.swift in Sources */ = {isa = PBXBuildFile; fileRef = E016FCF59C6EB7317BFFB4BF /* PagedNotebookCanvasContainerView+AutoScroll.swift */; };
 		54EB33D449AEE618F2E5F913 /* EtchApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = 94E9D853D47714B9ABFC3174 /* EtchApp.swift */; };
 		55C5548F01328291459A8618 /* ipad-air-scribble.drawing in Resources */ = {isa = PBXBuildFile; fileRef = DF10E08B5B5DAF4525877265 /* ipad-air-scribble.drawing */; };
+		56F456A5A551F72573F14E69 /* ipad-rejected-loops.json in Resources */ = {isa = PBXBuildFile; fileRef = 36F9FF0D61F0ABE0EEB005D2 /* ipad-rejected-loops.json */; };
 		576D01281A28A27119A9D606 /* HandwritingStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 11F424C9FB284F2FDACD790A /* HandwritingStore.swift */; };
 		57B8F645D618AFC680550EC8 /* NotebookPageSurfaceView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8C9C23565CDE8685F3014EF3 /* NotebookPageSurfaceView.swift */; };
 		587F875AB4109C46169F6115 /* StrokeCacheEquivalenceTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = E663632A2A7E482C891CAE1E /* StrokeCacheEquivalenceTests.swift */; };
@@ -295,6 +296,7 @@
 		EADB0132DCE22A53A16E9642 /* GraphiteSketch.swift in Sources */ = {isa = PBXBuildFile; fileRef = B0BABCB152F5BDE709533503 /* GraphiteSketch.swift */; };
 		EBC924F317D300ADB1152C34 /* MathEngine.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9BABD13283C8B12A686C8425 /* MathEngine.swift */; };
 		EBF49D48FC4882BEA16FEBE8 /* MathReading+Repair.swift in Sources */ = {isa = PBXBuildFile; fileRef = 06064D953E60CFEB0A9748FE /* MathReading+Repair.swift */; };
+		ED1EE85A4843DCD2489BB443 /* ipad-rejected-loops.json in Resources */ = {isa = PBXBuildFile; fileRef = 36F9FF0D61F0ABE0EEB005D2 /* ipad-rejected-loops.json */; };
 		ED4884C6A08E5A8293CF0D18 /* GraphiteSketchTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 527A40A543A64354DD25B520 /* GraphiteSketchTests.swift */; };
 		EDFC1486C74E944EADD5B631 /* ipad-attempt-21.drawing in Resources */ = {isa = PBXBuildFile; fileRef = 117A69CBEB0DE48BD2FE7731 /* ipad-attempt-21.drawing */; };
 		EF49A89D8BD549B59F40B9C7 /* InkGestureSession+Math.swift in Sources */ = {isa = PBXBuildFile; fileRef = EFD3DDA0043816742AFFF610 /* InkGestureSession+Math.swift */; };
@@ -402,6 +404,7 @@
 		35FC3CBE8229553B3AD19620 /* LiveWorkerEndToEndTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LiveWorkerEndToEndTests.swift; sourceTree = "<group>"; };
 		369974E559C4AA1AB99555A0 /* NewNotebookSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NewNotebookSheet.swift; sourceTree = "<group>"; };
 		369FF3202FF6BF49C047240D /* InkblotTransitionTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = InkblotTransitionTests.swift; sourceTree = "<group>"; };
+		36F9FF0D61F0ABE0EEB005D2 /* ipad-rejected-loops.json */ = {isa = PBXFileReference; lastKnownFileType = text.json; path = "ipad-rejected-loops.json"; sourceTree = "<group>"; };
 		396870D315CAA69C4EA27E83 /* EtchAccount.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EtchAccount.swift; sourceTree = "<group>"; };
 		399C3D7487AE090B959589E4 /* GestureTourTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GestureTourTests.swift; sourceTree = "<group>"; };
 		3B0770290C23EC36448EF47B /* PagedNotebookCanvasContainerView+Gestures.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "PagedNotebookCanvasContainerView+Gestures.swift"; sourceTree = "<group>"; };
@@ -755,6 +758,7 @@
 				B9DA5F35F11A9E75C984BC99 /* ipad-integral-limits.drawing */,
 				BB95E3DC51BEFE8CDF86E54E /* ipad-loop-after-word.json */,
 				963F1F6E690A60D99351380B /* ipad-raised-two.drawing */,
+				36F9FF0D61F0ABE0EEB005D2 /* ipad-rejected-loops.json */,
 				FA1BE70E0430D913F68FDB9E /* ipad-trace-scratch-outs.json */,
 				81F5791E8D3F2DC7F861C69B /* ipad-two-under-a-bar.drawing */,
 				3584E56F4D6013A8047E05AC /* ipad-w-scratch.json */,
@@ -1293,6 +1297,7 @@
 				8A2A3BB5BE9608F0BD7985F0 /* ipad-integral-limits.drawing in Resources */,
 				A8EFF73AD6B37B48FDBBD188 /* ipad-loop-after-word.json in Resources */,
 				38050ACC3AAB40ECA6FACF9B /* ipad-raised-two.drawing in Resources */,
+				ED1EE85A4843DCD2489BB443 /* ipad-rejected-loops.json in Resources */,
 				2EAA0D649D82DA5F4CFFA2A9 /* ipad-trace-scratch-outs.json in Resources */,
 				D21C11BF293F187F798F533C /* ipad-two-under-a-bar.drawing in Resources */,
 				F0797CAA1AFF0291294CEC71 /* ipad-w-scratch.json in Resources */,
@@ -1343,6 +1348,7 @@
 				0F3F4A057A7CD55D590D9491 /* ipad-integral-limits.drawing in Resources */,
 				A26EDA9B481F9759BDCEB15E /* ipad-loop-after-word.json in Resources */,
 				FAEF80524368CE192A92C945 /* ipad-raised-two.drawing in Resources */,
+				56F456A5A551F72573F14E69 /* ipad-rejected-loops.json in Resources */,
 				7CEBC55894D98BD6F545856B /* ipad-trace-scratch-outs.json in Resources */,
 				FC3028C16B8A6221F02C01D6 /* ipad-two-under-a-bar.drawing in Resources */,
 				50EA620E6214BC29A054A430 /* ipad-w-scratch.json in Resources */,

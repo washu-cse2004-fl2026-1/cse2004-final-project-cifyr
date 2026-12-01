@@ -347,6 +347,7 @@ enum InkGestureEnclosureRecognizer {
         minimumContainedSampleRatio: CGFloat = 0.58,
         scale: CGFloat = 1
     ) -> InkGestureEnclosureEvaluation {
+        let handScale = scale.isFinite && scale > 0 ? scale : 1
         let scale = scale.isFinite ? max(scale, 1) : 1
         let minimumDimension = minimumDimension / scale
         var evaluation = InkGestureEnclosureEvaluation()
@@ -383,14 +384,16 @@ enum InkGestureEnclosureRecognizer {
 
         // Gap is checked before wrap-around so a half loop reports "loop open" and can wait for its second stroke.
         let gap = closureGap(points)
-        let permittedGap = permittedClosureGap(for: bounds, floor: 22 / scale)
+        let wide = isWideSweep(points, bounds: bounds, pathLength: pathLength, handScale: handScale)
+        let permittedGap = wide ? max(permittedClosureGap(for: bounds, floor: 22 / scale), perimeter(of: bounds) * wideSweepGapShare)
+            : permittedClosureGap(for: bounds, floor: 22 / scale)
         evaluation.closureGap = gap
         evaluation.permittedGap = permittedGap
         guard gap <= permittedGap else {
             evaluation.rejection = "loop open (gap \(Int(gap)) > \(Int(permittedGap)))"
             return evaluation
         }
-        guard pathLength >= (bounds.width + bounds.height) * 1.2 else {
+        guard pathLength >= (wide ? perimeter(of: bounds) * 0.6 : (bounds.width + bounds.height) * 1.2) else {
             evaluation.rejection = "does not wrap around (path \(Int(pathLength)))"
             return evaluation
         }
@@ -426,10 +429,27 @@ enum InkGestureEnclosureRecognizer {
 
     // Tolerance grows with the loop: a big loop around a paragraph can stay open by much more than a loop around one word.
     static func permittedClosureGap(for bounds: CGRect, floor: CGFloat = 22) -> CGFloat {
+        max(floor, min(bounds.width, bounds.height) * 0.62, perimeter(of: bounds) * 0.17)
+    }
+
+    // Ramanujan's ellipse perimeter.
+    static func perimeter(of bounds: CGRect) -> CGFloat {
         let a = bounds.width / 2, b = bounds.height / 2
-        // Ramanujan's ellipse perimeter.
-        let perimeter = CGFloat.pi * (3 * (a + b) - ((3 * a + b) * (a + 3 * b)).squareRoot())
-        return max(floor, min(bounds.width, bounds.height) * 0.62, perimeter * 0.17)
+        return CGFloat.pi * (3 * (a + b) - ((3 * a + b) * (a + 3 * b)).squareRoot())
+    }
+
+    // A big, quick loop is often left a third open: on the iPad (2026-11-25/30) a C a page tall, a three-quarter loop
+    // drawn in 0.3 s and loops whose end curled inside all came back "loop open". Writing is never this big, and arches,
+    // brackets and lines don't turn this far, so a loop large in the hand that went most of the way round may stay open
+    // by a third of its perimeter (an arch measured 0.41, the real loops 0.21-0.32).
+    static let wideSweepGapShare: CGFloat = 0.34
+    // In the hand's movement (page points times gestureScale); the iPad's real ones measured 210 and up.
+    static let wideSweepMinimumSize: CGFloat = 120
+
+    static func isWideSweep(_ points: [CGPoint], bounds: CGRect, pathLength: CGFloat, handScale: CGFloat) -> Bool {
+        guard min(bounds.width, bounds.height) * handScale >= wideSweepMinimumSize else { return false }
+        // Turned at least 230 degrees, or (begun inside it, so the turn reads short) drawn longer than its own outline.
+        return abs(sweep(points)) >= 230 || pathLength >= perimeter(of: bounds) * 1.2
     }
 
     // How far the loop is from closing. An end that overshoots or crosses back over the start counts as closed.

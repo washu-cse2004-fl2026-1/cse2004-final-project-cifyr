@@ -130,6 +130,11 @@ function overlap(a, b) {
   return (w * h) / Math.max(1, Math.min(a[2] * a[3], b[2] * b[3]));
 }
 
+// A try at a circle spans at least a third of the circle that later took, across and down.
+function comparable(miss, success) {
+  return miss[2] >= success[2] / 3 && miss[3] >= success[3] / 3;
+}
+
 // Each finding names its session and the uptime it happened at, so `replay` can show what led up to it.
 export function problems(events) {
   const found = [];
@@ -150,13 +155,14 @@ export function problems(events) {
       if (e.kind === "tool.change") tool = e.tool;
       if (e.kind === "error" || e.kind === "sync.error") add(e, e.kind, e.message ?? e.error ?? brief(e, false));
       // A circle turned down, then one that took over the same spot within 10 s: the first should have taken. Every
-      // stroke is checked for a loop (an open e or a is "loop open" too), so only a later success over it counts.
+      // stroke is checked for a loop (an open e or a is "loop open" too), so only a later success over it counts, and
+      // only a miss near the success's size: the letters and dots of the words then circled aren't tries at it.
       if (e.kind === "gesture.stroke") lastStrokeBounds = e.strokes?.[0]?.bounds ?? null;
       if (e.kind === "gesture.enclosure" && lastStrokeBounds) {
         if (e.rejection) {
-          misses.push({ up: e.up, bounds: lastStrokeBounds, rejection: e.rejection });
+          if (!e.rejection.startsWith("too few points")) misses.push({ up: e.up, bounds: lastStrokeBounds, rejection: e.rejection });
         } else {
-          const missed = misses.filter((m) => e.up - m.up <= 10 && overlap(m.bounds, lastStrokeBounds) >= 0.4);
+          const missed = misses.filter((m) => e.up - m.up <= 10 && overlap(m.bounds, lastStrokeBounds) >= 0.4 && comparable(m.bounds, lastStrokeBounds));
           if (missed.length) add(e, "circled again", `took ${missed.length + 1} tries; missed: ${missed.map((m) => m.rejection).join("; ")}`);
           misses = [];
         }
