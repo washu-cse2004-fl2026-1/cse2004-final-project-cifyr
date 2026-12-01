@@ -87,6 +87,7 @@ const reportEvery = 100;
 
 interface Attachment extends Peer {
   user: string;
+  device?: string;
 }
 
 export class NotebookRoom extends DurableObject<MeterEnv> {
@@ -122,11 +123,22 @@ export class NotebookRoom extends DurableObject<MeterEnv> {
   }
 
   // A device saved the notebook's files: the others open in it sync now. Nothing is sent to an empty room.
-  async saved(): Promise<void> {
+  // The saving device (its id in `by`) isn't told: its own notice would start a sync round that saves again.
+  async saved(by?: string): Promise<void> {
     const sockets = this.ctx.getWebSockets();
     if (sockets.length === 0) return;
-    this.broadcast({ t: "saved", from: "server" });
-    console.log("Told the room a notebook was saved", { peers: sockets.length });
+    const text = JSON.stringify(by ? { t: "saved", from: "server", by } : { t: "saved", from: "server" });
+    let told = 0;
+    for (const socket of sockets) {
+      if (by && (socket.deserializeAttachment() as Attachment | null)?.device === by) continue;
+      try {
+        socket.send(text);
+        told++;
+      } catch (err) {
+        console.error("Couldn't pass a live message on", { err: String(err) });
+      }
+    }
+    console.log("Told the room a notebook was saved", { peers: sockets.length, told });
   }
 
   async unshare(email: string): Promise<{ members: Member[]; info?: RoomInfo }> {
@@ -156,9 +168,11 @@ export class NotebookRoom extends DurableObject<MeterEnv> {
     const user = request.headers.get("x-etch-user") ?? "";
     const role = (request.headers.get("x-etch-role") ?? "view") as Peer["role"];
     const email = request.headers.get("x-etch-email") ?? undefined;
+    const device = request.headers.get("x-etch-device")?.slice(0, 64) || undefined;
     const peer: Attachment = {
       id: crypto.randomUUID(),
       user,
+      device,
       email,
       role,
       name: displayName(email, role === "owner" ? "Owner" : "Guest"),

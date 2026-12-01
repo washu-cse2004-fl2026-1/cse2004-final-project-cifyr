@@ -58,7 +58,8 @@ final class LiveWriting: ObservableObject {
         let session = LiveSession(baseURL: baseURL, owner: room.owner, notebookID: notebook.id) { EtchAccount.currentToken() }
         session.onStrokes = { [weak self] page, strokes, _ in self?.receive(page: page, strokes: strokes, erased: []) }
         session.onErase = { [weak self] page, ids in self?.receive(page: page, strokes: [], erased: ids) }
-        session.onSaved = { [weak self] in self?.savedOnServer() }
+        notebookID = notebook.id
+        session.onSaved = { [weak self] by in self?.savedOnServer(by: by) }
         session.onRole = { [weak self] role in
             self?.role = role
             self?.roleChanged(role)
@@ -163,7 +164,23 @@ final class LiveWriting: ObservableObject {
     // One write is several files, each announced: a burst is one round, a moment after the last notice.
     private var savedNotice: Task<Void, Never>?
 
-    private func savedOnServer() {
+    private var notebookID: UUID?
+    // An older worker names no device; its notice for this device's own push arrives within about a second.
+    nonisolated static let ownEchoSeconds: TimeInterval = 2
+
+    // Why a "saved" notice is this device's own echo, or nil when a peer saved.
+    nonisolated static func ownEchoReason(by: String?, device: String, lastOwnPush: Date?, now: Date) -> String? {
+        if let by { return by == device ? "it names this device" : nil }
+        if let lastOwnPush, now.timeIntervalSince(lastOwnPush) < ownEchoSeconds, now >= lastOwnPush { return "it came within \(Int(ownEchoSeconds)) s of this device's own push" }
+        return nil
+    }
+
+    private func savedOnServer(by: String?) {
+        let last = notebookID.flatMap { OwnPushes.last(notebook: $0) }
+        if let reason = Self.ownEchoReason(by: by, device: InstallID.id, lastOwnPush: last, now: Date()) {
+            logger.info("Ignored a saved notice from the server: \(reason, privacy: .public)")
+            return
+        }
         savedNotice?.cancel()
         savedNotice = Task { @MainActor [weak self] in
             try? await Task.sleep(for: .milliseconds(400))

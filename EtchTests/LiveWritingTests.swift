@@ -194,6 +194,37 @@ struct LiveWritingTests {
         #expect(heard == 1)
     }
 
+    @Test func ownSavedNoticeIsIgnoredAndAPeersSyncs() async throws {
+        let (writing, live, _) = liveWriting()
+        var heard = 0
+        writing.peerSaved = { heard += 1 }
+        live.handle(LiveMessage(t: "saved", from: "server", by: InstallID.id))
+        try await Task.sleep(for: .milliseconds(600))
+        #expect(heard == 0, "this device's own notice starts nothing")
+        live.handle(LiveMessage(t: "saved", from: "server", by: "some-other-device"))
+        try await Task.sleep(for: .milliseconds(600))
+        #expect(heard == 1)
+    }
+
+    @Test func withoutADeviceIdANoticeJustAfterOwnPushIsIgnored() {
+        let pushed = Date(timeIntervalSince1970: 1_000)
+        let mine = InstallID.id
+        #expect(LiveWriting.ownEchoReason(by: nil, device: mine, lastOwnPush: pushed, now: pushed.addingTimeInterval(1.9)) != nil)
+        #expect(LiveWriting.ownEchoReason(by: nil, device: mine, lastOwnPush: pushed, now: pushed.addingTimeInterval(2.1)) == nil)
+        #expect(LiveWriting.ownEchoReason(by: nil, device: mine, lastOwnPush: nil, now: pushed) == nil)
+        #expect(LiveWriting.ownEchoReason(by: "peer", device: mine, lastOwnPush: pushed, now: pushed.addingTimeInterval(0.5)) == nil,
+                "a named peer is never the fallback's business")
+    }
+
+    @Test func recordedPushesFeedTheFallbackPerNotebook() {
+        let id = UUID()
+        #expect(OwnPushes.last(notebook: id) == nil)
+        OwnPushes.record(path: "notebooks/\(id.uuidString)/drawings/P.drawing")
+        #expect(OwnPushes.last(notebook: id) != nil)
+        OwnPushes.record(path: "folders/F.json")
+        #expect(OwnPushes.last(notebook: UUID()) == nil)
+    }
+
     // Found in review (2026-11-23): a stroke from the other device faded after 2 s while this page was busy under the
     // pencil, then popped back when the page took it; and blinked out between its "end" and its "add".
     @Test func theirStrokeStaysDrawnUntilThePageTakesIt() throws {
