@@ -148,6 +148,7 @@ export function problems(events) {
   for (const own of bySession.values()) {
     let tool = "pen";
     let lastAppAction = null;
+    let lastHistoryAt = -Infinity;
     let misses = [];
     let lastStrokeBounds = null;
     for (let i = 0; i < own.length; i++) {
@@ -168,7 +169,9 @@ export function problems(events) {
         }
         misses = misses.filter((m) => e.up - m.up <= 10);
       }
-      if (e.kind === "gesture.confirm" || e.kind === "ink.applied") lastAppAction = e;
+      // An undo or redo puts its ink back as ink.applied too; the next undo in a row isn't undoing the app.
+      if (e.kind === "history.undo" || e.kind === "history.redo") lastHistoryAt = e.up;
+      if (e.kind === "gesture.confirm" || (e.kind === "ink.applied" && e.up - lastHistoryAt > 0.2)) lastAppAction = e;
       if (e.kind === "history.undo" && lastAppAction && e.up - lastAppAction.up <= 5) {
         add(e, "undid what the app did", `${e.name || "?"} undone ${(e.up - lastAppAction.up).toFixed(1)}s after ${lastAppAction.kind}${lastAppAction._kind ? ` (${lastAppAction._kind})` : ""}`);
         lastAppAction = null;
