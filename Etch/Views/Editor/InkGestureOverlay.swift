@@ -129,10 +129,7 @@ struct InkGestureOverlay: View {
                     .accessibilityIdentifier("ink-selection")
                     .accessibilityLabel("Selected ink, drag to move, pinch to resize or turn")
 
-                // While the loop is still being read it may turn out to be a command, so the buttons wait for that.
-                // A circled command word waits on its own scrap ("Tap for red"); the bar would sit on top of it.
-                let offersCommand = session.selection == nil && session.proposal.map { !$0.proposal.kind.isSelection } == true
-                if !dragging, shapeEdit.preview == nil, session.proposal?.isReading != true, !offersCommand {
+                if !dragging, shapeEdit.preview == nil, session.showsSelectionBar {
                     let bar = session.selectionBar
                     let fillable = bar.fillable
                     let style = bar.style
@@ -411,7 +408,7 @@ private struct ProposalScrap: View {
     }
 }
 
-private extension InkGestureProposalKind {
+extension InkGestureProposalKind {
     var isSelection: Bool {
         if case .selection = self { return true }
         return false

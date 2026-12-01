@@ -436,6 +436,14 @@ extension InkGestureSession {
 
     // Ready while the handwriting is still being read, so a finger can grab the loop the moment it's drawn. A
     // proposal's loop and ink stay put while its label and reading change, so it's worked out once per proposal.
+    // The selection's buttons. A loop around ink shows them as it lands, while its handwriting is still read: waiting
+    // for the read kept them back 60-670 ms after the lift (iPad, 2026-11-30, "the selection menu takes too long").
+    // A read that turns out a command word swaps them for its own scrap ("Tap for red"), which they'd sit on.
+    var showsSelectionBar: Bool {
+        if selection != nil { return proposal?.isReading != true }
+        return pendingSelection != nil && proposal?.proposal.kind.isSelection == true
+    }
+
     func refreshPendingSelection() {
         guard let current = proposal, let ids = Self.loopedInk(of: current) else {
             pendingSelectionKey = nil

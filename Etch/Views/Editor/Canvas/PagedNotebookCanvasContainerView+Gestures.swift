@@ -80,8 +80,11 @@ extension PagedNotebookCanvasContainerView {
     enum HistoryTap { case undo, redo }
 
     // A quick two-finger tap undoes and three fingers redo; two fingers resting longer are a pinch that didn't move.
-    static func historyTap(fingers: Int, held: TimeInterval?) -> HistoryTap? {
-        switch fingers {
+    // UIKit's tap checks only where the fingers' middle moves, and a quick even pinch keeps that still, so a pinch begun
+    // while the fingers were down isn't a tap either (iPad, 2026-11-30: "pinch to zoom causing undo sometimes").
+    static func historyTap(fingers: Int, held: TimeInterval?, fingersDownAt: TimeInterval? = nil, pinchBeganAt: TimeInterval = -.infinity) -> HistoryTap? {
+        if let fingersDownAt, pinchBeganAt >= fingersDownAt { return nil }
+        return switch fingers {
         case 2: (held ?? 0) <= 0.3 ? .undo : nil
         case 3: .redo
         default: nil
@@ -90,12 +93,14 @@ extension PagedNotebookCanvasContainerView {
 
     @objc func handleHistoryTap(_ recognizer: UITapGestureRecognizer) {
         guard recognizer.state == .ended else { return }
-        let held = fingerTouchBeganAt[ObjectIdentifier(recognizer)].map { ProcessInfo.processInfo.systemUptime - $0 }
+        let downAt = fingerTouchBeganAt[ObjectIdentifier(recognizer)]
+        let held = downAt.map { ProcessInfo.processInfo.systemUptime - $0 }
         let palm = isPalmTap(recognizer)
+        let pinched = downAt.map { lastPinchBeganAt >= $0 } ?? false
         EventLog.shared.record("touch.fingers.tap", ["fingers": recognizer.numberOfTouchesRequired, "held": held ?? -1, "palm": palm,
-                                                     "at": EventLog.point(recognizer.location(in: self))])
+                                                     "pinched": pinched, "at": EventLog.point(recognizer.location(in: self))])
         guard !palm else { return }
-        switch Self.historyTap(fingers: recognizer.numberOfTouchesRequired, held: held) {
+        switch Self.historyTap(fingers: recognizer.numberOfTouchesRequired, held: held, fingersDownAt: downAt, pinchBeganAt: lastPinchBeganAt) {
         case .undo:
             logger.info("Two-finger tap: undo")
             history.undo()
@@ -103,7 +108,7 @@ extension PagedNotebookCanvasContainerView {
             logger.info("Three-finger tap: redo")
             history.redo()
         case nil:
-            logger.debug("Two fingers rested \(held ?? 0) s without moving: a pinch held still, not an undo")
+            logger.debug("\(recognizer.numberOfTouchesRequired)-finger tap held \(held ?? 0) s (pinched: \(pinched)): a pinch, not an undo")
         }
     }
 
@@ -149,6 +154,7 @@ extension PagedNotebookCanvasContainerView {
             activeGrip = nil
             let start = recognizer.location(in: self)
             activePinch = (start, start, false)
+            lastPinchBeganAt = ProcessInfo.processInfo.systemUptime
             cancelScrollGestures(reason: "two fingers pinch the selection")
         }
         guard var pinch = activePinch else { return }

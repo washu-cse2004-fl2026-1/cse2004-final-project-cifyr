@@ -195,6 +195,61 @@ struct CanvasRedrawCoverTests {
         return pixel
     }
 
+    // From the iPad (2026-11-30): "This book seems to lag as I scroll", an endless canvas whose window moved every
+    // 0.3-2 s, each move and each 100 ms poll rendering the canvas on the main thread to count its ink.
+    @Test func scrollingAnEndlessCanvasRendersNothingToCount() async throws {
+        let scene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let window = UIWindow(windowScene: scene)
+        window.frame = CGRect(x: 0, y: 0, width: 820, height: 1180)
+        defer { window.isHidden = true }
+        let container = PagedNotebookCanvasContainerView(frame: window.bounds)
+        window.addSubview(container)
+        window.isHidden = false
+        let page = NotePage.make(order: 0)
+        let ink = PKDrawing(strokes: (0..<400).map { i in
+            let x = CGFloat(i % 20) * 60 + 40, y = CGFloat(i / 20) * 120 + 40
+            return InkGestureSynthesizer.line(from: CGPoint(x: x, y: y), to: CGPoint(x: x + 40, y: y + 20))
+        })
+        container.update(pages: [NotebookCanvasPage(page: page, drawing: ink, assetURL: nil)], mode: .canvas,
+                         configuration: DrawingToolConfiguration(kind: .pen, color: .black, width: 4, fingerDrawing: false))
+        container.layoutIfNeeded()
+        let surface = try #require(container.pageViews[page.id])
+        try await Task.sleep(for: .milliseconds(400))
+        let measured = surface.inkMeasurements
+        var covered = false
+        for _ in 0..<40 {
+            container.scrollView.contentOffset.y += 30
+            container.layoutIfNeeded()
+            covered = covered || surface.redrawCover != nil
+            try await Task.sleep(for: .milliseconds(40))
+        }
+        #expect(covered, "the window moved under a still at least once")
+        #expect(surface.inkMeasurements == measured, "no ink counted while scrolling")
+        for _ in 0..<30 where surface.redrawCover != nil { try await Task.sleep(for: .milliseconds(100)) }
+        #expect(surface.redrawCover == nil, "lifted once the page stood still and its tiles were drawn")
+        #expect(surface.inkMeasurements == measured, "a window move keeps its zoom, so its tiles decide")
+    }
+
+    // "Some text strobed as I wrote" (2026-11-30, 16:21): on the new build two stills lifted at the lift of a stroke
+    // begun under them, the moment PencilKit redraws.
+    @Test func theStillStaysWhileInkIsWrittenAndAMomentAfter() async throws {
+        let (window, _, surface) = try await shownPage()
+        defer { window.isHidden = true }
+        surface.setRenderZoom(surface.renderZoom * 1.8)
+        surface.layoutIfNeeded()
+        let cover = try #require(surface.redrawCover)
+        surface.isUsingTool = true
+        try await Task.sleep(for: .milliseconds(800))
+        #expect(surface.redrawCover === cover, "kept while the Pencil writes")
+        let measured = surface.inkMeasurements
+        surface.isUsingTool = false
+        try await Task.sleep(for: .milliseconds(80))
+        #expect(surface.redrawCover === cover, "and a moment after the lift")
+        #expect(surface.inkMeasurements == measured, "nothing counted while writing")
+        for _ in 0..<40 where surface.redrawCover != nil { try await Task.sleep(for: .milliseconds(100)) }
+        #expect(surface.redrawCover == nil)
+    }
+
     @Test func layoutThatChangesNothingTakesNoStill() async throws {
         let (window, _, surface) = try await shownPage()
         defer { window.isHidden = true }

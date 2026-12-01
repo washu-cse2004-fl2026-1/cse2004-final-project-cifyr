@@ -312,3 +312,39 @@ struct LoopSweepTests {
         #expect(abs(InkGestureEnclosureRecognizer.sweep(InkGestureSession.record(for: arrow).points)) < 320)
     }
 }
+
+// Loops the iPad turned down as "loop open" before one took (tools/logs `problems`, 2026-11-25 to 30), and strokes
+// near them that must stay writing. Played with no ink around, so a loop that passes every shape rule ends at
+// "no ink inside".
+struct RejectedLoopFixtureTests {
+    struct Trace: Decodable, CustomTestStringConvertible, Sendable {
+        let name: String
+        let expect: String
+        let note: String
+        let rejected: String
+        let gestureScale: Double
+        let duration: Double
+        let points: [[Double]]
+        var testDescription: String { "\(name) \(note)" }
+    }
+
+    struct File: Decodable { let loops: [Trace] }
+
+    static let all: [Trace] = (try? Fixture.json("ipad-rejected-loops", as: File.self).loops) ?? []
+
+    @Test func fixtureLoaded() {
+        #expect(Self.all.count == 12)
+    }
+
+    @Test(arguments: all)
+    func replay(_ trace: Trace) {
+        let points = trace.points.map { CGPoint(x: $0[0], y: $0[1]) }
+        let record = InkGestureStrokeRecord(points: points, beganAt: 0, endedAt: trace.duration)
+        let rejection = InkGestureEnclosureRecognizer.evaluate(enclosure: [record], content: [], scale: trace.gestureScale).rejection
+        if trace.expect == "loop" {
+            #expect(rejection == "no ink inside", "was \(trace.rejected)")
+        } else {
+            #expect(rejection != nil && rejection != "no ink inside", "\(rejection ?? "a loop")")
+        }
+    }
+}
