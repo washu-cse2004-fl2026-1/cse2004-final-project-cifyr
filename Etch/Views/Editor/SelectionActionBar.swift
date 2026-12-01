@@ -4,9 +4,26 @@ import SwiftUI
 // What the bar's one sharing button does: a tap duplicates; held, all three fan out from it to slide onto.
 enum SelectionFanAction: String, CaseIterable, Sendable {
     case duplicate, picture, share
+    // The copy button's two choices: editable strokes (PKDrawing data) or a PNG.
+    case copyInk, copyImage
+
+    static let allCases: [SelectionFanAction] = [.duplicate, .picture, .share]
+    static let copyChoices: [SelectionFanAction] = [.copyInk, .copyImage]
+
+    var caption: String {
+        switch self {
+        case .picture: "picture"
+        case .copyInk: "ink"
+        case .copyImage: "image"
+        default: rawValue
+        }
+    }
 
     var title: String {
         switch self {
+        case .copyInk: "Copy as ink"
+        case .copyImage: "Copy as image"
+
         case .duplicate: "Duplicate"
         case .picture: "Capture as picture"
         case .share: "Share"
@@ -30,6 +47,8 @@ struct SelectionActionBar: View {
     var fill: (current: InkNamedColor?, pick: (InkNamedColor) -> Void)?
     // The bar sits near the top of the screen, so the fan opens below it.
     var fansDown = false
+    // Ink is selected: copy holds a choice of ink or image instead of one fixed copy.
+    var copyChoices = false
     // Typed text on the iPhone: its words open in the composer again.
     var onEdit: (() -> Void)?
 
@@ -80,8 +99,12 @@ struct SelectionActionBar: View {
                     .foregroundStyle(GraphitePalette.graphite)
             }
         }
-        paletteButton("Copy", caption: "copy", identifier: "selection-copy", action: onCopy) {
-            ChromeGlyph(.copy, size: 24, seed: "selection-copy")
+        if copyChoices {
+            SelectionFanButton(actions: SelectionFanAction.copyChoices, fansDown: fansDown, onPick: onFan, identifier: "selection-copy", caption: "copy")
+        } else {
+            paletteButton("Copy", caption: "copy", identifier: "selection-copy", action: onCopy) {
+                ChromeGlyph(.copy, size: 24, seed: "selection-copy")
+            }
         }
         SelectionFanButton(actions: isArea ? [.picture, .share] : SelectionFanAction.allCases, fansDown: fansDown, onPick: onFan)
         if !isArea {
@@ -232,6 +255,8 @@ struct SelectionFanButton: View {
     let actions: [SelectionFanAction]
     var fansDown = false
     let onPick: (SelectionFanAction) -> Void
+    var identifier = "selection-fan-button"
+    var caption: String?
     @State private var fan: SelectionFanGeometry?
     @State private var isPressed = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -243,7 +268,7 @@ struct SelectionFanButton: View {
 
     var body: some View {
         let first = actions.first ?? .duplicate
-        SelectionButtonFace(caption: first == .duplicate ? "duplicate" : "picture") {
+        SelectionButtonFace(caption: caption ?? (first == .duplicate ? "duplicate" : "picture")) {
             ZStack(alignment: .top) {
                 glyph(for: first, size: 24)
                 // Three specks over the glyph: more waits under a hold.
@@ -293,11 +318,11 @@ struct SelectionFanButton: View {
         .accessibilityElement(children: .ignore)
         .accessibilityAddTraits(.isButton)
         .accessibilityLabel(first.title)
-        .accessibilityIdentifier("selection-fan-button")
+        .accessibilityIdentifier(identifier)
         .accessibilityHint("Hold to choose \(actions.dropFirst().map(\.title).joined(separator: " or ").lowercased())")
         .accessibilityAction { pick(first, how: "VoiceOver") }
-        .accessibilityAction(named: Text(SelectionFanAction.picture.title)) { pick(.picture, how: "VoiceOver") }
-        .accessibilityAction(named: Text(SelectionFanAction.share.title)) { pick(.share, how: "VoiceOver") }
+        .accessibilityAction(named: Text(actions.dropFirst().first?.title ?? "")) { if let second = actions.dropFirst().first { pick(second, how: "VoiceOver") } }
+        .accessibilityAction(named: Text(actions.dropFirst(2).first?.title ?? "")) { if let third = actions.dropFirst(2).first { pick(third, how: "VoiceOver") } }
     }
 
     private func openFan() {
@@ -337,7 +362,7 @@ private struct SelectionFanItem: View {
             .background(GraphitePalette.sheet, in: Circle())
             .overlay { SketchCircle(seed: "selection-fan-edge-\(action.rawValue)", lineWidth: lit ? 1.6 : 1.3, ink: lit ? .graphite : .graphiteSoft) }
             .overlay(alignment: captionBelow ? .bottom : .top) {
-                Text(action == .picture ? "picture" : action.rawValue)
+                Text(action.caption)
                     .font(.graphiteLabel(size: 13))
                     .foregroundStyle(lit ? GraphitePalette.graphite : GraphitePalette.graphiteSoft)
                     .fixedSize()
@@ -354,6 +379,8 @@ private struct SelectionFanItem: View {
         case .duplicate: ChromeGlyph(.duplicate, size: size, seed: "selection-duplicate")
         case .picture: ChromeGlyph(.capture, size: size, seed: "selection-capture")
         case .share: GraphiteIcon(.share, size: size, seed: "selection-share")
+        case .copyInk: ChromeGlyph(.copy, size: size, seed: "selection-copy-ink")
+        case .copyImage: ChromeGlyph(.capture, size: size, seed: "selection-copy-image")
         }
     }
 }

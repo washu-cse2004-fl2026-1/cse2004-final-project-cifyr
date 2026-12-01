@@ -59,10 +59,18 @@ extension InkGestureSession {
             }
             rest.removeAll { inBlock.contains($0.stroke.id) }
         }
-        // The line runs under most of the block, so it's underlining it rather than a rule beside some words.
+        // The line runs under most of the block, so it's underlining it rather than a rule beside some words. No tighter:
+        // in the 2026-11-30 logs a real, slanted note's line covered 0.73 of its block, as a heading's did beside its neighbor.
         let covered = min(blockBounds.maxX, span.upperBound) - max(blockBounds.minX, span.lowerBound)
         guard covered >= blockBounds.width * 0.7, width >= blockBounds.width * 0.6 else { return nil }
         return UnderlineNote(line: line, block: block.map(\.stroke), bounds: blockBounds.union(lineBounds))
+    }
+
+    // Notes are sentences about the app: three or more real words (labels like "op asset" don't count), and no "?", which
+    // is a question written on the page.
+    nonisolated static func readsAsNote(_ text: String) -> Bool {
+        let words = text.split { !$0.isLetter }.filter { $0.count >= 3 }
+        return words.count >= 3 && !text.contains("?")
     }
 
     // Checks the stroke just written; a note is logged with the recognizer's reading once that's back. Its strokes go
@@ -75,10 +83,14 @@ extension InkGestureSession {
         let blockIDs = Set(note.block.map(\.id))
         let recognizer = recognizer
         let drawing = commit.after
-        logger.info("Underlined note at \(Self.describe(note.bounds), privacy: .public): \(note.block.count) strokes; reading it")
-        environment.showStatus("Noted for review")
+        logger.info("Underlined block at \(Self.describe(note.bounds), privacy: .public): \(note.block.count) strokes; reading it")
         Task {
             let text = await recognizer.recognizedText(drawing: drawing, strokeIDs: blockIDs) ?? ""
+            guard Self.readsAsNote(text) else {
+                logger.info("Underlined writing isn't a note, read as: \(text, privacy: .private)")
+                return
+            }
+            environment.showStatus("Noted for review")
             EventLog.shared.record("note.underline") { ledger in
                 // Drawn as on light paper, so white ink from dark mode doesn't vanish on the picture's clear background.
                 let picture = PKDrawing(strokes: note.block + [note.line]).lightImage(from: note.bounds.insetBy(dx: -12, dy: -12), scale: 2)
