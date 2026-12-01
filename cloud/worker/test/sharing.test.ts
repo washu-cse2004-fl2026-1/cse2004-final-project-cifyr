@@ -185,8 +185,11 @@ interface Socket {
   next: (kind: string) => Promise<Record<string, unknown>>;
 }
 
-async function connect(who: Person, owner: Person, notebook: string): Promise<Socket | Response> {
-  const response = await call(`/v1/live/${owner.userID}/${notebook}`, { token: who.token, headers: { upgrade: "websocket" } });
+async function connect(who: Person, owner: Person, notebook: string, device?: string): Promise<Socket | Response> {
+  const response = await call(`/v1/live/${owner.userID}/${notebook}`, {
+    token: who.token,
+    headers: device ? { upgrade: "websocket", "x-etch-device": device } : { upgrade: "websocket" },
+  });
   const ws = response.webSocket;
   if (!ws) return response;
   ws.accept();
@@ -309,7 +312,24 @@ describe("live writing", () => {
     ipad.ws.close(1000);
   });
 
-    it("closes a socket whose share was taken away", async () => {
+    it("doesn't tell the device that saved, and tells the others", async () => {
+    const owner = await person();
+    const notebook = crypto.randomUUID().toUpperCase();
+    const ipad = (await connect(owner, owner, notebook, "ipad-1")) as Socket;
+    const phone = (await connect(owner, owner, notebook, "phone-1")) as Socket;
+    await ipad.next("welcome");
+    await phone.next("welcome");
+    const saved = await call(`/v1/files/notebooks/${notebook}/drawings/P.drawing`, {
+      method: "PUT", token: owner.token, body: "ink", headers: { "x-etch-device": "ipad-1" },
+    });
+    expect(saved.status).toBe(200);
+    expect(await phone.next("saved")).toMatchObject({ from: "server", by: "ipad-1" });
+    await settle();
+    expect(ipad.messages.some((m) => m.t === "saved"), "the saving device hears nothing").toBe(false);
+    for (const s of [ipad, phone]) s.ws.close(1000);
+  });
+
+  it("closes a socket whose share was taken away", async () => {
     const [owner, editor, stranger] = [await person(), await person(), await person()];
     const notebook = crypto.randomUUID().toUpperCase();
     await share(owner, notebook, editor.email, "edit");

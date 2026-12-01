@@ -397,6 +397,7 @@ actor WorkerSyncRemote: SyncRemote {
         request.httpMethod = method
         request.httpBody = body
         request.setValue("Bearer \(token)", forHTTPHeaderField: "authorization")
+        request.setValue(InstallID.id, forHTTPHeaderField: "x-etch-device")
         for (name, value) in headers { request.setValue(value, forHTTPHeaderField: name) }
         let started = ContinuousClock.now
         let data: Data, response: URLResponse
@@ -410,6 +411,7 @@ actor WorkerSyncRemote: SyncRemote {
         Self.logger.debug("\(method, privacy: .public) \(path, privacy: .public): HTTP \(http.statusCode), \(data.count) bytes in \(String(describing: ContinuousClock.now - started), privacy: .public)")
         switch http.statusCode {
         case 200..<300:
+            if method == "PUT" { OwnPushes.record(path: path) }
             return (data, http)
         case 401:
             throw Failure.signedOut
@@ -431,4 +433,37 @@ struct SharedNotebookEntry: Codable, Equatable, Hashable, Sendable {
     let role: ShareRole
 
     var origin: SharedOrigin { SharedOrigin(owner: owner, ownerEmail: ownerEmail, role: role) }
+}
+
+// A stable id for this install, sent on file writes and the live socket so the worker doesn't echo a save back to the
+// device that made it.
+enum InstallID {
+    static let id: String = {
+        let key = "etch.deviceID"
+        if let saved = UserDefaults.standard.string(forKey: key) { return saved }
+        let made = UUID().uuidString
+        UserDefaults.standard.set(made, forKey: key)
+        return made
+    }()
+}
+
+// When this device last pushed each notebook, for ignoring the notice an older worker sends back without a device id.
+enum OwnPushes {
+    private static let lock = NSLock()
+    nonisolated(unsafe) private static var pushed: [String: Date] = [:]
+
+    static func record(path: String, at date: Date = Date()) {
+        guard path.hasPrefix("notebooks/") else { return }
+        let parts = path.split(separator: "/")
+        guard parts.count > 1 else { return }
+        lock.lock()
+        pushed[parts[1].uppercased()] = date
+        lock.unlock()
+    }
+
+    static func last(notebook: UUID) -> Date? {
+        lock.lock()
+        defer { lock.unlock() }
+        return pushed[notebook.uuidString.uppercased()]
+    }
 }

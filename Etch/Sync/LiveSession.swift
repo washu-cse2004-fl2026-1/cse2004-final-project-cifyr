@@ -27,6 +27,8 @@ struct LiveMessage: Codable, Equatable, Sendable {
     var id: String?
     var reason: String?
     var role: String?
+    // On a "saved" notice: the device that saved. Older workers send none.
+    var by: String?
 }
 
 struct LivePeer: Codable, Equatable, Hashable, Identifiable, Sendable {
@@ -100,7 +102,7 @@ final class LiveSession: ObservableObject {
 
     var onStrokes: (UUID, [PKStroke], LivePeer?) -> Void = { _, _, _ in }
     var onErase: (UUID, [UUID]) -> Void = { _, _ in }
-    var onSaved: () -> Void = {}
+    var onSaved: (_ by: String?) -> Void = { _ in }
     var onRole: (ShareRole) -> Void = { _ in }
 
     nonisolated static let tintSeconds: TimeInterval = 2
@@ -147,6 +149,7 @@ final class LiveSession: ObservableObject {
         }
         var request = URLRequest(url: url, timeoutInterval: 30)
         request.setValue("Bearer \(token)", forHTTPHeaderField: "authorization")
+        request.setValue(InstallID.id, forHTTPHeaderField: "x-etch-device")
         let task = urlSession.webSocketTask(with: request)
         task.maximumMessageSize = 1024 * 1024
         self.task = task
@@ -319,7 +322,7 @@ final class LiveSession: ObservableObject {
             guard let page = message.page.flatMap(UUID.init(uuidString:)) else { return }
             onErase(page, (message.ids ?? []).compactMap(UUID.init(uuidString:)))
         case "saved":
-            onSaved()
+            onSaved(message.by)
         case "role":
             if let role = message.role.flatMap(ShareRole.init(rawValue:)) { onRole(role) }
         case "paused":

@@ -71,7 +71,7 @@ function corsHeaders(request: Request, env: Env): Record<string, string> {
   return {
     "access-control-allow-origin": origin,
     "access-control-allow-methods": "GET, PUT, POST, DELETE, OPTIONS",
-    "access-control-allow-headers": "authorization, content-type, if-match, x-etch-writer",
+    "access-control-allow-headers": "authorization, content-type, if-match, x-etch-writer, x-etch-device",
     "access-control-expose-headers": "etag",
     "access-control-max-age": "86400",
     vary: "origin",
@@ -80,10 +80,10 @@ function corsHeaders(request: Request, env: Env): Record<string, string> {
 
 // A write to a notebook's files tells whoever has it open live, so their devices fetch it now instead of at their next
 // poll: an iPad hears about the web's edits as soon as the phone's.
-function announceSaved(env: Env, ctx: ExecutionContext | undefined, owner: string, path: string): void {
+function announceSaved(env: Env, ctx: ExecutionContext | undefined, owner: string, path: string, device?: string | null): void {
   const notebookID = /^notebooks\/([^/]+)\//.exec(path)?.[1];
   if (!notebookID) return;
-  const poke = room(env, owner, notebookID).saved().catch((err: unknown) => {
+  const poke = room(env, owner, notebookID).saved(device ?? undefined).catch((err: unknown) => {
     console.error("Couldn't tell the room a notebook was saved", { notebook: notebookID, err: String(err) });
   });
   if (ctx) ctx.waitUntil(poke);
@@ -184,7 +184,7 @@ async function fileRoute(request: Request, env: Env, url: URL, ctx: ExecutionCon
       const target = library.path(file, true);
       const written = await writeFile(env, owner, target, await request.arrayBuffer(), request.headers.get("if-match"),
         checkWriter(request.headers.get("x-etch-writer")), library.shared);
-      announceSaved(env, ctx, owner, target);
+      announceSaved(env, ctx, owner, target, request.headers.get("x-etch-device"));
       return json(written);
     }
     if (request.method === "DELETE" && !library.shared) {
