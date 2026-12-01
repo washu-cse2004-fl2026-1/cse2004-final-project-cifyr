@@ -230,6 +230,26 @@ struct CanvasRedrawCoverTests {
         #expect(surface.inkMeasurements == measured, "a window move keeps its zoom, so its tiles decide")
     }
 
+    // "Some text strobed as I wrote" (2026-11-30, 16:21): on the new build two stills lifted at the lift of a stroke
+    // begun under them, the moment PencilKit redraws.
+    @Test func theStillStaysWhileInkIsWrittenAndAMomentAfter() async throws {
+        let (window, _, surface) = try await shownPage()
+        defer { window.isHidden = true }
+        surface.setRenderZoom(surface.renderZoom * 1.8)
+        surface.layoutIfNeeded()
+        let cover = try #require(surface.redrawCover)
+        surface.isUsingTool = true
+        try await Task.sleep(for: .milliseconds(800))
+        #expect(surface.redrawCover === cover, "kept while the Pencil writes")
+        let measured = surface.inkMeasurements
+        surface.isUsingTool = false
+        try await Task.sleep(for: .milliseconds(80))
+        #expect(surface.redrawCover === cover, "and a moment after the lift")
+        #expect(surface.inkMeasurements == measured, "nothing counted while writing")
+        for _ in 0..<40 where surface.redrawCover != nil { try await Task.sleep(for: .milliseconds(100)) }
+        #expect(surface.redrawCover == nil)
+    }
+
     @Test func layoutThatChangesNothingTakesNoStill() async throws {
         let (window, _, surface) = try await shownPage()
         defer { window.isHidden = true }

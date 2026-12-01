@@ -259,6 +259,9 @@ final class NotebookPageSurfaceView: UIView, UIPencilInteractionDelegate {
     static let redrawPoll: Duration = .milliseconds(100)
     // Redrawn ink lands a little thinner or thicker at the new zoom; a blank tile loses far more than this.
     static let redrawnInkShare = 0.9
+    // A still is never lifted while ink is being written (PencilKit redraws at the lift), but a touch that never lands
+    // its stroke mustn't hold it for good.
+    static let redrawInkHold: Duration = .seconds(10)
 
     static func redrawFinished(elapsed: Duration, blankTiles: Int, inkShown: Int? = nil, inkBefore: Int? = nil) -> Bool {
         if elapsed >= redrawMaximumHold { return true }
@@ -322,7 +325,8 @@ final class NotebookPageSurfaceView: UIView, UIPencilInteractionDelegate {
     // an endless canvas scrolls, and measuring it took a render of the canvas on the main thread at each move and each
     // 100 ms poll, which lagged the scroll (iPad, 2026-11-30, "This book seems to lag as I scroll"). Nothing is
     // measured while the page moves: what was measured before is then partly off screen, which held six stills the
-    // whole 3 s with ink 0 of thousands.
+    // whole 3 s with ink 0 of thousands. Nor while ink is written: PencilKit redraws at the lift, and two stills on the
+    // iPad lifted right then, at the lift of a stroke begun under them ("Some text strobed as I wrote").
     private func coverRedraw(reason: String, measuresInk: Bool) {
         guard redrawCover == nil, !canvasView.drawing.strokes.isEmpty, canvasView.bounds.width > 0,
               let area = canvasAreaOnScreen() else { return }
@@ -357,11 +361,13 @@ final class NotebookPageSurfaceView: UIView, UIPencilInteractionDelegate {
                 polls += 1
                 let now = ContinuousClock.now
                 let elapsed = now - started
+                let writing = self.hasInkInFlight
                 let placed = self.placeOnScreen()
-                if placed != place {
+                if writing || placed != place {
                     place = placed
                     stillSince = now
                 }
+                if writing, elapsed < Self.redrawInkHold { continue }
                 // Until the page has stood still a moment, only the maximum hold ends the wait, with no tile walk or render.
                 let timedOut = elapsed >= Self.redrawMaximumHold
                 let quiet = now - stillSince
