@@ -176,6 +176,30 @@ struct MathSessionTests {
         #expect(readyLines(harness) == ["2x"])
     }
 
+    // On the phone the tap is also a dot of ink, and the dot can commit before the tap is handled.
+    @Test func aPhoneTapOnTheEqualsLeavesNoDotWhicheverComesFirst() async throws {
+        for dotFirst in [true, false] {
+            let calls = Calls()
+            let harness = harness(recognized: "ab", calls: calls) { _ in
+                Self.reading(kind: .derivative, expression: "x^2", display: ["2x"], answerExpression: "2*x")
+            }
+            harness.session.fingerIsPen = true
+            harness.session.remoteMathPause = .seconds(30)
+            let written = InkGestureSynthesizer.handwriting("x2=", origin: CGPoint(x: 100, y: 300))
+            harness.pencil(written)
+            harness.session.flushDeferred()
+            #expect(harness.session.proposal == nil, "still in the pause")
+            let bars = written.suffix(2).reduce(CGRect.null) { $0.union($1.renderBounds) }
+            let point = CGPoint(x: bars.midX, y: bars.midY)
+            if dotFirst { harness.pencil([InkGestureSynthesizer.tap(at: point)]) }
+            await harness.session.fingerTap(pageID: harness.pageID, point: point)
+            if !dotFirst { harness.pencil([InkGestureSynthesizer.tap(at: point)]) }
+            #expect(harness.drawing.strokes.count == written.count, "dot first: \(dotFirst)")
+            let offered = try #require(harness.session.proposal, "the tap offers it (dot first: \(dotFirst))")
+            #expect(offered.mathStage == .offered && offered.showsMathAsk, "dot first: \(dotFirst)")
+        }
+    }
+
     // Found in review: the offer leaves the "=" on the page, so erasing it looked like the offer hiding it, and the
     // bars came straight back.
     @Test func erasingTheOfferedEqualsKeepsItErased() async throws {
