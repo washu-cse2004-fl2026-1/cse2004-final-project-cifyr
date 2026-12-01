@@ -105,7 +105,7 @@ struct EditorIsland: View {
                     Text("Aa")
                         .font(.system(size: 20, weight: .medium, design: .serif))
                         .foregroundStyle(GraphitePalette.graphite)
-                        .frame(width: 30, height: 30)
+                        .frame(width: 27, height: 27)
                 }
                 .accessibilityLabel("Type text")
                 .accessibilityIdentifier("phone-type")
@@ -114,7 +114,7 @@ struct EditorIsland: View {
             // An endless canvas is easy to get lost on; this flies back to the ink.
             if showsRecenter {
                 FingerOnlyButton(action: onRecenter, name: "Recenter") {
-                    GraphiteIcon(.recenter, size: 30, seed: "island-recenter")
+                    GraphiteIcon(.recenter, size: 27, seed: "island-recenter")
                 }
                 .accessibilityLabel("Recenter")
                 .accessibilityHint("Shows all the ink on the canvas")
@@ -123,10 +123,10 @@ struct EditorIsland: View {
 
             SketchLine(from: vertical ? .leading : .top, to: vertical ? .trailing : .bottom,
                        seed: "island-divider", lineWidth: 1, ink: .faint, roughness: 0.4)
-                .frame(width: vertical ? 24 : 6, height: vertical ? 6 : 24)
+                .frame(width: vertical ? 22 : 6, height: vertical ? 6 : 22)
                 // Only the divider carries the island, so a slip off undo or a hold on the pen never moves it. Taller
                 // than the line so a finger can find it; measured on screen, since it moves with the finger.
-                .frame(width: vertical ? 44 : 18, height: vertical ? 18 : 44)
+                .frame(width: vertical ? 40 : 14, height: vertical ? 14 : 40)
                 .contentShape(Rectangle())
                 .gesture(
                     DragGesture(minimumDistance: 6, coordinateSpace: .global)
@@ -149,7 +149,7 @@ struct EditorIsland: View {
                     session.redo()
                     showStatus(name.map { "Redid \($0.lowercased())" } ?? "Redone")
                 }, name: "Redo") {
-                    GraphiteIcon(.redo, size: 30, seed: "island-redo")
+                    GraphiteIcon(.redo, size: 27, seed: "island-redo")
                 }
                 .accessibilityLabel("Redo")
                 .accessibilityIdentifier("redo")
@@ -157,7 +157,7 @@ struct EditorIsland: View {
             }
         }
         .animation(GraphiteMotion.motion(GraphiteMotion.sketch, reduceMotion: reduceMotion), value: history.canRedo)
-        .padding(5)
+        .padding(3)
         // No weight line: under a capsule this narrow it read as a stray mark below the island.
         .etchFloating(Capsule(), seed: "island", weightLine: false)
         .accessibilityElement(children: .contain)
@@ -216,7 +216,7 @@ private struct IslandToolButton: View {
     var body: some View {
         FingerOnlyButton(action: action, selected: session.menu?.beside == true, name: "Pens and paper", pressSlide: pressSlide) {
             ZStack(alignment: .bottomTrailing) {
-                GraphiteIcon(tools.tool.graphiteIcon, size: 30, seed: "island-tool-\(tools.tool.rawValue)")
+                GraphiteIcon(tools.tool.graphiteIcon, size: 27, seed: "island-tool-\(tools.tool.rawValue)")
                     .id(tools.tool)
                     .transition(.graphiteSketch(from: .leading, seed: "island-tool"))
                 // The ink in use, as a solid swatch: a thin ring is too small to tell blue from black.

@@ -26,7 +26,7 @@ struct NotebookSwitcherView: View {
     @State private var sheet: SwitcherSheet?
     @State private var importing = false
     @State private var shareMenuOpen = false
-    // What the share menu is making ("pdf", "etch"); the menu shows it and takes no second tap until it's done.
+    // What the share menu is making ("etch"); the menu shows it and takes no second tap until it's done.
     @State private var preparingShare: String?
     @State private var notebookToDelete: Notebook?
     @State private var notebookToLeave: Notebook?
@@ -315,10 +315,13 @@ struct NotebookSwitcherView: View {
     }
 
     // Sharing with people goes through the sync account, and only for one's own notebook.
+    // Offered whenever there's a server to share through; signed out, the item signs in first.
     private var canShareWithPeople: Bool {
         guard let notebook = currentNotebook, notebook.sharedFrom == nil, !notebook.isQuickNote else { return false }
-        return SyncController.current?.account?.session != nil && SyncController.current?.shared != nil
+        return SyncController.current?.shared != nil
     }
+
+    private var isSignedIn: Bool { SyncController.current?.account?.session != nil }
 
     // Over the index, above the footer's share button; a tap anywhere else on the sheet puts it away.
     private func shareMenuLayer(_ anchor: Anchor<CGRect>) -> some View {
@@ -350,16 +353,18 @@ struct NotebookSwitcherView: View {
                 .padding(.horizontal, 12)
                 .padding(.top, 8)
                 .padding(.bottom, 2)
-            shareMenuItem("share as pdf", icon: .share, id: "share-menu-pdf", busy: preparingShare == "pdf") { sharePDF() }
-            shareMenuItem("export pdf…", icon: .pdf, id: "share-menu-export-pdf") { exportPDF() }
-            shareMenuItem("export etch notebook", icon: .notebooks, id: "share-menu-etch", busy: preparingShare == "etch") { shareEtchFile() }
+            // People first: the two files below are copies, this is the notebook itself, written in together live.
             if canShareWithPeople {
+                shareMenuItem(isSignedIn ? "share with people…" : "sign in to share…", icon: .sync, id: "share-menu-people") {
+                    shareWithPeople()
+                }
                 SketchLine(seed: "share-menu-rule", lineWidth: 0.8, ink: .faint, roughness: 0.3)
                     .frame(height: 6)
                     .padding(.horizontal, 12)
                     .accessibilityHidden(true)
-                shareMenuItem("share with people…", icon: .sync, id: "share-menu-people") { shareWithPeople() }
             }
+            shareMenuItem("send a pdf copy…", icon: .pdf, id: "share-menu-export-pdf") { exportPDF() }
+            shareMenuItem("send an etch copy", icon: .notebooks, id: "share-menu-etch", busy: preparingShare == "etch") { shareEtchFile() }
         }
         .padding(.vertical, 6)
         .frame(width: Self.shareMenuWidth, alignment: .leading)
@@ -400,7 +405,7 @@ struct NotebookSwitcherView: View {
             }
             .accessibilityIdentifier("switcher-quick-notes")
         case .current(let notebook):
-            rowButton(row, title: notebook.name, detail: "current book", icon: icon(for: notebook), isCurrent: true,
+            rowButton(row, title: notebook.name, detail: "current book", icon: icon(for: notebook), isCurrent: notebook.id == currentNotebookID,
                       isHighlighted: isHighlighted, ink: store.library.ink(forFolder: notebook.folderID)) {
                 open(notebook)
             }
@@ -704,16 +709,6 @@ struct NotebookSwitcherView: View {
         withAnimation(reduceMotion ? nil : .snappy(duration: 0.16)) { shareMenuOpen = false }
     }
 
-    // The whole notebook as a PDF, straight to the share sheet; "export pdf…" is where pages and PNG are chosen.
-    private func sharePDF() {
-        prepareShare("pdf", failure: "PDF export failed") {
-            guard let notebook = store.library.notebooks.first(where: { $0.id == currentNotebookID }) else {
-                throw RepositoryError.missingNotebook(currentNotebookID)
-            }
-            return try await ExportService.notebookPDF(notebook: notebook, store: store)
-        }
-    }
-
     private func shareEtchFile() {
         prepareShare("etch", failure: "Notebook export failed") {
             try await ExportService.notebookFile(notebookID: currentNotebookID, store: store)
@@ -729,8 +724,15 @@ struct NotebookSwitcherView: View {
 
     private func shareWithPeople() {
         guard let notebook = currentNotebook else { return }
-        logger.info("Sharing \(notebook.id.uuidString, privacy: .public) with people from the share menu")
         shareMenuOpen = false
+        guard isSignedIn else {
+            logger.info("Signing in to share \(notebook.id.uuidString, privacy: .public) with people")
+            EventLog.shared.record("share.people.signIn", ["notebook": notebook.id.uuidString])
+            SyncController.current?.account?.signIn()
+            return
+        }
+        logger.info("Sharing \(notebook.id.uuidString, privacy: .public) with people from the share menu")
+        EventLog.shared.record("share.people.open", ["notebook": notebook.id.uuidString])
         sheet = .share(notebook)
     }
 

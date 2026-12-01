@@ -135,7 +135,8 @@ struct RailButtonStyle: ButtonStyle {
             .font(.system(size: 18, weight: .semibold))
             // Graphite icons draw their own ink, so dimming the whole control is what shows "unavailable".
             .opacity(isEnabled ? 1 : 0.55)
-            .frame(width: 48, height: 48)
+            // The smallest a finger target should be; any wider and the island reads as a toolbar.
+            .frame(width: 44, height: 44)
             .background(configuration.isPressed ? GraphitePalette.paperShade.opacity(0.4) : Color.clear, in: Circle())
             // Chosen, it gets circled in pencil the way the index circles the open notebook.
             .graphiteCircled(selected, seed: "rail-selected", lineWidth: 1.6)

@@ -15,7 +15,8 @@ enum BinderIndex {
 
     enum Row: Equatable, Identifiable {
         case quickNotes(Notebook)
-        // The notebook that's open, under Quick Notes, since Recent leaves it out; not shown while Quick Notes is open.
+        // The book being worked in, under Quick Notes, since Recent leaves it out. From Quick Notes it's the last book
+        // opened, so a quick aside never loses the place in the textbook.
         case current(Notebook)
         case notebook(Notebook)
         case folder(id: UUID?, title: String, count: Int)
@@ -86,10 +87,11 @@ enum BinderIndex {
         var groups: [Group] = []
         var pinned: [Row] = []
         if let quickNotes = library.notebooks.first(where: \.isQuickNote) { pinned.append(.quickNotes(quickNotes)) }
-        if let open = library.notebooks.first(where: { $0.id == current }), !open.isQuickNote { pinned.append(.current(open)) }
+        let book = currentBook(in: library, current: current)
+        if let book { pinned.append(.current(book)) }
         if !pinned.isEmpty { groups.append(Group(title: nil, rows: pinned)) }
         let recent = shelf(library)
-            .filter { $0.lastOpenedAt != nil && $0.id != current }
+            .filter { $0.lastOpenedAt != nil && $0.id != current && $0.id != book?.id }
             .prefix(recentLimit)
         if !recent.isEmpty {
             groups.append(Group(title: "Recent", rows: recent.map { .notebook($0) }))
@@ -109,6 +111,12 @@ enum BinderIndex {
         sections.append(.newNotebook(folderID: nil))
         groups.append(Group(title: "Sections", rows: sections))
         return groups
+    }
+
+    static func currentBook(in library: LibrarySnapshot, current: UUID?) -> Notebook? {
+        guard let open = library.notebooks.first(where: { $0.id == current }) else { return nil }
+        guard open.isQuickNote else { return open }
+        return shelf(library).first { $0.lastOpenedAt != nil }
     }
 
     // Only the section's own notebooks: Quick Notes is always a tap away on the dog-ear.

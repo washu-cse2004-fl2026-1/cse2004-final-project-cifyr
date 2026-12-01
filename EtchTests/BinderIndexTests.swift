@@ -107,7 +107,7 @@ struct BinderIndexTests {
         let quick = notebook("Quick Notes", quick: true)
         let groups = BinderIndex.groups(for: LibrarySnapshot(folders: [], notebooks: [quick]), current: quick.id, place: .front, query: "")
         #expect(groups.map(\.title) == [nil, "Sections"])
-        #expect(groups[0].rows == [.quickNotes(quick)], "no current-book row while Quick Notes is the open book")
+        #expect(groups[0].rows == [.quickNotes(quick)], "no current-book row until a book has been opened")
         #expect(groups[1].rows == [.newNotebook(folderID: nil)])
     }
 
@@ -127,6 +127,17 @@ struct BinderIndexTests {
         #expect(found.flatMap(\.rows) == [.notebook(open)])
         #expect(BinderIndex.groups(for: library, current: UUID(), place: .front, query: "")[0].rows == [.quickNotes(quick)],
                 "a notebook id that's gone shows no row")
+    }
+
+    @Test func fromQuickNotesTheCurrentBookIsTheLastBookOpened() {
+        let quick = notebook("Quick Notes", opened: 100, quick: true)
+        let textbook = notebook("Calculus Textbook", opened: 90)
+        let older = notebook("Lab", opened: 50)
+        let library = LibrarySnapshot(folders: [], notebooks: [quick, older, textbook])
+
+        let front = BinderIndex.groups(for: library, current: quick.id, place: .front, query: "")
+        #expect(names(front[0].rows) == ["Quick Notes", "current Calculus Textbook"])
+        #expect(names(front[1].rows) == ["Lab"], "not repeated under Recent")
     }
 }
 

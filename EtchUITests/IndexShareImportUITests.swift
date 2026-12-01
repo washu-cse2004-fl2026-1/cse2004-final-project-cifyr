@@ -8,7 +8,7 @@ final class IndexShareImportUITests: XCTestCase {
     }
 
     @MainActor
-    func testCurrentBookSitsUnderQuickNotesAndIsHiddenInQuickNotes() throws {
+    func testCurrentBookSitsUnderQuickNotesEvenFromQuickNotes() throws {
         XCUIDevice.shared.orientation = .portrait
         let app = launchApp()
         let title = app.buttons["binder-title"]
@@ -35,14 +35,19 @@ final class IndexShareImportUITests: XCTestCase {
         XCTAssertTrue(index.waitForNonExistence(timeout: 5))
         XCTAssertTrue(waitForLabel(binderTitle("Ortho"), of: title, timeout: 3))
 
-        // Back in Quick Notes, the row goes and Ortho is a recent notebook again.
+        // From Quick Notes, Ortho stays the current book, a tap away under Quick Notes.
         index = openIndex(in: app)
         app.buttons["switcher-quick-notes"].tap()
         XCTAssertTrue(index.waitForNonExistence(timeout: 5))
         XCTAssertTrue(waitForLabel(binderTitle("Quick Notes"), of: title, timeout: 5))
-        openIndex(in: app)
-        XCTAssertFalse(app.buttons["switcher-current-book"].exists)
-        XCTAssertTrue(notebookRow("Ortho", in: app).waitForExistence(timeout: 3))
+        index = openIndex(in: app)
+        XCTAssertTrue(current.waitForExistence(timeout: 3), "the book you came from stays under Quick Notes")
+        XCTAssertEqual(current.label, "Current book, Ortho")
+        XCTAssertFalse(notebookRow("Ortho", in: app).exists, "not repeated under Recent")
+        keepScreenshot(of: app, named: "Etch Index Current Book From Quick Notes")
+        current.tap()
+        XCTAssertTrue(index.waitForNonExistence(timeout: 5))
+        XCTAssertTrue(waitForLabel(binderTitle("Ortho"), of: title, timeout: 5))
     }
 
     @MainActor
@@ -90,10 +95,11 @@ final class IndexShareImportUITests: XCTestCase {
         share.tap()
         let menu = app.descendants(matching: .any)["switcher-share-menu"]
         XCTAssertTrue(menu.waitForExistence(timeout: 3))
-        for item in ["share-menu-pdf", "share-menu-export-pdf", "share-menu-etch"] {
+        for item in ["share-menu-export-pdf", "share-menu-etch"] {
             XCTAssertTrue(app.buttons[item].exists, "\(item) is offered")
         }
-        XCTAssertFalse(app.buttons["share-menu-people"].exists, "sharing with people needs a signed-in account")
+        XCTAssertFalse(app.buttons["share-menu-pdf"].exists, "one PDF item, not two that do the same thing")
+        XCTAssertFalse(app.buttons["share-menu-people"].exists, "sharing with people needs a sync server")
         keepScreenshot(of: app, named: "Etch Index Share Menu")
         // Its items, that is: the card's pencil outline and weight line reach a few points lower.
         XCTAssertLessThan(app.buttons["share-menu-etch"].frame.maxY, share.frame.minY, "the menu opens above the button")
@@ -104,7 +110,7 @@ final class IndexShareImportUITests: XCTestCase {
         share.tap()
         XCTAssertTrue(menu.waitForExistence(timeout: 3))
 
-        // export pdf… is the page-range export.
+        // The PDF item is the page-range export, which ends at the share sheet.
         app.buttons["share-menu-export-pdf"].tap()
         XCTAssertTrue(app.descendants(matching: .any)["export-sheet"].waitForExistence(timeout: 5))
         app.buttons["Cancel"].tap()
@@ -118,19 +124,6 @@ final class IndexShareImportUITests: XCTestCase {
         XCTAssertTrue(sheet.waitForExistence(timeout: 10) || app.collectionViews.cells.count > 0, "the share sheet opens with the .etch file")
         XCTAssertTrue(menu.waitForNonExistence(timeout: 3), "the menu closes once the file is ready")
         keepScreenshot(of: app, named: "Etch Share Etch Notebook")
-    }
-
-    @MainActor
-    func testSharePDFOpensTheShareSheet() throws {
-        XCUIDevice.shared.orientation = .portrait
-        let app = launchApp()
-        openIndex(in: app)
-        app.buttons["switcher-share"].tap()
-        let pdf = app.buttons["share-menu-pdf"]
-        XCTAssertTrue(pdf.waitForExistence(timeout: 3))
-        pdf.tap()
-        let sheet = app.otherElements["ActivityListView"]
-        XCTAssertTrue(sheet.waitForExistence(timeout: 10) || app.collectionViews.cells.count > 0, "the share sheet opens with the PDF")
     }
 
     @MainActor

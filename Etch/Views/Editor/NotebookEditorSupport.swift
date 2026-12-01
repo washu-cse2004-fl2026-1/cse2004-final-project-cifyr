@@ -77,7 +77,7 @@ struct IslandUndoButton: View {
 
     var body: some View {
         FingerOnlyButton(action: undo, isEnabled: canUndo || pendingInk.isPending, name: "Undo") {
-            GraphiteIcon(.undo, size: 30, seed: "island-undo")
+            GraphiteIcon(.undo, size: 27, seed: "island-undo")
         }
         .accessibilityLabel("Undo")
         .accessibilityIdentifier("undo")

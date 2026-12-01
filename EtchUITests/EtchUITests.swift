@@ -451,10 +451,10 @@ final class EtchUITests: XCTestCase {
         XCTAssertTrue(switcher.waitForNonExistence(timeout: 3))
         XCTAssertTrue(waitForLabel(binderTitle("Quick Notes"), of: app.buttons["binder-title"], timeout: 5))
 
-        // From Quick Notes the slides are recent, and also inside their section, which steps in on a tap.
+        // From Quick Notes the slides are the current book, and also inside their section, which steps in on a tap.
         openIndex(in: app)
-        XCTAssertTrue(app.staticTexts["Recent"].exists)
-        XCTAssertEqual(rows.allElementsBoundByIndex.map(\.label), ["Cell Biology Slides"])
+        XCTAssertEqual(app.buttons["switcher-current-book"].label, "Current book, Cell Biology Slides")
+        XCTAssertFalse(app.staticTexts["Recent"].exists, "the current book isn't repeated under Recent")
         sectionRow("Biology", in: app).tap()
         XCTAssertTrue(app.buttons["switcher-back"].waitForExistence(timeout: 3))
         XCTAssertFalse(app.staticTexts["Recent"].exists)
