@@ -143,6 +143,7 @@ final class AppStore: ObservableObject {
             if startHere == nil, makesStartHere { await refreshStartHereIfOutdated() }
             logger.info("Library ready with \(self.library.notebooks.count) notebooks")
             await clearOldDeletedNotebooks()
+            relaxImportedFileProtectionOnce()
             if let handwriting { startHandwritingBackfill(handwriting) }
             #if DEBUG
             await seedPerformanceNotebookIfRequested()
@@ -1468,6 +1469,17 @@ final class AppStore: ObservableObject {
         logger.info("PDF import of \(pending.url.lastPathComponent, privacy: .public) cancelled")
         pendingImport = nil
         if pending.ownsFile { removeHandedOverFile(pending.url) }
+    }
+
+    // Imports before 2026-11-30 kept the .complete class other apps gave them; done once, and again after a failure.
+    private func relaxImportedFileProtectionOnce() {
+        guard !UserDefaults.standard.bool(forKey: LibraryFileProtection.migratedKey) else { return }
+        let repository = repository
+        let inbox = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0].appendingPathComponent("Inbox", isDirectory: true)
+        Task(priority: .utility) {
+            let result = await repository.relaxImportedFileProtection(inbox: inbox)
+            if result.failed == 0 { UserDefaults.standard.set(true, forKey: LibraryFileProtection.migratedKey) }
+        }
     }
 
     // Other apps hand over a copy in Documents/Inbox; it's ours to clean up once imported or declined.

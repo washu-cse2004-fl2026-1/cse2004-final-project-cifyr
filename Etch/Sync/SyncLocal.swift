@@ -1,4 +1,5 @@
 import Foundation
+import OSLog
 
 struct LocalSnapshot: Sendable {
     var library: LibrarySnapshot
@@ -24,6 +25,7 @@ protocol SyncLocal: Sendable {
 }
 
 struct AppStoreSyncLocal: SyncLocal {
+    private static let logger = Logger(subsystem: "com.cadenwarren.etch", category: "sync")
     let store: AppStore
     let repository: NoteRepository
 
@@ -63,7 +65,13 @@ struct AppStoreSyncLocal: SyncLocal {
 
     func readAsset(notebookID: UUID, filename: String) async throws -> Data {
         guard SyncPaths.isSafeFilename(filename) else { throw SyncError.unsafeFilename(filename) }
-        return try Data(contentsOf: try await assetsDirectory(notebookID).appendingPathComponent(filename))
+        let url = try await assetsDirectory(notebookID).appendingPathComponent(filename)
+        do {
+            return try Data(contentsOf: url)
+        } catch {
+            LibraryFileProtection.logReadFailure(error, url: url, logger: Self.logger)
+            throw error
+        }
     }
 
     // Asset names are unique per import, so a file already here is the same file and is never replaced.
@@ -73,7 +81,7 @@ struct AppStoreSyncLocal: SyncLocal {
         let url = directory.appendingPathComponent(filename)
         guard !FileManager.default.fileExists(atPath: url.path) else { return }
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        try data.write(to: url, options: .atomic)
+        try data.write(to: url, options: LibraryFileProtection.writeOptions)
     }
 
     func commit(expected: LibrarySnapshot, merged: LibrarySnapshot, touched: Set<UUID>, reloadOpenNotebook: Bool) async throws -> Set<UUID> {
