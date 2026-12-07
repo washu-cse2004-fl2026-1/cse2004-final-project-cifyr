@@ -116,8 +116,12 @@ function search(query, library) {
 function front(library, current, deletedCount) {
   const groups = [];
   const quick = library.notebooks.find((n) => n.isQuickNote);
-  if (quick) groups.push({ title: null, rows: [{ kind: "quickNotes", id: `quick-${quick.id}`, notebook: quick }] });
-  const recent = shelf(library).filter((n) => n.lastOpenedAt && !sameID(n.id, current)).slice(0, recentLimit);
+  const book = currentBook(library, current);
+  const pinned = [];
+  if (quick) pinned.push({ kind: "quickNotes", id: `quick-${quick.id}`, notebook: quick });
+  if (book) pinned.push({ kind: "current", id: `current-${book.id}`, notebook: book });
+  if (pinned.length) groups.push({ title: null, rows: pinned });
+  const recent = shelf(library).filter((n) => n.lastOpenedAt && !sameID(n.id, current) && !sameID(n.id, book?.id)).slice(0, recentLimit);
   if (recent.length) groups.push({ title: "Recent", rows: recent.map((n) => ({ kind: "notebook", id: `notebook-${n.id}`, notebook: n })) });
   const shared = shelf(library).filter((n) => n.sharedFrom);
   if (shared.length) groups.push({ title: sharedTitle, rows: shared.map((n) => ({ kind: "notebook", id: `notebook-${n.id}`, notebook: n })) });
@@ -131,6 +135,15 @@ function front(library, current, deletedCount) {
   sections.push({ kind: "newNotebook", id: "new-loose", folderID: null });
   groups.push({ title: "Sections", rows: sections });
   return groups;
+}
+
+// The book being worked in, under Quick Notes (BinderIndex.currentBook): the open one, or from Quick Notes the last
+// book opened, so a quick aside never loses the place in the textbook.
+export function currentBook(library, current) {
+  const open = library.notebooks.find((n) => sameID(n.id, current));
+  if (!open) return null;
+  if (!open.isQuickNote) return open;
+  return shelf(library).find((n) => n.lastOpenedAt) ?? null;
 }
 
 function section(library, folderID) {

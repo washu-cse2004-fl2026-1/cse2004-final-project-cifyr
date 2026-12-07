@@ -165,14 +165,14 @@ export function createApi({ baseURL = defaultBaseURL, getToken = () => null, onS
      * @param {Scope} scope @param {string} path @param {string} body @param {string | null | undefined} etag
      * @returns {Promise<{ etag: string, size: number, modified: string, conflicted: boolean }>}
      */
-    async writeFile(scope, path, body, etag, { keepalive = false } = {}) {
+    async writeFile(scope, path, body, etag, { keepalive = false, contentType = "application/json" } = {}) {
       const survives = keepalive && body.length < keepaliveLimit;
       console.info("saving", { path, scope: scope.kind, ifMatch: etag ?? unseenETag, bytes: body.length, keepalive: survives });
       const response = await send("PUT", route(scope, "files", path), {
         what: path,
         body,
         keepalive: survives,
-        headers: { "content-type": "application/json", "if-match": etag ?? unseenETag, "x-etch-writer": writerName },
+        headers: { "content-type": contentType, "if-match": etag ?? unseenETag, "x-etch-writer": writerName },
       });
       const result = await json(response, path);
       console.info("saved", { path, etag: result.etag, conflicted: result.conflicted });
@@ -191,6 +191,25 @@ export function createApi({ baseURL = defaultBaseURL, getToken = () => null, onS
     },
 
     // Only the versions this browser read and merged: one set aside since then waits for the next round.
+    // Who one of your own notebooks is shared with, by verified Google address (sharing.ts).
+    async members(notebookID) {
+      const what = "who it's shared with";
+      return (await json(await send("GET", `/v1/shares/${notebookID.toUpperCase()}`, { what }), what)).members ?? [];
+    },
+
+    async share(notebookID, { email, role, name }) {
+      const what = "the share";
+      console.info("sharing a notebook", { notebookID, role });
+      const body = JSON.stringify({ email, role, name });
+      return (await json(await send("PUT", `/v1/shares/${notebookID.toUpperCase()}`, { body, headers: { "content-type": "application/json" }, what }), what)).members ?? [];
+    },
+
+    async unshare(notebookID, email) {
+      const what = "the share";
+      console.info("unsharing a notebook", { notebookID });
+      return (await json(await send("DELETE", `/v1/shares/${notebookID.toUpperCase()}?email=${encodeURIComponent(email)}`, { what }), what)).members ?? [];
+    },
+
     async resolveConflicts(scope, path, versions) {
       const what = `conflict versions of ${path}`;
       const query = `?versions=${versions.map(encodeURIComponent).join(",")}`;

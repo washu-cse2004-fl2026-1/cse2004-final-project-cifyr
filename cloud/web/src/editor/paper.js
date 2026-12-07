@@ -170,6 +170,25 @@ async function loadPDFJS() {
   return pdfjs;
 }
 
+// Each page's size in points as shown (rotation applied), for an import; a copy of the bytes goes to pdf.js, which
+// takes ownership of what it's given.
+export async function pdfPageSizes(bytes) {
+  const pdfjs = await loadPDFJS();
+  const doc = await pdfjs.getDocument({ data: bytes.slice() }).promise;
+  try {
+    const sizes = [];
+    for (let i = 1; i <= doc.numPages; i++) {
+      const page = await doc.getPage(i);
+      const viewport = page.getViewport({ scale: 1 });
+      sizes.push({ width: Math.round(viewport.width * 100) / 100, height: Math.round(viewport.height * 100) / 100 });
+      page.cleanup?.();
+    }
+    return sizes;
+  } finally {
+    await doc.destroy();
+  }
+}
+
 export function openPDF(key, readBlob) {
   if (!documents.has(key)) {
     documents.set(key, (async () => {

@@ -22,6 +22,7 @@ import LiveInk from "./LiveInk.jsx";
 import InkMenu from "./InkMenu.jsx";
 import PageView from "./PageView.jsx";
 import { PhoneComposer } from "./PhoneChrome.jsx";
+import { deliverFile, fileName, notebookPDF } from "../editor/exportPDF.js";
 import Switcher from "./Switcher.jsx";
 import GestureLayer from "./GestureLayer.jsx";
 import { GestureSession, gestureScale, selectionFrame } from "../gestures/session.js";
@@ -63,6 +64,7 @@ function savedView(id) {
 export default function Editor({
   session, notebookID, title, section, readOnly = false, layoutMode = "pages", library, account,
   onOpenNotebook, onQuickNotes, onCreateNotebook, onCreateFolder, onUpdateNotebook, onUpdateFolder, onSignOut,
+  onImportPDF = null, sharing = null,
   inkblot = null, liveWriting = null,
 }) {
   const snapshot = useSyncExternalStore(session.subscribe, session.getSnapshot);
@@ -222,6 +224,16 @@ export default function Editor({
   }, [gestures]);
 
   // Menu picks (InkGestureSession+Actions.performMenuAction).
+  // The open notebook as a PDF, to the share sheet or a download (the index's "send a pdf copy").
+  const exportPDF = useCallback(async () => {
+    const blob = await notebookPDF(session, shownPages, {
+      name: title, canvasMode, onProgress: (done, total) => total > 2 && showStatus(`Preparing page ${done} of ${total}`),
+    });
+    const how = await deliverFile(blob, fileName(title, "pdf"));
+    console.info("PDF export finished", { notebookID, pages: shownPages.length, bytes: blob.size, how });
+    if (how === "downloaded") showStatus("PDF downloaded");
+  }, [session, shownPages, title, canvasMode, showStatus, notebookID]);
+
   // The typed words written in pencil on the page in view, over the part of it on screen.
   const writeTyped = useCallback(() => {
     const v = viewRef.current;
@@ -1144,7 +1156,10 @@ export default function Editor({
                     onCreateFolder={onCreateFolder}
                     onUpdateNotebook={onUpdateNotebook}
                     onUpdateFolder={onUpdateFolder}
-                    onImportPDF={() => showStatus("PDF import is on the iPad for now")}
+                    onImportPDF={onImportPDF}
+                    onExportPDF={exportPDF}
+                    sharing={sharing}
+                    showStatus={showStatus}
                     onSignOut={onSignOut}
                   />
                 </SketchIn>
