@@ -222,6 +222,30 @@ export default function Editor({
   }, [gestures]);
 
   // Menu picks (InkGestureSession+Actions.performMenuAction).
+  // The typed words written in pencil on the page in view, over the part of it on screen.
+  const writeTyped = useCallback(() => {
+    const v = viewRef.current;
+    const frame = frames.find((f) => f.id === currentPage?.id);
+    if (!v || !frame) {
+      showStatus("Open a page to write on first");
+      return;
+    }
+    const toPage = (sx, sy) => ({ x: (sx - v.tx) / v.zoom - frame.x, y: (sy - v.ty) / v.zoom - frame.y });
+    const a = toPage(0, 0), b = toPage(size.width, size.height);
+    const area = canvasMode
+      ? { minX: a.x, minY: a.y, maxX: b.x, maxY: b.y }
+      : { minX: Math.max(0, a.x), minY: Math.max(0, a.y), maxX: Math.min(frame.width, b.x), maxY: Math.min(frame.height, b.y) };
+    if (area.maxX - area.minX < 60 || area.maxY - area.minY < 40) {
+      showStatus("Scroll a page into view to write on it");
+      return;
+    }
+    const written = gestures.writeTyped(currentPage.id, phoneText, { area, zoom: v.zoom, style: strokeStyle({ ...tools, tool: "pen" }) });
+    if (written) {
+      setPhoneText("");
+      setTyping(false);
+    }
+  }, [frames, currentPage, size.width, size.height, canvasMode, gestures, phoneText, tools, showStatus]);
+
   const menuAction = useCallback(async (action) => {
     console.info("ink menu pick", { action: action.kind });
     switch (action.kind) {
@@ -1071,7 +1095,7 @@ export default function Editor({
               canvasMode={canvasMode}
               onRecenter={recenter}
               toolButtonRef={toolButtonRef}
-              onType={phone && canWrite ? () => { gestures.settle(); setTyping(true); } : null}
+              onType={canWrite ? () => { gestures.settle(); setTyping(true); } : null}
             />
             {fan && <InkFan fan={fan} current={tools.ink} />}
           </div>
@@ -1091,13 +1115,13 @@ export default function Editor({
         )}
         <StatusPill status={status ?? (snapshot.saveProblem ? { id: "not-saved", message: `Not saved: ${snapshot.saveProblem}` } : null)} bottom={statusBottom} />
         <BinderTitle section={section} title={title} indexOpen={!!switcher} onOpen={() => openSwitcher(true)} />
-        {phone && typing && canWrite && (
+        {typing && canWrite && (
           <div className="phone-bottom">
             <PhoneComposer
               text={phoneText}
               onChange={setPhoneText}
               onCancel={() => { setPhoneText(""); setTyping(false); }}
-              onWrite={() => { showStatus("Writing in your hand is on the iPad for now"); setTyping(false); setPhoneText(""); }}
+              onWrite={writeTyped}
             />
           </div>
         )}

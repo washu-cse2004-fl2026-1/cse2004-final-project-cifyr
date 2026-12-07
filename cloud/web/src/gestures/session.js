@@ -4,7 +4,8 @@
 // menuLineWindow 180 ms, deferWindow 560 ms, controlPairWindow 1300 ms).
 
 import { cycledColor, fanInks, inkWidths, widthLabel } from "../graphite/palette.js";
-import { newID } from "../ink.js";
+import { makeStroke, newID } from "../ink.js";
+import { layText, textPaths, timedPoints } from "../editor/handwriting.js";
 import { penPointSize, placed } from "../editor/inkRender.js";
 import {
   barLean, boundsOf, circleControl, dist, enclosure, inset, isColorCycleMark, isControlCircle, isFlatLine, isQuickWiggle,
@@ -542,6 +543,45 @@ export class GestureSession extends Store {
     this.set({ selection: { pageID, ids: new Set(copies.map((c) => c.id)), bounds: shift(b, dx, dy), outline: [], pending: false } });
     this.showStatus("Pasted");
   }
+
+  // Typed text written on the page in pencil (InkGestureSession+Phone layTyped/placeTyped): wrapped to the part of the
+  // page in view, centered there, one undo step, and picked up so it can be dragged straight away.
+  writeTyped(pageID, text, { area, zoom = 1, style }) {
+    const words = (text ?? "").trim();
+    if (!words || !pageID || !area) return null;
+    if (!this.notebook.editable(pageID)) {
+      this.showStatus("This page is still opening");
+      return null;
+    }
+    const xHeight = typedXHeight(zoom);
+    const margin = Math.max(16, xHeight * 2);
+    const cursor = {
+      left: area.minX + margin, right: Math.max(area.minX + margin + xHeight * 8, area.maxX - margin),
+      baseline: area.minY + margin + xHeight * 1.6, bottom: area.maxY - xHeight * 2, xHeight,
+    };
+    const laid = layText(words, cursor);
+    const paths = textPaths(laid);
+    if (!paths.length) {
+      this.showStatus("Nothing to write");
+      return null;
+    }
+    const block = boundsOf(paths.flat());
+    const dx = (area.minX + area.maxX) / 2 - (block.minX + block.width / 2);
+    const dy = Math.max(0, (area.minY + area.maxY) / 2 - (block.minY + block.height / 2));
+    const moved = paths.map((path) => path.map((q) => ({ x: q.x + dx, y: q.y + dy })));
+    const strokes = timedPoints(moved, { width: style.width }).map((points) =>
+      makeStroke({ ink: style.ink, color: style.color, points, seed: Math.floor(Math.random() * 2 ** 32) }));
+    this.notebook.applyEdit(pageID, [...this.strokes(pageID), ...strokes], "Type");
+    this.set({ selection: { pageID, ids: new Set(strokes.map((x) => x.id)), bounds: shift(block, dx, dy), outline: [], pending: false } });
+    console.info("wrote typed text", { pageID, characters: words.length, strokes: strokes.length, xHeight, lines: laid.lines, leftOver: laid.leftOver.length });
+    this.showStatus(laid.leftOver ? "Some words didn't fit here" : "Drag it where you want it");
+    return { strokes, leftOver: laid.leftOver };
+  }
+}
+
+// TypedXHeight on the iPad: readable at the zoom it's written at, never tiny or huge on the page.
+export function typedXHeight(zoom) {
+  return Math.min(Math.max(11 / Math.max(zoom, 0.05), 12), 32);
 }
 
 function intersectsRect(a, b) {

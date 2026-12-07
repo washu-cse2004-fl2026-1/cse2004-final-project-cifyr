@@ -378,3 +378,29 @@ describe("the page around the editor", () => {
     expect(css).toMatch(/\.workspace \{[^}]*cursor: crosshair/);
   });
 });
+
+describe("typing on a desktop", () => {
+  it("opens the composer from Aa, writes the words in pencil on Return, and closes", async () => {
+    const { session, pageID } = await openNotebook({ ink: [word(100, 100)] });
+    fireEvent.click(screen.getByTestId("phone-type"));
+    const field = await screen.findByTestId("phone-type-field");
+    fireEvent.change(field, { target: { value: "lab notes" } });
+    fireEvent.keyDown(field, { key: "Enter" });
+    await waitFor(() => expect(strokesOf(session, pageID).length).toBeGreaterThan(8));
+    expect(screen.queryByTestId("phone-type-field")).toBeNull();
+    expect(session.undoName).toBe("Type");
+    await waitFor(() => expect(screen.getByTestId("selection-bar")).toBeTruthy());
+  });
+
+  it("closes on Escape without writing, and Shift-Return doesn't write", async () => {
+    const { session, pageID } = await openNotebook({ ink: [word(100, 100)] });
+    fireEvent.click(screen.getByTestId("phone-type"));
+    const field = await screen.findByTestId("phone-type-field");
+    fireEvent.change(field, { target: { value: "draft" } });
+    fireEvent.keyDown(field, { key: "Enter", shiftKey: true });
+    expect(strokesOf(session, pageID)).toHaveLength(1);
+    fireEvent.keyDown(field, { key: "Escape" });
+    await waitFor(() => expect(screen.queryByTestId("phone-type-field")).toBeNull());
+    expect(strokesOf(session, pageID)).toHaveLength(1);
+  });
+});

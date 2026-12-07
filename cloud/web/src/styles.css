@@ -407,7 +407,7 @@ button { font: inherit; color: inherit; }
 .island-aa { font: 500 20px ui-serif, Georgia, "Times New Roman", serif; color: var(--graphite); width: 30px; height: 30px; display: grid; place-items: center; }
 .phone-bottom { position: absolute; left: 12px; right: 12px; bottom: 8px; display: flex; justify-content: center; pointer-events: none !important; z-index: 4; }
 .phone-bottom > * { pointer-events: auto; }
-.phone-composer { width: 100%; display: flex; align-items: flex-end; gap: 8px; padding: 4px 6px 4px 4px; }
+.phone-composer { width: 100%; max-width: 560px; display: flex; align-items: flex-end; gap: 8px; padding: 4px 6px 4px 4px; }
 .phone-composer-cancel { width: 44px; height: 44px; display: grid; place-items: center; border: 0; background: none; color: var(--graphite-soft); cursor: pointer; flex: none; }
 .phone-composer-field { flex: 1; min-width: 0; resize: none; border: 0; outline: none; background: transparent; font: 17px var(--system); color: var(--graphite); padding: 11px 0; max-height: 120px; }
 .phone-write { flex: none; min-height: 40px; padding: 0 16px; margin-bottom: 2px; border: 0; border-radius: 9999px; background: var(--paper-shade); color: var(--graphite-soft); font: 18px var(--hand); cursor: pointer; }
