@@ -331,6 +331,8 @@ export default {
     if (request.method === "OPTIONS") return new Response(null, { status: 204, headers: cors });
     try {
       const response = await route(request, env, ctx);
+      // A WebSocket upgrade's headers are immutable, and a browser applies no CORS to a socket anyway.
+      if (response.status === 101) return response;
       for (const [name, value] of Object.entries(cors)) response.headers.set(name, value);
       return response;
     } catch (error) {

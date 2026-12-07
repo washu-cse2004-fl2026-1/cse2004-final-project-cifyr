@@ -248,8 +248,9 @@ describe("live writing", () => {
   it("lets the web join with its session as a subprotocol, since a browser can't set headers on a WebSocket", async () => {
     const owner = await person();
     const notebook = crypto.randomUUID().toUpperCase();
+    // With the Origin a browser always sends: the upgrade's headers can't take CORS ones, and trying failed every join.
     const response = await call(`/v1/live/${owner.userID}/${notebook}`, {
-      headers: { upgrade: "websocket", "sec-websocket-protocol": `etch, bearer.${owner.token}` },
+      headers: { upgrade: "websocket", "sec-websocket-protocol": `etch, bearer.${owner.token}`, origin: "https://etch.example" },
     });
     expect(response.status).toBe(101);
     expect(response.headers.get("sec-websocket-protocol")).toBe("etch");
