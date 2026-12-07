@@ -366,6 +366,16 @@ button { font: inherit; color: inherit; }
 .share-member { display: flex; align-items: center; gap: 8px; font: 15px var(--system); color: var(--graphite); }
 .share-member-email { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .share-problem { margin: 0; font: 13px var(--system); color: #9c3731; }
+.import-file { display: flex; align-items: center; gap: 14px; }
+.import-file-text { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 4px; }
+.import-file-text strong { font: 600 17px var(--system); color: var(--graphite); }
+.import-choices { display: flex; flex-direction: column; margin-top: 4px; max-height: 260px; overflow: auto; }
+.import-choice { display: flex; align-items: center; gap: 10px; min-height: 42px; padding: 0 8px; border: 0; border-radius: 10px; background: none; text-align: left; font: 15px var(--system); color: var(--graphite); cursor: pointer; }
+.import-choice:hover { background: var(--wash); }
+.import-choice-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-align: left; }
+.import-choice input { flex: 1; min-width: 0; border: 0; outline: none; background: transparent; font: 15px var(--system); color: var(--graphite); padding: 8px 0; text-align: left; }
+.import-choice-detail { flex: none; color: var(--muted); font-size: 13px; }
+.import-check { color: var(--pencil-blue); font-weight: 600; }
 .help-list { margin: 0; display: flex; flex-direction: column; gap: 12px; }
 .help-item dt { font: 600 15px var(--system); color: var(--graphite); }
 .help-item dd { margin: 2px 0 0; font: 15px var(--system); color: var(--muted); }

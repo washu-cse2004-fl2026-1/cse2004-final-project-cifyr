@@ -5,6 +5,8 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { countLabel, folderPath, groups as indexGroups, inkForFolder, notebookDetail, notebookIcon, placeTitle } from "../binderIndex.js";
 import { colorNamed, cssOf, folderInks } from "../graphite/palette.js";
 import { quickNotesLabel, shortcutKey } from "../editor/input.js";
+import { pdfPageSizes } from "../editor/paper.js";
+import { setting } from "../editor/tools.js";
 import { CircleMark, Floating, GraphiteIcon, GraphiteSheet, SketchLine } from "../ui/graphite.jsx";
 
 const finePointer = () => typeof matchMedia === "function" && matchMedia("(pointer: fine)").matches;
@@ -123,6 +125,99 @@ function SharePeople({ notebook, sharing, onCancel }) {
         )}
       </div>
       {problem && <p className="share-problem" role="alert" data-testid="share-problem">{problem}</p>}
+    </Sheet>
+  );
+}
+
+// A picked PDF (ImportPDFSheet): a new notebook, which always goes into a section (the last one chosen is suggested),
+// or its pages after the last page of a notebook that already exists.
+function ImportPDF({ pending, library, currentID, suggestedFolderID, onImport, onAppend, onCancel }) {
+  const [name, setName] = useState(pending.name);
+  const [destination, setDestination] = useState("new");
+  const [folderID, setFolderID] = useState(suggestedFolderID);
+  const [newFolderName, setNewFolderName] = useState("");
+  const [target, setTarget] = useState(currentID);
+  const [busy, setBusy] = useState(false);
+  const [problem, setProblem] = useState(null);
+  const folders = useMemo(() => library.folders.map((f) => ({ id: f.id, path: folderPath(library.folders, f.id) }))
+    .sort((a, b) => a.path.localeCompare(b.path, undefined, { numeric: true, sensitivity: "base" })), [library.folders]);
+  // The open notebook first, then the rest by when they were last opened. Not endless canvases: they show one sheet.
+  const notebooks = useMemo(() => {
+    const paged = library.notebooks.filter((n) => n.layoutMode !== "canvas" && !n.sharedFrom);
+    const isOpen = (n) => n.id.toUpperCase() === currentID?.toUpperCase();
+    const time = (n) => Date.parse(n.lastOpenedAt ?? n.updatedAt ?? 0) || Number(n.lastOpenedAt ?? 0) || 0;
+    return [...paged.filter(isOpen), ...paged.filter((n) => !isOpen(n)).sort((a, b) => time(b) - time(a))];
+  }, [library.notebooks, currentID]);
+  const creatingFolder = !folderID && newFolderName.trim().length > 0;
+  const count = pending.sizes.length;
+  const canImport = !busy && (destination === "new"
+    ? name.trim().length > 0 && (!!folderID || creatingFolder)
+    : notebooks.some((n) => n.id === target));
+  const finish = async () => {
+    if (!canImport) return;
+    setBusy(true);
+    setProblem(null);
+    try {
+      if (destination === "new") await onImport({ bytes: pending.bytes, sizes: pending.sizes, name: name.trim(), folderID, newFolderName: creatingFolder ? newFolderName.trim() : null });
+      else await onAppend({ bytes: pending.bytes, sizes: pending.sizes, notebookID: target });
+    } catch (err) {
+      console.error("PDF import failed", { file: pending.name, destination, err });
+      setProblem(err.message);
+      setBusy(false);
+    }
+  };
+  const check = <span className="import-check" aria-hidden="true">✓</span>;
+  return (
+    <Sheet title="Import PDF" onCancel={() => !busy && onCancel()} onDone={finish} doneLabel={destination === "new" ? "Import" : "Add Pages"} doneDisabled={!canImport}>
+      <div className="import-file" data-testid="import-pdf-sheet">
+        <GraphiteIcon name="pdf" size={30} ink="graphiteSoft" seed="import-file" />
+        <div className="import-file-text">
+          {destination === "new"
+            ? <input className="etch-field import-name" value={name} aria-label="Notebook name" placeholder="Notebook name" onChange={(e) => setName(e.target.value)} data-testid="import-name" />
+            : <strong>{pending.name}</strong>}
+          <span className="settings-note">{count === 1 ? "1 page" : `${count} pages`}</span>
+        </div>
+      </div>
+      <div className="share-roles" role="radiogroup" aria-label="Import as" data-testid="import-destination">
+        {[["new", "New notebook"], ["existing", "Add to a notebook"]].map(([value, label]) => (
+          <button key={value} type="button" role="radio" aria-checked={destination === value} className={`share-role ${destination === value ? "is-chosen" : ""}`} onClick={() => setDestination(value)}>{label}</button>
+        ))}
+      </div>
+      {destination === "new" ? (
+        <div className="sheet-label">section
+          <div className="import-choices">
+            {folders.map((f) => (
+              <button key={f.id} type="button" className="import-choice" aria-pressed={folderID === f.id} onClick={() => { setFolderID(f.id); setNewFolderName(""); }} data-testid="import-folder">
+                <GraphiteIcon name="folder" size={20} ink="graphiteSoft" seed={`import-folder-${f.id}`} /><span className="import-choice-name">{f.path}</span>{folderID === f.id && check}
+              </button>
+            ))}
+            <label className="import-choice">
+              <GraphiteIcon name="newFolder" size={20} ink="graphiteSoft" seed="import-new-folder" />
+              <input value={newFolderName} placeholder="New section" aria-label="New section" autoFocus={folders.length === 0}
+                onChange={(e) => { setNewFolderName(e.target.value); if (e.target.value) setFolderID(null); }}
+                onKeyDown={(e) => e.key === "Enter" && finish()} data-testid="import-new-folder" />
+              {creatingFolder && check}
+            </label>
+          </div>
+          <p className="settings-note">{folders.length === 0 ? "Name a section for this PDF to import it." : "Pick a section for this PDF, or name a new one."}</p>
+        </div>
+      ) : (
+        <div className="sheet-label">notebook
+          <div className="import-choices">
+            {notebooks.map((n) => (
+              <button key={n.id} type="button" className="import-choice" aria-pressed={target === n.id} onClick={() => setTarget(n.id)} data-testid="import-target-notebook">
+                <GraphiteIcon name={n.isQuickNote ? "page" : notebookIcon(n)} size={20} ink="graphiteSoft" seed={`import-notebook-${n.id}`} />
+                <span className="import-choice-name">{n.name}</span>
+                <span className="import-choice-detail">{n.pageCount === 1 ? "1 page" : `${n.pageCount} pages`}</span>
+                {target === n.id && check}
+              </button>
+            ))}
+          </div>
+          <p className="settings-note">{count === 1 ? "The page goes after the notebook's last page, keeping its own shape." : `The ${count} pages go after the notebook's last page, each keeping its own shape.`}</p>
+        </div>
+      )}
+      {busy && <p className="settings-note" role="status">Importing {count === 1 ? "1 page" : `${count} pages`}…</p>}
+      {problem && <p className="share-problem" role="alert" data-testid="import-problem">{problem}</p>}
     </Sheet>
   );
 }
@@ -313,7 +408,7 @@ function Settings({ account, onSignOut, onCancel }) {
 
 export default function Switcher({
   library, currentID, phone, maxListHeight, account, onOpen, onClose, onCreateNotebook, onCreateFolder, onUpdateNotebook, onUpdateFolder,
-  onImportPDF, onExportPDF, sharing, showStatus = () => {}, onSignOut, focusSearch,
+  onImportPDF, onAppendPDF, onExportPDF, sharing, showStatus = () => {}, onSignOut, focusSearch,
 }) {
   const [query, setQuery] = useState("");
   const [shareOpen, setShareOpen] = useState(false);
@@ -469,7 +564,8 @@ export default function Switcher({
     setShareOpen(false);
   };
 
-  // A PDF becomes a notebook; an .etch file is restored whole on the iPad for now.
+  // A picked PDF is read for its pages, then the import sheet asks where it goes; an .etch file is restored whole on
+  // the iPad for now.
   const importPicked = async (event) => {
     const file = event.target.files?.[0];
     event.target.value = "";
@@ -482,15 +578,21 @@ export default function Switcher({
       showStatus("Import isn't available here");
       return;
     }
-    showStatus(`Importing ${file.name}`);
     try {
-      await onImportPDF(file, { folderID: place.kind === "folder" ? place.folderID : null });
-      onClose();
+      const bytes = new Uint8Array(await file.arrayBuffer());
+      const sizes = await pdfPageSizes(bytes);
+      if (!sizes.length) throw new Error("it has no pages");
+      console.info("read a picked PDF", { file: file.name, bytes: bytes.length, pages: sizes.length });
+      setSheet({ kind: "importPDF", pending: { name: file.name.replace(/\.pdf$/i, ""), bytes, sizes } });
     } catch (err) {
-      console.error("PDF import failed", { file: file.name, bytes: file.size, err });
-      showStatus(`Couldn't import ${file.name}: ${err.message}`);
+      console.error("couldn't read a picked PDF", { file: file.name, bytes: file.size, err });
+      showStatus(`Couldn't read ${file.name} as a PDF: ${err.message}`);
     }
   };
+
+  const lastImportFolder = setting.read("lastImportFolder");
+  const suggestedImportFolder = [lastImportFolder, place.kind === "folder" ? place.folderID : null]
+    .find((id) => id && library.folders.some((f) => f.id.toUpperCase() === id.toUpperCase())) ?? null;
 
   const crumbTitle = placeTitle(place, library);
 
@@ -591,6 +693,12 @@ export default function Switcher({
       {sheet?.kind === "settings" && <Settings account={account} onSignOut={onSignOut} onCancel={() => setSheet(null)} />}
       {sheet?.kind === "share" && sharing && <SharePeople notebook={sheet.notebook} sharing={sharing} onCancel={() => setSheet(null)} />}
       {sheet?.kind === "help" && <Help onCancel={() => setSheet(null)} />}
+      {sheet?.kind === "importPDF" && (
+        <ImportPDF pending={sheet.pending} library={library} currentID={currentID} suggestedFolderID={suggestedImportFolder}
+          onCancel={() => setSheet(null)}
+          onImport={async (spec) => { await onImportPDF(spec); setSheet(null); onClose(); }}
+          onAppend={async (spec) => { await (onAppendPDF ?? (() => { throw new Error("Adding pages isn't available here"); }))(spec); setSheet(null); onClose(); }} />
+      )}
     </div>
   );
 }

@@ -104,6 +104,22 @@ export function makeNotebookDocument(name, { folderID, paper = "blank", isQuickN
   return { raw: {}, notebook, deletedIDs: {}, savedBy: webDeviceName };
 }
 
+// One page per PDF page (AppStore.pdfPages): each the PDF page's own size, the PDF behind it, numbered from `firstOrder`.
+export function pdfPages(filename, sizes, { firstOrder = 0, now = new Date() } = {}) {
+  return sizes.map((size, i) => ({ ...makePage(firstOrder + i, { size, now }), backgroundAsset: { kind: "pdf", filename, pageIndex: i } }));
+}
+
+// `doc` with `pages` after its last page, its updatedAt moved so the iPad's merge takes them.
+export function withAppendedPages(doc, pages, now = new Date()) {
+  return { ...doc, notebook: { ...doc.notebook, pages: [...doc.notebook.pages, ...pages], updatedAt: isoDate(now) } };
+}
+
+export function nextPageOrder(doc) {
+  const pages = sortedPages(doc.notebook, doc.deletedIDs);
+  const last = pages[pages.length - 1];
+  return last ? (last.order ?? pages.length - 1) + 1 : 0;
+}
+
 // A page added at the end, with the notebook's updatedAt moved so the iPad's merge takes the change.
 export function withAddedPage(doc, now = new Date()) {
   const pages = sortedPages(doc.notebook, doc.deletedIDs);

@@ -3,7 +3,7 @@ import { createApi, ownScope } from "./api.js";
 import { config } from "./config.js";
 import { graphite } from "./graphite/palette.js";
 import { toothedBackground } from "./graphite/texture.js";
-import { pdfPageSizes } from "./editor/paper.js";
+import { setting } from "./editor/tools.js";
 import { InkblotController, snapshotEditor } from "./graphite/inkblot.js";
 import { parseRoute, routeHash, routeKey as keyOf } from "./routes.js";
 import Editor from "./components/Editor.jsx";
@@ -309,14 +309,18 @@ function SignedIn({ api, account, onSignOut, beforeSignOutRef, liveSocket }) {
     },
     updateNotebook: (n, patch) => library.updateNotebook(n.id, patch).catch((err) => console.error("couldn't change a notebook", { id: n.id, patch, err })),
     updateFolder: (f, patch) => library.updateFolder(f.id, patch).catch((err) => console.error("couldn't change a section", { id: f.id, patch, err })),
-    // A picked PDF becomes a notebook, one page per PDF page, and opens. Throws with the reason, for the index to say.
-    importPDF: async (file, { folderID = null } = {}) => {
-      const bytes = new Uint8Array(await file.arrayBuffer());
-      const sizes = await pdfPageSizes(bytes).catch((err) => {
-        throw new Error(`${file.name} couldn't be read as a PDF`, { cause: err });
-      });
-      const doc = await library.importPDF(bytes, { name: file.name.replace(/\.pdf$/i, ""), folderID, sizes });
+    // A read PDF as a new notebook in a section (made first when it's new), then opened (finishPendingImport).
+    importPDF: async ({ bytes, sizes, name, folderID = null, newFolderName = null }) => {
+      let section = folderID;
+      if (!section && newFolderName) section = (await library.createFolder(newFolderName)).id;
+      const doc = await library.importPDF(bytes, { name, folderID: section, sizes });
+      if (section) setting.write("lastImportFolder", section);
       switchTo({ scope: ownScope, notebookID: doc.notebook.id.toUpperCase() });
+    },
+    // A read PDF's pages after the last page of a notebook that isn't open, which then opens.
+    appendPDF: async ({ bytes, sizes, notebookID }) => {
+      await library.appendPDF(notebookID, bytes, { sizes });
+      switchTo({ scope: ownScope, notebookID: notebookID.toUpperCase() });
     },
     sharing: {
       members: (notebookID) => api.members(notebookID),
@@ -377,6 +381,7 @@ function OpenNotebook({ open, found, index, account, actions, inkblot, onSignOut
       onUpdateNotebook={actions.updateNotebook}
       onUpdateFolder={actions.updateFolder}
       onImportPDF={actions.importPDF}
+      onAppendPDF={actions.appendPDF}
       sharing={actions.sharing}
       onSignOut={onSignOut}
       inkblot={inkblot}

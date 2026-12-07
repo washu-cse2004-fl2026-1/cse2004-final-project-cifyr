@@ -64,7 +64,7 @@ function savedView(id) {
 export default function Editor({
   session, notebookID, title, section, readOnly = false, layoutMode = "pages", library, account,
   onOpenNotebook, onQuickNotes, onCreateNotebook, onCreateFolder, onUpdateNotebook, onUpdateFolder, onSignOut,
-  onImportPDF = null, sharing = null,
+  onImportPDF = null, onAppendPDF = null, sharing = null,
   inkblot = null, liveWriting = null,
 }) {
   const snapshot = useSyncExternalStore(session.subscribe, session.getSnapshot);
@@ -224,6 +224,18 @@ export default function Editor({
   }, [gestures]);
 
   // Menu picks (InkGestureSession+Actions.performMenuAction).
+  // A PDF's pages added to this notebook go through its session, so they show at once; another notebook's through the
+  // library, and then it opens.
+  const appendPDF = useCallback(async (spec) => {
+    if (spec.notebookID.toUpperCase() === notebookID.toUpperCase()) {
+      const pages = await session.appendPDF(spec.bytes, { sizes: spec.sizes });
+      showStatus(pages.length === 1 ? "Added 1 page" : `Added ${pages.length} pages`);
+      return;
+    }
+    if (!onAppendPDF) throw new Error("Adding pages isn't available here");
+    await onAppendPDF(spec);
+  }, [notebookID, session, showStatus, onAppendPDF]);
+
   // The open notebook as a PDF, to the share sheet or a download (the index's "send a pdf copy").
   const exportPDF = useCallback(async () => {
     const blob = await notebookPDF(session, shownPages, {
@@ -1157,6 +1169,7 @@ export default function Editor({
                     onUpdateNotebook={onUpdateNotebook}
                     onUpdateFolder={onUpdateFolder}
                     onImportPDF={onImportPDF}
+                    onAppendPDF={appendPDF}
                     onExportPDF={exportPDF}
                     sharing={sharing}
                     showStatus={showStatus}

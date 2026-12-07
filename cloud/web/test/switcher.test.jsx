@@ -1,11 +1,16 @@
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import { describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import Switcher from "../src/components/Switcher.jsx";
+
+// pdf.js doesn't run in jsdom; the import sheet only needs each page's size.
+vi.mock("../src/editor/paper.js", async (original) => ({ ...(await original()), pdfPageSizes: vi.fn(async () => [{ width: 612, height: 792 }, { width: 612, height: 792 }]) }));
+
+beforeEach(() => localStorage.clear());
 
 const n = (id, name, extra = {}) => ({ id, name, folderID: null, isQuickNote: false, layoutMode: "pages", pageCount: 3, pdf: false, updatedAt: 0, lastOpenedAt: null, isShared: false, sharedFrom: null, ...extra });
 const library = {
   folders: [{ id: "F1", name: "MTX" }],
-  notebooks: [n("Q", "Quick Notes", { isQuickNote: true }), n("T", "Calculus Textbook", { lastOpenedAt: 9 }), n("L", "Lab", { lastOpenedAt: 4 })],
+  notebooks: [n("Q", "Quick Notes", { isQuickNote: true }), n("T", "Calculus Textbook", { lastOpenedAt: 9 }), n("L", "Lab", { lastOpenedAt: 4 }), n("S", "Sketch", { layoutMode: "canvas" })],
 };
 
 function open(props = {}) {
@@ -78,15 +83,73 @@ describe("the web index, as on the iPad", () => {
     expect(screen.queryByTestId("share-menu-people")).toBeNull();
   });
 
-  it("imports a picked PDF into the section being looked at, and sends .etch files to the iPad", async () => {
+  const pick = async (name = "Problem Set 5.pdf") => {
+    const pdf = new File(["%PDF"], name, { type: "application/pdf" });
+    // jsdom's File has no arrayBuffer(), which every browser's does.
+    pdf.arrayBuffer = async () => new TextEncoder().encode("%PDF").buffer;
+    await act(async () => fireEvent.change(screen.getByTestId("switcher-import-file"), { target: { files: [pdf] } }));
+    return screen.findByTestId("import-pdf-sheet");
+  };
+  const done = (label) => screen.getByRole("button", { name: label });
+
+  it("asks where a picked PDF goes, as the iPad does, and needs a section for a new notebook", async () => {
     const onImportPDF = vi.fn(async () => {});
-    const { calls } = open({ onImportPDF });
-    const input = screen.getByTestId("switcher-import-file");
-    expect(input.getAttribute("accept")).toContain(".etch");
-    const pdf = new File(["%PDF"], "Problem Set 5.pdf", { type: "application/pdf" });
-    await act(async () => fireEvent.change(input, { target: { files: [pdf] } }));
-    expect(onImportPDF).toHaveBeenCalledWith(pdf, { folderID: null });
-    await act(async () => fireEvent.change(input, { target: { files: [new File(["x"], "Lab.etch")] } }));
-    expect(calls.status).toEqual(["Importing Problem Set 5.pdf", "Open .etch files on the iPad for now"]);
+    open({ onImportPDF });
+    expect(screen.getByTestId("switcher-import-file").getAttribute("accept")).toContain(".etch");
+    await pick();
+    expect(screen.getByTestId("import-name").value).toBe("Problem Set 5");
+    expect(screen.getByText("2 pages")).toBeTruthy();
+    expect(done("Import").disabled, "no section chosen yet").toBe(true);
+    fireEvent.click(screen.getByTestId("import-folder"));
+    fireEvent.change(screen.getByTestId("import-name"), { target: { value: "PS5" } });
+    await act(async () => fireEvent.click(done("Import")));
+    expect(onImportPDF).toHaveBeenCalledWith(expect.objectContaining({ name: "PS5", folderID: "F1", newFolderName: null, sizes: [{ width: 612, height: 792 }, { width: 612, height: 792 }] }));
+    expect(onImportPDF.mock.calls[0][0].bytes).toBeInstanceOf(Uint8Array);
+  });
+
+  it("makes a new section for the PDF when one is named, and suggests the section used last", async () => {
+    const onImportPDF = vi.fn(async () => {});
+    open({ onImportPDF });
+    await pick();
+    fireEvent.change(screen.getByTestId("import-new-folder"), { target: { value: "ECON" } });
+    await act(async () => fireEvent.click(done("Import")));
+    expect(onImportPDF).toHaveBeenCalledWith(expect.objectContaining({ folderID: null, newFolderName: "ECON" }));
+  });
+
+  it("suggests the section a PDF went to last time", async () => {
+    localStorage.setItem("etch.lastImportFolder", "F1");
+    open({ onImportPDF: vi.fn() });
+    await pick();
+    expect(screen.getByTestId("import-folder").getAttribute("aria-pressed")).toBe("true");
+    expect(done("Import").disabled).toBe(false);
+  });
+
+  it("adds the pages to a notebook, the open one first, leaving out endless canvases", async () => {
+    const onAppendPDF = vi.fn(async () => {});
+    open({ onImportPDF: vi.fn(), onAppendPDF });
+    await pick();
+    fireEvent.click(screen.getByRole("radio", { name: "Add to a notebook" }));
+    const choices = screen.getAllByTestId("import-target-notebook").map((b) => b.textContent);
+    expect(choices[0]).toContain("Calculus Textbook");
+    expect(choices.some((c) => c.includes("Sketch"))).toBe(false);
+    expect(screen.getByText("The 2 pages go after the notebook's last page, each keeping its own shape.")).toBeTruthy();
+    await act(async () => fireEvent.click(done("Add Pages")));
+    expect(onAppendPDF).toHaveBeenCalledWith(expect.objectContaining({ notebookID: "T" }));
+  });
+
+  it("keeps the sheet open and says why when the import fails", async () => {
+    open({ onImportPDF: vi.fn(async () => { throw new Error("Etch is at its free limit"); }) });
+    await pick();
+    fireEvent.click(screen.getByTestId("import-folder"));
+    await act(async () => fireEvent.click(done("Import")));
+    expect(screen.getByTestId("import-problem").textContent).toBe("Etch is at its free limit");
+    expect(screen.getByTestId("import-pdf-sheet")).toBeTruthy();
+  });
+
+  it("sends .etch files to the iPad for now", async () => {
+    const { calls } = open({ onImportPDF: vi.fn() });
+    await act(async () => fireEvent.change(screen.getByTestId("switcher-import-file"), { target: { files: [new File(["x"], "Lab.etch")] } }));
+    expect(calls.status).toEqual(["Open .etch files on the iPad for now"]);
+    expect(screen.queryByTestId("import-pdf-sheet")).toBeNull();
   });
 });

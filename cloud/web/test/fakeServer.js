@@ -66,7 +66,9 @@ export function fakeServer({ token = "session-token", email = "me@example.com", 
       if (!file) return json({ error: `No file at ${filePath}` }, 404);
       return new Response(file.body, { headers: { etag: file.etag } });
     }
-    if (kind === "files" && method === "PUT") return json(put(filePath, String(init.body), headers["if-match"] ?? null, headers["x-etch-writer"]));
+    // Uploaded PDFs and pictures stay bytes, as R2 keeps them; JSON is kept as its text.
+    const body = init.body instanceof Uint8Array ? init.body : String(init.body);
+    if (kind === "files" && method === "PUT") return json(put(filePath, body, headers["if-match"] ?? null, headers["x-etch-writer"]));
     if (kind === "conflicts" && method === "GET") {
       const v = parsed.searchParams.get("version");
       const list = conflicts.get(filePath) ?? [];
