@@ -1,7 +1,5 @@
-import CoreGraphics
 import PencilKit
 import SwiftUI
-import UIKit
 import Testing
 @testable import Etch
 
@@ -160,7 +158,7 @@ struct PagedNotebookCanvasLayoutTests {
 
     @Test func recenterFitsAllTheInkWithAMargin() {
         let viewport = CGSize(width: 1_032, height: 1_376)
-        let ink = CGRect(x: -8_000, y: 500, width: 12_000, height: 3_000)
+        let ink = CGRect(x: -2_000, y: 500, width: 3_000, height: 800)
         let target = NotebookCanvasLayout.recenterTarget(inkBounds: ink, pageSize: CGSize(width: 1_536, height: 2_048), viewportSize: viewport, homeZoom: 0.63)
 
         #expect(target.center == CGPoint(x: ink.midX, y: ink.midY))
@@ -188,6 +186,39 @@ struct PagedNotebookCanvasLayoutTests {
 
         let nullInk = NotebookCanvasLayout.recenterTarget(inkBounds: .null, pageSize: page, viewportSize: CGSize(width: 1_032, height: 1_376), homeZoom: 0.63)
         #expect(nullInk.zoom == 0.63)
+    }
+
+    // The iPad's canvas: a night's notes near the sheet, then a few strokes 61,000 points up after the view jumped.
+    @Test func recenterGoesToMostOfTheInkWhenItCantAllFit() {
+        let page = CGSize(width: 1_536, height: 2_048), screen = CGSize(width: 820, height: 1_180)
+        var strokes = (0..<200).map { index in CGRect(x: 3_800 + CGFloat(index % 20) * 40, y: 9_000 + CGFloat(index / 20) * 60, width: 30, height: 40) }
+        strokes += (0..<12).map { index in CGRect(x: 3_900 + CGFloat(index) * 30, y: -50_600, width: 25, height: 40) }
+        let target = NotebookCanvasLayout.recenterTarget(strokeBounds: strokes, pageSize: page, viewportSize: screen, homeZoom: 0.5)
+        let notes = strokes.prefix(200).reduce(CGRect.null) { $0.union($1) }
+        #expect(abs(target.center.x - notes.midX) < 1 && abs(target.center.y - notes.midY) < 1, "centered on \(target.center), not the notes at \(notes)")
+        #expect(target.zoom >= NotebookCanvasLayout.canvasMinimumZoom)
+    }
+
+    // The crash: deleting a 14,410 x 10,660 point stroke rendered it at screen scale for the dissolve, past the GPU's
+    // texture limit (the simulator aborts there too).
+    @Test func aStrokeDrawnFarZoomedOutRendersInsideTheTextureLimit() {
+        let points = [CGPoint(x: -4_594, y: -19_858), CGPoint(x: 9_816, y: -9_198)].map {
+            PKStrokePoint(location: $0, timeOffset: 0, size: CGSize(width: 40, height: 40), opacity: 1, force: 1, azimuth: 0, altitude: .pi / 2)
+        }
+        let drawing = PKDrawing(strokes: [PKStroke(ink: PKInk(.pen, color: .black), path: PKStrokePath(controlPoints: points, creationDate: Date()))])
+        let area = drawing.bounds.insetBy(dx: -6, dy: -6)
+        let image = drawing.lightImage(from: area, scale: 2)
+        let pixels = max(image.size.width, image.size.height) * image.scale
+        #expect(pixels > 0 && pixels <= PKDrawing.maximumImagePixels + 1, "rendered \(pixels) px")
+        #expect(PKDrawing.safeImageScale(for: CGRect(x: 0, y: 0, width: 300, height: 200), wanted: 2) == 2, "ordinary ink keeps its scale")
+    }
+
+    @Test func recenterOnInkThatFitsShowsAllOfIt() {
+        let page = CGSize(width: 1_536, height: 2_048), screen = CGSize(width: 820, height: 1_180)
+        let strokes = [CGRect(x: 100, y: 100, width: 50, height: 50), CGRect(x: 1_200, y: 1_800, width: 50, height: 50)]
+        let byStroke = NotebookCanvasLayout.recenterTarget(strokeBounds: strokes, pageSize: page, viewportSize: screen, homeZoom: 0.5)
+        let whole = NotebookCanvasLayout.recenterTarget(inkBounds: strokes[0].union(strokes[1]), pageSize: page, viewportSize: screen, homeZoom: 0.5)
+        #expect(byStroke.center == whole.center && byStroke.zoom == whole.zoom)
     }
 
     @Test func recenterOnAVastDrawingStopsAtTheMinimumZoom() {
@@ -388,6 +419,34 @@ struct PagedNotebookCanvasLayoutTests {
         container.willMove(toWindow: nil)
     }
 
+    // Found in review: adding, deleting or moving pages kept the content's center, so a different page came on screen.
+    @MainActor
+    @Test func thePageOnScreenStaysWhenPagesChangeAroundIt() throws {
+        let pages = (0..<6).map { NotePage.make(order: $0) }
+        let configuration = DrawingToolConfiguration(kind: .pen, color: .black, width: 4, fingerDrawing: false)
+        func items(_ list: [NotePage]) -> [NotebookCanvasPage] { list.map { NotebookCanvasPage(page: $0, drawing: PKDrawing(), assetURL: nil) } }
+        let container = PagedNotebookCanvasContainerView(frame: CGRect(x: 0, y: 0, width: 1_032, height: 1_376))
+        container.update(pages: items(pages), mode: .pages, configuration: configuration)
+        container.layoutIfNeeded()
+        container.scrollToPage(id: pages[4].id, animated: false)
+        container.updateActivePage()
+        #expect(container.activePageID == pages[4].id)
+
+        container.update(pages: items(Array(pages.dropFirst())), mode: .pages, configuration: configuration)
+        container.layoutIfNeeded()
+        #expect(container.activePageID == pages[4].id, "deleting page 1 keeps page 5 on screen")
+
+        let added = NotePage.make(order: 0)
+        container.update(pages: items([added] + Array(pages.dropFirst())), mode: .pages, configuration: configuration)
+        container.layoutIfNeeded()
+        #expect(container.activePageID == pages[4].id, "adding a page above keeps it too")
+
+        container.update(pages: items([pages[4], added] + pages.dropFirst().filter { $0.id != pages[4].id }), mode: .pages, configuration: configuration)
+        container.layoutIfNeeded()
+        #expect(container.activePageID == pages[4].id, "and moving it to the front follows it")
+        container.willMove(toWindow: nil)
+    }
+
     // A rotation while zoomed in keeps the same spot in the middle of the screen.
     @MainActor
     @Test func resizingWhileZoomedKeepsTheCenterInView() {
@@ -478,27 +537,79 @@ struct PagedNotebookCanvasLayoutTests {
     @Test func inkFanOpensTowardThePageAndPicksTheSliceTheFingerIsIn() {
         let area = CGRect(x: 0, y: 0, width: 1000, height: 1300)
         let fan = IslandInkFan(center: CGPoint(x: 40, y: 650), area: area)
-        #expect(fan.angles.count == IslandInkFan.inks.count)
+        #expect(fan.angles.count == IslandInkFan.inks.count + 2, "four inks and two tools")
+        #expect(fan.radius == IslandInkFan.radius, "beside the middle of an edge the fan needs no turning or reaching")
         for index in fan.angles.indices {
             let swatch = fan.position(of: index)
             #expect(swatch.x > fan.center.x, "a fan from the left edge opens to the right")
             #expect(fan.index(at: swatch) == index)
             let past = CGPoint(x: fan.center.x + (swatch.x - fan.center.x) * 2, y: fan.center.y + (swatch.y - fan.center.y) * 2)
-            #expect(fan.index(at: past) == index, "sliding past an ink still picks it")
+            #expect(fan.index(at: past) == index, "sliding past a swatch still picks it")
         }
         #expect(fan.index(at: CGPoint(x: 60, y: 660)) == nil, "letting go near the button picks nothing")
         #expect(fan.index(at: CGPoint(x: -60, y: 650)) == nil, "nothing behind the button")
     }
 
+    @Test func inkFanOffersTheTwoToolsNotInHandAfterTheInks() {
+        let inks = IslandInkFan.inks.map(IslandInkFan.Slot.ink)
+        let expected: [DrawingToolKind: [DrawingToolKind]] = [
+            .pen: [.highlighter, .eraser],
+            .highlighter: [.pen, .eraser],
+            .eraser: [.pen, .highlighter],
+            .lasso: [.pen, .eraser]
+        ]
+        for (active, offered) in expected {
+            let fan = IslandInkFan(center: CGPoint(x: 960, y: 600), area: CGRect(x: 0, y: 0, width: 1000, height: 1300), activeTool: active)
+            #expect(fan.slots == inks + offered.map(IslandInkFan.Slot.tool), "with the \(active.rawValue) in hand")
+            #expect(!fan.slots.contains(.tool(active)), "the tool in hand isn't offered")
+        }
+    }
+
+    @Test func inkFanLeavesAGapBetweenInksAndTools() {
+        let fan = IslandInkFan(center: CGPoint(x: 960, y: 600), area: CGRect(x: 0, y: 0, width: 1000, height: 1300))
+        let steps = zip(fan.angles, fan.angles.dropFirst()).map { $1 - $0 }
+        let inkCount = IslandInkFan.inks.count
+        for (index, step) in steps.enumerated() where index != inkCount - 1 {
+            #expect(abs(step - fan.spacing) < 1e-9, "swatches within a group sit evenly")
+        }
+        #expect(abs(steps[inkCount - 1] - (fan.spacing + IslandInkFan.groupGap)) < 1e-9, "the tools sit apart from the inks")
+        let neighbors = hypot(fan.position(of: 1).x - fan.position(of: 0).x, fan.position(of: 1).y - fan.position(of: 0).y)
+        let across = hypot(fan.position(of: inkCount).x - fan.position(of: inkCount - 1).x,
+                           fan.position(of: inkCount).y - fan.position(of: inkCount - 1).y)
+        #expect(neighbors > IslandInkFan.swatch, "swatches don't overlap")
+        #expect(across - IslandInkFan.swatch > 4 * (neighbors - IslandInkFan.swatch), "the gap reads clearly wider: \(across) vs \(neighbors)")
+        // Halfway across the gap is neither the last ink nor the first tool.
+        let middle = (fan.angles[inkCount - 1] + fan.angles[inkCount]) / 2
+        let inGap = CGPoint(x: fan.center.x + fan.radius * cos(middle), y: fan.center.y + fan.radius * sin(middle))
+        #expect(fan.index(at: inGap) == nil, "letting go in the gap picks nothing")
+    }
+
     @Test func inkFanFromACornerStaysOnScreen() {
         let area = CGRect(x: 0, y: 0, width: 1000, height: 1300)
-        for corner in [CGPoint(x: 40, y: 40), CGPoint(x: 960, y: 1260), CGPoint(x: 500, y: 1270)] {
+        for corner in [CGPoint(x: 40, y: 40), CGPoint(x: 960, y: 1260), CGPoint(x: 500, y: 1270), CGPoint(x: 30, y: 110)] {
             let fan = IslandInkFan(center: corner, area: area)
             for index in fan.angles.indices {
                 let swatch = fan.position(of: index)
                 #expect(area.insetBy(dx: IslandInkFan.swatch / 2, dy: IslandInkFan.swatch / 2).contains(swatch), "\(swatch) from \(corner)")
+                #expect(fan.index(at: swatch) == index, "every swatch is still pickable from \(corner)")
             }
+            let first = fan.position(of: 0), second = fan.position(of: 1)
+            #expect(hypot(second.x - first.x, second.y - first.y) > IslandInkFan.swatch, "turned or reached, swatches still don't overlap")
         }
+    }
+
+    @MainActor @Test func switchingToolsRemembersTheOneLeft() throws {
+        let defaults = try #require(UserDefaults(suiteName: "switchingToolsRemembersTheOneLeft"))
+        defaults.removePersistentDomain(forName: "switchingToolsRemembersTheOneLeft")
+        let tools = InkToolState(defaults: defaults)
+        tools.switchTool(to: .highlighter)
+        #expect(tools.tool == .highlighter)
+        #expect(tools.previousTool == .pen)
+        tools.switchTool(to: .highlighter)
+        #expect(tools.previousTool == .pen, "picking the tool in hand changes nothing")
+        tools.switchTool(to: .eraser)
+        #expect(tools.tool == .eraser)
+        #expect(tools.previousTool == .highlighter)
     }
 }
 
@@ -529,7 +640,51 @@ struct WritingHandTests {
         #expect(PagedNotebookCanvasContainerView.isPalmTap(touches: 1, beganAt: lift + 5, pencilDown: true, lastPencilLiftAt: lift))
     }
 
-    // Three fingertips right after the Pencil lifts are an undo; the side of the hand lifting reads larger.
+    // Asked for on 2026-11-23: two fingers undo and three redo, as in other ink apps. A pinch held still also lifts as a
+    // two-finger tap, so only a quick one counts.
+    @Test func aQuickTwoFingerTapUndoesAndThreeRedo() {
+        #expect(PagedNotebookCanvasContainerView.historyTap(fingers: 2, held: 0.12) == .undo)
+        #expect(PagedNotebookCanvasContainerView.historyTap(fingers: 2, held: 0.8) == nil, "a pinch that rested without moving")
+        #expect(PagedNotebookCanvasContainerView.historyTap(fingers: 3, held: 0.5) == .redo)
+        #expect(PagedNotebookCanvasContainerView.historyTap(fingers: 4, held: 0.1) == nil)
+    }
+
+    // From the iPad (2026-11-29, 16:01:22): a quick pinch out, fingers down at 17309.05 s and up 0.248 s later, undid a
+    // delete; the page's zoom began at 17309.08. Two empty undos on 2026-11-30 came the same way.
+    @Test func aQuickPinchIsntATwoFingerTap() {
+        #expect(PagedNotebookCanvasContainerView.historyTap(fingers: 2, held: 0.248, fingersDownAt: 17309.05, pinchBeganAt: 17309.08) == nil)
+        #expect(PagedNotebookCanvasContainerView.historyTap(fingers: 2, held: 0.297, fingersDownAt: 9.09, pinchBeganAt: 9.15) == nil)
+        #expect(PagedNotebookCanvasContainerView.historyTap(fingers: 3, held: 0.2, fingersDownAt: 9.09, pinchBeganAt: 9.15) == nil)
+        #expect(PagedNotebookCanvasContainerView.historyTap(fingers: 2, held: 0.15, fingersDownAt: 20, pinchBeganAt: 17309.08 - 17300) == .undo,
+                "a pinch that ended before the fingers came down doesn't stop a later tap")
+    }
+
+    @MainActor @Test func aPageZoomMarksWhenThePinchBegan() {
+        let container = PagedNotebookCanvasContainerView(frame: CGRect(x: 0, y: 0, width: 820, height: 1180))
+        let before = ProcessInfo.processInfo.systemUptime
+        container.scrollViewWillBeginZooming(container.scrollView, with: nil)
+        #expect(container.lastPinchBeganAt >= before)
+        #expect(PagedNotebookCanvasContainerView.historyTap(fingers: 2, held: 0.2, fingersDownAt: before, pinchBeganAt: container.lastPinchBeganAt) == nil)
+    }
+
+    // From the iPad (2026-11-30 20:30:23, 40EDE844): fingers down at 22.838, the page began scrolling at 22.855 and
+    // they lifted at 23.002; the tap undid a delete the user then made again by hand. 15:48:00 and 16:08:27 were redone.
+    @MainActor @Test func aQuickScrollIsntATwoFingerTap() {
+        let container = PagedNotebookCanvasContainerView(frame: CGRect(x: 0, y: 0, width: 820, height: 1180))
+        let fingersDown = ProcessInfo.processInfo.systemUptime
+        container.scrollViewWillBeginDragging(container.scrollView)
+        #expect(PagedNotebookCanvasContainerView.historyTap(fingers: 2, held: 0.164, fingersDownAt: fingersDown, pinchBeganAt: container.lastPinchBeganAt) == nil)
+        #expect(PagedNotebookCanvasContainerView.historyTap(fingers: 2, held: 0.1, fingersDownAt: container.lastPinchBeganAt + 0.5, pinchBeganAt: container.lastPinchBeganAt) == .undo,
+                "a scroll that began before the fingers came down doesn't stop the tap")
+    }
+
+    @Test func aPalmBesideAFingerJustAfterWritingIsntAnUndo() {
+        let lift: TimeInterval = 100
+        #expect(PagedNotebookCanvasContainerView.isPalmTap(touches: 2, beganAt: lift + 0.4, pencilDown: false, lastPencilLiftAt: lift, largestRadius: 41.6))
+        #expect(!PagedNotebookCanvasContainerView.isPalmTap(touches: 2, beganAt: lift + 0.4, pencilDown: false, lastPencilLiftAt: lift, largestRadius: 20.8))
+    }
+
+    // Three fingertips right after the Pencil lifts are a history tap; the side of the hand lifting reads larger.
     @Test func threeFingertipsRightAfterWritingStillUndo() {
         let lift: TimeInterval = 100
         #expect(!PagedNotebookCanvasContainerView.isPalmTap(touches: 3, beganAt: lift + 0.4, pencilDown: false, lastPencilLiftAt: lift, largestRadius: 20.8))
@@ -656,5 +811,24 @@ struct PageDrawingLoadTests {
         // Records the premise: if fresh empty drawings ever compare equal, the shared one is no longer needed.
         let freshAreEqual = PKDrawing() == PKDrawing()
         print("PKDrawing() == PKDrawing(): \(freshAreEqual)")
+    }
+}
+
+// Found in review: reopening on page 4 left a remember of page 1, from the canvas's first layout, to write over it.
+@MainActor
+struct ActivePageRestoreTests {
+    @Test func aRestoredPageIsntOverwrittenByTheFirstLayoutsPage() async throws {
+        let state = ActivePageState()
+        var written: [String] = []
+        state.id = UUID()
+        state.remember(after: .milliseconds(50)) { written.append("page 1") }
+        let restored = UUID()
+        state.restored(restored)
+        try await Task.sleep(for: .milliseconds(200))
+        #expect(written.isEmpty)
+        #expect(state.id == restored)
+        state.remember(after: .milliseconds(10)) { written.append("page 5") }
+        try await Task.sleep(for: .milliseconds(150))
+        #expect(written == ["page 5"], "later scrolling is remembered as before")
     }
 }

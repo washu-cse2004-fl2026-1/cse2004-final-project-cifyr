@@ -1,4 +1,3 @@
-import CoreGraphics
 import SwiftUI
 
 // Port of the Etch Graphite prototype's pencil generator (design-lab/2026-11-16/b-graphite/index.html:
@@ -407,15 +406,15 @@ struct SketchPen {
 
     mutating func curve(_ points: [CGPoint], jitter: CGFloat = 1, width: CGFloat = 1.5, opacity: Double = 0.95,
                         ink: GraphiteInk? = nil) {
-        let pts = GraphiteSketch.curve(points, jitter: jitter, wobble: curveWobble, rng: &rng)
-        passes.append(SketchPass(points: pts, width: width, opacity: opacity, ink: ink))
+        let sketched = GraphiteSketch.curve(points, jitter: jitter, wobble: curveWobble, rng: &rng)
+        passes.append(SketchPass(points: sketched, width: width, opacity: opacity, ink: ink))
     }
 
     mutating func loop(center: CGPoint, rx: CGFloat, ry: CGFloat, turns: CGFloat = 1.1, startAngle: CGFloat? = nil,
                        squareness: CGFloat = 1, width: CGFloat = 1.5, opacity: Double = 0.95, ink: GraphiteInk? = nil) {
-        let pts = GraphiteSketch.loop(center: center, rx: rx, ry: ry, wobble: loopWobble, turns: turns,
+        let sketched = GraphiteSketch.loop(center: center, rx: rx, ry: ry, wobble: loopWobble, turns: turns,
                                       startAngle: startAngle, squareness: squareness, rng: &rng)
-        passes.append(SketchPass(points: pts, width: width, opacity: opacity, ink: ink))
+        passes.append(SketchPass(points: sketched, width: width, opacity: opacity, ink: ink))
     }
 
     /// Single straight stroke with no second pass, for torn edges and fold creases.
@@ -427,8 +426,8 @@ struct SketchPen {
         for s: CGFloat in [-1, 1] {
             let a = angle + .pi - s * 0.45
             let end = CGPoint(x: tip.x + cos(a) * size, y: tip.y + sin(a) * size)
-            let pts = GraphiteSketch.lineCurve(from: tip, to: end, wobble: lineWobble * 0.5, rng: &rng)
-            passes.append(SketchPass(points: pts, width: width, opacity: 0.95))
+            let sketched = GraphiteSketch.lineCurve(from: tip, to: end, wobble: lineWobble * 0.5, rng: &rng)
+            passes.append(SketchPass(points: sketched, width: width, opacity: 0.95))
         }
     }
 }

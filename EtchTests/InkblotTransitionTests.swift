@@ -1,4 +1,4 @@
-import Foundation
+import Combine
 import Testing
 import UIKit
 @testable import Etch
@@ -10,16 +10,6 @@ struct InkblotTransitionTests {
             UIColor.white.setFill()
             context.fill(CGRect(origin: .zero, size: size))
         }
-    }
-
-    /// Polls so the main run loop keeps turning for the display link; fails instead of hanging.
-    private func waitUntil(timeout: TimeInterval = 3, _ condition: () -> Bool) async -> Bool {
-        let deadline = Date().addingTimeInterval(timeout)
-        while !condition() {
-            if Date() > deadline { return false }
-            try? await Task.sleep(for: .milliseconds(10))
-        }
-        return true
     }
 
     @Test func easingStartsAtZeroEndsAtOneAndNeverGoesBack() {
@@ -43,7 +33,7 @@ struct InkblotTransitionTests {
         #expect(fields.allSatisfy { InkblotMath.region(forField: $0, progress: 0) == .old })
         #expect(fields.allSatisfy { InkblotMath.region(forField: $0, progress: 1) == .revealed })
         let midway = fields.map { InkblotMath.region(forField: $0, progress: 0.5) }
-        #expect(midway.contains(.revealed) && midway.contains(.ink) && midway.contains(.old))
+        #expect(midway.contains(.revealed) && midway.contains(.washing) && midway.contains(.old))
     }
 
     @Test func frontOnlyMovesForwardAndInkFadesOutByTheEnd() {
@@ -53,9 +43,9 @@ struct InkblotTransitionTests {
             #expect(front >= previous - 1e-12)
             previous = front
         }
-        #expect(InkblotMath.inkOpacity(at: 0) == 1)
-        #expect(InkblotMath.inkOpacity(at: 1) == 0)
-        #expect(InkblotMath.band(at: 1) < InkblotMath.band(at: 0.5), "band thins at the end")
+        #expect(InkblotMath.tideOpacity(at: 0) == 1)
+        #expect(InkblotMath.tideOpacity(at: 1) == 0)
+        #expect(InkblotMath.band(at: 1) < InkblotMath.band(at: 0.5), "the wash narrows at the end")
     }
 
     @Test func theHoldPoolsInkWithoutRevealingAnything() {
@@ -63,14 +53,14 @@ struct InkblotTransitionTests {
         #expect(hold > 0 && hold < 0.3)
         #expect(abs(InkblotMath.front(at: hold) - InkblotMath.holdFront) < 1e-6)
         let regions = stride(from: 0.0, through: 1.0, by: 0.005).map { InkblotMath.region(forField: $0, progress: hold) }
-        #expect(!regions.contains(.revealed), "the live page under the ink is still the old one")
-        #expect(regions.first == .ink, "ink is already visible at the corner")
+        #expect(!regions.contains(.revealed), "the live page under the wash is still the old one")
+        #expect(regions.first == .washing, "the ink in the corner is already lifting")
     }
 
     @Test func revealStartsWithInkAtTheCorner() {
         let entry = InkblotMath.entryProgress
         #expect(entry > 0 && entry < InkblotMath.holdProgress)
-        #expect(InkblotMath.region(forField: 0, progress: entry) == .ink)
+        #expect(InkblotMath.region(forField: 0, progress: entry) == .washing)
         #expect(InkblotMath.region(forField: 0.2, progress: entry) == .old)
     }
 
@@ -121,6 +111,26 @@ struct InkblotTransitionTests {
         #expect(await waitUntil { !controller.isActive })
     }
 
+    // The root view and the editor watch the controller; only the overlay should hear about every frame.
+    @Test func framesPublishOnlyToTheOverlay() async {
+        let controller = InkblotTransitionController()
+        controller.reduceMotionOverride = false
+        var controllerChanges = 0, frameChanges = 0
+        let watchers = [
+            controller.objectWillChange.sink { controllerChanges += 1 },
+            controller.frame.objectWillChange.sink { frameChanges += 1 }
+        ]
+        var completed = false
+        controller.run(snapshot: image(), duration: 0.2) { completed = true }
+        #expect(await waitUntil { completed })
+        withExtendedLifetime(watchers) {}
+
+        #expect(frameChanges >= 5, "the sweep moved over several frames (\(frameChanges) frame changes)")
+        // Cover sets the style, seed and snapshot, reveal the style again, and finish clears the snapshot.
+        #expect(controllerChanges <= 5, "cover, reveal and finish only, not every frame (\(controllerChanges) controller changes)")
+        #expect(controller.progress == 1)
+    }
+
     @Test func runFinishesAndCallsCompletion() async {
         let controller = InkblotTransitionController()
         controller.reduceMotionOverride = false
@@ -158,9 +168,25 @@ struct InkblotTransitionTests {
         controller.run(snapshot: image(), duration: 5) { completed = true }
         #expect(controller.style == .crossfade)
 
-        #expect(await waitUntil(timeout: 2) { completed }, "the 5 s request is replaced by a short fade")
+        #expect(await waitUntil(timeout: .seconds(2)) { completed }, "the 5 s request is replaced by a short fade")
         #expect(Date().timeIntervalSince(start) < 1.5)
         #expect(!controller.isActive)
+    }
+
+    // Opening a notebook should feel immediate: the sweep is about a fifth of a second, the Reduce Motion fade shorter.
+    @Test func aSwitchSweepsQuickly() async {
+        #expect(InkblotMath.defaultDuration <= 0.25, "the sweep was halved from 0.42 s")
+        #expect(InkblotMath.reducedMotionDuration < InkblotMath.defaultDuration)
+        #expect(InkblotMath.solidRelease < InkblotMath.defaultDuration / 4)
+        let controller = InkblotTransitionController()
+        controller.reduceMotionOverride = false
+        #expect(controller.duration == InkblotMath.defaultDuration)
+        var completed = false
+        let start = Date()
+        controller.run(snapshot: image()) { completed = true }
+        #expect(await waitUntil { completed })
+        // Generous for a loaded simulator; the old 0.42 s sweep plus a display link's start-up came in near 0.5 s.
+        #expect(Date().timeIntervalSince(start) < 0.45, "took \(Date().timeIntervalSince(start)) s")
     }
 
     @Test func revealWithoutCoverStillCompletes() {

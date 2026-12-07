@@ -1,6 +1,6 @@
-import CoreGraphics
 import PencilKit
 import Testing
+import UIKit
 @testable import Etch
 
 @MainActor
@@ -25,6 +25,41 @@ struct MathRegionTests {
         #expect(region.request == .equals)
         #expect(Set(region.problem.map(\.id)) == Set(written.all.dropLast(2).map(\.id)))
         #expect(region.strokes.count == written.all.count, "the = is part of what the reader sees")
+    }
+
+    // Found in review: on ruled paper the descenders of the line above hang within half a line of the problem's tops,
+    // and "pay by" was read in with "12+30=".
+    @Test func theLineAboveOnRuledPaperStaysOut() throws {
+        let written = line("12+30=", at: CGPoint(x: 100, y: 300))
+        let top = bounds(written.all).minY
+        var notes = records(InkGestureSynthesizer.handwriting("pay by", origin: CGPoint(x: 100, y: 240), style: style))
+        let lift = bounds(notes).maxY - (top - 10)
+        notes = records(InkGestureSynthesizer.handwriting("pay by", origin: CGPoint(x: 100, y: 240 - lift), style: style))
+        #expect(abs(top - bounds(notes).maxY - 10) < 1, "the descenders end 10 pt over the digits")
+        let region = try #require(MathRegion.region(leftOf: bounds(written.equals), equalsStrokes: written.equals, in: notes + written.all))
+        #expect(Set(region.problem.map(\.id)) == Set(written.all.dropLast(2).map(\.id)))
+    }
+
+    // The same with the problem's own tall letters reaching up toward the line above.
+    @Test func aTallLetterInTheProblemDoesntReachIntoTheLineAbove() throws {
+        let written = line("dy+12=", at: CGPoint(x: 100, y: 300))
+        let top = bounds(written.all).minY
+        var notes = records(InkGestureSynthesizer.handwriting("gray", origin: CGPoint(x: 100, y: 240), style: style))
+        let lift = bounds(notes).maxY - (top - 8)
+        notes = records(InkGestureSynthesizer.handwriting("gray", origin: CGPoint(x: 100, y: 240 - lift), style: style))
+        let region = try #require(MathRegion.region(leftOf: bounds(written.equals), equalsStrokes: written.equals, in: notes + written.all))
+        #expect(Set(region.problem.map(\.id)).isDisjoint(with: notes.map(\.id)))
+    }
+
+    // Three matrix rows, the middle one on the "=" line, with no brackets drawn.
+    @Test func threeMatrixRowsAreOneProblem() throws {
+        let rows = ["1 2 3", "4 5 6", "7 8 9"].enumerated().flatMap { index, text in
+            records(InkGestureSynthesizer.handwriting(text, origin: CGPoint(x: 100, y: 250 + CGFloat(index) * 50), style: style))
+        }
+        let equalsLine = line("=", at: CGPoint(x: bounds(rows).maxX + 20, y: 300))
+        let region = try #require(MathRegion.region(leftOf: bounds(equalsLine.equals), equalsStrokes: equalsLine.equals,
+                                                    in: rows + equalsLine.all))
+        #expect(Set(region.problem.map(\.id)) == Set(rows.map(\.id)))
     }
 
     // An integral sign stands well above and below the line; its limits sit at its top and bottom.
@@ -68,12 +103,9 @@ struct MathRegionTests {
     // Written on the iPad: an integral sign with a tiny 0 against its foot and a 1 over it, "14" with a raised 2, then
     // a small "=". A reader once called it "∫ 14a da"; the limits on the page contradict an indefinite reading.
     @Test func realIntegralLimitsAreSeenOnTheDevice() throws {
-        let url = try #require(Bundle(for: MathFixtureMarker.self).url(forResource: "ipad-integral-limits", withExtension: "drawing"))
-        let strokes = try PKDrawing(data: Data(contentsOf: url)).strokes.sorted { $0.path.creationDate < $1.path.creationDate }
-        let all = records(strokes)
-        let equals = Array(all.suffix(2))
-        let region = try #require(MathRegion.region(leftOf: bounds(equals), equalsStrokes: equals, in: Array(all.dropLast(2))))
-        #expect(region.problem.count == 7, "sign, both limits, 1, two strokes of 4, and the raised 2: \(region.problem.map { $0.bounds.integral }) line \(MathRegion.lineHeight(for: bounds(equals)))")
+        let all = records(try Fixture.strokes("ipad-integral-limits"))
+        let region = try #require(EqualsFixture.region(of: all))
+        #expect(region.problem.count == 7, "sign, both limits, 1, two strokes of 4, and the raised 2: \(region.problem.map { $0.bounds.integral }) line \(MathRegion.lineHeight(for: bounds(Array(all.suffix(2)))))")
         #expect(region.hasIntegralLimits)
 
         func reading(_ kind: MathReading.Kind) -> MathReading {
@@ -110,6 +142,30 @@ struct MathRegionTests {
         #expect(ids.isDisjoint(with: older.map(\.id)))
     }
 
+    // The writer's own ∫₀⁴ x² dx, written zoomed in with red ink: the iPad sent it as pressure-shaped red strokes that
+    // closed the raised 2 into a blob the model read as 0. The picture redraws every stroke as an even black line.
+    @Test func thePictureRedrawsColoredPenInkAsEvenBlackLines() throws {
+        let strokes = try Fixture.drawing("ipad-raised-two").strokes
+        #expect(strokes.contains { $0.ink.color.redness > 0.3 }, "the fixture is the writer's red ink")
+        let png = try #require(MathRegion.picture(of: strokes))
+        let pixels = try #require(RGBAPixels(png: png))
+        #expect(pixels.colored == 0, "only gray levels: \(pixels.colored) colored pixels")
+        #expect(pixels.dark > 100, "the ink is drawn: \(pixels.dark) dark pixels of \(pixels.total)")
+        let thinned = MathRegion.pictureStrokes(strokes)
+        let before = strokes.flatMap { $0.path.map(\.size.width) }.max() ?? 0
+        let after = thinned.flatMap { $0.path.map(\.size.width) }.max() ?? 0
+        #expect(after < before * 0.8, "thinner than the writer's pen at 1.75x zoom: \(before) -> \(after)")
+        #expect(zip(strokes, thinned).allSatisfy { $0.path.count == $1.path.count && $0.transform == $1.transform })
+    }
+
+    // Large writing in a pen that's light for its size keeps its width: thinning it made a written 4 read as a 9.
+    @Test func writingWithALightPenKeepsItsWidth() {
+        let strokes = InkGestureSynthesizer.handwriting("40x67=", origin: CGPoint(x: 100, y: 300), style: .init(xHeight: 30))
+        let widths = strokes.flatMap { $0.path.map(\.size.width) }
+        let kept = MathRegion.pictureStrokes(strokes).flatMap { $0.path.map(\.size.width) }
+        #expect(widths == kept)
+    }
+
     @Test func nothingBeforeTheEqualsIsNoProblem() {
         let lone = line("=", at: CGPoint(x: 400, y: 300))
         let farAway = records(InkGestureSynthesizer.handwriting("12", origin: CGPoint(x: 60, y: 300), style: style))
@@ -117,4 +173,35 @@ struct MathRegionTests {
     }
 }
 
-private final class MathFixtureMarker {}
+private extension UIColor {
+    var redness: CGFloat {
+        var red: CGFloat = 0, green: CGFloat = 0, blue: CGFloat = 0, alpha: CGFloat = 0
+        getRed(&red, green: &green, blue: &blue, alpha: &alpha)
+        return red - max(green, blue)
+    }
+}
+
+// Counts of a PNG's pixels: dark (any channel under 128) and colored (channels more than 24 apart).
+struct RGBAPixels {
+    let dark: Int
+    let colored: Int
+    let total: Int
+
+    init?(png: Data) {
+        guard let image = UIImage(data: png)?.cgImage else { return nil }
+        let width = image.width, height = image.height
+        var bytes = [UInt8](repeating: 0, count: width * height * 4)
+        guard let context = CGContext(data: &bytes, width: width, height: height, bitsPerComponent: 8, bytesPerRow: width * 4,
+                                      space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return nil }
+        context.draw(image, in: CGRect(x: 0, y: 0, width: width, height: height))
+        var dark = 0, colored = 0
+        for index in stride(from: 0, to: bytes.count, by: 4) {
+            let channels = bytes[index..<index + 3]
+            if channels.contains(where: { $0 < 128 }) { dark += 1 }
+            if Int(channels.max()!) - Int(channels.min()!) > 24 { colored += 1 }
+        }
+        self.dark = dark
+        self.colored = colored
+        total = width * height
+    }
+}

@@ -1,7 +1,6 @@
 import OSLog
 import PencilKit
 import SwiftUI
-import UIKit
 
 extension PagedNotebookCanvasContainerView {
     // The selected ink leaves the page as one picture that follows the finger, so a drag never re-renders the drawing.
@@ -19,7 +18,9 @@ extension PagedNotebookCanvasContainerView {
             view.center = CGPoint(x: area.midX, y: area.midY)
             view.isUserInteractionEnabled = false
             view.accessibilityElementsHidden = true
-            surface.addSubview(view)
+            // Over every page, so ink dragged down to the next page isn't hidden under it. Same scale as the page.
+            contentView.addSubview(view)
+            view.center = contentView.convert(view.center, from: surface)
             floating = view
         }
         lifted = (pageID, floating, area, images)
@@ -30,7 +31,7 @@ extension PagedNotebookCanvasContainerView {
         guard let lifted, let surface = pageViews[lifted.pageID] else { return }
         if let view = lifted.view {
             // center' = t(center) with the linear part as the view transform equals t applied to every point.
-            view.center = CGPoint(x: lifted.area.midX, y: lifted.area.midY).applying(transform)
+            view.center = contentView.convert(CGPoint(x: lifted.area.midX, y: lifted.area.midY).applying(transform), from: surface)
             view.transform = CGAffineTransform(a: transform.a, b: transform.b, c: transform.c, d: transform.d, tx: 0, ty: 0)
         }
         if !lifted.images.isEmpty {
@@ -42,6 +43,8 @@ extension PagedNotebookCanvasContainerView {
         guard let lifted else { return }
         self.lifted = nil
         pageViews[lifted.pageID]?.imagesView.setLiveFrames([:])
+        // The pictures sit where the drag left them until the page's next update puts back their saved frames.
+        appliedPages[lifted.pageID] = nil
         guard let view = lifted.view else { return }
         // PencilKit draws the placed strokes a frame or two later; the picture stays until they're there.
         UIView.animate(withDuration: 0.1, delay: 0.12, options: [.curveEaseOut]) {
@@ -55,8 +58,7 @@ extension PagedNotebookCanvasContainerView {
     func pencilHeld(_ points: [CGPoint]) {
         guard configuration.kind != .eraser, configuration.kind != .lasso, let last = points.last else { return }
         showHoldFeedback(at: last)
-        guard let first = points.first,
-              let surface = pageViews.values.first(where: { $0.bounds.contains($0.convert(first, from: self)) }) else { return }
+        guard let first = points.first, let surface = self.surface(at: first) else { return }
         let pagePoints = points.map { surface.convert($0, from: self) }
         clearHoldPreview()
         let hand = handScaled(pagePoints)
@@ -80,8 +82,7 @@ extension PagedNotebookCanvasContainerView {
 
     // While a scratch-out is still being drawn, the ink it will take away fades under it, so the lift holds no surprise.
     func pencilDrawing(_ points: [CGPoint]) {
-        guard configuration.kind == .pen, let first = points.first,
-              let surface = pageViews.values.first(where: { $0.bounds.contains($0.convert(first, from: self)) }) else { return }
+        guard configuration.kind == .pen, let first = points.first, let surface = self.surface(at: first) else { return }
         let pagePoints = points.map { surface.convert($0, from: self) }
         let hand = handScaled(pagePoints)
         let covered = InkShapeRecognizer.isLoopScratch(hand) || InkShapeRecognizer.isDenseScribble(hand)
@@ -98,7 +99,10 @@ extension PagedNotebookCanvasContainerView {
     // Same rule the session applies at lift, so a preview never promises an erase that won't happen.
     private func scratchOut(_ pagePoints: [CGPoint], hand: [CGPoint], held: Bool, on surface: NotebookPageSurfaceView) -> Set<UUID> {
         let area = pagePoints.bounds.insetBy(dx: -12, dy: -12)
-        let content = surface.drawing.strokes.filter { $0.renderBounds.intersects(area) }.map(InkGestureSession.record(for:))
+        // Sampled as the session samples ink under a scratch at lift (scratchRecords), or zoomed in the preview would
+        // fade fewer strokes than the lift erases.
+        let spacing = InkGestureSession.scratchInkSpacing(scale: InkGestureSession.gestureScale(forZoom: scrollView.zoomScale))
+        let content = scratchInkBounds.strokes(in: surface.drawing, intersecting: area).map { InkGestureSession.record(for: $0, spacing: spacing) }
         return InkShapeRecognizer.scratchOut(pagePoints, hand: hand, held: held, content: content)
     }
 
@@ -193,9 +197,7 @@ extension PagedNotebookCanvasContainerView {
 
     func clearHoldPreview() {
         holdPreviewViews.forEach { $0.removeFromSuperview() }
-        holdPreviewLayers.forEach { $0.removeFromSuperlayer() }
         holdPreviewViews.removeAll()
-        holdPreviewLayers.removeAll()
         scratchPreview = []
     }
 
@@ -226,3 +228,26 @@ extension PagedNotebookCanvasContainerView {
         CATransaction.commit()
     }
 }
+
+#if DEBUG
+extension PagedNotebookCanvasContainerView {
+    // -EtchDumpCanvas YES: the page's views and PencilKit's layers, to find ink that's on the page but not on screen.
+    func dumpCanvasLayers(pageID: UUID) {
+        guard let surface = pageViews[pageID] else { return }
+        var lines: [String] = []
+        func walk(_ layer: CALayer, depth: Int) {
+            let owner = layer.delegate.map { String(describing: type(of: $0)) } ?? ""
+            let contents = layer.contents == nil ? "" : " contents"
+            let shown = layer.isHidden ? " HIDDEN" : layer.opacity < 1 ? " opacity \(layer.opacity)" : ""
+            let onScreen = layer.convert(layer.bounds, to: window?.layer)
+            lines.append(String(repeating: "  ", count: depth) + "\(type(of: layer)) \(owner) frame \(layer.frame.integral) screen \(onScreen.integral)\(contents)\(shown)")
+            guard depth < 12 else { return }
+            for sublayer in layer.sublayers ?? [] { walk(sublayer, depth: depth + 1) }
+        }
+        walk(surface.layer, depth: 0)
+        logger.debug("ETCH-DUMP canvas zoom \(surface.canvasView.zoomScale) bounds \(surface.canvasView.bounds.debugDescription, privacy: .public) offset \(surface.canvasView.contentOffset.debugDescription, privacy: .public) size \(surface.canvasView.contentSize.debugDescription, privacy: .public) strokes \(surface.canvasView.drawing.strokes.count)")
+        for (index, line) in lines.enumerated() { logger.debug("ETCH-DUMP \(index) \(line, privacy: .public)") }
+    }
+}
+#endif
+

@@ -1,6 +1,8 @@
-import CoreGraphics
+import OSLog
 import PencilKit
 import UIKit
+
+private let inkImageLog = Logger(subsystem: "com.cadenwarren.etch", category: "ink-image")
 
 extension CGPoint {
     func distance(to other: CGPoint) -> CGFloat {
@@ -47,11 +49,57 @@ extension Array where Element == CGPoint {
         }
         return result
     }
+
+    // Even-odd ray casting, with the points taken as a closed polygon.
+    func encloses(_ point: CGPoint) -> Bool {
+        var inside = false
+        var j = count - 1
+        for i in indices {
+            let a = self[i], b = self[j]
+            if (a.y > point.y) != (b.y > point.y), point.x < (b.x - a.x) * (point.y - a.y) / (b.y - a.y) + a.x {
+                inside.toggle()
+            }
+            j = i
+        }
+        return inside
+    }
 }
 
 extension Sequence where Element == PKStroke {
     var renderBounds: CGRect {
         reduce(CGRect.null) { $0.union($1.renderBounds) }
+    }
+}
+
+extension PKStroke {
+    // The stroke in page points: its recorded points, or points `spacing` apart along the curve PencilKit draws.
+    nonisolated func points(spacing: CGFloat? = nil) -> [CGPoint] {
+        guard let spacing else { return path.map { $0.location.applying(transform) } }
+        return path.interpolatedPoints(by: .distance(spacing)).map { $0.location.applying(transform) }
+    }
+}
+
+// PKStroke.renderBounds runs PencilKit's spline pass on every read, and each commit hands over a rebuilt PKDrawing, so
+// PencilKit keeps none of it. A stroke's ID and transform pin its bounds: moves and resizes make new strokes, while the
+// endless canvas's ink shift (NotebookCanvasLayout.shiftedInk) keeps the ID and changes only the transform.
+struct StrokeBoundsCache {
+    private var entries: [UUID: (transform: CGAffineTransform, bounds: CGRect)] = [:]
+
+    mutating func bounds(of stroke: PKStroke) -> CGRect {
+        let id = stroke.id, transform = stroke.transform
+        if let entry = entries[id], entry.transform == transform { return entry.bounds }
+        if entries.count > 20_000 { entries.removeAll(keepingCapacity: true) }
+        let bounds = stroke.renderBounds
+        entries[id] = (transform, bounds)
+        return bounds
+    }
+
+    mutating func strokes(in drawing: PKDrawing, intersecting area: CGRect) -> [PKStroke] {
+        drawing.strokes.filter { bounds(of: $0).intersects(area) }
+    }
+
+    mutating func containsStroke(in drawing: PKDrawing, intersecting area: CGRect) -> Bool {
+        drawing.strokes.contains { bounds(of: $0).intersects(area) }
     }
 }
 
@@ -66,11 +114,24 @@ extension PKDrawing {
     // PencilKit adapts ink to dark mode when rendering; paper is always light, so ink renders with light traits.
     // Safe off the main thread (Apple's PencilKit sample draws thumbnails on a background queue the same way).
     nonisolated func lightImage(from rect: CGRect, scale: CGFloat) -> UIImage {
+        let scale = Self.safeImageScale(for: rect, wanted: scale)
         var image = UIImage()
         UITraitCollection(userInterfaceStyle: .light).performAsCurrent {
             image = self.image(from: rect, scale: scale)
         }
         return image
+    }
+
+    // PencilKit renders into one Metal texture and aborts the app past the GPU's limit (16384 px on the iPad Air): a
+    // 14,000-point stroke drawn at the canvas's furthest zoom crashed every delete of it. Larger areas render softer.
+    static let maximumImagePixels: CGFloat = 8192
+
+    nonisolated static func safeImageScale(for rect: CGRect, wanted: CGFloat) -> CGFloat {
+        let longest = max(rect.width, rect.height)
+        guard longest.isFinite, longest * wanted > maximumImagePixels else { return wanted }
+        let scale = maximumImagePixels / longest
+        inkImageLog.notice("Rendering \(rect.debugDescription, privacy: .public) at scale \(scale) instead of \(wanted) to stay inside the GPU's texture limit")
+        return scale
     }
 }
 

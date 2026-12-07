@@ -1,5 +1,3 @@
-import CoreGraphics
-import Foundation
 import OSLog
 import PencilKit
 import UIKit
@@ -16,6 +14,15 @@ enum MathRegion {
             case equals
             // A lone variable before the "=" ("x ="): solve the equation written above for it.
             case solveFor
+            // Circled and asked for from the selection: whatever it is, with no "=" after it.
+            case circled
+            // A question written in words and circled.
+            case question
+            // A word written before a circled "define": what it means.
+            case define
+
+            // Answered in words, as a reply under the writing rather than after an "=".
+            var asksInWords: Bool { self == .question || self == .define }
         }
 
         let request: Request
@@ -67,6 +74,7 @@ enum MathRegion {
         guard let seed = onLine.max(by: { $0.bounds.maxX < $1.bounds.maxX }), equals.minX - seed.bounds.maxX <= gapLimit else {
             return []
         }
+        let bodies = rowBodies(pool, line: line)
         var taken = [seed]
         pool.removeAll { $0.id == seed.id }
         var extent = seed.bounds
@@ -76,6 +84,7 @@ enum MathRegion {
             let bars = taken.map(\.bounds).filter { isFractionBar($0, line: line) }
             let signs = taken.map(\.bounds).filter { $0.height >= line * 1.6 }
             for stroke in pool where isNear(stroke.bounds, extent, gap: gapLimit, line: line)
+                && (!isAbove(stroke.bounds, extent) || stacksOn(stroke, taken, bodies: bodies, gap: gapLimit, line: line))
                 || isOverOrUnder(stroke.bounds, bars, line: line) || isLimit(stroke.bounds, of: signs, line: line)
                 || opensRow(stroke.bounds, extent, line: line) {
                 taken.append(stroke)
@@ -85,6 +94,43 @@ enum MathRegion {
             pool.removeAll { stroke in taken.contains { $0.id == stroke.id } }
         }
         return taken.sorted { $0.bounds.minX < $1.bounds.minX }
+    }
+
+    // Where each stroke's row stands: the median top and bottom of the strokes sharing its height band. A "p" or "y"
+    // hanging from the line above then sits on that line's baseline, as it reads, not just over the problem.
+    static func rowBodies(_ strokes: [InkGestureStrokeRecord], line: CGFloat) -> [UUID: CGRect] {
+        var bodies: [UUID: CGRect] = [:]
+        for stroke in strokes {
+            let b = stroke.bounds
+            let mates = strokes.filter { other in
+                other.bounds.minY <= b.maxY && other.bounds.maxY >= b.minY
+                    && max(other.bounds.minX - b.maxX, b.minX - other.bounds.maxX) <= line * 6
+            }
+            let tops = mates.map(\.bounds.minY).sorted(), bottoms = mates.map(\.bounds.maxY).sorted()
+            let top = tops[tops.count / 2], bottom = bottoms[bottoms.count / 2]
+            bodies[stroke.id] = CGRect(x: b.minX, y: min(top, bottom), width: b.width, height: max(1, abs(bottom - top)))
+        }
+        return bodies
+    }
+
+    // Wholly above what's taken: joining it adds a row on top. Only the line above hangs descenders into a problem; a
+    // row below (a sum's lower limit, written as far under a loose sigma as its own height) joins by nearness alone.
+    private static func isAbove(_ bounds: CGRect, _ extent: CGRect) -> Bool {
+        bounds.maxY < extent.minY
+    }
+
+    // A row joins only when its body, not a descender or ascender, stands within half a line of a taken stroke's body
+    // in the same columns. On ruled paper the line above's "p" and "y" hang that close and pulled it in; matrix rows
+    // and stacked work stand that close all along.
+    private static func stacksOn(_ stroke: InkGestureStrokeRecord, _ taken: [InkGestureStrokeRecord], bodies: [UUID: CGRect],
+                                 gap: CGFloat, line: CGFloat) -> Bool {
+        let body = bodies[stroke.id] ?? stroke.bounds
+        return taken.contains { other in
+            let theirs = bodies[other.id] ?? other.bounds
+            let horizontalGap = max(0, max(theirs.minX - body.maxX, body.minX - theirs.maxX))
+            let verticalGap = max(0, max(theirs.minY - body.maxY, body.minY - theirs.maxY))
+            return horizontalGap <= gap * 0.5 && verticalGap <= line * 0.5
+        }
     }
 
     // The marks on the "=" row itself, from the "=" leftwards until a wide gap: centred within half a line of it.
@@ -111,10 +157,12 @@ enum MathRegion {
             && bounds.minY <= extent.midY && bounds.maxY >= extent.midY
     }
 
-    // A small mark over the top or under the foot of a tall sign (∫, Σ), within reach sideways: its limit.
+    // A small mark over the top or under the foot of a tall sign (∫, Σ), within reach sideways: its limit. A slanted
+    // integral's top hooks right, and its upper limit is written past the hook.
     private static func isLimit(_ bounds: CGRect, of signs: [CGRect], line: CGFloat) -> Bool {
         bounds.height < line * 1.2 && signs.contains { sign in
-            bounds.maxX >= sign.minX - line * 0.6 && bounds.minX <= sign.maxX + line * 0.6
+            let rightReach = bounds.maxY <= sign.minY ? line : line * 0.6
+            return bounds.maxX >= sign.minX - line * 0.6 && bounds.minX <= sign.maxX + rightReach
                 && max(sign.minY - bounds.maxY, bounds.minY - sign.maxY) <= line * 1.2
         }
     }
@@ -213,28 +261,54 @@ enum MathRegion {
         return nil
     }
 
+    // Pen width as a share of a mark's size: writing is thinned to this when its pen is heavier, never thickened.
+    static let pictureInkToMarkRatio: CGFloat = 0.14
+
     // Black-on-white ink with a margin, light mode regardless of the app's, at up to 2x and at most `longestSide` px.
     @MainActor
-    static func picture(of strokes: [PKStroke], margin: CGFloat = 24, longestSide: CGFloat = 1568) -> Data? {
-        let drawing = PKDrawing(strokes: strokes)
+    static func picture(of strokes: [PKStroke], margin: CGFloat = 24, longestSide: CGFloat = 1568,
+                        inkRatio: CGFloat = pictureInkToMarkRatio) -> Data? {
+        let drawing = PKDrawing(strokes: pictureStrokes(strokes, inkRatio: inkRatio))
         let area = drawing.bounds.insetBy(dx: -margin, dy: -margin)
         guard !strokes.isEmpty, area.width > 0, area.height > 0 else { return nil }
         let scale = min(2, longestSide / max(area.width, area.height))
-        var ink = UIImage()
-        UITraitCollection(userInterfaceStyle: .light).performAsCurrent {
-            ink = drawing.image(from: area, scale: scale)
-        }
         let format = UIGraphicsImageRendererFormat()
         format.scale = scale
         format.opaque = true
-        let image = UIGraphicsImageRenderer(size: area.size, format: format).image { context in
-            UIColor.white.setFill()
-            context.fill(CGRect(origin: .zero, size: area.size))
-            ink.draw(in: CGRect(origin: .zero, size: area.size))
+        // 8-bit sRGB: on a wide-color iPad the default is 16-bit Display P3, twice the bytes for black ink on white.
+        format.preferredRange = .standard
+        // Drawn and encoded in one pass, onto white: no intermediate image to draw and encode again.
+        var data: Data?
+        UITraitCollection(userInterfaceStyle: .light).performAsCurrent {
+            data = UIGraphicsImageRenderer(size: area.size, format: format).pngData { context in
+                UIColor.white.setFill()
+                context.fill(CGRect(origin: .zero, size: area.size))
+                drawing.image(from: area, scale: scale).draw(in: CGRect(origin: .zero, size: area.size))
+            }
         }
-        let data = image.pngData()
         logger.debug("Drew \(strokes.count) strokes over \(Int(area.width))x\(Int(area.height)) pt at \(scale)x: \(data?.count ?? 0) PNG bytes")
         return data
+    }
+
+    // The strokes in black pen, as thin as `inkRatio` of the median mark when the writer's pen is heavier. The pen keeps
+    // its page width when they zoom in, so small zoomed writing came out with a raised 2 closed into a blob the model
+    // read as 0 or a; thinning every stroke, as for large writing on the MathWriting set, made a 4 read as a 9.
+    static func pictureStrokes(_ strokes: [PKStroke], inkRatio: CGFloat = pictureInkToMarkRatio) -> [PKStroke] {
+        let sizes = strokes.map { max($0.renderBounds.width, $0.renderBounds.height) }.sorted()
+        let widths = strokes.flatMap { $0.path.map(\.size.width) }.sorted()
+        guard !sizes.isEmpty, !widths.isEmpty else { return strokes }
+        let pen = widths[widths.count / 2]
+        let factor = pen > 0 ? min(1, max(1, sizes[sizes.count / 2] * inkRatio) / pen) : 1
+        let ink = PKInk(.pen, color: .black)
+        return strokes.map { stroke in
+            let points = stroke.path.map { point in
+                PKStrokePoint(location: point.location, timeOffset: point.timeOffset,
+                              size: CGSize(width: point.size.width * factor, height: point.size.height * factor),
+                              opacity: point.opacity, force: point.force, azimuth: point.azimuth, altitude: point.altitude)
+            }
+            return PKStroke(ink: ink, path: PKStrokePath(controlPoints: points, creationDate: stroke.path.creationDate),
+                            transform: stroke.transform, mask: stroke.mask)
+        }
     }
 
     // The writer's own letter size, from the marks on the "=" line; digits are 1.4 x-heights tall in the answer's hand.
@@ -245,7 +319,12 @@ enum MathRegion {
             .map(\.bounds.height)
             .sorted()
         guard !heights.isEmpty else { return min(40, max(8, equals.width / 0.6)) }
-        return min(40, max(8, heights[heights.count / 2] / 1.2))
+        return answerXHeight(markHeight: heights[heights.count / 2])
+    }
+
+    // A typical mark's height as the answer's x-height, kept between 8 and 40 pt.
+    static func answerXHeight(markHeight: CGFloat) -> CGFloat {
+        min(40, max(8, markHeight / 1.2))
     }
 
     // After a written "x =", the answer continues the writer's line: "x = 2, x = -3" is written as "2, -3", and a

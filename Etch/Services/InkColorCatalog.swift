@@ -18,8 +18,37 @@ struct InkNamedColor: Hashable, Sendable {
     static let palette: [InkNamedColor] = [.black, .red, .blue]
 }
 
+// In an extension, so the memberwise initializer the named colors use stays.
+extension InkNamedColor {
+    // Any ink chosen in the color picker: keyed by its hex value ("#2a7f62"), so it saves and restores exactly, and
+    // named after the closest named color so the status pill and VoiceOver still have a word for it.
+    init(custom color: UIColor) {
+        var red: CGFloat = 0, green: CGFloat = 0, blue: CGFloat = 0, alpha: CGFloat = 0
+        if !color.getRed(&red, green: &green, blue: &blue, alpha: &alpha) {
+            // A color outside RGB (a pattern, say) has no ink to give; black is what the pen would draw anyway.
+            (red, green, blue) = (0, 0, 0)
+        }
+        // Rounded to bytes, so the ink matches what its hex key restores next launch.
+        let bytes = [red, green, blue].map { Int((min(max($0, 0), 1) * 255).rounded()) }
+        let (r, g, b) = (Double(bytes[0]) / 255, Double(bytes[1]) / 255, Double(bytes[2]) / 255)
+        self.init(key: String(format: "#%02x%02x%02x", bytes[0], bytes[1], bytes[2]),
+                  name: InkColorCatalog.nearestName(red: r, green: g, blue: b), red: r, green: g, blue: b)
+    }
+
+    // Nil unless `hex` is "#" and six hex digits.
+    init?(hex: String) {
+        let digits = hex.lowercased()
+        guard digits.count == 7, digits.hasPrefix("#"), let value = UInt32(digits.dropFirst(), radix: 16) else { return nil }
+        let red = Double((value >> 16) & 0xFF) / 255, green = Double((value >> 8) & 0xFF) / 255, blue = Double(value & 0xFF) / 255
+        self.init(key: digits, name: InkColorCatalog.nearestName(red: red, green: green, blue: blue), red: red, green: green, blue: blue)
+    }
+
+    var isCustom: Bool { key.hasPrefix("#") }
+}
+
 enum InkColorCatalog {
     static func color(named text: String) -> InkNamedColor? {
+        if let custom = InkNamedColor(hex: text.trimmingCharacters(in: .whitespaces)) { return custom }
         let key = text.lowercased()
             .replacingOccurrences(of: "grey", with: "gray")
             .filter { $0.isLetter }
@@ -27,6 +56,21 @@ enum InkColorCatalog {
     }
 
     static var allKeys: [String] { Array(colors.keys) }
+
+    // The named color nearest in RGB; aliases sharing a value (navy, navy blue) resolve to the shorter name.
+    static func nearestName(red: Double, green: Double, blue: Double) -> String {
+        let nearest = colors.values.min { lhs, rhs in
+            let left = distance(lhs, red, green, blue), right = distance(rhs, red, green, blue)
+            if left != right { return left < right }
+            return lhs.name.count != rhs.name.count ? lhs.name.count < rhs.name.count : lhs.name < rhs.name
+        }
+        return nearest?.name ?? "ink"
+    }
+
+    private static func distance(_ color: InkNamedColor, _ red: Double, _ green: Double, _ blue: Double) -> Double {
+        let dr = color.red - red, dg = color.green - green, db = color.blue - blue
+        return dr * dr + dg * dg + db * db
+    }
     static var allNames: [String] { colors.values.map(\.name) }
 
     private static let colors: [String: InkNamedColor] = {

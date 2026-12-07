@@ -87,8 +87,7 @@ struct CircleControlTests {
 
     // Two attempts drawn on the iPad: a "\\" line then a circle, and a flat line then a circle.
     @Test func realAttemptsFromTheIPadAreRecognized() async throws {
-        let url = try #require(Bundle(for: ControlFixtureMarker.self).url(forResource: "ipad-air-controls", withExtension: "drawing"))
-        let strokes = try PKDrawing(data: Data(contentsOf: url)).strokes.sorted { $0.path.creationDate < $1.path.creationDate }
+        let strokes = try Fixture.strokes("ipad-air-controls")
         for (lineIndex, expected) in [(85, InkShapeRecognizer.CircleControl.eraser), (87, .pen)] {
             let loop = InkGestureSession.record(for: strokes[lineIndex + 1]).points
             let line = InkGestureSession.record(for: strokes[lineIndex]).points
@@ -154,5 +153,3 @@ struct NamedColorSessionTests {
         #expect(harness.tools.inkColor == .black)
     }
 }
-
-private final class ControlFixtureMarker {}

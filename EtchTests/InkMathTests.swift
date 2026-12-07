@@ -15,6 +15,45 @@ struct InkMathParserTests {
     func ignoresWhatIsNotArithmetic(text: String) {
         #expect(InkMath.solve(text) == nil, "\(text)")
     }
+
+    // "1,000 + 1" was read as 1.000 + 1 and offered as 2; "2 1/2 + 1 3/4" as 21/2 + 13/4, 13.75.
+    @Test(arguments: [("1,000+1", "1001"), ("12,345 x 2", "24690"), ("2,5+1", "3.5"), ("2 1/2+1 3/4", "4.25"), ("3 1/2 x 2", "7")])
+    func aCommaGroupsThousandsOrMarksDecimals(text: String, answer: String) {
+        #expect(InkMath.solve(text)?.answer == answer, "\(text)")
+    }
+
+    // A Double rounds past 2^53 (the true product ends ...269) and four decimals round 1/30000 to 0: the reader's exact
+    // math answers these instead.
+    @Test(arguments: ["123456789x987654321", "1/30000"])
+    func leavesWhatADoubleWouldWriteWrong(text: String) {
+        #expect(InkMath.solve(text) == nil, "\(text)")
+    }
+}
+
+// The writer's iPad, zoomed in to 3x: a pair of bars 6 page points wide looks 18 wide on screen and is an "=".
+struct InkMathEqualsSizeTests {
+    private func bar(x: CGFloat, y: CGFloat, width: CGFloat, at time: TimeInterval) -> InkGestureStrokeRecord {
+        InkGestureStrokeRecord(points: [CGPoint(x: x, y: y), CGPoint(x: x + width / 2, y: y + 0.3), CGPoint(x: x + width, y: y)],
+                               beganAt: time, endedAt: time + 0.1)
+    }
+
+    @Test func aSmallEqualsCountsWhenItLooksBigOnScreen() {
+        let top = bar(x: 100, y: 100, width: 6.2, at: 0), bottom = bar(x: 100.5, y: 104.7, width: 5.3, at: 0.3)
+        #expect(InkMath.isEqualsSign(top, bottom, zoom: 3), "18 screen points wide at 3x")
+        #expect(!InkMath.isEqualsSign(top, bottom, zoom: 1), "at 1x it's two specks")
+    }
+
+    @Test func zoomedOutTheLimitsDontLoosen() {
+        let top = bar(x: 100, y: 100, width: 7, at: 0), bottom = bar(x: 100, y: 106, width: 7, at: 0.3)
+        #expect(!InkMath.isEqualsSign(top, bottom, zoom: 0.5))
+        let wide = bar(x: 100, y: 100, width: 20, at: 0), under = bar(x: 101, y: 108, width: 19, at: 0.3)
+        #expect(InkMath.isEqualsSign(wide, under, zoom: 0.5))
+    }
+
+    @Test func dotsAreStillNotAnEqualsZoomedIn() {
+        let top = bar(x: 100, y: 100, width: 1.5, at: 0), bottom = bar(x: 100, y: 104, width: 1.5, at: 0.3)
+        #expect(!InkMath.isEqualsSign(top, bottom, zoom: 3), "a colon's dots are 4.5 screen points")
+    }
 }
 
 @MainActor
@@ -34,7 +73,7 @@ struct InkMathSessionTests {
         }
         #expect(answer == ["19"])
         #expect(harness.drawing.strokes.count == written.count, "the = stays on the page while the answer waits")
-        #expect(origin.x > InkGestureSynthesizer.bounds(of: written).maxX)
+        #expect(origin.x > written.renderBounds.maxX)
 
         await harness.tapProposal()
         #expect(harness.drawing.strokes.count == written.count + InkGestureSynthesizer.handwriting("19", origin: .zero).count)
@@ -69,7 +108,8 @@ struct InkMathSessionTests {
     @Test func equalsAfterWordsOffersNothing() async throws {
         let harness = GestureHarness(recognizer: DelayedRecognizer(text: "cats", delay: .milliseconds(10)))
         harness.pencil(InkGestureSynthesizer.handwriting("cats=", origin: CGPoint(x: 100, y: 300)))
-        try await Task.sleep(for: .milliseconds(200))
+        // The "=" is marked until its read finds words; a fixed 200 ms could end before a loaded machine read it.
+        await waitUntil { harness.session.proposal == nil }
         #expect(harness.session.proposal == nil)
     }
 }
@@ -117,14 +157,14 @@ enum MathPage {
     // The "=" sits right of the bar, level with it.
     static func fraction(_ top: String, over bottom: String, style: InkGestureSynthesizer.Style = .init(xHeight: 26)) -> Fraction {
         let numerator = InkGestureSynthesizer.handwriting(top, origin: CGPoint(x: 100, y: 300), style: style, start: start)
-        let above = InkGestureSynthesizer.bounds(of: numerator)
+        let above = numerator.renderBounds
         let barY = above.maxY + 10
         let bar = InkGestureSynthesizer.line(
             from: CGPoint(x: above.minX - 8, y: barY),
             to: CGPoint(x: above.maxX + 8, y: barY),
             start: start.addingTimeInterval(10)
         )
-        let width = InkGestureSynthesizer.bounds(of: InkGestureSynthesizer.handwriting(bottom, origin: .zero, style: style)).width
+        let width = InkGestureSynthesizer.handwriting(bottom, origin: .zero, style: style).renderBounds.width
         let denominator = InkGestureSynthesizer.handwriting(
             bottom,
             origin: CGPoint(x: above.midX - width / 2, y: barY + 12 + style.xHeight * 1.4),
@@ -152,12 +192,20 @@ enum MathPage {
 // Answers only for the exact strokes it was scripted with, and remembers every set it was asked to read.
 actor ScriptedRecognizer: InkGestureTextRecognizing {
     private let script: [Set<UUID>: String]
+    private let delay: Duration
     private(set) var asked: [Set<UUID>] = []
+    // Reads finished: `asked` counts them as they start, which is before the answer is back.
+    private(set) var answered = 0
 
-    init(_ script: [Set<UUID>: String]) { self.script = script }
+    init(_ script: [Set<UUID>: String], delay: Duration = .zero) {
+        self.script = script
+        self.delay = delay
+    }
 
     func recognizedText(drawing: PKDrawing, strokeIDs: Set<UUID>) async -> String? {
         asked.append(strokeIDs)
+        if delay > .zero { try? await Task.sleep(for: delay) }
+        answered += 1
         return script[strokeIDs]
     }
 }
@@ -206,8 +254,11 @@ struct InkMathSafetyTests {
         await harness.askForAnswer()
     }
 
+    // An answer the writer could put on the page. The "=" marked "Tap to solve", or failed, is a .writeAnswer with no
+    // lines, and confirming it writes nothing: under load the test's tap could land before the read withdrew that
+    // mark, and it was counted as an offer of "".
     private func offered(_ harness: GestureHarness) -> String? {
-        guard case .writeAnswer(let answer, _, _) = harness.session.proposal?.proposal.kind else { return nil }
+        guard case .writeAnswer(let answer, _, _) = harness.session.proposal?.proposal.kind, !answer.isEmpty else { return nil }
         return answer.joined(separator: "\n")
     }
 
@@ -219,7 +270,7 @@ struct InkMathSafetyTests {
         let harness = GestureHarness(recognizer: recognizer)
         harness.drawing = PKDrawing(strokes: lines.prefix(3).flatMap { $0 })
         harness.pencil(lines[3])
-        await waitForProposal(harness)
+        await harness.askForAnswerExpectingNone(after: { await recognizer.answered >= 1 })
         #expect(await recognizer.asked == [expressionIDs], "the whole last line is read, and only it")
         #expect(offered(harness) == nil)
     }
@@ -241,7 +292,9 @@ struct InkMathSafetyTests {
         let harness = GestureHarness()
         harness.drawing = PKDrawing(strokes: lines.prefix(3).flatMap { $0 })
         harness.pencil(lines[3])
-        try await Task.sleep(for: .milliseconds(1_500))
+        // The "=" is offered, or not, when the pause after it ends; any offer is then taken up to see what it writes.
+        await harness.session.mathOfferTask?.value
+        await harness.askForAnswer(within: .milliseconds(300))
         let answer = offered(harness)
         #expect(answer == nil || answer == "46", "offered \(answer ?? "nil")")
     }
@@ -280,9 +333,32 @@ struct InkMathSafetyTests {
         ])
         let harness = GestureHarness(recognizer: recognizer)
         harness.pencil(fraction.all)
-        try? await Task.sleep(for: .milliseconds(400))
+        await harness.askForAnswerExpectingNone(after: { await recognizer.answered >= 2 })
         #expect(await recognizer.asked.count == 2, "numerator and denominator are read separately")
         #expect(offered(harness) == nil)
+    }
+
+    // The timing a loaded machine gave (full run on 7122ded): the "=" tapped and solved while the misread fraction was
+    // still being read. The read's rejection must still leave nothing to write, however late it lands.
+    @Test func aTapDuringTheReadOfAMisreadFractionWritesNothing() async {
+        let fraction = MathPage.fraction("32+41", over: "16")
+        let recognizer = ScriptedRecognizer([
+            Set(fraction.numerator.map(\.id)): "2+41",
+            Set(fraction.denominator.map(\.id)): "16"
+        ], delay: .milliseconds(150))
+        let harness = GestureHarness(recognizer: recognizer)
+        harness.pencil(fraction.all)
+        await waitUntil { await !recognizer.asked.isEmpty }
+        #expect(await recognizer.answered == 0, "the read is still out")
+        #expect(harness.session.proposal?.mathStage == .offered)
+        let before = harness.drawing.strokes.count
+        await harness.solveOfferedEquals()
+        #expect(harness.session.proposal?.mathStage == .working)
+        await waitUntil { harness.session.proposal?.mathStage != .working }
+        #expect(await recognizer.answered == 2)
+        #expect(offered(harness) == nil, "stage \(String(describing: harness.session.proposal?.mathStage))")
+        await harness.session.confirmProposal()
+        #expect(harness.drawing.strokes.count == before, "nothing written")
     }
 
     // The synthesized 4 reads as a 9 ("32+41" comes back "32+97"), so this 73 is written as 23+50.
@@ -292,5 +368,18 @@ struct InkMathSafetyTests {
         harness.pencil(fraction.all)
         await harness.askForAnswer()
         #expect(offered(harness) == "4.5625")
+    }
+}
+
+// The writer's own (3×4÷1)/2 from their iPad: the recognizer read the top line as "3x4:1", every character there, and
+// the device still turned it away for having fewer characters than marks.
+@MainActor
+struct InkMathWriterFractionTests {
+    @Test func theWritersDivisionSignIsOneMark() throws {
+        let records = try Fixture.strokes("ipad-attempt-24").map(InkGestureSession.record(for:))
+        let equals = Array(records.suffix(2)).reduce(CGRect.null) { $0.union($1.bounds) }
+        let expression = try #require(InkMath.fraction(leftOf: equals, in: Array(records.dropLast(2))))
+        #expect(InkMath.markCount(of: expression.numerator) == 5, "3, x, 4, ÷, 1")
+        #expect(InkMath.markCount(of: expression.denominator) == 1)
     }
 }

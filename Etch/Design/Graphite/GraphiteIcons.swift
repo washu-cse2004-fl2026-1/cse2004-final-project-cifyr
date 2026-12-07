@@ -2,12 +2,12 @@ import SwiftUI
 
 enum GraphiteIconName: String, CaseIterable, Sendable {
     case notebooks, pencil, eraser, highlighter, undo, redo, search, folder, page, pdf, canvas, plus, recenter
-    case dogEar, dial, share, trash, more, back
+    case dogEar, dial, share, trash, more, back, settings, sync, picture, importPage, newFolder
 
     /// The prototype draws island icons in a 30-unit box and row icons in 26 (back in 22); new icons use 30.
     var viewBox: CGFloat {
         switch self {
-        case .search, .folder, .page, .pdf, .canvas, .plus, .dogEar, .dial: 26
+        case .search, .folder, .page, .pdf, .canvas, .plus, .dogEar, .dial, .settings, .sync, .picture, .importPage, .newFolder: 26
         case .back: 22
         default: 30
         }
@@ -19,8 +19,36 @@ enum GraphiteIconName: String, CaseIterable, Sendable {
 enum GraphiteIcons {
     static let lineBoost: CGFloat = 3
 
+    // Every GraphiteIcon's Canvas redraws whenever the view holding it re-renders (the island, the ink menu, each
+    // switcher row), and the drawing is seeded, so the same icon always comes out the same; it's worked out once.
     static func passes(for name: GraphiteIconName, wobble: CGFloat = 1, accent: GraphiteInk? = nil,
                        seed: String = "") -> [SketchPass] {
+        let key = CacheKey(name: name, wobble: wobble, accent: accent, seed: seed)
+        cacheLock.lock()
+        defer { cacheLock.unlock() }
+        if let cached = cache[key] { return cached }
+        let passes = drawnPasses(for: name, wobble: wobble, accent: accent, seed: seed)
+        // Seeds can name rows (one per notebook), so the cache is bounded; starting over only costs a redraw each.
+        if cache.count >= cacheLimit { cache.removeAll(keepingCapacity: true) }
+        cache[key] = passes
+        return passes
+    }
+
+    private struct CacheKey: Hashable {
+        let name: GraphiteIconName
+        let wobble: CGFloat
+        let accent: GraphiteInk?
+        let seed: String
+    }
+
+    private static let cacheLimit = 512
+    private static let cacheLock = NSLock()
+    // Guarded by cacheLock.
+    nonisolated(unsafe) private static var cache: [CacheKey: [SketchPass]] = [:]
+
+    // The drawing itself, uncached; `passes(for:)` is what views use.
+    static func drawnPasses(for name: GraphiteIconName, wobble: CGFloat = 1, accent: GraphiteInk? = nil,
+                            seed: String = "") -> [SketchPass] {
         var pen = SketchPen(seed: "island:" + name.rawValue + seed, wobble: wobble, lineBoost: lineBoost)
         draw(name, accent: accent, pen: &pen)
         return pen.passes.map { pass in
@@ -61,11 +89,12 @@ enum GraphiteIcons {
             pen.line(18, 10, 22.5, 13.5, width: 1.1, roughness: 0.3)
             pen.curve([p(4, 27.5), p(10, 27), p(17, 27.5)], jitter: 0.3, width: 4, opacity: 0.3, ink: accent)
         case .undo:
-            pen.curve([p(8, 12), p(15, 8), p(23, 11), p(24, 19), p(17, 24)], jitter: 0.5, width: 1.6)
-            pen.arrowHead(at: p(8, 12), angle: .pi * 1.05, size: 6, width: 1.6)
+            // A U-turn: the head points along a straight shaft, so it reads as "back" and not as a reload ring.
+            pen.curve([p(7, 11), p(17, 11), p(23.5, 15), p(22.5, 21), p(15, 24)], jitter: 0.4, width: 1.6)
+            pen.arrowHead(at: p(7, 11), angle: .pi, size: 5.5, width: 1.6)
         case .redo:
-            pen.curve([p(22, 12), p(15, 8), p(7, 11), p(6, 19), p(13, 24)], jitter: 0.5, width: 1.6)
-            pen.arrowHead(at: p(22, 12), angle: -.pi * 0.05, size: 6, width: 1.6)
+            pen.curve([p(23, 11), p(13, 11), p(6.5, 15), p(7.5, 21), p(15, 24)], jitter: 0.4, width: 1.6)
+            pen.arrowHead(at: p(23, 11), angle: 0, size: 5.5, width: 1.6)
         case .search:
             pen.loop(center: p(11, 11), rx: 6.5, ry: 6.5, turns: 1.05, width: 1.6)
             pen.line(16, 16, 22, 22, width: 1.8, roughness: 0.4)
@@ -121,6 +150,41 @@ enum GraphiteIcons {
         case .back:
             pen.line(18, 11, 4, 11, width: 1.5, roughness: 0.4)
             pen.arrowHead(at: p(4, 11), angle: .pi, size: 6, width: 1.5)
+        case .settings:
+            // Three slider rails, each knob set somewhere else along its line.
+            for (y, knob): (CGFloat, CGFloat) in [(7, 17), (13, 8), (19, 14)] {
+                pen.line(4, y, 22, y, width: 1.2, roughness: 0.4)
+                pen.loop(center: p(knob, y), rx: 2.4, ry: 2.4, turns: 1.6, width: 1.5)
+            }
+        case .importPage:
+            // A page with an arrow dropping into it: bringing a PDF in, not a PDF already here.
+            pen.poly([p(5, 9), p(5, 23), p(21, 23), p(21, 9)], closed: false, width: 1.3, roughness: 0.4)
+            pen.line(9, 9, 5, 9, width: 1.3, roughness: 0.3)
+            pen.line(17, 9, 21, 9, width: 1.3, roughness: 0.3)
+            pen.line(13, 3, 13, 17, width: 1.5, roughness: 0.3)
+            pen.arrowHead(at: p(13, 17), angle: .pi / 2, size: 4.6, width: 1.5)
+        case .newFolder:
+            // The section folder with a plus on it: making one, beside the folders that already exist.
+            pen.poly([p(3, 8), p(10, 8), p(12, 5), p(23, 5), p(23, 21), p(3, 21)], closed: true, width: 1.4, roughness: 0.4)
+            pen.line(13, 10.5, 13, 18.5, width: 1.4, roughness: 0.3)
+            pen.line(9, 14.5, 17, 14.5, width: 1.4, roughness: 0.3)
+        case .picture:
+            // A framed snapshot: hills and a sun, the way a photo is drawn in a margin.
+            pen.poly([p(3, 5), p(23, 5), p(23, 21), p(3, 21)], closed: true, width: 1.4, roughness: 0.4)
+            pen.poly([p(5, 19), p(10, 12), p(13.5, 15.5), p(16.5, 12.5), p(21, 19)], closed: false, width: 1.1, roughness: 0.3)
+            pen.loop(center: p(17.5, 9), rx: 1.7, ry: 1.7, turns: 1.6, width: 1.1)
+        case .sync:
+            // Two arrows chasing each other round a circle: one over the top, one back underneath.
+            for (from, to) in [(CGFloat(198), CGFloat(332)), (CGFloat(18), CGFloat(152))] {
+                let arc = (0...8).map { k -> CGPoint in
+                    let a = (from + (to - from) * CGFloat(k) / 8) * .pi / 180
+                    return p(13 + 8 * cos(a), 13 + 8 * sin(a))
+                }
+                pen.curve(arc, jitter: 0.4, width: 1.5)
+                // Pointing along the circle where the arc ends, clockwise.
+                let end = to * .pi / 180
+                pen.arrowHead(at: arc[arc.count - 1], angle: end + .pi / 2, size: 4.6, width: 1.5)
+            }
         }
     }
 }

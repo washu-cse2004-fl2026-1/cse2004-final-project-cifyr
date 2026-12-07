@@ -8,6 +8,21 @@ enum MathHint: Equatable, Sendable {
     // The writer wrote "x =" under an equation that's above it in the picture. The letter is nil when the device
     // couldn't tell which one it is (MathRegion only knows it's a lone letter); Claude then reads it.
     case solveFor(variable: String?)
+    // The writer circled the math and asked for it worked out: there's no "=" written for the answer.
+    case circled
+    // The writer circled a question written in words.
+    case question
+    // The writer asked what the word or phrase in the picture means.
+    case define
+    // A second read after the device's own recognizer saw digits the first reading lacked: its text goes with the
+    // request so the model looks for what it missed (a "/2" under a fraction bar it read as plain division).
+    indirect case recheck(MathHint, recognized: String)
+
+    // The request itself, without a recheck's recognizer text.
+    var base: MathHint {
+        if case .recheck(let hint, _) = self { return hint.base }
+        return self
+    }
 }
 
 enum ClaudeMathError: Error, Equatable, LocalizedError {
@@ -101,12 +116,16 @@ struct ClaudeMathReader: Sendable {
     // A longer retry-after than this fails at once instead of leaving the writer waiting at the "=".
     let longestRetryWait: TimeInterval
     let sleep: Sleeper
+    // What the iPad has learned about the writer (LearnerProfile.note), sent with each read for the worked steps.
+    let learner: String?
 
     init(
+        learner: String? = nil,
         session: URLSession = .shared,
         keyProvider: @escaping KeyProvider = { try MathKeyStore().load() },
         endpoint: URL = ClaudeMathReader.endpoint,
-        timeout: TimeInterval = 60,
+        // High effort thinks before it answers, in one reply: 60 s cut long ones off as a "connection" failure.
+        timeout: TimeInterval = 100,
         maxRetries: Int = 2,
         longestRetryWait: TimeInterval = 30,
         sleep: @escaping Sleeper = { try await Task.sleep(for: $0) }
@@ -118,12 +137,13 @@ struct ClaudeMathReader: Sendable {
         self.maxRetries = maxRetries
         self.longestRetryWait = longestRetryWait
         self.sleep = sleep
+        self.learner = learner
     }
 
     func read(image: Data, hint: MathHint) async throws -> MathReading {
         let started = ContinuousClock.now
         Self.logger.info("Math read starting: hint \(String(describing: hint), privacy: .public), \(image.count) PNG bytes")
-        try Self.validatePNG(image)
+        try MathPicture.validate(image, as: ClaudeMathError.self)
         guard let key = try keyProvider()?.trimmingCharacters(in: .whitespacesAndNewlines), !key.isEmpty else {
             Self.logger.error("Math read stopped: no Anthropic API key saved")
             throw ClaudeMathError.missingKey
@@ -155,7 +175,7 @@ struct ClaudeMathReader: Sendable {
     // MARK: Request
 
     func makeRequest(image: Data, hint: MathHint, key: String) throws -> URLRequest {
-        let body = Self.requestBody(image: image, hint: hint).serialized()
+        let body = Self.requestBody(image: image, hint: hint, learner: learner).serialized()
         var request = URLRequest(url: endpoint, timeoutInterval: timeout)
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "content-type")
@@ -168,7 +188,7 @@ struct ClaudeMathReader: Sendable {
     }
 
     // Thinking is left out on purpose: Opus 5.5 always thinks (adaptive), and an explicit budget or "disabled" is a 400.
-    static func requestBody(image: Data, hint: MathHint) -> JSONValue {
+    static func requestBody(image: Data, hint: MathHint, learner: String? = nil) -> JSONValue {
         .object([
             ("model", .string(model)),
             ("max_tokens", .int(maxTokens)),
@@ -195,7 +215,7 @@ struct ClaudeMathReader: Sendable {
                         ]),
                         .object([
                             ("type", .string("text")),
-                            ("text", .string(ClaudeMathPrompt.request(for: hint))),
+                            ("text", .string(ClaudeMathPrompt.request(for: hint, learner: learner))),
                         ]),
                     ])),
                 ]),
@@ -211,32 +231,12 @@ struct ClaudeMathReader: Sendable {
         ])
     }
 
-    static func validatePNG(_ image: Data) throws {
-        let signature: [UInt8] = [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]
-        guard image.count > signature.count else {
-            throw ClaudeMathError.invalidImage("\(image.count) bytes is too small to be a PNG")
-        }
-        guard Array(image.prefix(signature.count)) == signature else {
-            throw ClaudeMathError.invalidImage("the data doesn't start with a PNG signature")
-        }
-    }
-
     // MARK: Response
 
     private func send(_ request: URLRequest, attempt: Int) async throws -> MathReading {
         let sent = ContinuousClock.now
         Self.logger.info("POST \(request.url?.absoluteString ?? "?", privacy: .public) attempt \(attempt + 1), model \(Self.model, privacy: .public), effort \(Self.effort, privacy: .public)")
-        let data: Data
-        let response: URLResponse
-        do {
-            (data, response) = try await session.data(for: request)
-        } catch let error as URLError {
-            Self.logger.error("Network failure talking to Claude: URLError \(error.code.rawValue) \(error.localizedDescription, privacy: .public)")
-            throw ClaudeMathError.network(code: error.code.rawValue, message: error.localizedDescription)
-        }
-        guard let http = response as? HTTPURLResponse else {
-            throw ClaudeMathError.decoding(reason: "the response wasn't HTTP", raw: String(decoding: data, as: UTF8.self))
-        }
+        let (data, http) = try await MathHTTP.send(request, session: session, as: ClaudeMathError.self)
         let requestID = http.value(forHTTPHeaderField: "request-id")
         Self.logger.info("Claude answered HTTP \(http.statusCode) in \(String(describing: ContinuousClock.now - sent), privacy: .public), \(data.count) bytes, request \(requestID ?? "none", privacy: .public)")
         guard http.statusCode == 200 else {
@@ -374,9 +374,15 @@ struct ClaudeMathReader: Sendable {
 
 enum ClaudeMathSchema {
     // Every property is required and nullable ones use a union with null, because each optional property and union
-    // multiplies the grammar the API compiles (limits: 24 optional, 16 unions; this uses 0 and 12). Properties are
-    // listed in the order Claude writes them, so it reads the problem before it answers.
-    static var reading: JSONValue {
+    // multiplies the grammar the API compiles (limits: 24 optional, 16 unions; this uses 0 and 13). Properties are
+    // listed in the order Claude writes them, so it reads the problem before it answers, and works it before the result.
+    static var reading: JSONValue { reading(compact: false) }
+
+    // For the writer's own Ollama, which generates every key it's made to write at about 20 tokens a second: only the
+    // reading's core is required, so an arithmetic reply skips a dozen nulls (about 100 tokens down to 40).
+    static var compactReading: JSONValue { reading(compact: true) }
+
+    private static func reading(compact: Bool) -> JSONValue {
         object([
             ("readable", .object([("type", .string("boolean"))])),
             ("kind", .object([
@@ -397,12 +403,14 @@ enum ClaudeMathSchema {
             ]))),
             ("matrices", nullable(array(array(array(string))))),
             ("answer", nullable(object([
+                ("work", nullable(array(object([("math", string), ("why", string)])))),
                 ("display_lines", array(string)),
                 ("values", array(string)),
                 ("expression", nullableString),
                 ("matrix", nullable(array(array(string)))),
-            ]))),
-        ])
+            ], required: compact ? ["display_lines"] : nil))),
+            ("skills", array(string)),
+        ], required: compact ? ["readable", "kind", "latex"] : nil)
     }
 
     private static let string: JSONValue = .object([("type", .string("string"))])
@@ -416,11 +424,12 @@ enum ClaudeMathSchema {
         .object([("anyOf", .array([schema, .object([("type", .string("null"))])]))])
     }
 
-    private static func object(_ properties: [(String, JSONValue)]) -> JSONValue {
+    // Every property is required unless `required` names fewer.
+    private static func object(_ properties: [(String, JSONValue)], required: [String]? = nil) -> JSONValue {
         .object([
             ("type", .string("object")),
             ("properties", .object(properties)),
-            ("required", .array(properties.map { .string($0.0) })),
+            ("required", .array((required ?? properties.map(\.0)).map { .string($0) })),
             ("additionalProperties", .bool(false)),
         ])
     }

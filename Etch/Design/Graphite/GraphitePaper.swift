@@ -1,6 +1,4 @@
-import CoreGraphics
 import SwiftUI
-import UIKit
 
 /// Drawing-paper tooth, generated once in code. Stands in for the prototype's two feTurbulence layers: a fine
 /// fractal grain (220 px tile, alpha 1.25n - 0.6) and a faint low-frequency mottling (alpha 0 to 0.05).
@@ -23,6 +21,15 @@ enum GraphitePaper {
     }()
 
     static var grainTile: CGImage? { cached.image }
+
+    // Builds the paper and ink textures off the main thread at launch; the first page used to build them while it
+    // opened (about 100 ms in a debug build).
+    static func warmUp() {
+        Task.detached(priority: .userInitiated) {
+            _ = grainTile
+            _ = GraphiteTexture.tile(for: .graphite)
+        }
+    }
 
     /// A UIKit colour of `base` with the tooth baked in, for backgrounds that don't scale (the desk around pages).
     static func toothedColor(_ base: UIColor, grain: Double = defaultGrain) -> UIColor {

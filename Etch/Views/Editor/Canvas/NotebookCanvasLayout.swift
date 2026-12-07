@@ -26,6 +26,9 @@ struct NotebookStrokeCommit {
     let addedStrokes: [PKStroke]
     let removedStrokeIDs: [UUID]
 
+    // True means the pages hold different strokes. False can still be a reordering of the same strokes.
+    var changesStrokes: Bool { !addedStrokes.isEmpty || !removedStrokeIDs.isEmpty }
+
     init(pageID: UUID, before: PKDrawing, after: PKDrawing) {
         self.pageID = pageID
         self.before = before
@@ -97,7 +100,34 @@ struct NotebookCanvasLayout: Equatable {
         )
     }
 
-    static let canvasMinimumZoom: CGFloat = 0.05
+    // The run of frames that reach into `area`'s rows, for frames laid out top to bottom without overlapping.
+    static func indices(of frames: [CGRect], overlappingRowsOf area: CGRect) -> Range<Int> {
+        let first = firstIndex(in: frames) { $0.maxY >= area.minY }
+        return first..<max(first, firstIndex(in: frames) { $0.minY > area.maxY })
+    }
+
+    // The frame whose middle is nearest `y`, the upper one on a tie, for frames laid out top to bottom.
+    static func nearest(in frames: [CGRect], toMidY y: CGFloat) -> Int? {
+        guard !frames.isEmpty else { return nil }
+        let below = firstIndex(in: frames) { $0.midY >= y }
+        guard below > 0 else { return 0 }
+        guard below < frames.count else { return frames.count - 1 }
+        return abs(frames[below - 1].midY - y) <= abs(frames[below].midY - y) ? below - 1 : below
+    }
+
+    // Binary search for the first frame passing a test that fails, then passes, going down the frames.
+    private static func firstIndex(in frames: [CGRect], where passes: (CGRect) -> Bool) -> Int {
+        var low = 0, high = frames.count
+        while low < high {
+            let middle = (low + high) / 2
+            if passes(frames[middle]) { high = middle } else { low = middle + 1 }
+        }
+        return low
+    }
+
+    // At 0.05 the writer lost their notes on the iPad: ink shrank to specks, one pen stroke spanned 14,000 points, and
+    // deleting it crashed. A quarter still shows a few sheets at once with the writing legible as lines.
+    static let canvasMinimumZoom: CGFloat = 0.25
     static let canvasMaximumZoom: CGFloat = 4
     static let recenterMargin: CGFloat = 64
     // PencilKit drops strokes at negative drawing coordinates, so the endless canvas's PKCanvasView holds its ink this
@@ -159,12 +189,19 @@ struct NotebookCanvasLayout: Equatable {
     // Moves every stroke by changing its transform only, which keeps stroke IDs, so history and gestures still match.
     static func shiftedInk(_ drawing: PKDrawing, by offset: CGFloat) -> PKDrawing {
         guard offset != 0 else { return drawing }
+        return PKDrawing(strokes: shiftedStrokes(drawing.strokes, by: offset))
+    }
+
+    // The strokes shiftedInk would hold, without building a drawing of them (PKDrawing(strokes:) costs a few ms on a
+    // full page) for a caller that builds its own.
+    static func shiftedStrokes(_ strokes: [PKStroke], by offset: CGFloat) -> [PKStroke] {
+        guard offset != 0 else { return strokes }
         let shift = CGAffineTransform(translationX: offset, y: offset)
-        return PKDrawing(strokes: drawing.strokes.map { stroke in
+        return strokes.map { stroke in
             var moved = stroke
             moved.transform = stroke.transform.concatenating(shift)
             return moved
-        })
+        }
     }
 
     // The content view holds just the page; everything else the canvas reaches is scroll inset around it.
@@ -175,6 +212,36 @@ struct NotebookCanvasLayout: Equatable {
             bottom: max(0, extent.maxY - pageSize.height) * zoom,
             right: max(0, extent.maxX - pageSize.width) * zoom
         )
+    }
+
+    // When the ink can't all fit at the furthest zoom, the screenful with the most strokes: on the iPad a jump left a
+    // few strokes 61,000 points from the rest, and fitting both showed only the empty canvas between them.
+    static func recenterTarget(strokeBounds: [CGRect], pageSize: CGSize, viewportSize: CGSize, homeZoom: CGFloat) -> (center: CGPoint, zoom: CGFloat) {
+        // An empty stroke's bounds are null (an infinite middle), and Int() traps on that when counting cells below.
+        let strokeBounds = strokeBounds.filter { !$0.isNull && abs($0.midX) < 1e9 && abs($0.midY) < 1e9 }
+        let all = strokeBounds.reduce(CGRect.null) { $0.union($1) }
+        let whole = recenterTarget(inkBounds: all, pageSize: pageSize, viewportSize: viewportSize, homeZoom: homeZoom)
+        guard !all.isNull, viewportSize.width > 0, viewportSize.height > 0 else { return whole }
+        let reach = CGSize(width: max(1, viewportSize.width - recenterMargin * 2) / canvasMinimumZoom,
+                           height: max(1, viewportSize.height - recenterMargin * 2) / canvasMinimumZoom)
+        guard all.width > reach.width || all.height > reach.height else { return whole }
+        // Strokes counted in cells half a screenful across; the best screenful is the 2x2 block of cells with the most.
+        struct Cell: Hashable { let x: Int, y: Int }
+        let cell = CGSize(width: reach.width / 2, height: reach.height / 2)
+        func cellOf(_ point: CGPoint) -> Cell { Cell(x: Int((point.x / cell.width).rounded(.down)), y: Int((point.y / cell.height).rounded(.down))) }
+        var counts: [Cell: Int] = [:]
+        for bounds in strokeBounds { counts[cellOf(CGPoint(x: bounds.midX, y: bounds.midY)), default: 0] += 1 }
+        var best = (count: 0, corner: Cell(x: 0, y: 0))
+        for key in counts.keys.sorted(by: { ($0.y, $0.x) < ($1.y, $1.x) }) {
+            for corner in [Cell(x: key.x - 1, y: key.y - 1), Cell(x: key.x, y: key.y - 1), Cell(x: key.x - 1, y: key.y), key] {
+                let count = [Cell(x: corner.x, y: corner.y), Cell(x: corner.x + 1, y: corner.y),
+                             Cell(x: corner.x, y: corner.y + 1), Cell(x: corner.x + 1, y: corner.y + 1)].reduce(0) { $0 + counts[$1, default: 0] }
+                if count > best.count { best = (count, corner) }
+            }
+        }
+        let window = CGRect(x: CGFloat(best.corner.x) * cell.width, y: CGFloat(best.corner.y) * cell.height, width: reach.width, height: reach.height)
+        let inside = strokeBounds.filter { window.contains(CGPoint(x: $0.midX, y: $0.midY)) }.reduce(CGRect.null) { $0.union($1) }
+        return recenterTarget(inkBounds: inside.intersection(window), pageSize: pageSize, viewportSize: viewportSize, homeZoom: homeZoom)
     }
 
     // Recentering shows all the ink with a margin, never closer than actual size; with no ink, the page as it opens.

@@ -102,7 +102,7 @@ enum GestureTour {
         GestureTourStep(
             id: "math",
             title: "Solve math",
-            instruction: "Write 12+7=, then tap the = to see the answer and tap again to write it. Keep writing to ignore it.",
+            instruction: "Write 12+7=, tap the =, then Tap to solve to see the answer, and tap again to write it. Keep writing to ignore it.",
             demo: TourDemo(marks: TourDemo.words("12+7", at: CGPoint(x: 34, y: 76), role: .writing)
                 + TourDemo.words("=", at: CGPoint(x: 118, y: 76), role: .gesture)
                 + [.fingerTap(CGPoint(x: 126, y: 66)), .fingerTap(CGPoint(x: 126, y: 66))]
@@ -111,7 +111,7 @@ enum GestureTour {
         GestureTourStep(
             id: "undo",
             title: "Undo",
-            instruction: "Tap the page with three fingers, or use undo on the island. Four fingers redo.",
+            instruction: "Tap the page with two fingers, or use undo on the island. Three fingers redo.",
             demo: TourDemo(marks: [.fingerTap(CGPoint(x: 100, y: 60), fingers: 2)])
         ) { $0 == .gesture(.undone) || $0 == .gesture(.command(.undo)) },
         GestureTourStep(
@@ -207,7 +207,7 @@ struct TourDemo: Sendable {
                 let isWriting = role == .writing || role == .command || role == .result
                 if !(isWriting && previousWasWriting) { clock += 0.25 }
                 previousWasWriting = isWriting
-                length = max(0.12, TimeInterval(InkShapeRecognizer.pathLength(points) / 300))
+                length = max(0.12, TimeInterval(points.pathLength / 300))
             case .pencilTaps(_, let count):
                 clock += 0.3
                 previousWasWriting = false
@@ -422,7 +422,6 @@ struct GestureTourCard: View {
     let onBack: () -> Void
     let onSkip: () -> Void
     let onEnd: () -> Void
-    let onOpenGuide: () -> Void
     @State private var firstStepNextShown = InkMotion.isStill
 
     var body: some View {
@@ -438,7 +437,7 @@ struct GestureTourCard: View {
                                     .font(.system(size: 24, weight: .semibold))
                                     .foregroundStyle(EtchTheme.onAccent, EtchTheme.accentFill)
                                     .padding(6)
-                                    .transition(.scale.combined(with: .opacity))
+                                    .transition(.graphiteSketch(from: .leading, seed: "tour-check"))
                             }
                         }
                     VStack(alignment: .leading, spacing: 5) {
@@ -501,7 +500,7 @@ struct GestureTourCard: View {
                             .font(.headline)
                             .foregroundStyle(EtchTheme.ink)
                             .accessibilityIdentifier("tour-step-title")
-                        Text("Every gesture is under the ? button whenever you need a reminder.")
+                        Text("That's every gesture. They work the same on every page, in every notebook.")
                             .font(.subheadline)
                             .foregroundStyle(EtchTheme.muted)
                             .fixedSize(horizontal: false, vertical: true)
@@ -510,9 +509,6 @@ struct GestureTourCard: View {
                 }
                 HStack(spacing: 8) {
                     Spacer()
-                    Button("Gestures", action: onOpenGuide)
-                        .foregroundStyle(EtchTheme.accent)
-                        .buttonStyle(TourTextButtonStyle())
                     Button("Done", action: onEnd)
                         .accessibilityIdentifier("tour-done")
                         .buttonStyle(EtchPrimaryButtonStyle())
@@ -524,7 +520,7 @@ struct GestureTourCard: View {
         .task(id: progress.index) {
             guard progress.index == 0, !firstStepNextShown else { return }
             try? await Task.sleep(for: .seconds(10))
-            withAnimation(.easeOut(duration: 0.3)) { firstStepNextShown = true }
+            withAnimation(GraphiteMotion.motion(GraphiteMotion.sketch)) { firstStepNextShown = true }
         }
         .padding(.horizontal, 16)
         .frame(maxWidth: 600)

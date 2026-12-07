@@ -1,5 +1,3 @@
-import CoreGraphics
-import Foundation
 import OSLog
 import PencilKit
 
@@ -55,6 +53,12 @@ enum InkMath {
         guard !normalized.isEmpty, normalized.contains(where: \.isNumber) else { return nil }
         var parser = Parser(characters: Array(normalized))
         guard let value = parser.parseExpression(), parser.isAtEnd, value.isFinite else { return nil }
+        // Past 2^53 a Double rounds the last digits ("123456789 x 987654321" came out ...264, not ...269), and under
+        // 0.001 four decimals round most of it away ("1/30000" as 0): both are left to the reader's exact math.
+        guard abs(value) < 9_007_199_254_740_992, value == 0 || abs(value) >= 0.001 else {
+            logger.info("\(normalized, privacy: .public) is \(value), outside what four decimals of a Double write exactly")
+            return nil
+        }
         return value
     }
 
@@ -62,6 +66,9 @@ enum InkMath {
     static func normalize(_ text: String) -> String {
         var trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         while let last = trimmed.last, last == "=" || last == " " || last == "?" { trimmed.removeLast() }
+        // "1,000" groups thousands; any other comma between digits is a decimal comma ("2,5").
+        trimmed = trimmed.replacingOccurrences(of: #"(\d),(?=\d{3}(?!\d))"#, with: "$1", options: .regularExpression)
+        trimmed = groupingMixedNumbers(trimmed)
         let mapped = trimmed.map { character -> String in
             switch character {
             case "×", "x", "X", "·", "•": "*"
@@ -79,6 +86,11 @@ enum InkMath {
             }
         }.joined()
         return mapped.allSatisfy({ "0123456789.+-*/^()".contains($0) }) ? mapped : ""
+    }
+
+    // A mixed number: "2 1/2" is 2½. With the space dropped it read 21/2, so "2 1/2 + 1 3/4" was offered as 13.75.
+    static func groupingMixedNumbers(_ text: String) -> String {
+        text.replacingOccurrences(of: #"(?<![\d.])(\d+)\s+(\d+)\s*/\s*(\d+)(?![\d.])"#, with: "($1+$2/$3)", options: .regularExpression)
     }
 
     static func format(_ value: Double) -> String {
@@ -150,20 +162,26 @@ enum InkMath {
     }
 
     // Two short level marks, one just above the other and drawn one after the other.
-    // One stroke of an "=": short, flat and straight.
-    static func isEqualsBar(_ record: InkGestureStrokeRecord) -> Bool {
-        let bounds = record.bounds
-        return bounds.width >= 8 && bounds.width <= 90 &&
-            bounds.height <= max(6, bounds.width * 0.3) &&
+    // One stroke of an "=": short, flat and straight. `zoom` is screen points per page point: zoomed in, an "=" that
+    // looks 18 points wide is 6 on the page, and the writer's iPad turned hundreds of those away at a fixed 8. The
+    // limits loosen only zoomed in, so an "=" is judged by its size on screen, never less than on the page.
+    static func isEqualsBar(_ record: InkGestureStrokeRecord, zoom: CGFloat = 1) -> Bool {
+        let bounds = record.bounds, scale = max(zoom, 1)
+        return bounds.width >= 8 / scale && bounds.width <= 90 &&
+            bounds.height <= max(6 / scale, bounds.width * 0.3) &&
             record.pathLength <= bounds.width * 1.35
     }
 
-    static func isEqualsSign(_ first: InkGestureStrokeRecord, _ second: InkGestureStrokeRecord) -> Bool {
-        let a = first.bounds, b = second.bounds
-        guard isEqualsBar(first), isEqualsBar(second), second.beganAt - first.endedAt <= 1.5 else { return false }
+    // `justWritten`: the second bar must follow the first within a moment, as it does when an "=" is being written;
+    // one circled later may have been written slowly.
+    static func isEqualsSign(_ first: InkGestureStrokeRecord, _ second: InkGestureStrokeRecord, zoom: CGFloat = 1,
+                             justWritten: Bool = true) -> Bool {
+        let a = first.bounds, b = second.bounds, scale = max(zoom, 1)
+        guard isEqualsBar(first, zoom: zoom), isEqualsBar(second, zoom: zoom),
+              !justWritten || second.beganAt - first.endedAt <= 1.5 else { return false }
         let overlap = min(a.maxX, b.maxX) - max(a.minX, b.minX)
         let gap = abs(a.midY - b.midY)
-        return overlap >= min(a.width, b.width) * 0.6 && gap >= 3 && gap <= max(24, max(a.width, b.width) * 0.9)
+        return overlap >= min(a.width, b.width) * 0.6 && gap >= 3 / scale && gap <= max(24 / scale, max(a.width, b.width) * 0.9)
     }
 
     static func expression(leftOf equals: CGRect, in content: [InkGestureStrokeRecord]) -> Expression? {
@@ -245,20 +263,25 @@ enum InkMath {
 
     // Strokes that share most of their width make one mark ("x", "+", a two-stroke 5); slanted digits that touch
     // overlap by under half, so they stay two.
+    // A stroke that crosses one beside it is part of the same character too: the writer's 4, a hook with its stem
+    // drawn down through the bar at the hook's right edge, overlaps it by a sliver.
     static func markCount(of strokes: [InkGestureStrokeRecord]) -> Int {
-        var marks: [ClosedRange<CGFloat>] = []
-        for bounds in strokes.map(\.bounds).sorted(by: { $0.minX < $1.minX }) {
+        var marks: [(range: ClosedRange<CGFloat>, strokes: [InkGestureStrokeRecord])] = []
+        for stroke in strokes.sorted(by: { $0.bounds.minX < $1.bounds.minX }) {
+            let bounds = stroke.bounds
             // An upright stroke is nearly zero wide; give it some width so it can land inside a crossbar.
             let range = (bounds.midX - max(bounds.width, 4) / 2)...(bounds.midX + max(bounds.width, 4) / 2)
             if let last = marks.last {
-                let overlap = min(last.upperBound, range.upperBound) - max(last.lowerBound, range.lowerBound)
-                let narrower = min(last.upperBound - last.lowerBound, range.upperBound - range.lowerBound)
-                if overlap >= narrower * 0.7 {
-                    marks[marks.count - 1] = min(last.lowerBound, range.lowerBound)...max(last.upperBound, range.upperBound)
+                let overlap = min(last.range.upperBound, range.upperBound) - max(last.range.lowerBound, range.lowerBound)
+                let narrower = min(last.range.upperBound - last.range.lowerBound, range.upperBound - range.lowerBound)
+                let crosses = overlap > 0 && last.strokes.contains { InkShapeRecognizer.crossings(of: stroke.points, with: $0.points) > 0 }
+                if overlap >= narrower * 0.7 || crosses {
+                    marks[marks.count - 1] = (min(last.range.lowerBound, range.lowerBound)...max(last.range.upperBound, range.upperBound),
+                                              last.strokes + [stroke])
                     continue
                 }
             }
-            marks.append(range)
+            marks.append((range, [stroke]))
         }
         return marks.count
     }
@@ -295,6 +318,20 @@ enum InkMath {
         }
     }
 
+    // A reading with a character for every mark written; one that dropped a mark ("23 x 2" read "3x2") isn't used.
+    static func accountsForMarks(_ text: String, strokes: [InkGestureStrokeRecord]) -> Bool {
+        let characters = text.filter { !$0.isWhitespace }.count, marks = markCount(of: strokes)
+        guard characters >= marks else {
+            logger.info("Reading \(text, privacy: .public) has \(characters) characters for \(marks) written marks; not trusting it")
+            return false
+        }
+        return true
+    }
+
+    private static func thousandsCommas(in text: String) -> Int {
+        text.matches(of: /\d,\d{3}(?!\d)/).count
+    }
+
     private enum Part {
         case value(String, Double)
         case rejected(String)
@@ -306,9 +343,14 @@ enum InkMath {
         let normalized = normalize(text)
         guard let value = evaluate(normalized) else { return .rejected("not arithmetic") }
         let marks = markCount(of: strokes)
-        guard normalized.count >= marks else {
+        guard normalized.count >= marks - thousandsCommas(in: text) else {
             logger.info("Reading \(text, privacy: .public) has \(normalized.count) characters for \(marks) written marks; not trusting it")
             return .rejected("reading has \(normalized.count) characters for \(marks) marks")
+        }
+        // The recognizer writes a times dot as "." ("2·3+1" as "2.3+1"): a decimal point is trusted only on the line.
+        if normalized.range(of: #"\d\.\d"#, options: .regularExpression) != nil, MathSolver.dotsRaised(strokes) == true {
+            logger.info("Reading \(text, privacy: .public) has a decimal point, but the dots stand halfway up like times signs")
+            return .rejected("raised dot read as a decimal point")
         }
         return .value(normalized, value)
     }

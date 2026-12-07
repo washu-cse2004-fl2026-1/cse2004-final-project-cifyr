@@ -14,12 +14,22 @@ final class PencilTouchObserver: UIGestureRecognizer {
 
     var onTouchBegan: () -> Void = {}
     var onTouchEnded: (Touch) -> Void = { _ in }
+    // The first finger's touch let go because a second finger came down: no lift will be reported for it.
+    var onTouchAbandoned: () -> Void = {}
     var onHold: ([CGPoint]) -> Void = { _ in }
     var onHoldReleased: () -> Void = {}
     // Moving on after a hold; true when the snapped shape follows the tip, so the hold stays.
     var onHoldMoved: (CGPoint) -> Bool = { _ in false }
     // Reported a few times a second while the tip moves, so a scratch-out can show what it erases before the lift.
     var onDrawing: ([CGPoint]) -> Void = { _ in }
+    // Every point as the tip moves, and an empty call with true at the lift: live writing streams these.
+    var onPoints: ([CGPoint], _ ended: Bool) -> Void = { _, _ in }
+    // Asked where the tip lands: true takes the whole touch for a drag (a shape's handle), so it never writes or holds.
+    var claimsTouch: (CGPoint) -> Bool = { _ in false }
+    var onClaimedMove: (CGPoint) -> Void = { _ in }
+    // True when the system cancelled the touch.
+    var onClaimedEnd: (Bool) -> Void = { _ in }
+    private var claimed = false
     private var lastDrawingReport: TimeInterval = 0
     private var points: [CGPoint] = []
     private var holdFired = false
@@ -40,6 +50,18 @@ final class PencilTouchObserver: UIGestureRecognizer {
 
     override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent) {
         guard let touch = touches.first else { return }
+        // A second finger down is a scroll or a pinch, not the pen resting: whatever the first finger began is let go.
+        if touch.type == .direct, (event.allTouches?.filter { $0.type == .direct }.count ?? 1) > 1 {
+            holdTask?.cancel()
+            holdTask = nil
+            if holdFired { onHoldReleased() }
+            holdFired = false
+            onPoints([], true)
+            // Without this the page thought the pen was still down and refused the scroll the two fingers began.
+            onTouchAbandoned()
+            state = .failed
+            return
+        }
         startedAt = touch.timestamp
         lastLocation = touch.location(in: view)
         travel = 0
@@ -50,12 +72,21 @@ final class PencilTouchObserver: UIGestureRecognizer {
         holdTask?.cancel()
         holdTask = nil
         onTouchBegan()
+        claimed = claimsTouch(lastLocation)
+        if !claimed { onPoints([lastLocation], false) }
     }
 
     override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent) {
         guard let touch = touches.first else { return }
         let location = touch.location(in: view)
-        points += (event.coalescedTouches(for: touch) ?? [touch]).map { $0.location(in: view) }
+        if claimed {
+            lastLocation = location
+            onClaimedMove(location)
+            return
+        }
+        let fresh = (event.coalescedTouches(for: touch) ?? [touch]).map { $0.location(in: view) }
+        points += fresh
+        onPoints(fresh, false)
         travel += hypot(location.x - lastLocation.x, location.y - lastLocation.y)
         lastLocation = location
         if !holdFired, travel >= 60, touch.timestamp - lastDrawingReport >= 0.12 {
@@ -91,6 +122,11 @@ final class PencilTouchObserver: UIGestureRecognizer {
     override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent) {
         holdTask?.cancel()
         holdTask = nil
+        if claimed {
+            claimed = false
+            onClaimedEnd(false)
+        }
+        onPoints([], true)
         if let touch = touches.first {
             onTouchEnded(Touch(
                 location: lastLocation,
@@ -106,6 +142,11 @@ final class PencilTouchObserver: UIGestureRecognizer {
     override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent) {
         holdTask?.cancel()
         holdTask = nil
+        if claimed {
+            claimed = false
+            onClaimedEnd(true)
+        }
+        onPoints([], true)
         if let touch = touches.first {
             onTouchEnded(Touch(location: lastLocation, duration: touch.timestamp - startedAt, travel: travel, endedAt: touch.timestamp, restingTime: 0))
         }
@@ -200,5 +241,50 @@ final class PalmTouchObserver: UIGestureRecognizer {
         }
         let stillDown = event.allTouches?.contains { $0.type == .direct && $0.phase != .ended && $0.phase != .cancelled } ?? false
         if !stillDown { state = .failed }
+    }
+}
+
+// Finger ink on the iPhone, watched like the Pencil's for live writing: one finger's points as it moves, and the end
+// when it lifts or a second finger turns the touch into a scroll.
+@MainActor
+final class FingerPointObserver: UIGestureRecognizer {
+    var onPoints: ([CGPoint], _ ended: Bool) -> Void = { _, _ in }
+    private var tracking: UITouch?
+
+    init() {
+        super.init(target: nil, action: nil)
+        allowedTouchTypes = [NSNumber(value: UITouch.TouchType.direct.rawValue)]
+        cancelsTouchesInView = false
+        delaysTouchesBegan = false
+        delaysTouchesEnded = false
+    }
+
+    override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent) {
+        guard tracking == nil, (event.allTouches?.count ?? touches.count) == 1, let touch = touches.first else {
+            finish()
+            return
+        }
+        tracking = touch
+        onPoints([touch.location(in: view)], false)
+    }
+
+    override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent) {
+        guard let tracking, touches.contains(tracking) else { return }
+        onPoints((event.coalescedTouches(for: tracking) ?? [tracking]).map { $0.location(in: view) }, false)
+    }
+
+    override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent) { finish() }
+
+    override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent) { finish() }
+
+    private func finish() {
+        if tracking != nil { onPoints([], true) }
+        tracking = nil
+        state = .failed
+    }
+
+    override func reset() {
+        super.reset()
+        tracking = nil
     }
 }

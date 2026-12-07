@@ -63,7 +63,8 @@ struct MathExpression: Equatable, Sendable, CustomStringConvertible {
         let roundingError: Double
         // Some operation on finite inputs exceeded Double's range, as opposed to a division by zero or a domain error.
         let overflowed: Bool
-        // An integral, series or derivative couldn't be computed to its tolerance, so a NaN here proves nothing.
+        // An integral, series or derivative couldn't be computed to its tolerance, or a negative number was raised to a
+        // fractional power, so a NaN here proves nothing.
         let inconclusive: Bool
     }
 
@@ -124,6 +125,14 @@ struct MathExpression: Equatable, Sendable, CustomStringConvertible {
         -> [Double]? {
         guard let coefficients = Self.coefficients(root, variable, bindings, maximumDegree) else { return nil }
         return coefficients.allSatisfy(\.isFinite) ? coefficients : nil
+    }
+
+    // How large each coefficient's terms were before they cancelled: the coefficients with every sign made positive.
+    // Rounding dust is tiny against this, while a coefficient small in its own right ("1e-20x = 1") is not.
+    func polynomialScales(in variable: String, bindings: [String: Double] = [:], maximumDegree: Int = 64) -> [Double]? {
+        guard let absolute = Self.absolute(root, variable, bindings),
+              let scales = Self.coefficients(absolute, variable, bindings, maximumDegree) else { return nil }
+        return scales.allSatisfy(\.isFinite) ? scales : nil
     }
 }
 
@@ -304,6 +313,9 @@ private struct Parser {
     let tokens: [Token]
     var index = 0
     var depth = 0
+    // Bars opened and not yet closed outside any bracket: inside one, a "|" after a factor closes it; outside, it
+    // opens an absolute value multiplied in ("2|x|", "x|x|").
+    var openBars = 0
 
     init(tokens: [Token]) {
         self.tokens = tokens
@@ -355,6 +367,9 @@ private struct Parser {
                 // "2 3" or "(x+1)2" is more likely a misread than a product.
                 throw .ambiguous("a number directly after another factor", at: current.position)
             case .identifier, .open:
+                let right = try parsePower()
+                left = .binary(.multiply, left, right)
+            case .bar where openBars == 0:
                 let right = try parsePower()
                 left = .binary(.multiply, left, right)
             default:
@@ -414,12 +429,14 @@ private struct Parser {
             return .variable(name)
         case .open(let opening):
             advance()
-            let inner = try parseSum()
+            let inner = try bracketed { parser throws(MathExpressionError) in try parser.parseSum() }
             try close(opening, openedAt: token.position)
             return inner
         case .bar:
             advance()
+            openBars += 1
             let inner = try parseSum()
+            openBars -= 1
             guard case .bar = current.kind else {
                 throw .mismatchedParenthesis("\"|\" is never closed", at: token.position)
             }
@@ -441,6 +458,9 @@ private struct Parser {
         guard case .open(let opening) = current.kind else { throw .calculusArguments(usage, at: token.position) }
         let openedAt = current.position
         advance()
+        let saved = openBars
+        openBars = 0
+        defer { openBars = saved }
         let body = try parseSum()
         try comma(usage, token)
         guard case .identifier(let name) = current.kind, MathExpression.Function.named(name) == nil,
@@ -487,10 +507,18 @@ private struct Parser {
         }
         let openedAt = current.position
         advance()
-        let argument = try parseSum()
+        let argument = try bracketed { parser throws(MathExpressionError) in try parser.parseSum() }
         try close(opening, openedAt: openedAt)
         let call = MathExpression.Node.function(function, argument)
         return exponent.map { .binary(.power, call, $0) } ?? call
+    }
+
+    private mutating func bracketed(_ parse: (inout Parser) throws(MathExpressionError) -> MathExpression.Node)
+        throws(MathExpressionError) -> MathExpression.Node {
+        let saved = openBars
+        openBars = 0
+        defer { openBars = saved }
+        return try parse(&self)
     }
 
     private mutating func close(_ opening: Character, openedAt: Int) throws(MathExpressionError) {
@@ -518,6 +546,7 @@ private struct EvaluationState {
     var magnitude = 0.0
     var overflowed = false
     var inconclusive = false
+    var integralDepth = 0
     // Nested integrals and series multiply their work, so one evaluation is capped rather than left to hang.
     var steps = 0
     static let maximumSteps = 4_000_000
@@ -588,6 +617,8 @@ extension MathExpression {
                 return Bounded(value: value, error: error + unit * abs(value))
             case .power:
                 guard x != 0 else { return Bounded(value: Foundation.pow(x, y), error: ex) }
+                // (-8)^(1/3) is -2 to many writers; its NaN is a branch left unchosen, not proof of "undefined".
+                if x < 0, y.isFinite, y != y.rounded() { state.inconclusive = true }
                 let value = state.record(power(x, y), from: x, y)
                 let sensitivity = abs(y) * ex / abs(x) + (x > 0 ? abs(Foundation.log(x)) * ey : 0)
                 return Bounded(value: value, error: abs(value) * (sensitivity + 2 * unit))
@@ -773,6 +804,40 @@ extension MathExpression {
         }
     }
 
+    // The tree with every sum's terms added as magnitudes; a constant part becomes the largest value met computing it,
+    // so "x*(0.1 + 0.2 - 0.3)" keeps the scale of the 0.3 its dust came from.
+    private static func absolute(_ node: Node, _ variable: String, _ bindings: [String: Double]) -> Node? {
+        func constant(_ node: Node) -> (value: Double, magnitude: Double)? {
+            var state = EvaluationState()
+            guard let value = try? evaluate(node, bindings, &state).value, value.isFinite else { return nil }
+            return (value, max(abs(value), state.magnitude))
+        }
+        guard mentions(node, variable) else { return constant(node).map { .number($0.magnitude) } }
+        switch node {
+        case .number, .constant, .factorial, .function, .calculus:
+            return nil
+        case .variable:
+            return node
+        case .negate(let operand):
+            return absolute(operand, variable, bindings)
+        case .binary(let op, let lhs, let rhs):
+            switch op {
+            case .add, .subtract, .multiply:
+                guard let l = absolute(lhs, variable, bindings), let r = absolute(rhs, variable, bindings) else { return nil }
+                return .binary(op == .multiply ? .multiply : .add, l, r)
+            case .divide:
+                // Dividing by the divisor's own value: its inflated magnitude would shrink the scale instead.
+                guard !mentions(rhs, variable), let l = absolute(lhs, variable, bindings), let r = constant(rhs) else {
+                    return nil
+                }
+                return .binary(.divide, l, .number(abs(r.value)))
+            case .power:
+                guard let l = absolute(lhs, variable, bindings) else { return nil }
+                return .binary(.power, l, rhs)
+            }
+        }
+    }
+
     private static func multiply(_ a: [Double], _ b: [Double], _ maximumDegree: Int) -> [Double]? {
         guard a.count + b.count - 2 <= maximumDegree else { return nil }
         var product = Array(repeating: 0.0, count: a.count + b.count - 1)
@@ -857,7 +922,11 @@ extension MathExpression {
         guard !a.value.isNaN, !b.value.isNaN else { return Bounded(value: .nan, error: .infinity) }
 
         if calculus == .integral {
-            let pieces = Quadrature.integrateSplitting(from: a.value, to: b.value, at)
+            // Only the outermost integral scans for peaks; inside another, the scan's cost would multiply.
+            let scan = state.integralDepth == 0 && !containsCalculus(body) ? Quadrature.peakScan : 0
+            state.integralDepth += 1
+            let pieces = Quadrature.integrateSplitting(from: a.value, to: b.value, scan: scan, at)
+            state.integralDepth -= 1
             if let failure { throw failure }
             guard case .converged(let value, let error) = Quadrature.combine(pieces) else { return inconclusive() }
             let width = a.value.isFinite && b.value.isFinite ? abs(b.value - a.value) : 1

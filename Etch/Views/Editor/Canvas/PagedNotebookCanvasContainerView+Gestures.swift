@@ -6,6 +6,9 @@ extension PagedNotebookCanvasContainerView {
     // Three- and four-finger taps undo and redo, and a writing hand lifting to move along the line comes down and up
     // like one, so they need a longer gap after the Pencil.
     func isPalmTap(_ recognizer: UIGestureRecognizer) -> Bool {
+        // Where a finger is the pen (the iPhone) there's no Pencil for a palm to rest beside, and the tapping finger
+        // itself counts as the tip going down.
+        if configuration.fingerDrawing { return false }
         let key = ObjectIdentifier(recognizer)
         let began = fingerTouchBeganAt[key] ?? 0
         let radius = fingerTouchRadius[key] ?? .infinity
@@ -18,10 +21,10 @@ extension PagedNotebookCanvasContainerView {
     // iPads report a fingertip's majorRadius as about 10.4, 20.8 or 31.2 pt; the side of a hand reads larger.
     static let fingertipRadius: CGFloat = 32
 
-    // Three clearly fingertip-sized touches undo even right after writing; anything larger then is the hand lifting.
+    // Clearly fingertip-sized touches undo even right after writing; anything larger then is the hand lifting.
     static func isPalmTap(touches: Int, beganAt began: TimeInterval, pencilDown: Bool, lastPencilLiftAt: TimeInterval, largestRadius: CGFloat = .infinity) -> Bool {
         let fingertips = largestRadius <= fingertipRadius
-        return pencilDown || lastPencilLiftAt >= began - (touches >= 3 && !fingertips ? 0.6 : 0.15)
+        return pencilDown || lastPencilLiftAt >= began - (touches >= 2 && !fingertips ? 0.6 : 0.15)
     }
 
     // How long after a lift a palm-sized touch is still taken for the writing hand.
@@ -49,11 +52,16 @@ extension PagedNotebookCanvasContainerView {
         logger.debug("Pencil \(hovering ? "hovering; scrolling waits until it leaves" : "stopped hovering; scrolling free", privacy: .public) at \(recognizer.location(in: self).debugDescription, privacy: .public)")
     }
 
-    // Ends a pan or pinch already moving the page; one not running is left alone so a finger landing next still scrolls.
-    func cancelRunningScrollGestures(reason: String) {
+    // The Pencil writing keeps fingers from grabbing, pinching or tapping. Where the finger is the pen (the phone), the
+    // first finger of a pinch or a three-finger tap is the "pen", and holding the others back meant those never fired.
+    var pencilHoldsFingers: Bool { isPencilDown && !configuration.fingerDrawing }
+
+    // Switching the page's pan and pinch off and on ends what they're tracking. With `onlyRunning`, one not running is
+    // left alone so a finger landing next still scrolls.
+    func cancelScrollGestures(reason: String, onlyRunning: Bool = false) {
         for recognizer in [scrollView.panGestureRecognizer, scrollView.pinchGestureRecognizer].compactMap({ $0 })
-        where recognizer.state == .began || recognizer.state == .changed {
-            logger.debug("Cancelling the page's running \(recognizer === self.scrollView.panGestureRecognizer ? "pan" : "pinch", privacy: .public): \(reason, privacy: .public)")
+        where !onlyRunning || recognizer.state == .began || recognizer.state == .changed {
+            logger.debug("Cancelling the page's \(recognizer === self.scrollView.panGestureRecognizer ? "pan" : "pinch", privacy: .public): \(reason, privacy: .public)")
             recognizer.isEnabled = false
             recognizer.isEnabled = true
         }
@@ -61,6 +69,7 @@ extension PagedNotebookCanvasContainerView {
 
     @objc func handleEdgeSwipe(_ recognizer: UIScreenEdgePanGestureRecognizer) {
         guard recognizer.state == .changed, recognizer.translation(in: self).x > 40 else { return }
+        EventLog.shared.record("touch.edge.swipe", ["at": EventLog.point(recognizer.location(in: self))])
         logger.info("Swipe from the left edge opens the notebook list")
         // Toggling ends this swipe so one swipe opens the list once.
         recognizer.isEnabled = false
@@ -68,14 +77,38 @@ extension PagedNotebookCanvasContainerView {
         onEdgeSwipe()
     }
 
+    enum HistoryTap { case undo, redo }
+
+    // A quick two-finger tap undoes and three fingers redo; two fingers resting longer are a pinch that didn't move.
+    // UIKit's tap checks only where the fingers' middle moves, and a quick even pinch keeps that still, so a pinch begun
+    // while the fingers were down isn't a tap either (iPad, 2026-11-30: "pinch to zoom causing undo sometimes").
+    static func historyTap(fingers: Int, held: TimeInterval?, fingersDownAt: TimeInterval? = nil, pinchBeganAt: TimeInterval = -.infinity) -> HistoryTap? {
+        if let fingersDownAt, pinchBeganAt >= fingersDownAt { return nil }
+        return switch fingers {
+        case 2: (held ?? 0) <= 0.3 ? .undo : nil
+        case 3: .redo
+        default: nil
+        }
+    }
+
     @objc func handleHistoryTap(_ recognizer: UITapGestureRecognizer) {
-        guard recognizer.state == .ended, !isPalmTap(recognizer) else { return }
-        if recognizer.numberOfTouchesRequired == 3 {
-            logger.info("Three-finger tap: undo")
+        guard recognizer.state == .ended else { return }
+        let downAt = fingerTouchBeganAt[ObjectIdentifier(recognizer)]
+        let held = downAt.map { ProcessInfo.processInfo.systemUptime - $0 }
+        let palm = isPalmTap(recognizer)
+        let pinched = downAt.map { lastPinchBeganAt >= $0 } ?? false
+        EventLog.shared.record("touch.fingers.tap", ["fingers": recognizer.numberOfTouchesRequired, "held": held ?? -1, "palm": palm,
+                                                     "pinched": pinched, "at": EventLog.point(recognizer.location(in: self))])
+        guard !palm else { return }
+        switch Self.historyTap(fingers: recognizer.numberOfTouchesRequired, held: held, fingersDownAt: downAt, pinchBeganAt: lastPinchBeganAt) {
+        case .undo:
+            logger.info("Two-finger tap: undo")
             history.undo()
-        } else {
-            logger.info("Four-finger tap: redo")
+        case .redo:
+            logger.info("Three-finger tap: redo")
             history.redo()
+        case nil:
+            logger.debug("\(recognizer.numberOfTouchesRequired)-finger tap held \(held ?? 0) s (pinched: \(pinched)): a pinch, not an undo")
         }
     }
 
@@ -87,11 +120,8 @@ extension PagedNotebookCanvasContainerView {
         let pageDelta = CGPoint(x: delta.x / zoom, y: delta.y / zoom)
         switch recognizer.state {
         case .began:
-            // The page must not scroll under a finger that's holding the selection.
-            for pan in [scrollView.panGestureRecognizer, scrollView.pinchGestureRecognizer].compactMap({ $0 }) {
-                pan.isEnabled = false
-                pan.isEnabled = true
-            }
+            EventLog.shared.record("touch.selection.grab", ["at": EventLog.point(location)])
+            cancelScrollGestures(reason: "a finger holds the selection")
         case .changed:
             // A finger that barely moves is a tap; the tap recognizer handles it. A second finger turns it into a pinch.
             guard activePinch == nil, active.moved || hypot(delta.x, delta.y) >= 3 else { return }
@@ -100,6 +130,8 @@ extension PagedNotebookCanvasContainerView {
             activeGrip = active
             onSelectionDrag(pageDelta, .changed)
         case .ended, .cancelled, .failed:
+            EventLog.shared.record("touch.selection.release", ["moved": active.moved, "delta": EventLog.point(pageDelta),
+                                                               "state": recognizer.state.rawValue])
             activeGrip = nil
             if active.moved, activePinch == nil { onSelectionDrag(pageDelta, .ended) }
         default:
@@ -122,10 +154,8 @@ extension PagedNotebookCanvasContainerView {
             activeGrip = nil
             let start = recognizer.location(in: self)
             activePinch = (start, start, false)
-            for pan in [scrollView.panGestureRecognizer, scrollView.pinchGestureRecognizer].compactMap({ $0 }) {
-                pan.isEnabled = false
-                pan.isEnabled = true
-            }
+            lastPinchBeganAt = ProcessInfo.processInfo.systemUptime
+            cancelScrollGestures(reason: "two fingers pinch the selection")
         }
         guard var pinch = activePinch else { return }
         // Fingers rarely lift together; once one is up, the midpoint is where both last were, not the one left down.
@@ -149,16 +179,13 @@ extension PagedNotebookCanvasContainerView {
     }
 
     @objc func handleFingerTap(_ recognizer: UITapGestureRecognizer) {
-        guard recognizer.state == .ended, !isPalmTap(recognizer) else { return }
+        guard recognizer.state == .ended else { return }
         let location = recognizer.location(in: self)
-        for pageID in orderedPageIDs {
-            guard let surface = pageViews[pageID] else { continue }
-            let pageLocation = surface.convert(location, from: self)
-            guard surface.bounds.contains(pageLocation) else { continue }
-            onFingerTap(pageID, pageLocation)
-            return
-        }
-        onFingerTap(nil, .zero)
+        let palm = isPalmTap(recognizer)
+        EventLog.shared.record("touch.finger.tap", ["at": EventLog.point(location), "palm": palm, "zoom": Double(scrollView.zoomScale)])
+        guard !palm else { return }
+        guard let surface = surface(at: location) else { return onFingerTap(nil, .zero) }
+        onFingerTap(surface.pageID, surface.convert(location, from: self))
     }
 }
 
@@ -179,7 +206,7 @@ extension PagedNotebookCanvasContainerView: UIGestureRecognizerDelegate {
             // A finger landing just after another (a pinch begun off the selection), or while the page scrolls, is part
             // of that gesture, not a grab. A thumb resting on the glass for longer doesn't count.
             let scrolling = [.began, .changed].contains(scrollView.panGestureRecognizer.state)
-            guard selectionPress.state == .possible, touch.type == .direct, !isPencilDown,
+            guard selectionPress.state == .possible, touch.type == .direct, !pencilHoldsFingers,
                   !(touch.majorRadius > Self.palmRadius && touch.timestamp - lastPencilLiftAt < Self.palmWindow),
                   !scrolling, !palmTouches.hasOtherFinger(than: touch, landedSince: touch.timestamp - 0.3),
                   selectionContains(touch.location(in: self)) else { return false }
@@ -188,9 +215,9 @@ extension PagedNotebookCanvasContainerView: UIGestureRecognizerDelegate {
         }
         if gestureRecognizer === selectionPinch || gestureRecognizer === selectionRotation {
             // Both fingers have to be on the selection, or on it while the first is already holding it.
-            // A third finger is a three-finger tap for undo, not part of the pinch.
+            // A third finger is a three-finger tap for redo, not part of the pinch.
             guard gestureRecognizer.numberOfTouches < 2 else { return false }
-            let accepts = touch.type == .direct && !isPencilDown && (activeGrip != nil || activePinch != nil || selectionContains(touch.location(in: self)))
+            let accepts = touch.type == .direct && !pencilHoldsFingers && (activeGrip != nil || activePinch != nil || selectionContains(touch.location(in: self)))
             logger.debug("Selection \(gestureRecognizer === self.selectionPinch ? "pinch" : "rotation", privacy: .public) \(accepts ? "takes" : "skips", privacy: .public) a touch at \(touch.location(in: self).debugDescription, privacy: .public)")
             return accepts
         }
@@ -200,7 +227,7 @@ extension PagedNotebookCanvasContainerView: UIGestureRecognizerDelegate {
             logger.debug("Ignoring a \(touch.majorRadius) pt touch as a resting hand")
             return false
         }
-        if isPencilDown { return false }
+        if pencilHoldsFingers { return false }
         let key = ObjectIdentifier(gestureRecognizer)
         if gestureRecognizer.numberOfTouches == 0 || fingerTouchBeganAt[key] == nil || gestureRecognizer.state == .possible {
             fingerTouchBeganAt[key] = touch.timestamp
@@ -233,7 +260,7 @@ extension PagedNotebookCanvasContainerView: UIGestureRecognizerDelegate {
         if mine || selectionRecognizers.contains(where: { $0 === otherGestureRecognizer }) {
             let other = mine ? otherGestureRecognizer : gestureRecognizer
             return selectionRecognizers.contains { $0 === other } || fingerTapRecognizers.contains { $0 === other } ||
-                other is PencilTouchObserver || other is PalmTouchObserver
+                other is PencilTouchObserver || other is PalmTouchObserver || other is FingerPointObserver
         }
         return true
     }

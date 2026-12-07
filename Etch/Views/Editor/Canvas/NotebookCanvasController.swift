@@ -1,6 +1,5 @@
 import PencilKit
 import SwiftUI
-import UIKit
 
 // Bumped as the page scrolls or zooms, for the overlay that pins proposals, selections and the menu to the ink.
 @MainActor
@@ -38,6 +37,11 @@ final class NotebookCanvasController: ObservableObject {
 
     func pagePoint(for viewPoint: CGPoint, pageID: UUID) -> CGPoint? {
         containerView?.pagePoint(for: viewPoint, on: pageID)
+    }
+
+    // The page under a point of another page, and where that point falls on it; nil off every page.
+    func page(under point: CGPoint, of pageID: UUID) -> (pageID: UUID, point: CGPoint)? {
+        containerView?.page(under: point, of: pageID)
     }
 
     func visibleRect(on pageID: UUID) -> CGRect? {
@@ -81,6 +85,9 @@ struct PagedNotebookCanvasView: UIViewRepresentable {
     var onDrawingChanged: (UUID, PKDrawing) -> Void
     var onStrokeCommitted: (UUID, PKDrawing, PKDrawing, TimeInterval) -> Void = { _, _, _, _ in }
     var onShapePlaced: (UUID, String) -> Void = { _, _ in }
+    var onShapeHandleBegan: (UUID, CGPoint, CGFloat) -> Bool = { _, _, _ in false }
+    var onShapeHandleMoved: (CGPoint) -> Void = { _ in }
+    var onShapeHandleEnded: (Bool) -> Void = { _ in }
     var onRequestNextPage: (UUID) -> Void
     var onActivePageChanged: (UUID) -> Void = { _ in }
     var onPencilAction: (UIPencilPreferredAction) -> Void = { _ in }
@@ -92,33 +99,27 @@ struct PagedNotebookCanvasView: UIViewRepresentable {
     var selectionContains: (CGPoint) -> Bool = { _ in false }
     var onSelectionDrag: (CGPoint, SelectionDragPhase) -> Void = { _, _ in }
     var onSelectionPinch: (SelectionPinch, SelectionDragPhase) -> Void = { _, _ in }
+    var onLivePoints: ((UUID, [CGPoint], Bool) -> Void)?
 
     func makeUIView(context: Context) -> PagedNotebookCanvasContainerView {
         let view = PagedNotebookCanvasContainerView()
-        view.onDrawingChanged = onDrawingChanged
-        view.onStrokeCommitted = onStrokeCommitted
-        view.onShapePlaced = onShapePlaced
-        view.onRequestNextPage = onRequestNextPage
-        view.onActivePageChanged = onActivePageChanged
-        view.onPencilAction = onPencilAction
-        view.onFingerTap = onFingerTap
-        view.onEraserTap = onEraserTap
-        view.history = history
-        view.onEdgeSwipe = onEdgeSwipe
-        view.onPencilActivity = onPencilActivity
-        view.selectionContains = selectionContains
-        view.onSelectionDrag = onSelectionDrag
-        view.onSelectionPinch = onSelectionPinch
         view.onViewportChanged = { [weak controller] in controller?.viewport.changed() }
-        view.update(pages: pages, mode: mode, configuration: configuration)
-        controller.containerView = view
+        wire(view)
         return view
     }
 
     func updateUIView(_ view: PagedNotebookCanvasContainerView, context: Context) {
+        wire(view)
+    }
+
+    // The editor's closures capture its current state, so they're handed over again on every update.
+    private func wire(_ view: PagedNotebookCanvasContainerView) {
         view.onDrawingChanged = onDrawingChanged
         view.onStrokeCommitted = onStrokeCommitted
         view.onShapePlaced = onShapePlaced
+        view.onShapeHandleBegan = onShapeHandleBegan
+        view.onShapeHandleMoved = onShapeHandleMoved
+        view.onShapeHandleEnded = onShapeHandleEnded
         view.onRequestNextPage = onRequestNextPage
         view.onActivePageChanged = onActivePageChanged
         view.onPencilAction = onPencilAction
@@ -130,6 +131,7 @@ struct PagedNotebookCanvasView: UIViewRepresentable {
         view.selectionContains = selectionContains
         view.onSelectionDrag = onSelectionDrag
         view.onSelectionPinch = onSelectionPinch
+        view.onLivePoints = onLivePoints
         view.update(pages: pages, mode: mode, configuration: configuration)
         controller.containerView = view
     }

@@ -9,16 +9,6 @@ private func matrixReading(_ operation: MathReading.MatrixOperation, _ matrices:
                 answer: .init(displayLines: display, values: values, expression: nil, matrix: matrix))
 }
 
-private func isRejected(_ verdict: MathVerifier.Verdict) -> Bool {
-    if case .rejected = verdict { return true }
-    return false
-}
-
-private func isUnverifiable(_ verdict: MathVerifier.Verdict) -> Bool {
-    if case .unverifiable = verdict { return true }
-    return false
-}
-
 struct MathVectorOperationTests {
     @Test func dotProducts() {
         let rows = [[["1", "2", "3"]], [["4", "5", "6"]]]
@@ -171,12 +161,12 @@ struct MathMisreadGuardTests {
         let reading = MathReading(readable: true, kind: .simplify, latex: "", variable: nil, expression: "(x^2-1)/(x-1)",
                                   equation: nil, lower: nil, upper: nil, matrixOperation: nil, matrices: nil,
                                   answer: .init(displayLines: ["x + 1"], values: [], expression: "x = 1", matrix: nil))
-        let filled = OllamaMathReader.filledIn(reading)
+        let filled = MathReading.filledIn(reading)
         #expect(filled.answer?.expression == "x + 1")
         #expect(MathVerifier.verify(filled) == .verified(display: ["x + 1"]))
         let bothBad = MathReading(readable: true, kind: .simplify, latex: "", variable: nil, expression: "x",
                                   equation: nil, lower: nil, upper: nil, matrixOperation: nil, matrices: nil,
                                   answer: .init(displayLines: ["x = 1"], values: [], expression: "x = 1", matrix: nil))
-        #expect(OllamaMathReader.filledIn(bothBad) == bothBad)
+        #expect(MathReading.filledIn(bothBad) == bothBad)
     }
 }

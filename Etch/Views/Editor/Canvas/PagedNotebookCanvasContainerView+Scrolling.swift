@@ -37,12 +37,25 @@ extension PagedNotebookCanvasContainerView {
             return
         }
 
+        // The page on screen stays on screen when pages are added, deleted or moved around it; the content's own
+        // center would land on whichever page now sits there.
+        let anchor = currentLayout == nil ? nil : activePageID.flatMap { id -> (id: UUID, origin: CGPoint, center: CGPoint)? in
+            guard let frame = pageViews[id]?.frame, frame != .zero,
+                  let center = visibleContentCenter(zoomScale: scrollView.zoomScale) else { return nil }
+            return (id, frame.origin, center)
+        }
         for (index, item) in items.enumerated() {
             pageViews[item.id]?.frame = index < layout.pageFrames.count ? layout.pageFrames[index] : .zero
         }
-        guard layout != currentLayout else { return }
-        resizeContent(to: layout)
-        setNeedsLayout()
+        if layout != currentLayout {
+            resizeContent(to: layout)
+            setNeedsLayout()
+        }
+        if let anchor, let frame = pageViews[anchor.id]?.frame, frame != .zero, frame.origin != anchor.origin {
+            logger.info("Keeping page \(anchor.id.uuidString, privacy: .public) in view: it moved from \(anchor.origin.y) to \(frame.minY)")
+            restoreVisibleCenter(CGPoint(x: anchor.center.x - anchor.origin.x + frame.minX, y: anchor.center.y - anchor.origin.y + frame.minY),
+                                 zoomScale: scrollView.zoomScale)
+        }
     }
 
     private func configureCanvasContent(_ layout: NotebookCanvasLayout) {
@@ -101,12 +114,12 @@ extension PagedNotebookCanvasContainerView {
         surface.setCanvasWindow(window, paperCovering: visible)
     }
 
-    // Fits the ink on screen, or the opening sheet when there's none.
+    // Fits the ink on screen (or where most of it is, when it can't all fit), or the opening sheet when there's none.
     func recenter() {
         guard let surface = canvasSurface, let pageSize = pageSizes.first, bounds.width > 0, bounds.height > 0 else { return }
-        let ink = surface.drawing.bounds
-        let target = NotebookCanvasLayout.recenterTarget(inkBounds: ink, pageSize: pageSize, viewportSize: bounds.size, homeZoom: canvasHomeZoom)
-        logger.info("Recentering on ink \(ink.debugDescription, privacy: .public): center \(target.center.debugDescription, privacy: .public) zoom \(target.zoom)")
+        let strokes = surface.drawing.strokes.map(\.renderBounds)
+        let target = NotebookCanvasLayout.recenterTarget(strokeBounds: strokes, pageSize: pageSize, viewportSize: bounds.size, homeZoom: canvasHomeZoom)
+        logger.info("Recentering on \(strokes.count) strokes within \(surface.drawing.bounds.debugDescription, privacy: .public): center \(target.center.debugDescription, privacy: .public) zoom \(target.zoom)")
         fly(to: target.center, zoom: target.zoom)
     }
 
@@ -241,8 +254,10 @@ extension PagedNotebookCanvasContainerView {
     }
 
     // Picture backgrounds near the screen get pixels for the current zoom; far ones keep a small stand-in. Page ink near
-    // the screen takes the settled zoom (NotebookCanvasLayout.pageTakesRenderZoom).
-    private func updatePictureDetail() {
+    // the screen takes the settled zoom (NotebookCanvasLayout.pageTakesRenderZoom). A scroll frame looks only at pages
+    // within `detailReach` screens and the ones that just left; past that reach both rules give the same answer at any
+    // distance, which each page got as it left. A zoom or a new layout looks at every page.
+    func updatePictureDetail(scrolling: Bool = false) {
         let zoom = scrollView.zoomScale
         guard zoom > 0 else { return }
         let screenScale = window?.screen.scale ?? traitCollection.displayScale
@@ -254,12 +269,34 @@ extension PagedNotebookCanvasContainerView {
         )
         // Re-zooming PencilKit's canvas under a live stroke drops ink; pages catch up after the lift.
         let rendersInk = mode == .pages && !isPencilDown
-        for surface in pageViews.values {
+        let reach = visible.insetBy(dx: 0, dy: -visible.height * Self.detailReach)
+        let reached = pageFramesInOrder.map { NotebookCanvasLayout.indices(of: $0, overlappingRowsOf: reach) }
+        let surfaces: [NotebookPageSurfaceView]
+        if scrolling, let reached, let last = detailRange {
+            let looked = (min(reached.lowerBound, last.lowerBound)..<max(reached.upperBound, last.upperBound))
+                .clamped(to: orderedPageIDs.indices)
+            surfaces = looked.compactMap { pageViews[orderedPageIDs[$0]] }
+            // Pages that left while the Pencil was down are still owed their render zoom.
+            detailRange = rendersInk ? reached : looked
+        } else {
+            surfaces = Array(pageViews.values)
+            detailRange = rendersInk ? reached : nil
+        }
+        for surface in surfaces {
             surface.paperView.pictureScale = NotebookCanvasLayout.pictureScale(pageFrame: surface.frame, visible: visible, zoom: zoom, screenScale: screenScale)
             if rendersInk, NotebookCanvasLayout.pageTakesRenderZoom(pageFrame: surface.frame, visible: visible, current: surface.requestedRenderZoom, target: targetRenderZoom) {
                 surface.setRenderZoom(targetRenderZoom)
             }
         }
+    }
+
+    // How many screens above and below the visible area pictureScale and pageTakesRenderZoom tell pages apart.
+    static let detailReach: CGFloat = 4
+
+    // The pages' frames in order, top to bottom, when the layout matches the pages shown; nil for an endless canvas.
+    var pageFramesInOrder: [CGRect]? {
+        guard mode == .pages, let frames = currentLayout?.pageFrames, frames.count == orderedPageIDs.count else { return nil }
+        return frames
     }
 
     func updatePageCreationPull() {
@@ -349,6 +386,23 @@ extension PagedNotebookCanvasContainerView {
         )
     }
 
+    // Where the view is: enough to redraw what was on screen at any moment. Scrolls are sampled at most 8 times a
+    // second; their start and end are always kept.
+    func logViewport(_ kind: String, throttled: Bool = false, extra: [String: Any] = [:]) {
+        guard EventLog.shared.isEnabled else { return }
+        let now = ProcessInfo.processInfo.systemUptime
+        if throttled {
+            guard now - lastViewportLog >= 0.125 else { return }
+        }
+        lastViewportLog = now
+        var event = extra
+        event["offset"] = EventLog.point(scrollView.contentOffset)
+        event["zoom"] = (Double(scrollView.zoomScale) * 1000).rounded() / 1000
+        event["viewport"] = EventLog.point(CGPoint(x: bounds.width, y: bounds.height))
+        if let page = activePageID { event["page"] = page.uuidString }
+        EventLog.shared.record(kind, event)
+    }
+
     // A pinch can carry the offset past the content's edge, which UIKit then jumps back from; a drag rubber-bands.
     private func clampZoomOverscroll() {
         let minimumX = -scrollView.contentInset.left
@@ -370,8 +424,12 @@ extension PagedNotebookCanvasContainerView {
             activePageID = nil
             return
         }
-        let visibleCenterY = (scrollView.contentOffset.y + scrollView.bounds.midY) / scrollView.zoomScale
-        let nearestID = orderedPageIDs.min { leftID, rightID in
+        // bounds.midY already includes the offset; adding contentOffset again picked a page below the middle, which
+        // shorter (landscape PDF) pages made the wrong page.
+        let visibleCenterY = scrollView.bounds.midY / scrollView.zoomScale
+        let nearestID = pageFramesInOrder.map { frames in
+            NotebookCanvasLayout.nearest(in: frames, toMidY: visibleCenterY).map { orderedPageIDs[$0] }
+        } ?? orderedPageIDs.min { leftID, rightID in
             guard let left = pageViews[leftID], let right = pageViews[rightID] else { return false }
             return abs(left.frame.midY - visibleCenterY) < abs(right.frame.midY - visibleCenterY)
         }
@@ -417,13 +475,14 @@ extension PagedNotebookCanvasContainerView: UIScrollViewDelegate {
     // The PKCanvasViews report here too (their delegate is this view); moving a canvas window isn't the page scrolling.
     func scrollViewDidScroll(_ scrollView: UIScrollView) {
         guard scrollView === self.scrollView else { return }
+        logViewport("view.scroll", throttled: true)
         if mode == .canvas {
             updateCanvasExtent()
         } else if scrollView.isZooming || scrollView.isZoomBouncing {
             clampZoomOverscroll()
         }
         updateActivePage()
-        updatePictureDetail()
+        updatePictureDetail(scrolling: true)
         updatePageCreationPull()
         onViewportChanged()
     }
@@ -444,12 +503,19 @@ extension PagedNotebookCanvasContainerView: UIScrollViewDelegate {
 
     func scrollViewWillBeginDragging(_ scrollView: UIScrollView) {
         guard scrollView === self.scrollView else { return }
+        logViewport("view.drag.begin", extra: ["touches": scrollView.panGestureRecognizer.numberOfTouches])
+        // A scroll whose second finger lands and lifts quickly reads as a two-finger tap too; like a pinch, it isn't one.
+        lastPinchBeganAt = ProcessInfo.processInfo.systemUptime
         cancelCanvasFlight()
     }
 
     func scrollViewWillBeginZooming(_ scrollView: UIScrollView, with view: UIView?) {
         guard scrollView === self.scrollView else { return }
+        logViewport("view.zoom.begin")
+        lastPinchBeganAt = ProcessInfo.processInfo.systemUptime
         cancelCanvasFlight()
+        // A pan that began with one finger may have locked to an axis; the pinch moves the page freely.
+        scrollView.isDirectionalLockEnabled = false
     }
 
     func scrollViewWillEndDragging(_ scrollView: UIScrollView, withVelocity velocity: CGPoint, targetContentOffset: UnsafeMutablePointer<CGPoint>) {
@@ -470,6 +536,7 @@ extension PagedNotebookCanvasContainerView: UIScrollViewDelegate {
     }
 
     func scrollViewDidEndDragging(_ scrollView: UIScrollView, willDecelerate decelerate: Bool) {
+        if scrollView === self.scrollView { logViewport("view.drag.end", extra: ["decelerates": decelerate]) }
         guard scrollView === self.scrollView else { return }
         finishPageCreationPull()
     }
@@ -481,6 +548,7 @@ extension PagedNotebookCanvasContainerView: UIScrollViewDelegate {
 
     func scrollViewDidEndZooming(_ scrollView: UIScrollView, with view: UIView?, atScale scale: CGFloat) {
         guard scrollView === self.scrollView else { return }
+        logViewport("view.zoom.end")
         animatesScroll = false
         // A settle animation would zoom the page under a stroke that has just begun.
         if mode == .pages, !isPencilDown {

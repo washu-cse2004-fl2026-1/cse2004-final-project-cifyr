@@ -1,6 +1,5 @@
 import OSLog
 import SwiftUI
-import UIKit
 
 enum EtchTheme {
     enum Space {
@@ -9,7 +8,6 @@ enum EtchTheme {
         static let md: CGFloat = 16
         static let lg: CGFloat = 24
         static let xl: CGFloat = 32
-        static let xxl: CGFloat = 48
     }
 
     // Four radii: capsules for one-line pills, 22 for floating cards, 14 for tiles inside a card (22 less its
@@ -21,12 +19,7 @@ enum EtchTheme {
     }
 
     enum Elevation {
-        static let cardColor = Color.black.opacity(0.07)
-        static let cardRadius: CGFloat = 12
-        static let cardY: CGFloat = 5
         static let floatingColor = Color.black.opacity(0.10)
-        static let floatingRadius: CGFloat = 20
-        static let floatingY: CGFloat = 6
     }
 
     static let canvas = adaptive(
@@ -78,29 +71,6 @@ enum EtchTheme {
     )
     // One interactive hue: selections use the accent too.
     static let selection = accent
-    static let moss = adaptive(
-        light: RGB(0.255, 0.365, 0.302),
-        dark: RGB(0.224, 0.341, 0.278)
-    )
-    static let plum = adaptive(
-        light: RGB(0.345, 0.235, 0.337),
-        dark: RGB(0.302, 0.204, 0.294)
-    )
-
-    static func coverColor(_ style: CoverStyle) -> Color {
-        switch style {
-        case .clay:
-            adaptive(light: RGB(0.588, 0.267, 0.235), dark: RGB(0.475, 0.204, 0.180))
-        case .moss:
-            moss
-        case .ink:
-            adaptive(light: RGB(0.137, 0.145, 0.161), dark: RGB(0.102, 0.110, 0.125))
-        case .sand:
-            adaptive(light: RGB(0.475, 0.373, 0.251), dark: RGB(0.392, 0.298, 0.196))
-        case .plum:
-            plum
-        }
-    }
 
     private struct RGB {
         let red: CGFloat
@@ -126,16 +96,18 @@ enum EtchTheme {
 extension View {
     // Every surface that floats over the page: solid, a hairline edge, one shadow. Material read grey over cream paper.
     // Anything floating over the page is a scrap of the same paper, outlined in pencil.
-    func etchFloating<S: InsettableShape>(_ shape: S, seed: String = "floating") -> some View {
+    func etchFloating<S: InsettableShape>(_ shape: S, seed: String = "floating", weightLine: Bool = true) -> some View {
         let geometry: SketchGeometry = shape is Capsule ? .capsule : .roundedRect(cornerRadius: EtchTheme.Radius.card)
         // No blur: a pencil weight line under the scrap stands in for a shadow, as in the sketchbook.
         return background(GraphitePalette.sheet, in: shape)
             .overlay { GraphiteStroke(geometry, seed: seed, lineWidth: 1.5, ink: .graphiteSoft) }
             .background(alignment: .bottom) {
-                SketchLine(seed: "\(seed)-weight", lineWidth: 1.4, ink: .faint, roughness: 0.4)
-                    .frame(height: 4)
-                    .padding(.horizontal, 18)
-                    .offset(y: 4)
+                if weightLine {
+                    SketchLine(seed: "\(seed)-weight", lineWidth: 1.4, ink: .faint, roughness: 0.4)
+                        .frame(height: 4)
+                        .padding(.horizontal, 18)
+                        .offset(y: 4)
+                }
             }
     }
 
@@ -163,7 +135,8 @@ struct RailButtonStyle: ButtonStyle {
             .font(.system(size: 18, weight: .semibold))
             // Graphite icons draw their own ink, so dimming the whole control is what shows "unavailable".
             .opacity(isEnabled ? 1 : 0.55)
-            .frame(width: 48, height: 48)
+            // The smallest a finger target should be; any wider and the island reads as a toolbar.
+            .frame(width: 44, height: 44)
             .background(configuration.isPressed ? GraphitePalette.paperShade.opacity(0.4) : Color.clear, in: Circle())
             // Chosen, it gets circled in pencil the way the index circles the open notebook.
             .graphiteCircled(selected, seed: "rail-selected", lineWidth: 1.6)
@@ -182,23 +155,6 @@ struct EtchPrimaryButtonStyle: ButtonStyle {
             .padding(.horizontal, 18)
             .frame(minHeight: 44)
             .background(EtchTheme.accentFill.opacity(configuration.isPressed ? 0.8 : 1), in: Capsule())
-            .opacity(isEnabled ? 1 : 0.4)
-            .contentShape(Capsule())
-    }
-}
-
-// The primary button's quieter partner: same capsule, no fill.
-struct EtchSecondaryButtonStyle: ButtonStyle {
-    @Environment(\.isEnabled) private var isEnabled
-
-    func makeBody(configuration: Configuration) -> some View {
-        configuration.label
-            .font(.system(size: 15, weight: .semibold))
-            .foregroundStyle(EtchTheme.ink)
-            .padding(.horizontal, 16)
-            .frame(minHeight: 44)
-            .background(configuration.isPressed ? EtchTheme.accentSoft : EtchTheme.elevatedPanel, in: Capsule())
-            .overlay { Capsule().strokeBorder(EtchTheme.line) }
             .opacity(isEnabled ? 1 : 0.4)
             .contentShape(Capsule())
     }
@@ -234,15 +190,15 @@ struct FingerOnlyButton<Label: View>: View {
 }
 
 extension View {
-    // Any control answers fingers only; the Pencil passes through to the page. VoiceOver still activates the control.
-    // With a name, holding the control shows what it does instead of doing it.
-    func fingerOnly(_ action: @escaping () -> Void, name: String? = nil) -> some View {
-        modifier(FingerOnlyModifier(action: action, name: name, allowsPencil: false))
-    }
-
     // A tap by finger or Pencil acts.
     func tappedByFingerOrPencil(_ action: @escaping () -> Void) -> some View {
         modifier(FingerOnlyModifier(action: action, name: nil, allowsPencil: true))
+    }
+
+    // A tap by finger or Pencil acts; pressing and sliding reports the touch instead.
+    func tappedOrSlid(_ action: @escaping () -> Void, slide: PressSlide) -> some View {
+        allowsHitTesting(false)
+            .overlay { FingerTouchArea(isPressed: .constant(false), onTap: action, pressSlide: slide, allowsPencil: true) }
     }
 
     // A tap by finger or Pencil acts; holding shows the name instead.
@@ -321,8 +277,7 @@ enum PencilActivity {
     // Larger than any fingertip or finger pad: only a palm or the side of the hand reads this big.
     static let palmOnlyRadius: CGFloat = 60
 
-    // The island answers a finger pad right after writing, even while it's faded; only the Pencil on the glass or a
-    // palm holds it off.
+    // The island answers a finger pad right after writing; only the Pencil on the glass or a palm holds it off.
     static func isHandOnIsland(radius: CGFloat, pencilDown: Bool) -> Bool {
         pencilDown || radius > palmOnlyRadius
     }
@@ -347,7 +302,7 @@ private struct FingerTouchArea: UIViewRepresentable {
     var onHold: ((Bool) -> Void)?
     var pressSlide: PressSlide?
     var allowsPencil = false
-    // The island sits under the free hand: a finger reaching for it straight after writing means it, faded or not.
+    // The island sits under the free hand: a finger reaching for it straight after writing means it.
     var answersRightAfterWriting = false
 
     func makeUIView(context: Context) -> UIView {
@@ -385,6 +340,14 @@ private struct FingerTouchArea: UIViewRepresentable {
             guard touch.type == .direct, hand else { return true }
             Logger(subsystem: "com.cadenwarren.etch", category: "controls").debug("Ignoring a \(touch.majorRadius) pt touch on a control while writing")
             return false
+        }
+
+        // A drag that starts on a control inside a scrolling menu still scrolls it; the press sees the finger move
+        // more than a tap's wobble, so it never also taps.
+        func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer,
+                               shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer) -> Bool {
+            guard let scroller = other.view as? UIScrollView, let view = gestureRecognizer.view else { return false }
+            return view.isDescendant(of: scroller)
         }
 
         // A tap, not a resting thumb: short and nearly still. The rail sits where the free thumb rests.

@@ -52,7 +52,8 @@ enum MathEquivalence {
         // "ln(3)/2 ≈ 0.5493": both the exact part and the decimal must agree.
         if a.contains("≈") || b.contains("≈") {
             let (exactA, decimalA) = approximation(a), (exactB, decimalB) = approximation(b)
-            guard sameValue(exactA, exactB) else { return false }
+            // sameItem, not sameValue: "x = ln(3)/2" has an "=" no expression parses.
+            guard sameItem(exactA, exactB) else { return false }
             if let decimalA, let decimalB { return sameValue(decimalA, decimalB, relative: 1e-3) }
             return true
         }
@@ -91,7 +92,9 @@ enum MathEquivalence {
             let xFinite = x.map(\.isFinite) ?? false, yFinite = y.map(\.isFinite) ?? false
             if xFinite != yFinite { return false }
             guard let x, let y, xFinite else { continue }
-            if abs(x - y) > relative * max(1, abs(x), abs(y)) { return false }
+            // A number is compared to its own size: against 1, a look that read 1e-19 as 1e-20 agreed with the first.
+            let scale = names.isEmpty ? max(abs(x), abs(y)) : max(1, abs(x), abs(y))
+            if abs(x - y) > relative * scale { return false }
             compared += 1
         }
         return compared >= (names.isEmpty ? 1 : 3)

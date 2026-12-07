@@ -6,6 +6,52 @@ import Testing
 // Drives the full write -> loop -> glow -> finger tap loop with synthesized Pencil strokes and the real PencilKit recognizer.
 @MainActor
 struct InkGestureSessionTests {
+    // Found in review (2026-11-23), the same as circled math: a circled command word couldn't be dragged, only used up.
+    @Test func aCircledCommandWordCanStillBeDraggedAway() async throws {
+        let harness = GestureHarness(recognizer: DelayedRecognizer(text: "red", delay: .milliseconds(5)))
+        let word = await harness.writeAndCircleAt("red")
+        guard case .semantic = harness.session.proposal?.proposal.kind else {
+            Issue.record("expected the command, got \(String(describing: harness.session.proposal?.proposal.kind))")
+            return
+        }
+        #expect(harness.session.pendingSelection?.strokeIDs == Set(word.map(\.id)), "a finger can take the word")
+        harness.session.grabPendingSelection()
+        #expect(harness.session.adoptGrabbedSelection(draggedBy: 40))
+        harness.session.moveSelection(by: CGPoint(x: 0, y: 200), finished: true)
+        #expect(harness.drawing.strokes.count == word.count, "moved, not used up, and the loop is gone")
+        #expect(abs(PKDrawing(strokes: harness.drawing.strokes).bounds.minY - (word.renderBounds.minY + 200)) < 4)
+        #expect(harness.session.proposal == nil)
+    }
+
+    // From the iPad (2026-11-30): "after circling something, the selection menu takes too long to appear". The loop
+    // was offered 15-60 ms after the lift but its buttons waited for the handwriting read, up to 670 ms more.
+    @Test func aLoopsButtonsShowBeforeItsHandwritingIsRead() async throws {
+        let harness = GestureHarness(recognizer: DelayedRecognizer(text: "how old is the sun", delay: .seconds(2)))
+        let word = InkGestureSynthesizer.handwriting("sun", origin: CGPoint(x: 120, y: 200))
+        harness.pencil(word)
+        harness.session.flushDeferred()
+        let loop = InkGestureSynthesizer.loop(around: word.renderBounds)
+        let lifted = ContinuousClock.now
+        harness.pencil([loop])
+        while !harness.session.showsSelectionBar, ContinuousClock.now - lifted < .milliseconds(500) { await Task.yield() }
+        let shown = ContinuousClock.now - lifted
+        #expect(harness.session.showsSelectionBar, "the buttons show while the loop is still read")
+        #expect(harness.session.proposal?.isReading == true)
+        #expect(shown < .milliseconds(150), "buttons took \(shown)")
+    }
+
+    @Test func aCircledCommandWordSwapsTheButtonsForItsScrap() async throws {
+        let harness = GestureHarness(recognizer: DelayedRecognizer(text: "red", delay: .milliseconds(200)))
+        let word = InkGestureSynthesizer.handwriting("red", origin: CGPoint(x: 120, y: 200))
+        harness.pencil(word)
+        harness.session.flushDeferred()
+        harness.pencil([InkGestureSynthesizer.loop(around: word.renderBounds)])
+        #expect(harness.session.showsSelectionBar)
+        await harness.waitForRecognition()
+        #expect(harness.session.proposal?.label == "Tap for red")
+        #expect(!harness.session.showsSelectionBar, "the scrap shows, not the buttons over it")
+    }
+
     @Test(arguments: [0, 1, 2])
     func circledColorWordTurnsIntoAButtonThatSetsTheColor(styleIndex: Int) async throws {
         let harness = GestureHarness()
@@ -62,7 +108,7 @@ struct InkGestureSessionTests {
         let strokes = InkGestureSynthesizer.handwriting("blue", origin: CGPoint(x: 120, y: 200))
         harness.pencil(strokes)
         harness.session.flushDeferred()
-        harness.pencil([InkGestureSynthesizer.loop(around: InkGestureSynthesizer.bounds(of: strokes))])
+        harness.pencil([InkGestureSynthesizer.loop(around: strokes.renderBounds)])
         #expect(harness.session.proposal?.isReading == true)
         await harness.tapProposal()
         #expect(harness.tools.colorName == "Blue")
@@ -74,7 +120,7 @@ struct InkGestureSessionTests {
         let strokes = InkGestureSynthesizer.handwriting("red", origin: CGPoint(x: 120, y: 200))
         harness.pencil(strokes)
         harness.session.flushDeferred()
-        harness.pencil([InkGestureSynthesizer.loop(around: InkGestureSynthesizer.bounds(of: strokes))])
+        harness.pencil([InkGestureSynthesizer.loop(around: strokes.renderBounds)])
         #expect(harness.session.proposal?.isReading == true)
 
         try await Task.sleep(for: .milliseconds(200))
@@ -91,7 +137,7 @@ struct InkGestureSessionTests {
         let strokes = InkGestureSynthesizer.handwriting("blue", origin: CGPoint(x: 120, y: 200))
         harness.pencil(strokes)
         harness.session.flushDeferred()
-        harness.pencil([InkGestureSynthesizer.loop(around: InkGestureSynthesizer.bounds(of: strokes))])
+        harness.pencil([InkGestureSynthesizer.loop(around: strokes.renderBounds)])
         try await Task.sleep(for: .milliseconds(100))
         #expect(harness.session.proposal?.label == "Tap to select")
         await harness.tapProposal()
@@ -104,7 +150,7 @@ struct InkGestureSessionTests {
         let strokes = InkGestureSynthesizer.handwriting("blue", origin: CGPoint(x: 120, y: 200))
         harness.pencil(strokes)
         harness.session.flushDeferred()
-        let box = InkGestureSynthesizer.bounds(of: strokes).insetBy(dx: -18, dy: -18)
+        let box = strokes.renderBounds.insetBy(dx: -18, dy: -18)
         harness.pencil([InkGestureSynthesizer.polyline([
             CGPoint(x: box.midX, y: box.minY), CGPoint(x: box.minX, y: box.minY + 4),
             CGPoint(x: box.minX - 3, y: box.maxY), CGPoint(x: box.midX, y: box.maxY + 2)
@@ -215,7 +261,7 @@ struct InkGestureSessionTests {
         let other = InkGestureSynthesizer.handwriting("cat", origin: CGPoint(x: 120, y: 700))
         harness.pencil(other)
         harness.session.flushDeferred()
-        harness.pencil([InkGestureSynthesizer.loop(around: InkGestureSynthesizer.bounds(of: other))])
+        harness.pencil([InkGestureSynthesizer.loop(around: other.renderBounds)])
         await harness.waitForRecognition()
         await harness.tapProposal()
         let second = try #require(harness.session.selection)
@@ -386,9 +432,9 @@ struct InkGestureSessionTests {
         await harness.tapProposal()
         let word = harness.drawing.strokes.count
         harness.session.moveSelection(by: CGPoint(x: 40, y: 0), finished: false)
-        #expect(harness.session.liftedPageID == harness.pageID)
+        #expect(harness.session.drag?.pageID == harness.pageID)
         harness.session.performMenuAction(.color(.blue), pageID: harness.pageID)
-        #expect(harness.session.liftedPageID == nil)
+        #expect(harness.session.drag?.pageID == nil)
         #expect(harness.drawing.strokes.count == word)
         harness.history.undo()
         harness.history.undo()
@@ -453,7 +499,7 @@ struct InkGestureSessionTests {
         let word = InkGestureSynthesizer.handwriting("hello", origin: CGPoint(x: 120, y: 200))
         harness.pencil(word)
         harness.session.flushDeferred()
-        let loop = InkGestureSynthesizer.loop(around: InkGestureSynthesizer.bounds(of: word))
+        let loop = InkGestureSynthesizer.loop(around: word.renderBounds)
         harness.pencil([loop])
         await harness.waitForRecognition()
         #expect(harness.session.pendingSelection != nil)
@@ -523,7 +569,7 @@ struct InkGestureSessionTests {
         let pasteStrokes = InkGestureSynthesizer.handwriting("paste", origin: CGPoint(x: 120, y: 600))
         harness.pencil(pasteStrokes)
         harness.session.flushDeferred()
-        harness.pencil([InkGestureSynthesizer.loop(around: InkGestureSynthesizer.bounds(of: pasteStrokes))])
+        harness.pencil([InkGestureSynthesizer.loop(around: pasteStrokes.renderBounds)])
         await harness.waitForRecognition()
         #expect(harness.session.proposal?.proposal.kind == .semantic(.paste))
         await harness.tapProposal()
@@ -681,7 +727,7 @@ struct InkGestureSessionTests {
         let word = InkGestureSynthesizer.handwriting("note", origin: CGPoint(x: 120, y: 200))
         harness.pencil(word)
         harness.session.flushDeferred()
-        let wordBounds = InkGestureSynthesizer.bounds(of: word)
+        let wordBounds = word.renderBounds
         harness.pencil([InkGestureSynthesizer.line(from: CGPoint(x: wordBounds.minX, y: 208), to: CGPoint(x: wordBounds.maxX + 20, y: 210))])
         harness.pencil(InkGestureSynthesizer.handwriting("next", origin: CGPoint(x: 120, y: 300)))
         harness.session.flushDeferred()
@@ -790,6 +836,166 @@ struct InkMenuGestureTests {
         #expect(harness.drawing.strokes.count == 1)
     }
 
+    @Test func circledConversionWritesTheResultAfterTheWordsAndKeepsThem() async throws {
+        let harness = GestureHarness(recognizer: DelayedRecognizer(text: "30 mph to km/h", delay: .milliseconds(10)))
+        let proposal = await harness.writeAndCircle("30 mph to km/h")
+        guard case .semantic(.convert(let conversion)) = proposal?.proposal.kind else {
+            Issue.record("not a conversion: \(String(describing: proposal?.proposal.kind))"); return
+        }
+        #expect(proposal?.label == "30 mph = 48.28 km/h · tap to write")
+        let words = try #require(proposal).selectedStrokeIDs
+        let wordsRight = harness.drawing.strokes.filter { words.contains($0.id) }.map(\.renderBounds.maxX).max() ?? 0
+        await harness.tapProposal()
+        let ids = Set(harness.drawing.strokes.map(\.id))
+        #expect(words.isSubset(of: ids), "the circled words stay")
+        #expect(try #require(proposal).proposal.triggerStrokeIDs.isDisjoint(with: ids), "the circle goes")
+        let written = harness.drawing.strokes.filter { !words.contains($0.id) }
+        #expect(!written.isEmpty, "\(conversion.answer) is written")
+        #expect(written.allSatisfy { $0.renderBounds.minX > wordsRight }, "after the words")
+        harness.session.undo()
+        #expect(Set(harness.drawing.strokes.map(\.id)) == words, "one undo goes back to the words before the circle, like any circled command")
+    }
+
+    @Test func aConfirmedCircledReadingTeachesTheHandWithoutALesson() async throws {
+        let harness = GestureHarness(recognizer: DelayedRecognizer(text: "30 mph to km/h", delay: .milliseconds(10)))
+        let store = HandwritingStore(url: nil)
+        harness.session.environment.handwriting = store
+        _ = await harness.writeAndCircle("30 mph to km/h")
+        await harness.tapProposal()
+        for _ in 0..<200 where store.profile.sampleCount == 0 { try? await Task.sleep(for: .milliseconds(25)) }
+        #expect(store.profile.glyphs["3"]?.contains { $0.source == .confirmed } == true, "digits come from confirmed readings")
+        #expect(store.profile.glyphs["k"] != nil)
+    }
+
+    @Test func aFuzzyMatchTeachesNothing() async throws {
+        let harness = GestureHarness(recognizer: DelayedRecognizer(text: "graen", delay: .milliseconds(10)))
+        let store = HandwritingStore(url: nil)
+        harness.session.environment.handwriting = store
+        let proposal = await harness.writeAndCircle("green")
+        #expect(proposal?.proposal.kind == .semantic(.color(InkColorCatalog.color(named: "green")!)))
+        await harness.tapProposal()
+        try? await Task.sleep(for: .milliseconds(500))
+        #expect(store.profile.sampleCount == 0, "graen was read as green, so its letters aren't known")
+    }
+
+    @Test func circledDictateListensAndWritesEachPhraseInTheHand() async throws {
+        let harness = GestureHarness(recognizer: DelayedRecognizer(text: "dictate", delay: .milliseconds(10)))
+        let listener = FakeDictation()
+        harness.session.environment.makeDictation = { listener }
+        harness.session.environment.pageBounds = { _ in CGRect(x: 0, y: 0, width: 1536, height: 2048) }
+        let proposal = await harness.writeAndCircle("dictate")
+        #expect(proposal?.proposal.kind == .semantic(.dictate))
+        #expect(proposal?.label == "Tap to dictate")
+        await harness.tapProposal()
+        for _ in 0..<40 where listener.onEvent == nil { try? await Task.sleep(for: .milliseconds(10)) }
+        #expect(harness.session.isDictating)
+        #expect(harness.drawing.strokes.isEmpty, "the word and its circle leave")
+        listener.send(.partial("hello"))
+        #expect(harness.session.dictation?.ghost.isEmpty == false, "what's heard shows faintly first")
+        #expect(harness.drawing.strokes.isEmpty, "nothing is ink until the phrase ends")
+        listener.send(.phrase("Hello world."))
+        let written = harness.drawing.strokes.count
+        #expect(written > 0)
+        #expect(harness.session.dictation?.ghost.isEmpty == true)
+        listener.send(.phrase("And more."))
+        #expect(harness.drawing.strokes.count > written, "the next phrase adds to the line")
+        harness.session.undo()
+        #expect(harness.drawing.strokes.count == written, "each phrase is one undo")
+        await harness.session.fingerTap(pageID: harness.pageID, point: CGPoint(x: 900, y: 900))
+        #expect(!harness.session.isDictating, "a tap stops listening")
+        #expect(listener.stopped)
+    }
+
+    @Test func circledTextAsksForTypingAndWritesItInTheHand() async throws {
+        let harness = GestureHarness(recognizer: DelayedRecognizer(text: "text", delay: .milliseconds(10)))
+        harness.session.environment.pageBounds = { _ in CGRect(x: 0, y: 0, width: 1536, height: 2048) }
+        let proposal = await harness.writeAndCircle("text")
+        #expect(proposal?.proposal.kind == .semantic(.typeText))
+        #expect(proposal?.label == "Tap to type")
+        await harness.tapProposal()
+        let request = try #require(harness.session.typing, "the keyboard is asked for")
+        #expect(harness.drawing.strokes.isEmpty, "the word and its circle leave")
+        #expect(request.xHeight > 4, "at the word's size")
+
+        harness.session.finishTyping("  Hello there  ")
+        #expect(harness.session.typing == nil)
+        let written = harness.drawing.strokes
+        #expect(!written.isEmpty)
+        let bounds = written.reduce(CGRect.null) { $0.union($1.renderBounds) }
+        #expect(abs(bounds.minX - request.area.minX) < request.xHeight * 2, "starting where the word was: \(bounds) vs \(request.area)")
+        harness.session.undo()
+        #expect(harness.drawing.strokes.isEmpty, "the typed words are one undo")
+    }
+
+    @Test func closingTheTypingFieldWritesNothing() async throws {
+        let harness = GestureHarness()
+        harness.session.askForTyping(pageID: harness.pageID, at: CGRect(x: 100, y: 100, width: 60, height: 20), xHeight: 14,
+                                     ink: PKInk(.pen, color: .black), width: 3)
+        #expect(harness.session.typing != nil)
+        harness.session.finishTyping("   ")
+        #expect(harness.session.typing == nil)
+        #expect(harness.drawing.strokes.isEmpty)
+        harness.session.finishTyping("late")
+        #expect(harness.drawing.strokes.isEmpty, "with no field open, nothing is written")
+    }
+
+    @Test func writingWithThePencilStopsDictation() async throws {
+        let harness = GestureHarness()
+        let listener = FakeDictation()
+        harness.session.environment.makeDictation = { listener }
+        harness.session.startDictation(pageID: harness.pageID, at: CGRect(x: 100, y: 100, width: 50, height: 20), xHeight: 14,
+                                       ink: PKInk(.pen, color: .black), width: 3)
+        #expect(harness.session.isDictating)
+        harness.pencil([InkGestureSynthesizer.line(from: CGPoint(x: 300, y: 700), to: CGPoint(x: 310, y: 760))])
+        #expect(!harness.session.isDictating)
+    }
+
+    // "buy milk", then a tap within the pause: the phrase was dropped as listening stopped.
+    @Test func stoppingWritesThePhraseStillBeingSaid() async throws {
+        let harness = GestureHarness()
+        let listener = FakeDictation()
+        harness.session.environment.makeDictation = { listener }
+        harness.session.environment.pageBounds = { _ in CGRect(x: 0, y: 0, width: 1536, height: 2048) }
+        harness.session.startDictation(pageID: harness.pageID, at: CGRect(x: 100, y: 100, width: 50, height: 20), xHeight: 14,
+                                       ink: PKInk(.pen, color: .black), width: 3)
+        for _ in 0..<40 where listener.onEvent == nil { try? await Task.sleep(for: .milliseconds(10)) }
+        listener.speaking = "buy milk"
+        harness.session.stopDictation(reason: nil)
+        #expect(!harness.session.isDictating)
+        #expect(!harness.drawing.strokes.isEmpty, "the last phrase is written")
+    }
+
+    // Found in review: the pen stroke that stopped dictation was committed from the page as it was before the last
+    // phrase was written, so undoing the stroke (or a scratch-out it made) took the phrase with it.
+    @Test func thePhraseAPenStrokeCutsOffSurvivesTheStroke() async throws {
+        let harness = GestureHarness()
+        let listener = FakeDictation()
+        harness.session.environment.makeDictation = { listener }
+        harness.session.environment.pageBounds = { _ in CGRect(x: 0, y: 0, width: 1536, height: 2048) }
+        harness.session.startDictation(pageID: harness.pageID, at: CGRect(x: 100, y: 100, width: 50, height: 20), xHeight: 14,
+                                       ink: PKInk(.pen, color: .black), width: 3)
+        for _ in 0..<40 where listener.onEvent == nil { try? await Task.sleep(for: .milliseconds(10)) }
+        listener.speaking = "buy milk"
+        let line = InkGestureSynthesizer.line(from: CGPoint(x: 300, y: 700), to: CGPoint(x: 310, y: 760))
+        harness.pencil([line])
+        harness.session.flushDeferred()
+        let phrase = harness.drawing.strokes.filter { $0.id != line.id }
+        #expect(!phrase.isEmpty, "the phrase is written")
+        #expect(harness.drawing.strokes.contains { $0.id == line.id })
+        harness.history.undo()
+        #expect(!harness.drawing.strokes.contains { $0.id == line.id }, "undo takes back the stroke")
+        #expect(Set(harness.drawing.strokes.map(\.id)) == Set(phrase.map(\.id)), "and leaves the phrase")
+    }
+
+    @Test func dictationWithoutAListenerSaysSo() async throws {
+        let harness = GestureHarness()
+        var status: [String] = []
+        harness.session.environment.showStatus = { status.append($0) }
+        harness.session.startDictation(pageID: harness.pageID, at: .zero, xHeight: 14, ink: PKInk(.pen, color: .black), width: 3)
+        #expect(!harness.session.isDictating)
+        #expect(status == ["Dictation isn't available here"])
+    }
+
     @Test func circledMenuWordOpensTheMenu() async throws {
         let harness = GestureHarness()
         let proposal = await harness.writeAndCircle("menu")
@@ -807,15 +1013,26 @@ struct InkMenuGestureTests {
         #expect(harness.session.menu == nil)
     }
 
-    @Test func menuToolPickSwitchesAndUndoes() async throws {
+    // The writer's rule: switching tools is never an undo step, from the menu or a circled word.
+    @Test func menuToolPickSwitchesAndIsNeverUndone() async throws {
         let harness = GestureHarness()
         harness.session.openMenu(pageID: nil, anchor: .zero)
         harness.session.performMenuAction(.tool(.eraser), pageID: harness.pageID)
         #expect(harness.tools.tool == .eraser)
         harness.session.performMenuAction(.tool(.marker), pageID: harness.pageID)
         #expect(harness.tools.tool == .highlighter)
-        harness.history.undo()
+        #expect(!harness.history.canUndo)
+    }
+
+    @Test func undoingACircledToolWordBringsBackTheWordNotTheOldTool() async throws {
+        let harness = GestureHarness()
+        harness.tools.tool = .pen
+        await harness.writeAndCircle("eraser")
+        await harness.tapProposal()
         #expect(harness.tools.tool == .eraser)
+        harness.session.undo()
+        #expect(harness.tools.tool == .eraser)
+        #expect(!harness.drawing.strokes.isEmpty, "the word comes back")
     }
 }
 
@@ -843,6 +1060,53 @@ struct GestureFalseStartTests {
         harness.pencil([openArc(around: CGPoint(x: 600, y: 300))])
         #expect(harness.session.lastRejection?.hasPrefix("Loop:") == true, "\(harness.session.lastRejection ?? "none")")
         withExtendedLifetime(watch) {}
+    }
+
+    // The editor holds the session as a @StateObject, so a rejection published there re-rendered the whole editor; it now
+    // changes only the state the diagnostics note and the tour's hint watch.
+    @Test func aRejectionChangesOnlyTheRejectionState() {
+        let harness = GestureHarness()
+        harness.session.reportsRejections = true
+        var sessionChanges = 0
+        var rejectionChanges: [String?] = []
+        let watchers = [
+            harness.session.objectWillChange.sink { sessionChanges += 1 },
+            harness.session.rejection.$message.dropFirst().sink { rejectionChanges.append($0) }
+        ]
+        let arc = stride(from: 0.0, through: 1.5 * Double.pi, by: Double.pi / 24).map {
+            CGPoint(x: 300 + 60 * cos($0), y: 300 + 60 * sin($0))
+        }
+        harness.pencil([InkGestureSynthesizer.polyline(arc)])
+        #expect(harness.session.lastRejection?.hasPrefix("Loop:") == true, "\(harness.session.lastRejection ?? "none")")
+        #expect(rejectionChanges == [harness.session.lastRejection])
+        #expect(sessionChanges == 0, "the editor observes the session")
+
+        harness.session.reportsRejections = false
+        #expect(harness.session.lastRejection == nil, "turning reports off clears the note")
+        #expect(rejectionChanges.last == .some(nil))
+        #expect(sessionChanges == 0)
+        withExtendedLifetime(watchers) {}
+    }
+
+    // The bars as the iPad's trace recorded them at 6x zoom (page points), 13 apart: turned away before, as 78 screen points.
+    @Test func barsWrittenZoomedFarInStillSwitchTheColor() async throws {
+        let harness = GestureHarness()
+        harness.session.environment.gestureScale = { 6 }
+        let start = Date()
+        let left = InkGestureSynthesizer.polyline([(633.8, 164.3), (634.8, 178.6), (635.6, 194.6), (638.6, 208.4)].map { CGPoint(x: $0.0, y: $0.1) },
+                                                  start: start, pointsPerSecond: 240)
+        let right = InkGestureSynthesizer.polyline([(648.2, 160.8), (650.2, 172.2), (650.3, 188.3), (651.5, 210.5)].map { CGPoint(x: $0.0, y: $0.1) },
+                                                   start: start.addingTimeInterval(0.35), pointsPerSecond: 330)
+        harness.pencil([left, right])
+        harness.session.flushDeferred()
+        #expect(harness.session.proposal?.proposal.kind == .cycleColor)
+    }
+
+    // The live erase preview and the lift sample the ink under a scratch the same way; zoomed in, more finely.
+    @Test func scratchInkIsSampledFinerZoomedIn() {
+        #expect(InkGestureSession.scratchInkSpacing(scale: 1) == 8)
+        #expect(InkGestureSession.scratchInkSpacing(scale: 0.5) == 8, "zoomed out keeps the cached records' spacing")
+        #expect(InkGestureSession.scratchInkSpacing(scale: 4) == 2)
     }
 
     // "|| pause |": the proposal shows only after the pause, so the third bar still steps back.
@@ -908,12 +1172,23 @@ struct GestureFalseStartTests {
         #expect(harness.drawing.strokes.isEmpty)
     }
 
+    // Reported on the iPad: "||" took too long to offer the next pen; it waited the 1.3 s meant for circle controls.
+    @Test func twoBarsOfferTheNextColorQuickly() async throws {
+        let harness = GestureHarness()
+        let start = Date()
+        harness.pencil([bar(x: 400, at: start), bar(x: 424, at: start.addingTimeInterval(0.2))])
+        let asked = ContinuousClock.now
+        for _ in 0..<60 where harness.session.proposal?.proposal.kind != .cycleColor { try? await Task.sleep(for: .milliseconds(20)) }
+        #expect(harness.session.proposal?.proposal.kind == .cycleColor)
+        #expect(ContinuousClock.now - asked < .milliseconds(700), "offered within \(ContinuousClock.now - asked)")
+    }
+
     @Test func thetaBesideWritingIsNotADial() async throws {
         let harness = GestureHarness()
         let word = InkGestureSynthesizer.handwriting("sin", origin: CGPoint(x: 100, y: 700))
         harness.pencil(word)
         harness.session.flushDeferred()
-        let center = CGPoint(x: InkGestureSynthesizer.bounds(of: word).maxX + 30, y: 688)
+        let center = CGPoint(x: word.renderBounds.maxX + 30, y: 688)
         let circle = InkGestureSynthesizer.loop(around: CGRect(origin: center, size: .zero), padding: 22, gapFraction: 0.02)
         let line = InkGestureSynthesizer.line(from: CGPoint(x: center.x - 24, y: center.y), to: CGPoint(x: center.x + 24, y: center.y + 1), start: Date().addingTimeInterval(0.5))
         harness.pencil([circle, line])
@@ -1035,7 +1310,7 @@ struct GestureReviewTests {
         let strokes = InkGestureSynthesizer.handwriting(text, origin: origin)
         harness.pencil(strokes)
         harness.session.flushDeferred()
-        harness.pencil([InkGestureSynthesizer.loop(around: InkGestureSynthesizer.bounds(of: strokes))])
+        harness.pencil([InkGestureSynthesizer.loop(around: strokes.renderBounds)])
     }
 
     // A finger tap jitters a few points; on a loop still being read it must confirm the command, not drag the loop.
@@ -1135,9 +1410,28 @@ struct GestureReviewTests {
     @Test func lineDrawnZoomedInOffersTheMenuByItsLengthOnScreen() async throws {
         let harness = GestureHarness()
         harness.session.environment.gestureScale = { InkGestureSession.gestureScale(forZoom: 2) }
-        harness.pencil([InkGestureSynthesizer.line(from: CGPoint(x: 300, y: 700), to: CGPoint(x: 360, y: 702))])
+        harness.pencil([InkGestureSynthesizer.line(from: CGPoint(x: 300, y: 700), to: CGPoint(x: 420, y: 702))])
         harness.session.flushDeferred()
-        #expect(harness.session.proposal?.proposal.kind == .semantic(.menu))
+        #expect(harness.session.proposal?.proposal.kind == .semantic(.menu), "120 page points, under the 160 a fit-zoom line needs")
+    }
+
+    // Seen on the iPad at 6x: a 73-point blank written after "in" offered the menu, and at 2x an 82-point line did; both
+    // were written past. Every menu line the writer meant was 145 page points or longer.
+    @Test(arguments: [(scale: 6.0, writesFirst: true, length: 73.0), (scale: 2.02, writesFirst: false, length: 82.0)])
+    func shortLevelLineZoomedInStaysWriting(_ zoom: (scale: CGFloat, writesFirst: Bool, length: CGFloat)) async throws {
+        let harness = GestureHarness()
+        harness.session.environment.gestureScale = { zoom.scale }
+        if zoom.writesFirst {
+            harness.pencil(InkGestureSynthesizer.handwriting("in", origin: CGPoint(x: 310, y: 563), style: InkGestureSynthesizer.Style(xHeight: 7)))
+            harness.session.flushDeferred()
+        }
+        let line = InkGestureSynthesizer.line(from: CGPoint(x: 333, y: 559), to: CGPoint(x: 333 + zoom.length, y: 561))
+        harness.pencil([line])
+        harness.session.flushDeferred()
+        #expect(harness.session.proposal == nil)
+        #expect(harness.drawing.strokes.contains { $0.id == line.id }, "the line stays as ink")
+        await harness.session.fingerTap(pageID: harness.pageID, point: CGPoint(x: 333 + zoom.length / 2, y: 560))
+        #expect(harness.session.menu == nil, "a tap on it doesn't open the menu either")
     }
 
     @Test func lineDrawnZoomedOutMustBeLongerOnThePage() async throws {
@@ -1170,6 +1464,28 @@ struct GestureReviewTests {
         zoomed.session.flushDeferred()
         zoomed.pencil([InkGestureSynthesizer.polyline(hatch)])
         #expect(zoomed.drawing.strokes.isEmpty, "zoomed in 4x it is a hard scratch-out on screen")
+    }
+
+    // Seen on the iPad at 4.69x: loops scratched over one small letter took 4 to 6 strokes, the letters beside it too.
+    // The same letters and loops at the fit zoom, written 4.69 times larger on the page, already erased only the "b".
+    @Test(arguments: [(scale: 4.69, xHeight: 8.0), (scale: 1, xHeight: 37.5)])
+    func smallLoopsZoomedInEraseOnlyTheLetterUnderThem(_ zoom: (scale: CGFloat, xHeight: CGFloat)) async throws {
+        let harness = GestureHarness()
+        harness.session.environment.gestureScale = { zoom.scale }
+        let word = InkGestureSynthesizer.handwriting("abc", origin: CGPoint(x: 400, y: 600), style: InkGestureSynthesizer.Style(xHeight: zoom.xHeight))
+        harness.pencil(word)
+        harness.session.flushDeferred()
+        let letter = [word[1], word[2]].renderBounds
+        let loops = (0...120).map { index -> CGPoint in
+            let angle = CGFloat(index) / 40 * 2 * .pi
+            return CGPoint(x: letter.midX + CGFloat(index) * 0.01 * zoom.xHeight / 8 + cos(angle) * letter.width * 0.5,
+                           y: letter.midY + sin(angle) * letter.height * 0.5)
+        }
+        harness.pencil([InkGestureSynthesizer.polyline(loops, pointsPerSecond: 15 * zoom.xHeight)])
+        let remaining = Set(harness.drawing.strokes.map(\.id))
+        #expect(!remaining.contains(word[1].id) && !remaining.contains(word[2].id), "the b is scratched out")
+        #expect(remaining.contains(word[0].id), "the a beside it stays")
+        #expect(remaining.contains(word[3].id), "the c beside it stays")
     }
 
     @Test func smallDialZoomedInIsADial() async throws {
@@ -1251,83 +1567,6 @@ struct AreaSelectionTests {
     }
 }
 
-@MainActor
-final class GestureHarness {
-    let tools: InkToolState
-    let history = EditorHistoryController()
-    let session: InkGestureSession
-    let pageID = UUID()
-    var drawing = PKDrawing()
-    var paper = PaperStyle.blank
-    var now: TimeInterval = 1_000
-
-    init(recognizer: any InkGestureTextRecognizing = InkGestureTextRecognizer()) {
-        let suite = "EtchTests-\(UUID().uuidString)"
-        let defaults = UserDefaults(suiteName: suite)!
-        defaults.set(true, forKey: InkGestureTrace.enabledKey)
-        tools = InkToolState(defaults: defaults)
-        session = InkGestureSession(
-            tools: tools,
-            history: history,
-            recognizer: recognizer,
-            trace: InkGestureTrace(
-                defaults: defaults,
-                fileURL: FileManager.default.temporaryDirectory.appendingPathComponent("\(suite).jsonl")
-            )
-        )
-        session.environment = InkGestureSession.Environment(
-            drawing: { [unowned self] _ in drawing },
-            applyDrawing: { [unowned self] updated, _ in drawing = updated },
-            paper: { [unowned self] _ in paper },
-            setPaper: { [unowned self] updated, _ in paper = updated },
-            now: { [unowned self] in now }
-        )
-        session.remoteMathPause = .zero
-    }
-
-    func pencil(_ strokes: [PKStroke]) {
-        for stroke in strokes {
-            let before = drawing
-            let after = PKDrawing(strokes: before.strokes + [stroke])
-            drawing = after
-            session.strokeCommitted(pageID: pageID, before: before, after: after)
-        }
-    }
-
-    @discardableResult
-    func writeAndCircle(_ text: String, style: InkGestureSynthesizer.Style = .neat) async -> InkGestureActiveProposal? {
-        let strokes = InkGestureSynthesizer.handwriting(text, origin: CGPoint(x: 120, y: 200), style: style)
-        pencil(strokes)
-        session.flushDeferred()
-        pencil([InkGestureSynthesizer.loop(around: InkGestureSynthesizer.bounds(of: strokes))])
-        await waitForRecognition()
-        return session.proposal
-    }
-
-    func waitForRecognition() async {
-        for _ in 0..<200 where session.proposal?.isReading == true {
-            try? await Task.sleep(for: .milliseconds(25))
-        }
-    }
-
-    // Waits for an "=" to be offered, taps it, and waits for its answer or failure to show; returns at once if nothing
-    // is offered in time.
-    func askForAnswer(polls: Int = 160) async {
-        for _ in 0..<polls where session.proposal?.mathStage != .offered { try? await Task.sleep(for: .milliseconds(25)) }
-        guard session.proposal?.mathStage == .offered else { return }
-        await tapProposal()
-        for _ in 0..<polls where session.proposal?.mathStage == .working { try? await Task.sleep(for: .milliseconds(25)) }
-    }
-
-    func tapProposal() async {
-        guard let bounds = session.proposal?.proposal.bounds else {
-            Issue.record("no proposal to tap")
-            return
-        }
-        await session.fingerTap(pageID: pageID, point: CGPoint(x: bounds.midX, y: bounds.midY))
-    }
-}
-
 private extension InkGestureProposalKind {
     var isSemantic: Bool {
         if case .semantic = self { return true }
@@ -1335,13 +1574,71 @@ private extension InkGestureProposalKind {
     }
 }
 
-// Stands in for a slow PencilKit read so the timing paths can be tested deterministically.
-struct DelayedRecognizer: InkGestureTextRecognizing {
-    let text: String
-    let delay: Duration
+@MainActor
+final class FakeDictation: DictationListening {
+    var onEvent: (@MainActor (DictationEvent) -> Void)?
+    var stopped = false
+    // What was being said when it was stopped: handed over as SpeechDictation does, then the stop.
+    var speaking: String?
 
-    func recognizedText(drawing: PKDrawing, strokeIDs: Set<UUID>) async -> String? {
-        try? await Task.sleep(for: delay)
-        return text
+    func start(_ onEvent: @escaping @MainActor (DictationEvent) -> Void) async { self.onEvent = onEvent }
+    func stop() {
+        stopped = true
+        if let speaking { onEvent?(.phrase(speaking)) }
+        onEvent?(.stopped(reason: nil))
+        onEvent = nil
+    }
+    func send(_ event: DictationEvent) { onEvent?(event) }
+}
+
+// A loop around a word used to wait while PencilKit read it. The words are usually written just before, so they're
+// read while the writer pauses and a loop around exactly them takes that reading at once.
+@MainActor
+struct ReadAheadTests {
+    actor CountingRecognizer: InkGestureTextRecognizing {
+        private(set) var readAheads: [Set<UUID>] = []
+        func recognizedText(drawing: PKDrawing, strokeIDs: Set<UUID>) async -> String? { "red" }
+        func readAhead(drawing: PKDrawing, strokeIDs: Set<UUID>, vocabulary: [String], accepts: @Sendable (String) -> Bool) async {
+            readAheads.append(strokeIDs)
+        }
+    }
+
+    @Test func aLoopAroundWordsJustReadTakesThatReading() async {
+        let recognizer = InkGestureTextRecognizer(searchBudget: .seconds(5))
+        let word = InkGestureSynthesizer.handwriting("red", origin: CGPoint(x: 120, y: 200))
+        let other = InkGestureSynthesizer.handwriting("blue", origin: CGPoint(x: 120, y: 400))
+        let drawing = PKDrawing(strokes: word + other)
+        let ids = Set(word.map(\.id))
+        let accepts: @Sendable (String) -> Bool = { InkGestureSemanticParser.parse($0) != nil }
+        await recognizer.readAhead(drawing: drawing, strokeIDs: ids, vocabulary: InkGestureSemanticParser.searchVocabulary, accepts: accepts)
+        #expect(await recognizer.searchCount == 1)
+        let looped = await recognizer.readings(drawing: drawing, strokeIDs: ids, vocabulary: InkGestureSemanticParser.searchVocabulary, accepts: accepts)
+        #expect(await recognizer.searchCount == 1, "taken from the read-ahead")
+        #expect(InkGestureSemanticParser.choose(from: looped) == "red")
+        _ = await recognizer.readings(drawing: drawing, strokeIDs: Set(other.map(\.id)), vocabulary: InkGestureSemanticParser.searchVocabulary, accepts: accepts)
+        #expect(await recognizer.searchCount == 2, "other strokes are read as usual")
+    }
+
+    @Test func aPauseAfterWritingReadsTheWordsAndAGestureEndsTheRun() async throws {
+        let recognizer = CountingRecognizer()
+        let harness = GestureHarness(recognizer: recognizer)
+        let word = InkGestureSynthesizer.handwriting("red", origin: CGPoint(x: 120, y: 200))
+        harness.pencil(word)
+        for _ in 0..<40 where await recognizer.readAheads.isEmpty { try await Task.sleep(for: .milliseconds(25)) }
+        #expect(await recognizer.readAheads == [Set(word.map(\.id))])
+
+        harness.session.flushDeferred()
+        harness.pencil([InkGestureSynthesizer.loop(around: word.renderBounds)])
+        try await Task.sleep(for: .milliseconds(400))
+        #expect(await recognizer.readAheads.count == 1, "the loop isn't read as writing")
+        #expect(harness.session.writingRun.strokeIDs.isEmpty, "the next words start a run of their own")
+    }
+
+    @Test func aLongRunIsntReadAhead() async throws {
+        let recognizer = CountingRecognizer()
+        let harness = GestureHarness(recognizer: recognizer)
+        harness.pencil(InkGestureSynthesizer.handwriting("a long line of notes here", origin: CGPoint(x: 120, y: 200)))
+        try await Task.sleep(for: .milliseconds(400))
+        #expect(await recognizer.readAheads.isEmpty, "notes aren't read on every pause")
     }
 }

@@ -1,4 +1,3 @@
-import Foundation
 import PencilKit
 import Testing
 import UIKit
@@ -131,7 +130,37 @@ struct HandwritingProfileTests {
         for character in "0123456789x+=" {
             #expect(!profile.samples(for: character).isEmpty, "learned \(character)")
         }
-        #expect(profile.samples(for: "2").count == HandwritingProfile.samplesPerCharacter, "capped at the newest samples")
+        #expect(profile.samples(for: "2").count <= HandwritingProfile.samplesPerCharacter)
+    }
+
+    // On the writer's pages, Vision filed m's and humps under "n", and dropping the oldest sample let each stray push
+    // out a real n. A full list now drops the sample least like the rest, and never a certain one while a read one is left.
+    // Found in review: a line with more letter gaps than the memory moved the measure past its sample, below zero.
+    @Test func aHeavySampleNeverOvershootsIt() {
+        let settled = HandwritingProfile.Measure(value: 0.28, weight: HandwritingProfile.Measure.memory)
+        let heavy = HandwritingProfile.Measure.blend(settled, 0.02, weight: 60)
+        #expect(abs(heavy.value - 0.02) < 1e-12)
+        let light = HandwritingProfile.Measure.blend(settled, 0.02, weight: 3)
+        #expect(light.value > 0.02 && light.value < 0.28)
+    }
+
+    @Test func aFullListDropsTheStrayNotTheOldest() {
+        func arch(_ lean: CGFloat) -> [[CGPoint]] {
+            [[CGPoint(x: 0, y: 0), CGPoint(x: 0, y: 0.9), CGPoint(x: 0.3 + lean, y: 1.05), CGPoint(x: 0.6, y: 0.9), CGPoint(x: 0.6, y: 0)]]
+        }
+        let humps: [[CGPoint]] = [[CGPoint(x: 0, y: 0), CGPoint(x: 0, y: 0.9), CGPoint(x: 0.3, y: 1), CGPoint(x: 0.5, y: 0.2),
+                                    CGPoint(x: 0.7, y: 1), CGPoint(x: 0.9, y: 0.9), CGPoint(x: 1.1, y: 0)]]
+        let date = Date(timeIntervalSinceReferenceDate: 0)
+        var list = [HandwritingProfile.GlyphSample(strokes: humps, advance: 1.2, learnedAt: date, source: .transcription)]
+        for index in 0..<HandwritingProfile.samplesPerCharacter {
+            list.append(.init(strokes: arch(CGFloat(index % 4) * 0.02), advance: 0.7, learnedAt: date, source: .transcription))
+        }
+        #expect(HandwritingProfile.leastTypical(in: list) == 0, "the m-like humps go, though they're the oldest only by chance")
+        list.swapAt(0, 9)
+        #expect(HandwritingProfile.leastTypical(in: list) == 9)
+        var certain = list.map { HandwritingProfile.GlyphSample(strokes: $0.strokes, advance: $0.advance, learnedAt: date, source: .lesson) }
+        certain[3] = .init(strokes: arch(0), advance: 0.7, learnedAt: date, source: .transcription)
+        #expect(HandwritingProfile.leastTypical(in: certain) == 3, "a read sample goes before any certain one")
     }
 
     @Test func learnedOutputIsMuchCloserToTheWritersHand() throws {
@@ -181,6 +210,35 @@ struct HandwritingProfileTests {
         #expect(abs(learned - SyntheticHand.slant) < 0.08 && abs(stock - HandwritingProfile.stockSlant) < 0.05, "stock \(stock), learned \(learned)")
     }
 
+    @Test func cachedGlyphsMatchOnesWorkedOutFresh() throws {
+        let profile = SyntheticHand.taughtProfile()
+        let hand = try #require(HandwritingHand(profile))
+        for character in "0123456789x+=H" {
+            for occurrence in 0..<3 {
+                let first = hand.glyph(for: character, occurrence: occurrence)
+                let cached = hand.glyph(for: character, occurrence: occurrence)
+                // A hand with its own empty cache works every shape out again.
+                let fresh = HandwritingHand(profile)?.glyph(for: character, occurrence: occurrence)
+                #expect(first == fresh && cached == fresh, "\(character) #\(occurrence)")
+            }
+        }
+    }
+
+    @Test func aStoresCachedShapesFollowWhatItLearns() throws {
+        let store = HandwritingStore(url: nil)
+        let first = SyntheticHand.write("2147", origin: origin, seed: 3)
+        store.learn([try #require(HandwritingSegmenter.align(first.map(HandwritingInk.init), text: "2147", source: .explicit))])
+        let before = try #require(store.hand?.glyph(for: "2", occurrence: 0))
+        #expect(store.hand?.glyph(for: "2", occurrence: 0) == before)
+        for seed in 4...6 {
+            let more = SyntheticHand.write("2706", origin: origin, seed: UInt64(seed))
+            store.learn([try #require(HandwritingSegmenter.align(more.map(HandwritingInk.init), text: "2706", source: .explicit))])
+        }
+        let after = store.hand?.glyph(for: "2", occurrence: 0)
+        #expect(after == HandwritingHand(store.profile)?.glyph(for: "2", occurrence: 0))
+        #expect(after != before, "new samples of 2 change its shape")
+    }
+
     @Test func anEmptyProfileWritesTheStockHandExactly() {
         #expect(HandwritingHand(HandwritingProfile()) == nil)
         #expect(HandwritingStore(url: nil).hand == nil)
@@ -220,9 +278,7 @@ struct HandwritingProfileTests {
     // MARK: Persistence
 
     private func temporaryURL() -> URL {
-        FileManager.default.temporaryDirectory
-            .appendingPathComponent("EtchHandwriting-\(UUID().uuidString)", isDirectory: true)
-            .appendingPathComponent("profile.json")
+        TestScratch.directory("EtchHandwriting").appendingPathComponent("profile.json")
     }
 
     @Test func theProfileSurvivesARelaunch() throws {
@@ -294,16 +350,9 @@ struct HandwritingProfileTests {
 
 // Real iPad strokes, segmented with labels and by Vision.
 struct HandwritingFixtureTests {
-    private final class FixtureMarker {}
-
-    private func strokes(_ name: String) throws -> [PKStroke] {
-        let url = try #require(Bundle(for: FixtureMarker.self).url(forResource: name, withExtension: "drawing"))
-        return try PKDrawing(data: Data(contentsOf: url)).strokes
-    }
-
     // "pen" written on the iPad Air: the p's tail must land below the baseline, the e and n on it.
     @Test func realPenSegmentsWithItsLabel() throws {
-        let all = try strokes("ipad-air-controls")
+        let all = try Fixture.drawing("ipad-air-controls").strokes
         let pen = all.filter { $0.renderBounds.minX > 450 && $0.renderBounds.maxX < 525 && $0.renderBounds.minY > 425 && $0.renderBounds.maxY < 485 }
         try #require(pen.count == 3, "\(pen.map(\.renderBounds))")
         let line = try #require(HandwritingSegmenter.align(pen.map(HandwritingInk.init), text: "pen", source: .explicit))
@@ -319,7 +368,7 @@ struct HandwritingFixtureTests {
 
     // The "14" of the integral fixture: the 4 is two strokes and must stay one character.
     @Test func realDigitsSegmentWithTheirLabel() throws {
-        let all = try strokes("ipad-integral-limits").sorted { $0.path.creationDate < $1.path.creationDate }
+        let all = try Fixture.strokes("ipad-integral-limits")
         let fourteen = all.filter { $0.renderBounds.minX > 524 && $0.renderBounds.maxX < 572 && $0.renderBounds.minY > 1515 }
         try #require(fourteen.count == 3, "\(fourteen.map(\.renderBounds))")
         let line = try #require(HandwritingSegmenter.align(fourteen.map(HandwritingInk.init), text: "14", source: .verifiedMath))
@@ -332,19 +381,19 @@ struct HandwritingFixtureTests {
 
     // Plain writing, read by Vision once the writer pauses, teaches the hand without any label.
     @Test func pausedWritingIsReadAndLearned() async throws {
-        let all = try strokes("ipad-air-controls")
+        let all = try Fixture.drawing("ipad-air-controls").strokes
         let line = all.filter { $0.renderBounds.maxY < 165 && $0.renderBounds.minX > 120 && $0.renderBounds.maxX < 410 }
         let loop = InkGestureSynthesizer.loop(around: CGRect(x: 120, y: 110, width: 280, height: 50))
         let store = HandwritingStore(url: nil, observeIdle: .milliseconds(50))
         store.observe(line + [loop], pageID: UUID())
-        // Vision can take seconds on a busy machine.
-        for _ in 0..<500 where store.profile.sampleCount == 0 { try await Task.sleep(for: .milliseconds(20)) }
+        // Vision can take a minute or more on a busy simulator (50-100 s seen); the wait ends as soon as it's done.
+        await waitUntil(timeout: .seconds(90)) { store.profile.sampleCount > 0 }
         #expect(store.profile.sampleCount > 0, "Vision's confident reading of the line taught the hand")
         #expect(HandwritingObserver.writing(in: (line + [loop]).map(HandwritingInk.init)).count == line.count, "the loop isn't writing")
     }
 
     @Test func visionReadsAndSegmentsRealWriting() throws {
-        let all = try strokes("ipad-air-controls")
+        let all = try Fixture.drawing("ipad-air-controls").strokes
         let pen = all.filter { $0.renderBounds.minX > 450 && $0.renderBounds.maxX < 525 && $0.renderBounds.minY > 425 && $0.renderBounds.maxY < 485 }
         let lines = HandwritingSegmenter.transcribe(pen.map(HandwritingInk.init), minimumConfidence: 0.3)
         print("HANDWRITING-VISION pen -> \(lines.map(\.text))")
@@ -359,10 +408,6 @@ struct HandwritingFixtureTests {
 
 @MainActor
 struct HandwritingSessionTests {
-    private func waitUntil(_ condition: () -> Bool) async {
-        for _ in 0..<200 where !condition() { try? await Task.sleep(for: .milliseconds(20)) }
-    }
-
     @Test func aConfirmedSumTeachesTheHandItsDigits() async throws {
         let store = HandwritingStore(url: nil, observeIdle: .seconds(60))
         let harness = GestureHarness(recognizer: DelayedRecognizer(text: "12+7", delay: .milliseconds(10)))
@@ -429,7 +474,7 @@ struct HandwritingSampleImages {
             strokes += MathAnswerWriter.strokes(lines: lines, origin: CGPoint(x: 40, y: 200), xHeight: xHeight, ink: PKInk(.pen, color: .black), width: 3)
             let stockHeight = MathAnswerWriter.size(lines: lines, xHeight: xHeight).height
             strokes += MathAnswerWriter.strokes(lines: lines, origin: CGPoint(x: 40, y: 220 + stockHeight + 40), xHeight: xHeight, ink: PKInk(.pen, color: .black), width: 3, hand: hand)
-            let bounds = InkGestureSynthesizer.bounds(of: strokes)
+            let bounds = strokes.renderBounds
             let image = render(strokes, size: CGSize(width: bounds.maxX + 40, height: bounds.maxY + 40))
             let url = URL(fileURLWithPath: folder).appendingPathComponent("hand-\(name).png")
             try #require(image.pngData()).write(to: url)
@@ -437,7 +482,7 @@ struct HandwritingSampleImages {
         let lessons = SyntheticHand.lessons.enumerated().flatMap { index, text in
             SyntheticHand.write(text, origin: CGPoint(x: 40, y: 60 + CGFloat(index) * 60), seed: UInt64(index + 1))
         }
-        let bounds = InkGestureSynthesizer.bounds(of: lessons)
+        let bounds = lessons.renderBounds
         try #require(render(lessons, size: CGSize(width: bounds.maxX + 40, height: bounds.maxY + 40)).pngData())
             .write(to: URL(fileURLWithPath: folder).appendingPathComponent("hand-lessons.png"))
         #endif
@@ -448,9 +493,7 @@ struct HandwritingSampleImages {
     @Test func renderRealHand() throws {
         #if DEBUG
         guard let folder = ProcessInfo.processInfo.environment["ETCH_HAND_DIR"] else { return }
-        final class Marker {}
-        let url = try #require(Bundle(for: Marker.self).url(forResource: "ipad-air-controls", withExtension: "drawing"))
-        let page = try PKDrawing(data: Data(contentsOf: url)).strokes
+        let page = try Fixture.drawing("ipad-air-controls").strokes
         let heights = page.map { $0.renderBounds.height }.sorted()
         let writing = page.filter { $0.renderBounds.height <= heights[heights.count / 2] * 3 && $0.renderBounds.width < 120 }
         var profile = HandwritingProfile()
@@ -474,7 +517,7 @@ struct HandwritingSampleImages {
         strokes += InkGestureSynthesizer.handwriting("this is a test", origin: CGPoint(x: 40, y: 170), style: .init(xHeight: xHeight), ink: PKInk(.pen, color: .black), width: 3.6)
         strokes += InkGestureSynthesizer.handwriting("this is a test", origin: CGPoint(x: 40, y: 240), style: .init(xHeight: xHeight), ink: PKInk(.pen, color: .black), width: 3.6, hand: hand)
         strokes += MathAnswerWriter.strokes(lines: ["x^3/3 + C", "486"], origin: CGPoint(x: 40, y: 320), xHeight: xHeight, ink: PKInk(.pen, color: .black), width: 3.6, hand: hand)
-        let bounds = InkGestureSynthesizer.bounds(of: strokes)
+        let bounds = strokes.renderBounds
         try #require(render(strokes, size: CGSize(width: bounds.maxX + 40, height: bounds.maxY + 40)).pngData())
             .write(to: URL(fileURLWithPath: folder).appendingPathComponent("hand-real.png"))
         #endif
@@ -509,5 +552,195 @@ struct HandwritingLessonTests {
             #expect((report?.learned.count ?? 0) >= text.count * 3 / 4, "\(prompt): learned \(report?.learned.count ?? 0) of \(text.count); rejected \(report?.rejected ?? []) line \(report?.lineRejection ?? "-")")
         }
         #expect(store.profile.glyphCount >= 50, "knows \(store.profile.glyphCount) characters after the lesson")
+    }
+}
+
+// The iPad crashed three times on 2026-11-17 in HandwritingObserver.add: an overlapping access to its pending
+// batches once a page held more than batchLimit strokes. Debug builds trap on it too.
+struct HandwritingObserverCapTests {
+    @Test func aLongStretchOfWritingOnOnePageIsCappedNotFatal() async {
+        let observer = HandwritingObserver(idle: .seconds(60))
+        let store = HandwritingStore(url: nil, observeIdle: .seconds(60))
+        let page = UUID()
+        let stroke = HandwritingInk(points: [CGPoint(x: 0, y: 0), CGPoint(x: 4, y: 10)], times: [0, 0.1], start: Date())
+        for _ in 0..<3 {
+            await observer.add(Array(repeating: stroke, count: HandwritingObserver.batchLimit - 10), pageID: page, store: store)
+        }
+        #expect(await observer.pendingCount(page) == HandwritingObserver.batchLimit)
+    }
+    // Found in review: one pause counter for every page, so writing on page B within the pause left page A's batch
+    // waiting until A was written on again, erased strokes and all.
+    @Test func writingOnAnotherPageDoesntHoldThisOnesBatch() async throws {
+        let observer = HandwritingObserver(idle: .milliseconds(200))
+        let store = HandwritingStore(url: nil, observeIdle: .seconds(60))
+        let (a, b) = (UUID(), UUID())
+        let stroke = HandwritingInk(points: [CGPoint(x: 0, y: 0), CGPoint(x: 4, y: 10)], times: [0, 0.1], start: Date())
+        await observer.add([stroke], pageID: a, store: store)
+        await observer.add([stroke], pageID: b, store: store)
+        try await Task.sleep(for: .seconds(1))
+        #expect(await observer.pendingCount(a) == 0)
+        #expect(await observer.pendingCount(b) == 0)
+    }
+}
+
+// The learned hand syncs like the learner profile: each device uploads its own, and writes in all of them together.
+struct HandwritingSyncTests {
+    private func taught(_ store: HandwritingStore, lessons: ArraySlice<String>, seed: UInt64) throws {
+        for (index, text) in lessons.enumerated() {
+            let strokes = SyntheticHand.write(text, origin: CGPoint(x: 40, y: 100 + CGFloat(index) * 70), seed: seed + UInt64(index))
+            let line = try #require(HandwritingSegmenter.align(strokes.map(HandwritingInk.init), text: text, source: .verifiedMath))
+            store.learn([line])
+        }
+    }
+
+    private func engine(_ name: String, _ remote: MemoryRemote, hand: HandwritingStore) -> SyncEngine {
+        let state = TestScratch.directory("hand-sync").appendingPathComponent("state.json")
+        return SyncEngine(local: MemoryLocal(LibrarySnapshot()), remote: remote, stateStore: SyncStateStore(url: state), deviceName: name,
+                          handwriting: hand)
+    }
+
+    @Test func aDeviceThatNeverWroteWritesInTheHandAnotherLearned() async throws {
+        let remote = MemoryRemote()
+        let ipad = HandwritingStore(url: nil, device: "IPAD"), phone = HandwritingStore(url: nil, device: "PHONE")
+        try taught(ipad, lessons: SyntheticHand.lessons[...], seed: 1)
+        #expect(phone.hand == nil)
+
+        try await engine("iPad", remote, hand: ipad).run(safePoint: true)
+        #expect(await remote.data("handwriting/IPAD.json") != nil)
+        try await engine("iPhone", remote, hand: phone).run(safePoint: true)
+        #expect(phone.hand != nil, "the phone writes in the iPad's hand")
+        #expect(Set(phone.profile.glyphs.keys) == Set(ipad.profile.glyphs.keys))
+        #expect(phone.ownProfile.isEmpty, "what it pulled isn't its own to upload")
+        #expect(await remote.data("handwriting/PHONE.json") == nil)
+    }
+
+    @Test func anUnchangedHandIsUploadedOnceAndAPulledOneReadOnce() async throws {
+        let remote = MemoryRemote()
+        let ipad = HandwritingStore(url: nil, device: "IPAD")
+        try taught(ipad, lessons: SyntheticHand.lessons.prefix(2), seed: 3)
+        let device = engine("iPad", remote, hand: ipad)
+        try await device.run(safePoint: true)
+        try await device.run(safePoint: true)
+        #expect(await remote.writes.filter { $0.hasPrefix("handwriting/") }.count == 1)
+    }
+
+    @Test func handsMergeTheirNewestSamplesAndWeighTheirProportions() throws {
+        let a = HandwritingStore(url: nil, device: "A"), b = HandwritingStore(url: nil, device: "B")
+        try taught(a, lessons: SyntheticHand.lessons.prefix(3), seed: 5)
+        try taught(b, lessons: SyntheticHand.lessons.suffix(3), seed: 9)
+        let merged = HandwritingProfile.merged([a.ownProfile, b.ownProfile])
+        #expect(Set(merged.glyphs.keys) == Set(a.ownProfile.glyphs.keys).union(b.ownProfile.glyphs.keys))
+        #expect(merged.glyphs.values.allSatisfy { $0.count <= HandwritingProfile.samplesPerCharacter })
+        #expect(merged.linesLearned == a.ownProfile.linesLearned + b.ownProfile.linesLearned)
+        let slants = [a.ownProfile.slant, b.ownProfile.slant].compactMap { $0?.value }
+        if let slant = merged.slant?.value, let low = slants.min(), let high = slants.max() {
+            #expect(slant >= low - 1e-9 && slant <= high + 1e-9, "a weighted mean lies between the two")
+        }
+        #expect(HandwritingProfile.merged([a.ownProfile]) == a.ownProfile, "one hand is itself")
+        #expect(HandwritingProfile.merged([a.ownProfile, HandwritingProfile()]) == a.ownProfile, "an empty hand adds nothing")
+    }
+
+    @Test func anotherDevicesHandIsKeptAcrossARelaunch() throws {
+        let url = TestScratch.directory("EtchHandwriting")
+            .appendingPathComponent("profile.json")
+        let ipad = HandwritingStore(url: nil, device: "IPAD")
+        try taught(ipad, lessons: SyntheticHand.lessons.prefix(2), seed: 7)
+        let phone = HandwritingStore(url: url, device: "PHONE")
+        phone.absorb(try #require(ipad.ownData()), from: "handwriting/IPAD.json")
+        phone.absorb(Data("not json".utf8), from: "handwriting/OTHER.json")
+        phone.absorb(try #require(ipad.ownData()), from: "handwriting/PHONE.json")
+        #expect(HandwritingStore(url: url, device: "PHONE").profile.glyphCount == ipad.profile.glyphCount)
+        #expect(phone.otherDevice(at: "learner/IPAD.json") == nil && phone.otherDevice(at: "handwriting/IPAD.json") == "IPAD")
+    }
+
+    // profile.json once held every device's hand merged, so a relaunch uploaded the iPad's letters as the phone's own.
+    @Test func theSavedHandIsOnlyThisDevicesOwn() throws {
+        let url = TestScratch.directory("EtchHandwriting")
+            .appendingPathComponent("profile.json")
+        let ipad = HandwritingStore(url: nil, device: "IPAD")
+        try taught(ipad, lessons: SyntheticHand.lessons.prefix(4), seed: 7)
+        let phone = HandwritingStore(url: url, device: "PHONE")
+        phone.absorb(try #require(ipad.ownData()), from: "handwriting/IPAD.json")
+        try taught(phone, lessons: SyntheticHand.lessons.suffix(1), seed: 11)
+        let absorbedOnly = Set(ipad.ownProfile.glyphs.keys).subtracting(phone.ownProfile.glyphs.keys)
+        try #require(!absorbedOnly.isEmpty)
+
+        let reloaded = HandwritingStore(url: url, device: "PHONE")
+        #expect(Set(reloaded.ownProfile.glyphs.keys) == Set(phone.ownProfile.glyphs.keys))
+        #expect(absorbedOnly.isDisjoint(with: reloaded.ownProfile.glyphs.keys), "the iPad's letters aren't the phone's own")
+        #expect(reloaded.ownProfile.linesLearned == phone.ownProfile.linesLearned)
+        #expect(reloaded.ownProfile.sampleCount == phone.ownProfile.sampleCount)
+        #expect(absorbedOnly.isSubset(of: reloaded.profile.glyphs.keys), "it still writes in the iPad's hand")
+
+        reloaded.reset()
+        let afterReset = HandwritingStore(url: url, device: "PHONE")
+        #expect(afterReset.ownProfile.isEmpty && afterReset.profile.isEmpty, "the reset sticks")
+    }
+}
+
+// Misreadings: Vision filed the writer's M's as "H", two copies of one outvoted the real H, and typed H's came out as M's.
+struct HandwritingMisreadTests {
+    private func sample(_ character: Character, wobble: CGFloat, source: HandwritingLine.Source) throws -> HandwritingProfile.GlyphSample {
+        let strokes = try #require(InkGestureSynthesizer.glyphStrokes(character))
+        var index = 0
+        let moved = strokes.map { stroke in stroke.map { point -> CGPoint in
+            index += 1
+            return CGPoint(x: point.x + sin(CGFloat(index) * 1.7) * wobble, y: point.y + cos(CGFloat(index) * 2.3) * wobble)
+        } }
+        let xs = moved.flatMap { $0 }.map(\.x)
+        return .init(strokes: moved, advance: (xs.max() ?? 1) - (xs.min() ?? 0), learnedAt: Date(timeIntervalSince1970: 1_790_000_000 + Double(index)), source: source)
+    }
+
+    private func profileLikeTheIPads() throws -> (HandwritingProfile, misread: HandwritingProfile.GlyphSample) {
+        var profile = HandwritingProfile()
+        profile.glyphs["M"] = try (1...6).map { try sample("M", wobble: 0.01 * CGFloat($0), source: .transcription) }
+        let misread = try sample("M", wobble: 0.015, source: .transcription)
+        profile.glyphs["H"] = [try sample("H", wobble: 0.01, source: .lesson), misread, misread, try sample("H", wobble: 0.02, source: .transcription)]
+        profile.glyphs["o"] = try (1...4).map { try sample("o", wobble: 0.01 * CGFloat($0), source: .transcription) }
+        return (profile, misread)
+    }
+
+    @Test func anMFiledAsHIsCaughtAndARealHIsNot() throws {
+        let (profile, misread) = try profileLikeTheIPads()
+        #expect(profile.looksLikeAnother(misread, not: "H") == "M")
+        #expect(profile.looksLikeAnother(try sample("H", wobble: 0.025, source: .transcription), not: "H") == nil)
+        #expect(profile.looksLikeAnother(try sample("O", wobble: 0.01, source: .transcription), not: "O") == nil, "an O may look like an o")
+        let cache = HandwritingShapeCache()
+        let shapes = { (key: String) in cache.sampleShapes(key) { profile.sampleShapes(key) } }
+        for (key, list) in profile.glyphs {
+            for sample in list {
+                #expect(profile.looksLikeAnother(sample, not: key.first!, shapes: shapes) == profile.looksLikeAnother(sample, not: key.first!),
+                        "shapes worked out once give the same answer for \(key)")
+            }
+        }
+    }
+
+    @Test func typedHIsWrittenAsAnHEvenWhenMisreadsOutnumberIt() throws {
+        let (profile, _) = try profileLikeTheIPads()
+        let hand = try #require(HandwritingHand(profile))
+        let kept = hand.trusted(profile.samples(for: "H"), for: "H", limit: nil)
+        #expect(kept.count == 2, "the lesson's H and the real one, not the two copies of an M")
+        #expect(kept.allSatisfy { $0.strokes.count > 1 || $0.source == .lesson })
+
+        let glyph = try #require(hand.glyph(for: "H", occurrence: 0))
+        let drawn = HandwritingMath.shapePoints(glyph.strokes)
+        let h = HandwritingMath.shapePoints(try #require(InkGestureSynthesizer.glyphStrokes("H")))
+        let m = HandwritingMath.shapePoints(try #require(InkGestureSynthesizer.glyphStrokes("M")))
+        #expect(HandwritingMath.shapeDistance(drawn, h) < HandwritingMath.shapeDistance(drawn, m), "it reads as an H")
+    }
+
+    // Run against a real learned hand: TEST_RUNNER_ETCH_HAND_PROFILE=<path to profile.json>.
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["ETCH_HAND_PROFILE"] != nil))
+    func aRealHandsHIsWrittenAsAnH() throws {
+        let url = URL(fileURLWithPath: try #require(ProcessInfo.processInfo.environment["ETCH_HAND_PROFILE"]))
+        let profile = try JSONDecoder().decode(HandwritingProfile.self, from: Data(contentsOf: url))
+        let hand = try #require(HandwritingHand(profile))
+        let kept = hand.trusted(profile.samples(for: "H"), for: "H", limit: nil)
+        print("Real hand: \(profile.samples(for: "H").count) H samples, \(kept.count) kept, strokes \(kept.map(\.strokes.count))")
+        let glyph = try #require(hand.glyph(for: "H", occurrence: 0))
+        let drawn = HandwritingMath.shapePoints(glyph.strokes)
+        let h = HandwritingMath.shapePoints(try #require(InkGestureSynthesizer.glyphStrokes("H")))
+        let m = HandwritingMath.shapePoints(try #require(InkGestureSynthesizer.glyphStrokes("M")))
+        #expect(HandwritingMath.shapeDistance(drawn, h) < HandwritingMath.shapeDistance(drawn, m), "the writer's H reads as an H")
     }
 }

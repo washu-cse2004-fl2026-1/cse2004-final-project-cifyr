@@ -23,6 +23,8 @@ struct MathReading: Codable, Equatable, Sendable {
         case differentialEquation = "differential_equation"
         case limit
         case other
+        // A question in words ("half-life of carbon-14?"), answered in display_lines; nothing for the device to check.
+        case question
     }
 
     // Vectors are 1xn (or nx1) matrices. scale takes the number as a 1x1 matrix first; power takes the whole-number
@@ -37,7 +39,17 @@ struct MathReading: Codable, Equatable, Sendable {
         let right: String
     }
 
+    // One line of worked steps: the math as it's written under the problem, and the rule that gets there ("power
+    // rule"), empty when the line needs no reason.
+    struct Step: Codable, Equatable, Sendable {
+        let math: String
+        let why: String
+    }
+
     struct Answer: Codable, Equatable, Sendable {
+        // The steps from the problem to the answer, for a writer still learning what they take; nil or empty when the
+        // problem is routine for them.
+        var work: [Step]? = nil
         // How to write the answer in the notebook, one entry per line ("x = 2", "x = -3"; "[19 22]", "[43 50]").
         let displayLines: [String]
         // Solve: every solution; arithmetic, evaluate and definite integrals: the single value. Calculator syntax.
@@ -48,39 +60,67 @@ struct MathReading: Codable, Equatable, Sendable {
         let matrix: [[String]]?
 
         enum CodingKeys: String, CodingKey {
-            case displayLines = "display_lines", values, expression, matrix
+            case work, displayLines = "display_lines", values, expression, matrix
+        }
+
+        init(displayLines: [String], values: [String], expression: String?, matrix: [[String]]?, work: [Step]? = nil) {
+            self.work = work
+            self.displayLines = displayLines
+            self.values = values
+            self.expression = expression
+            self.matrix = matrix
+        }
+
+        // The local model's compact replies leave out keys it has nothing for.
+        init(from decoder: Decoder) throws {
+            let container = try decoder.container(keyedBy: CodingKeys.self)
+            work = try container.decodeIfPresent([Step].self, forKey: .work)
+            displayLines = try container.decode([String].self, forKey: .displayLines)
+            values = try container.decodeIfPresent([String].self, forKey: .values) ?? []
+            expression = try container.decodeIfPresent(String.self, forKey: .expression)
+            matrix = try container.decodeIfPresent([[String]].self, forKey: .matrix)
         }
     }
 
     // False when the image isn't a math problem Claude could read with confidence.
-    let readable: Bool
-    let kind: Kind
+    var readable: Bool
+    var kind: Kind
     // The problem as read, for the log and the proposal label.
-    let latex: String
+    var latex: String
     // The variable solved for or differentiated/integrated with respect to ("x").
-    let variable: String?
+    var variable: String?
     // System: the unknowns, in the order values and display lines follow ("x", "y"). Optional in the JSON so older
     // replies and readers that leave it out still decode.
     var variables: [String]? = nil
     // Arithmetic, evaluate, derivative, integrals, simplify, limit: the expression in calculator syntax.
-    let expression: String?
-    let equation: Equation?
+    var expression: String?
+    var equation: Equation?
     // System: every equation, each as written.
     var equations: [Equation]? = nil
-    let lower: String?
-    let upper: String?
-    let matrixOperation: MatrixOperation?
+    var lower: String?
+    var upper: String?
+    var matrixOperation: MatrixOperation?
     // Operands in order, each a matrix of calculator-syntax entries.
-    let matrices: [[[String]]]?
-    let answer: Answer?
+    var matrices: [[[String]]]?
+    var answer: Answer?
+    // The named techniques the solution uses ("chain rule", "u-substitution"), lowercase; how the iPad learns what the
+    // writer has met. Optional so older replies decode.
+    var skills: [String]? = nil
 
     enum CodingKeys: String, CodingKey {
         case readable, kind, latex, variable, variables, expression, equation, equations, lower, upper
-        case matrixOperation = "matrix_operation", matrices, answer
+        case matrixOperation = "matrix_operation", matrices, answer, skills
     }
 }
 
 extension MathReading {
+    // A plain sum the device worked out itself, `latex` as its recognizer read it.
+    static func arithmetic(latex: String, sum: InkMath.Solution) -> MathReading {
+        MathReading(readable: true, kind: .arithmetic, latex: latex, variable: nil, expression: sum.expression, equation: nil,
+                    lower: nil, upper: nil, matrixOperation: nil, matrices: nil,
+                    answer: Answer(displayLines: [sum.answer], values: [sum.answer], expression: nil, matrix: nil))
+    }
+
     // The problem as the reader understood it, in the calculator syntax the writer reads easily: "∫ 14a da",
     // "∫(0→1) x^2 dx", "d/dx sin(2x)", "2x + 3 = 7". Nil when the reading doesn't say enough.
     var plainProblem: String? {
@@ -118,7 +158,7 @@ extension MathReading {
             case .cross: return "cross product"
             case nil: return nil
             }
-        case .other: return nil
+        case .other, .question: return nil
         }
     }
 }

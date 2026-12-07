@@ -1,26 +1,9 @@
-import CoreGraphics
-import Foundation
 import OSLog
 import PencilKit
 
-// How Etch learns to write like the writer.
-//
-// Options weighed: a Graves-style RNN (mixture-density LSTM primed on the writer's strokes) or a diffusion model
-// (DiffusionPen, WordStylist) imitate a hand best, but need a trained network of several MB, a training set, and
-// enough compute to sample point by point; none of that fits a notebook app that has to answer in milliseconds
-// without shipping a model. Template harvesting, as in "My Text in Your Handwriting" (Haines et al., 2016), works
-// with no training: segment the writer's ink into labeled characters, keep a few samples of each, and lay out new
-// text from those samples with the writer's measured slant, spacing and baseline. It's cheap, explainable and
-// improves with every labeled sample, so that's what this does:
-//
-// - Samples come from lines whose text is known: a math reading the writer confirmed by tapping its answer, or a
-//   Vision transcription read with high confidence. HandwritingSegmenter splits each line into characters.
-// - Each character is normalized into the synthesizer's units (y up from the baseline, unit = digit height / 1.4,
-//   so a learned "4" drops into answer layouts sized by the writer's own digits) and deslanted.
-// - Global style (slant, digit-to-letter ratio, letter and word gaps, baseline wobble, pen width, pressure, speed)
-//   is a running mean that keeps adapting; characters keep their newest few samples.
-// - HandwritingHand writes from this: a learned sample when there is one (rotating, with small variation),
-//   otherwise the stock glyph resized and slanted like the writer's hand.
+// How Etch learns to write like the writer: template harvesting ("My Text in Your Handwriting", Haines et al. 2016)
+// rather than a trained model. Lines with known text are split into labeled characters in synthesizer units, and the
+// writer's slant, proportions and spacing are running means; HandwritingHand writes from these samples.
 
 private let profileLog = Logger(subsystem: "com.cadenwarren.etch", category: "handwriting")
 
@@ -67,6 +50,8 @@ struct HandwritingLine: Sendable {
         case verifiedMath
         case transcription
         case explicit
+        // Circled words whose reading the writer confirmed by tapping what it proposed ("red", "30 mph to km/h").
+        case confirmed
         // Copied from a prompt in the handwriting lesson: labels are certain, spacing is the lesson's, not the hand's.
         case lesson
     }
@@ -88,7 +73,9 @@ struct HandwritingLearnReport: Sendable, Equatable {
 
 struct HandwritingProfile: Codable, Equatable, Sendable {
     static let currentVersion = 1
-    static let samplesPerCharacter = 8
+    // Room for the writer's real letters to outnumber Vision's strays (an m's hump filed as "n", a 3 as "z"), which
+    // the consensus then sets aside; at 8 the newest stray pushed out a good sample.
+    static let samplesPerCharacter = 16
     static let strokesPerSample = 6
     static let pointsPerStroke = 40
     // The stock hand's proportions, which hold until the writer's are measured.
@@ -108,7 +95,8 @@ struct HandwritingProfile: Codable, Equatable, Sendable {
         static func blend(_ measure: Measure?, _ sample: Double, weight: Double = 1) -> Measure {
             guard var measure else { return Measure(value: sample, weight: min(weight, memory)) }
             measure.weight = min(measure.weight + weight, memory)
-            measure.value += (sample - measure.value) * weight / measure.weight
+            // A sample heavier than the memory replaces the value; past it the step would overshoot the sample.
+            measure.value += (sample - measure.value) * min(weight / measure.weight, 1)
             return measure
         }
     }
@@ -171,6 +159,18 @@ struct HandwritingProfile: Codable, Equatable, Sendable {
 
     var isEmpty: Bool { glyphs.isEmpty && slant == nil && digitRatio == nil && letterSpacing == nil }
     var sampleCount: Int { glyphs.values.reduce(0) { $0 + $1.count } }
+
+    // Which sample a full list drops: one read by Vision before one whose label was certain, and among those the one
+    // least like the rest (its median distance to the others is largest), so strays leave before the writer's letters.
+    static func leastTypical(in list: [GlyphSample]) -> Int {
+        let candidates = list.indices.filter { list[$0].source == .transcription }
+        guard !candidates.isEmpty else { return 0 }
+        let shapes = list.map { HandwritingMath.shapePoints($0.strokes) }
+        func typicality(_ index: Int) -> CGFloat {
+            HandwritingMath.median(shapes.indices.filter { $0 != index }.map { HandwritingMath.sampleDistance(shapes[index], shapes[$0]) }) ?? 0
+        }
+        return candidates.max { typicality($0) < typicality($1) } ?? candidates[0]
+    }
     // Distinct characters with at least one learned sample.
     var glyphCount: Int { glyphs.values.filter { !$0.isEmpty }.count }
 
@@ -263,10 +263,18 @@ struct HandwritingProfile: Codable, Equatable, Sendable {
             }
             let sample = GlyphSample(strokes: Array(strokes), advance: box.width + 2 * Self.sideBearing, learnedAt: now, source: line.source)
             var list = glyphs[String(letter.character)] ?? []
+            // The same letter read twice (a page read again) would count as two votes for whatever it is.
+            if list.contains(where: { $0.strokes == sample.strokes }) {
+                kept.append(index)
+                continue
+            }
+            if line.source == .transcription, let other = looksLikeAnother(sample, not: letter.character) {
+                report.rejected.append("\(letter.character) looked like \(other)")
+                continue
+            }
             list.append(sample)
-            // When full, a sample read by Vision makes room before one whose label was certain.
             while list.count > Self.samplesPerCharacter {
-                list.remove(at: list.firstIndex { $0.source == .transcription } ?? 0)
+                list.remove(at: Self.leastTypical(in: list))
             }
             glyphs[String(letter.character)] = list
             report.learned.append(letter.character)
@@ -522,4 +530,92 @@ enum HandwritingMath {
         }
         return points.indices.filter { keep[$0] }.map { points[$0] }
     }
+}
+
+extension HandwritingProfile {
+    // Several devices' hands as one: each letter keeps its newest samples from any device (up to the usual count), and
+    // each proportion is the mean weighted by how much each device has measured it.
+    static func merged(_ parts: [HandwritingProfile]) -> HandwritingProfile {
+        let parts = parts.filter { !$0.isEmpty }
+        guard parts.count > 1 else { return parts.first ?? HandwritingProfile() }
+        var result = HandwritingProfile()
+        var pooled: [String: [GlyphSample]] = [:]
+        for part in parts { for (character, samples) in part.glyphs { pooled[character, default: []] += samples } }
+        result.glyphs = pooled.mapValues { samples in
+            var seen = Set<String>()
+            let newest = samples.sorted { $0.learnedAt > $1.learnedAt }
+                .filter { seen.insert("\($0.learnedAt.timeIntervalSince1970)|\($0.advance)|\($0.strokes.count)").inserted }
+                .prefix(samplesPerCharacter)
+            return newest.sorted { $0.learnedAt < $1.learnedAt }
+        }
+        let measures: [WritableKeyPath<HandwritingProfile, Measure?>] = [
+            \.slant, \.digitRatio, \.letterSpacing, \.wordSpace, \.baselineWobble, \.strokeWidth, \.force, \.speed, \.strokeGap,
+        ]
+        for key in measures {
+            let found = parts.compactMap { $0[keyPath: key] }
+            let weight = found.reduce(0) { $0 + $1.weight }
+            guard !found.isEmpty else { continue }
+            result[keyPath: key] = weight > 0
+                ? Measure(value: found.reduce(0) { $0 + $1.value * $1.weight } / weight, weight: min(weight, Measure.memory))
+                : found[0]
+        }
+        result.linesLearned = parts.reduce(0) { $0 + $1.linesLearned }
+        result.updatedAt = parts.compactMap(\.updatedAt).max()
+        return result
+    }
+}
+
+extension HandwritingProfile {
+    // Characters that are the same shape in many hands; one is never taken as a misreading of the other.
+    static let lookalikes: [Set<Character>] = [Set("oO0"), Set("lI1|"), Set("sS5"), Set("zZ2"), Set("gq9")]
+
+    // A sample read from plain writing that looks more like another character the writer has written than like this
+    // one is a misreading: on Caden's iPad, M's filed as "H" outvoted the lesson's H and typed H's came out as M's.
+    // Measured against the lesson's samples when there are any, since those are labeled for certain. `shapes` gives a
+    // character's sample shapes in `glyphs` order, so a caller asking about many samples works each one out once.
+    func looksLikeAnother(_ sample: GlyphSample, not character: Character, shape: [CGPoint]? = nil,
+                          shapes: ((String) -> [[CGPoint]])? = nil) -> Character? {
+        let shapesOf = shapes ?? sampleShapes
+        let shape = shape ?? HandwritingMath.shapePoints(sample.strokes)
+        let list = samples(for: character)
+        let ownShapes = list.isEmpty ? [] : shapesOf(String(character))
+        let own = list.indices.filter { list[$0].strokes != sample.strokes }
+        let lessons = own.filter { list[$0].source == .lesson }
+        let reference = lessons.isEmpty ? own : lessons
+        let ownDistance: CGFloat
+        if let distance = HandwritingMath.median(reference.map { HandwritingMath.sampleDistance(shape, ownShapes[$0]) }) {
+            ownDistance = distance
+        } else if let stock = InkGestureSynthesizer.glyphStrokes(character) {
+            ownDistance = HandwritingMath.shapeDistance(shape, HandwritingMath.shapePoints(stock))
+        } else {
+            return nil
+        }
+        let group = Self.lookalikes.first { $0.contains(character) } ?? []
+        var closest: (Character, CGFloat)?
+        for (key, list) in glyphs {
+            guard let other = key.first, key.count == 1, other != character, other.lowercased() != character.lowercased(),
+                  !group.contains(other), list.count >= 3 else { continue }
+            guard let distance = HandwritingMath.median(shapesOf(key).map { HandwritingMath.sampleDistance(shape, $0) })
+            else { continue }
+            if distance < (closest?.1 ?? .infinity) { closest = (other, distance) }
+        }
+        guard let closest, closest.1 < ownDistance * Self.misreadMargin else { return nil }
+        return closest.0
+    }
+
+    // Each of a character's sample shapes, in `glyphs` order.
+    func sampleShapes(_ key: String) -> [[CGPoint]] {
+        (glyphs[key] ?? []).map { HandwritingMath.shapePoints($0.strokes) }
+    }
+
+    // A sample's comparison shape, from `shapes` when the profile holds that sample.
+    func shape(of sample: GlyphSample, as key: String, shapes: (String) -> [[CGPoint]]) -> [CGPoint] {
+        guard let index = glyphs[key]?.firstIndex(where: { $0.strokes == sample.strokes }) else {
+            return HandwritingMath.shapePoints(sample.strokes)
+        }
+        return shapes(key)[index]
+    }
+
+    // How much nearer another character must be: well inside, so a letter merely written loosely isn't thrown out.
+    static let misreadMargin: CGFloat = 0.7
 }

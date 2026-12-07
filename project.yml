@@ -7,7 +7,7 @@ options:
 settings:
   base:
     SWIFT_VERSION: "6.0"
-    TARGETED_DEVICE_FAMILY: "2"
+    TARGETED_DEVICE_FAMILY: "1,2"
     SUPPORTS_MACCATALYST: NO
     CODE_SIGN_STYLE: Automatic
     DEVELOPMENT_TEAM: ZRUFVD5GDT
@@ -21,33 +21,73 @@ targets:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.cadenwarren.etch
         PRODUCT_NAME: Etch
-        TARGETED_DEVICE_FAMILY: "2"
+        TARGETED_DEVICE_FAMILY: "1,2"
         INFOPLIST_KEY_CFBundleDisplayName: Etch
         INFOPLIST_KEY_UILaunchScreen_Generation: YES
         # The scene manifest lives in Config/Etch-Info.plist: one window only, since two editors on one notebook
         # overwrite each other's saves.
         INFOPLIST_KEY_UIApplicationSceneManifest_Generation: NO
         INFOPLIST_KEY_UIApplicationSupportsIndirectInputEvents: YES
+        # The iPhone reads and types in portrait; its pages fit the width.
+        INFOPLIST_KEY_UISupportedInterfaceOrientations_iPhone: "UIInterfaceOrientationPortrait"
         INFOPLIST_KEY_UISupportedInterfaceOrientations_iPad: "UIInterfaceOrientationPortrait UIInterfaceOrientationPortraitUpsideDown UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight"
         GENERATE_INFOPLIST_FILE: YES
-        # Registers Etch as a place to open PDFs from Safari and Files; merged with the generated keys.
+        # Registers Etch as a place to open PDFs and .etch notebooks (its exported type) from Safari and Files; merged
+        # with the generated keys.
         INFOPLIST_FILE: Config/Etch-Info.plist
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        # The iCloud Drive container for notebook sync (Etch/Sync). Device builds sign with it only once
+        # ETCH_ICLOUD_SIGNING is YES, which needs iCloud.com.cadenwarren.etch on the App ID first; until then the
+        # profile lacks iCloud, so the app signs without it and sync reports iCloud unavailable. Simulators need no
+        # profile and always carry it.
+        ETCH_ICLOUD_SIGNING: NO
+        ETCH_ICLOUD_ENTITLEMENTS_YES: Config/Etch.entitlements
+        ETCH_ICLOUD_ENTITLEMENTS_NO: ""
+        CODE_SIGN_ENTITLEMENTS: $(ETCH_ICLOUD_ENTITLEMENTS_$(ETCH_ICLOUD_SIGNING))
+        "CODE_SIGN_ENTITLEMENTS[sdk=iphonesimulator*]": Config/Etch.entitlements
+      configs:
+        # A plain `xcodebuild build` (how device installs are made) doesn't strip, which left 8.9 MB of symbols in the
+        # 16.7 MB binary; the dSYM keeps crash symbolication.
+        Release:
+          DEPLOYMENT_POSTPROCESSING: YES
+          STRIP_INSTALLED_PRODUCT: YES
+          STRIP_STYLE: all
+    # Unit tests only; the iPad UI tests take about 20 minutes and run from the EtchUI scheme.
     scheme:
       testTargets:
         - EtchTests
-        - EtchUITests
   EtchTests:
     type: bundle.unit-test
     platform: iOS
+    # Support and Fixtures are listed apart because EtchLiveTests shares them; a group can't sit in two parents.
     sources:
       - path: EtchTests
+        excludes:
+          - Support
+          - Fixtures
+      - path: EtchTests/Support
+      - path: EtchTests/Fixtures
     dependencies:
       - target: Etch
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.cadenwarren.etch.tests
-        TARGETED_DEVICE_FAMILY: "2"
+        TARGETED_DEVICE_FAMILY: "1,2"
+        GENERATE_INFOPLIST_FILE: YES
+  # Live readers, hand-run probes and benchmarks: env-gated or slow, so outside the Etch scheme (run from EtchLive).
+  EtchLiveTests:
+    type: bundle.unit-test
+    platform: iOS
+    sources:
+      - path: EtchLiveTests
+      - path: EtchTests/Support
+      - path: EtchTests/Fixtures
+    dependencies:
+      - target: Etch
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.cadenwarren.etch.live-tests
+        TARGETED_DEVICE_FAMILY: "1,2"
         GENERATE_INFOPLIST_FILE: YES
   EtchUITests:
     type: bundle.ui-testing
@@ -59,5 +99,24 @@ targets:
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.cadenwarren.etch.ui-tests
-        TARGETED_DEVICE_FAMILY: "2"
+        TARGETED_DEVICE_FAMILY: "1,2"
         GENERATE_INFOPLIST_FILE: YES
+schemes:
+  EtchUI:
+    build:
+      targets:
+        Etch: all
+        EtchUITests: [test]
+    test:
+      config: Debug
+      targets:
+        - EtchUITests
+  EtchLive:
+    build:
+      targets:
+        Etch: all
+        EtchLiveTests: [test]
+    test:
+      config: Debug
+      targets:
+        - EtchLiveTests

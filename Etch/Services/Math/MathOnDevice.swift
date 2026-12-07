@@ -5,26 +5,46 @@ import OSLog
 // the reading it does, and the reader's answer is kept only when MathVerifier already confirms it (it may be a nicer
 // exact form, such as sqrt(2) or pi/4). The result still goes through MathVerifier like any other answer.
 extension MathReading {
-    func recomputingOnDevice() -> MathReading {
-        guard readable, let device = deviceAnswer() else { return self }
+    func recomputingOnDevice() -> MathReading { recomputed().reading }
+
+    // The reading with the device's answer, and MathVerifier's verdict on it. Keeping the reader's answer has already
+    // verified it, so that verdict is reused rather than worked out a second time.
+    func recomputedAndVerified() -> (reading: MathReading, verdict: MathVerifier.Verdict) {
+        let result = recomputed()
+        return (result.reading, result.verdict ?? MathVerifier.verify(result.reading))
+    }
+
+    private func recomputed() -> (reading: MathReading, verdict: MathVerifier.Verdict?) {
+        guard readable, let device = deviceAnswer() else { return (self, nil) }
         if let answer {
-            if answer == device { return self }
-            if case .verified = MathVerifier.verify(self) {
+            if answer == device { return (self, nil) }
+            let verdict = MathVerifier.verify(self)
+            if case .verified = verdict, !(kind == .quantity && Self.leftoverUnit(in: answer)) {
                 MathReadingLog.logger.debug("Kept the reader's verified \(kind.rawValue, privacy: .public) answer over the device's \(device.displayLines.joined(separator: " | "))")
-                return self
+                return (self, verdict)
             }
         }
         let had = answer.map { $0.displayLines.isEmpty ? $0.values.joined(separator: ", ") : $0.displayLines.joined(separator: " | ") }
         MathReadingLog.logger.info("Recomputed \(kind.rawValue, privacy: .public) on the device: \(device.displayLines.joined(separator: " | ")) (reader had \(had ?? "no answer"))")
-        return replacingAnswer(device)
+        return (replacingAnswer(device), nil)
     }
 
+    // A unit the arithmetic left behind ("m*Hz" for a wave's speed, "N*m/C" for a potential): the named unit (m/s, V)
+    // is written instead. A plain product ("N*m" of torque) or quotient ("km/h") stays as written.
+    static func isLeftover(_ unit: String) -> Bool {
+        (unit.contains("Hz") && unit.count > 3) || (unit.contains("*") && unit.contains("/"))
+    }
+
+    static func leftoverUnit(in answer: Answer) -> Bool {
+        (answer.displayLines + answer.values).contains { MathQuantity.unit(of: $0).map(isLeftover) ?? false }
+    }
+
+    // The reader's worked steps and skills stay with a reading whose answer the device rewrote.
     func replacingAnswer(_ answer: Answer?) -> MathReading {
-        MathReading(
-            readable: readable, kind: kind, latex: latex, variable: variable, variables: variables, expression: expression,
-            equation: equation, equations: equations, lower: lower, upper: upper, matrixOperation: matrixOperation,
-            matrices: matrices, answer: answer
-        )
+        var replaced = self
+        replaced.answer = answer
+        if answer != nil, answer?.work == nil { replaced.answer?.work = self.answer?.work }
+        return replaced
     }
 
     // The answer worked out on the device, or nil when the device can't do this problem exactly enough.
@@ -38,7 +58,7 @@ extension MathReading {
         case .quantity: return deviceQuantity()
         case .simplify: return deviceSimplify()
         case .derivative: return deviceConstantDerivative()
-        case .gradient, .indefiniteIntegral, .differentialEquation, .limit, .other: return nil
+        case .gradient, .indefiniteIntegral, .differentialEquation, .limit, .other, .question: return nil
         }
     }
 
@@ -60,7 +80,7 @@ extension MathReading {
             guard !evaluation.overflowed, !evaluation.inconclusive else { return nil }
             return Answer(displayLines: ["undefined"], values: [], expression: nil, matrix: nil)
         }
-        guard let shown = MathFormat.number(evaluation.value) else { return nil }
+        guard let shown = MathFormat.number(evaluation.value, noise: 4 * evaluation.roundingError) else { return nil }
         return Answer(displayLines: [shown], values: [shown], expression: nil, matrix: nil)
     }
 
@@ -71,8 +91,9 @@ extension MathReading {
         let figures = max(3, MathQuantity.significantFigures(of: text))
         var chosen: (unit: String, factor: Double)?
         for candidate in [answer?.values.first, answer?.displayLines.first].compactMap({ $0 }) {
-            if let unit = MathQuantity.unit(of: candidate), let one = try? MathQuantity.evaluate("1 " + unit),
-               one.dimension.matches(truth.dimension), one.value > 0 {
+            // A unit the arithmetic left behind ("m*Hz" for a wave's speed) gives way to the named one (m/s).
+            if let unit = MathQuantity.unit(of: candidate), !Self.isLeftover(unit),
+               let one = try? MathQuantity.evaluate("1 " + unit), one.dimension.matches(truth.dimension), one.value > 0 {
                 chosen = (unit, one.value)
                 break
             }
@@ -135,7 +156,7 @@ extension MathReading {
         var terms: [String] = []
         for power in stride(from: coefficients.count - 1, through: 0, by: -1) {
             let c = coefficients[power]
-            guard let exact = Rational.approximating(c, maximumDenominator: 1000, tolerance: 1e-12 * max(1, abs(c))) else { return nil }
+            guard let exact = MathFormat.fraction(c, tolerance: 1e-12 * max(1, abs(c))) else { return nil }
             if exact.isZero { continue }
             let magnitude = Rational(abs(exact.numerator), exact.denominator)!
             let variable = power == 0 ? "" : power == 1 ? name : "\(name)^\(power)"
@@ -165,7 +186,8 @@ extension MathReading {
             if evaluation.inconclusive { unsettled = true }
             return evaluation.value
         }
-        switch Quadrature.combine(Quadrature.integrateSplitting(from: low, to: high, f)) {
+        let scan = integrand.containsCalculus ? 0 : Quadrature.peakScan
+        switch Quadrature.combine(Quadrature.integrateSplitting(from: low, to: high, scan: scan, f)) {
         case .converged(let value, _):
             guard let shown = MathFormat.number(value) else { return nil }
             return Answer(displayLines: [shown], values: [shown], expression: nil, matrix: nil)
@@ -182,13 +204,16 @@ extension MathReading {
         let name = Self.variableName(variable, among: left.variables.union(right.variables))
         guard left.variables.union(right.variables).isSubset(of: [name]),
               let leftCoefficients = left.polynomialCoefficients(in: name),
-              let rightCoefficients = right.polynomialCoefficients(in: name) else { return nil }
-        let polynomial = Polynomial(subtracting: rightCoefficients, from: leftCoefficients)
+              let rightCoefficients = right.polynomialCoefficients(in: name),
+              let leftScales = left.polynomialScales(in: name), let rightScales = right.polynomialScales(in: name)
+        else { return nil }
+        let polynomial = Polynomial(subtracting: rightCoefficients, from: leftCoefficients,
+                                    scales: Polynomial.scales(leftScales, rightScales))
         guard !polynomial.isZero else { return nil }
         let roots = polynomial.realRoots().map(\.value).sorted()
         guard roots.isEmpty || roots.allSatisfy(\.isFinite) else { return nil }
         if roots.isEmpty { return Answer(displayLines: ["no real solution"], values: [], expression: nil, matrix: nil) }
-        let values = roots.compactMap(MathFormat.number)
+        let values = roots.compactMap { MathFormat.number($0) }
         guard values.count == roots.count else { return nil }
         return Answer(displayLines: values.map { "\(name) = \($0)" }, values: values, expression: nil, matrix: nil)
     }
@@ -199,7 +224,7 @@ extension MathReading {
         }
         if operation == .eigenvalues {
             guard operands.count == 1, let eigenvalues = ExactMatrix.realEigenvalues(operands[0]) else { return nil }
-            let values = eigenvalues.compactMap(MathFormat.number)
+            let values = eigenvalues.compactMap { MathFormat.number($0) }
             guard values.count == eigenvalues.count else { return nil }
             return Answer(displayLines: [values.joined(separator: ", ")], values: values, expression: nil, matrix: nil)
         }
@@ -351,7 +376,8 @@ struct Rational: Hashable, Sendable, CustomStringConvertible {
     }
 
     func power(_ exponent: Int) -> Rational? {
-        guard abs(exponent) <= 64 else { return nil }
+        // magnitude, not abs: abs(Int.min) traps.
+        guard exponent.magnitude <= 64 else { return nil }
         var result = Rational.one
         for _ in 0..<abs(exponent) {
             guard let next = result.multiplying(self) else { return nil }
@@ -376,16 +402,50 @@ enum MathFormat {
         value.denominator <= largestDenominator ? value.description : decimal(value.double)
     }
 
-    static func number(_ x: Double) -> String? {
-        guard x.isFinite else { return nil }
+    // `noise` bounds how far rounding may have moved x (an Evaluation's roundingError): within it of zero is zero, and
+    // past it nothing is. Without one, anything within 1e-12 of zero is zero, so 3.98e-19 was written "0".
+    static func number(_ x: Double, noise: Double? = nil) -> String? {
+        guard x.isFinite, noise?.isFinite ?? true else { return nil }
+        if let noise, abs(x) <= noise { return "0" }
         if x == x.rounded(), abs(x) < 0x1p53 { return String(Int64(x)) }
-        if let fraction = Rational.approximating(x, maximumDenominator: largestDenominator, tolerance: 1e-12 * max(1, abs(x))) {
-            return fraction.description
-        }
+        let tolerance = noise.map { max($0, 1e-12 * abs(x)) } ?? 1e-12 * max(1, abs(x))
+        // Past 2^53 a Double no longer holds every digit: six figures in scientific notation claim only what it holds
+        // (3^50 is 7.17898×10^23, not 717897987691852578422784).
+        guard abs(x) < 0x1p53 else { return scientific(x) }
+        if let fraction = fraction(x, tolerance: tolerance) { return fraction.description }
         return decimal(x)
     }
 
+    // Six significant figures as "m×10^n", trailing zeros dropped: 1.204×10^24, 3.978×10^-19. MathVerifier reads the
+    // mantissa's figures as the rounding.
+    static func scientific(_ x: Double, figures: Int = 6) -> String? {
+        guard x.isFinite, x != 0 else { return x == 0 ? "0" : nil }
+        var exponent = Int(Foundation.log10(abs(x)).rounded(.down))
+        var mantissa = x / Foundation.pow(10, Double(exponent))
+        let scale = Foundation.pow(10, Double(figures - 1))
+        mantissa = (mantissa * scale).rounded() / scale
+        if abs(mantissa) >= 10 {
+            mantissa /= 10
+            exponent += 1
+        }
+        let text = String(format: "%.\(figures - 1)f", mantissa).droppingTrailingZeros
+        return "\(text)×10^\(exponent)"
+    }
+
+    // A fraction with a denominator up to 1000 within `tolerance` of x, and closer than chance would put one: every x
+    // lies within about 1/q^2 of some p/q, so for a large x the tolerance alone took sqrt(1e13) for 1135257680/359.
+    static func fraction(_ x: Double, tolerance: Double) -> Rational? {
+        guard let fraction = Rational.approximating(x, maximumDenominator: largestDenominator, tolerance: tolerance) else {
+            return nil
+        }
+        // A whole number may also be a few roundings off: the root of 1.6e-19 x = 3.2e-7 comes out 2e12 + 2.4e-4.
+        let q = Double(fraction.denominator), miss = abs(fraction.double - x)
+        return fraction.isZero || miss * q * q <= 1e-6 || (q == 1 && miss <= 1e-15 * abs(x)) ? fraction : nil
+    }
+
     static func decimal(_ x: Double) -> String {
+        // Under 0.0001 the zeros before the digits are what a reader miscounts: 6.674×10^-11, not 0.0000000000667400.
+        if x != 0, abs(x) < 1e-4 || abs(x) >= 1e15, let scientific = scientific(x) { return scientific }
         let exponent = Int((abs(x)).log10Floor)
         let places = min(30, max(1, 5 - exponent))
         return String(format: "%.\(places)f", x)
@@ -436,7 +496,8 @@ extension MathExpression {
     // aren't whole, functions of non-whole values, variables, division by zero or overflow.
     func exactValue() -> Rational? {
         // A whole number written out ("121932631112635269") is exact even past Double's 2^53.
-        if let whole = Int(source.trimmingCharacters(in: .whitespaces)) { return Rational(whole) }
+        // Int.min is refused like any overflow: no Rational can be negated or divided from it.
+        if let whole = Int(source.trimmingCharacters(in: .whitespaces)), whole != .min { return Rational(whole) }
         guard let form = Self.linearForm(root, variables: []), form.isConstant else { return nil }
         return form.constant
     }
@@ -706,7 +767,7 @@ enum ExactMatrix {
             return out
         case .power:
             guard operands.count == 2, operands[1].count == 1, operands[1][0].count == 1,
-                  operands[1][0][0].denominator == 1, abs(operands[1][0][0].numerator) <= 64 else { return nil }
+                  operands[1][0][0].denominator == 1, operands[1][0][0].numerator.magnitude <= 64 else { return nil }
             let exponent = operands[1][0][0].numerator
             var base = operands[0]
             guard base.count == base[0].count else { return nil }

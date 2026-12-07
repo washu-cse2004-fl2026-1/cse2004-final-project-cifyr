@@ -28,6 +28,12 @@ actor NoteRepository {
     private var knownDirectories: Set<URL> = []
     // When each page's newest kept version was taken (distantPast for none), so most saves skip listing its folder.
     private var newestVersionDates: [URL: Date] = [:]
+    // The newest library snapshot written, by its caller's number. This actor runs queued calls highest priority
+    // first, so a snapshot taken earlier on a lower-priority task can arrive after a newer one; it is dropped.
+    private var newestLibrarySequence: UInt64 = 0
+    // False after library.json failed to decode and the backup was loaded instead: copying it over the backup then
+    // would leave no good copy if the next write dies.
+    private var primaryLibraryReads = true
 
     init(rootURL: URL? = nil, fileManager: FileManager = .default) {
         self.fileManager = fileManager
@@ -62,23 +68,34 @@ actor NoteRepository {
         } catch {
             guard fileManager.fileExists(atPath: backupURL.path) else { throw error }
             logger.error("Primary library metadata failed to load; trying the backup: \(String(reflecting: error), privacy: .public)")
-            return try decodeLibrary(at: backupURL)
+            let snapshot = try decodeLibrary(at: backupURL)
+            primaryLibraryReads = false
+            return snapshot
         }
     }
 
-    func saveLibrary(_ snapshot: LibrarySnapshot) throws {
+    // `sequence` numbers snapshots in the order they were taken; nil always writes.
+    func saveLibrary(_ snapshot: LibrarySnapshot, sequence: UInt64? = nil) throws {
+        if let sequence, sequence <= newestLibrarySequence {
+            logger.info("Dropping library snapshot \(sequence): newer snapshot \(self.newestLibrarySequence) is already written")
+            return
+        }
         try prepareRoot()
-        logger.debug("Saving library with \(snapshot.notebooks.count) notebooks and \(snapshot.folders.count) folders")
+        logger.debug("Saving library snapshot \(sequence.map(String.init) ?? "unnumbered", privacy: .public) with \(snapshot.notebooks.count) notebooks and \(snapshot.folders.count) folders")
         let data = try encoder.encode(snapshot)
         let libraryURL = rootURL.appendingPathComponent("library.json")
         let backupURL = rootURL.appendingPathComponent("library.backup.json")
-        if fileManager.fileExists(atPath: libraryURL.path) {
+        if !primaryLibraryReads {
+            logger.error("Keeping library.backup.json as it is: library.json didn't decode, so it isn't copied over the backup")
+        } else if fileManager.fileExists(atPath: libraryURL.path) {
             // A file copy instead of reading the old library in and writing it out again. Losing the old backup first
             // is safe: library.json is still whole until the write below replaces it atomically.
             if fileManager.fileExists(atPath: backupURL.path) { try fileManager.removeItem(at: backupURL) }
             try fileManager.copyItem(at: libraryURL, to: backupURL)
         }
         try data.write(to: libraryURL, options: .atomic)
+        primaryLibraryReads = true
+        if let sequence { newestLibrarySequence = sequence }
     }
 
     func saveDrawing(_ data: Data, notebookID: UUID, pageID: UUID, now: Date = .now) throws {
@@ -188,20 +205,12 @@ actor NoteRepository {
             .appendingPathComponent("Drawings", isDirectory: true)
             .appendingPathComponent("\(pageID.uuidString).drawing")
         guard fileManager.fileExists(atPath: url.path) else { return nil }
-        return try Data(contentsOf: url)
-    }
-
-    func saveFirstPagePreview(_ data: Data, notebookID: UUID) throws {
-        let url = try firstPagePreviewURL(notebookID: notebookID)
-        logger.debug("Saving \(data.count) preview bytes for notebook \(notebookID.uuidString, privacy: .public)")
-        try data.write(to: url, options: .atomic)
-    }
-
-    func loadFirstPagePreview(notebookID: UUID) throws -> Data? {
-        let url = try firstPagePreviewURL(notebookID: notebookID)
-        guard fileManager.fileExists(atPath: url.path) else { return nil }
-        let data = try Data(contentsOf: url)
-        return data.isEmpty ? nil : data
+        do {
+            return try Data(contentsOf: url)
+        } catch {
+            LibraryFileProtection.logReadFailure(error, url: url, logger: logger)
+            throw error
+        }
     }
 
     func importAsset(from sourceURL: URL, notebookID: UUID) throws -> String {
@@ -217,7 +226,11 @@ actor NoteRepository {
             try ensureDirectory(directory)
             let ext = sourceURL.pathExtension.isEmpty ? "asset" : sourceURL.pathExtension
             let filename = "\(UUID().uuidString).\(ext)"
-            try fileManager.copyItem(at: sourceURL, to: directory.appendingPathComponent(filename))
+            let target = directory.appendingPathComponent(filename)
+            try fileManager.copyItem(at: sourceURL, to: target)
+            // A copy keeps the source's protection, and files other apps hand over are often .complete: unreadable
+            // while the iPad is locked, so sync and live writing would fail on them.
+            try LibraryFileProtection.apply(to: target, fileManager: fileManager)
             return filename
         } catch {
             throw RepositoryError.importFailed(sourceURL, error)
@@ -228,7 +241,7 @@ actor NoteRepository {
         let directory = try notebookDirectory(id: notebookID).appendingPathComponent("Assets", isDirectory: true)
         try ensureDirectory(directory)
         let filename = "\(UUID().uuidString).\(fileExtension)"
-        try data.write(to: directory.appendingPathComponent(filename), options: .atomic)
+        try data.write(to: directory.appendingPathComponent(filename), options: LibraryFileProtection.writeOptions)
         logger.info("Saved \(data.count) byte asset \(filename, privacy: .public) for notebook \(notebookID.uuidString, privacy: .public)")
         return filename
     }
@@ -239,10 +252,218 @@ actor NoteRepository {
             .appendingPathComponent(filename)
     }
 
+    // Nil when the page has no file or the asset isn't here (a synced one still downloading).
+    func loadAsset(notebookID: UUID, filename: String) throws -> Data? {
+        guard SyncPaths.isSafeFilename(filename) else { throw SyncError.unsafeFilename(filename) }
+        let url = try assetURL(notebookID: notebookID, filename: filename)
+        guard fileManager.fileExists(atPath: url.path) else { return nil }
+        do {
+            return try Data(contentsOf: url, options: .mappedIfSafe)
+        } catch {
+            LibraryFileProtection.logReadFailure(error, url: url, logger: logger)
+            throw error
+        }
+    }
+
+    // Keeps the name the pages already use, unlike saveAsset; a notebook file restores assets under their own names.
+    func writeAsset(_ data: Data, filename: String, notebookID: UUID) throws {
+        guard SyncPaths.isSafeFilename(filename) else { throw SyncError.unsafeFilename(filename) }
+        let directory = try notebookDirectory(id: notebookID).appendingPathComponent("Assets", isDirectory: true)
+        try ensureDirectory(directory)
+        try data.write(to: directory.appendingPathComponent(filename), options: LibraryFileProtection.writeOptions)
+        logger.debug("Wrote \(data.count) byte asset \(filename, privacy: .public) for notebook \(notebookID.uuidString, privacy: .public)")
+    }
+
+    // Copied-in files (every notebook's Assets, and `inbox`) given the library's protection class. Only those folders
+    // are walked: everything else here is written by this app and already has the container's default class.
+    func relaxImportedFileProtection(inbox: URL) -> (changed: Int, failed: Int) {
+        let notebooks = rootURL.appendingPathComponent("Notebooks", isDirectory: true)
+        let ids = (try? fileManager.contentsOfDirectory(at: notebooks, includingPropertiesForKeys: nil)) ?? []
+        let folders = ids.map { $0.appendingPathComponent("Assets", isDirectory: true) } + [inbox]
+        let result = LibraryFileProtection.relax(folders: folders, fileManager: fileManager, logger: logger)
+        logger.info("File protection checked under \(folders.count) folders: \(result.changed) relaxed, \(result.failed) failed")
+        return result
+    }
+
+    // Only for a notebook this launch was making and never recorded in the library: an import that failed partway.
+    func discardUnrecordedNotebookFiles(id: UUID) {
+        let directory = notebookFilesURL(id: id)
+        do {
+            if fileManager.fileExists(atPath: directory.path) { try fileManager.removeItem(at: directory) }
+            knownDirectories = knownDirectories.filter { !$0.path.hasPrefix(directory.path) }
+            newestVersionDates = newestVersionDates.filter { !$0.key.path.hasPrefix(directory.path) }
+            logger.info("Removed the partial files of notebook \(id.uuidString, privacy: .public)")
+        } catch {
+            logger.error("Couldn't remove the partial files of notebook \(id.uuidString, privacy: .public): \(String(reflecting: error), privacy: .public)")
+        }
+    }
+
     func exportURL(filename: String) throws -> URL {
         let directory = rootURL.appendingPathComponent("Exports", isDirectory: true)
         try fileManager.createDirectory(at: directory, withIntermediateDirectories: true)
         return directory.appendingPathComponent(filename)
+    }
+
+    // MARK: Accounts
+
+    // Which Etch account this library syncs with; nil before it ever synced.
+    struct Owner: Codable, Equatable, Sendable {
+        var userID: String
+        var email: String?
+    }
+
+    private var ownerURL: URL { rootURL.appendingPathComponent("account.json") }
+    private var accountsURL: URL { rootURL.deletingLastPathComponent().appendingPathComponent("Etch Accounts", isDirectory: true) }
+
+    private static func accountFolderName(_ userID: String) -> String {
+        String(userID.map { $0.isLetter || $0.isNumber || $0 == "-" || $0 == "_" ? $0 : "_" })
+    }
+
+    func owner() -> Owner? {
+        guard let data = try? Data(contentsOf: ownerURL) else { return nil }
+        do {
+            return try decoder.decode(Owner.self, from: data)
+        } catch {
+            logger.error("The library's account record doesn't read; treating the library as unclaimed: \(String(reflecting: error), privacy: .public)")
+            return nil
+        }
+    }
+
+    func setOwner(_ owner: Owner) throws {
+        try prepareRoot()
+        try encoder.encode(owner).write(to: ownerURL, options: .atomic)
+        logger.info("This library now syncs with account \(owner.userID, privacy: .private)")
+    }
+
+    // Sets this library aside for its account under "Etch Accounts" and opens the one kept for `account`, or an
+    // empty one. `carrying`: files outside the library that belong to it (sync's state), moved with it both ways.
+    func switchLibrary(to account: Owner, carrying: [URL]) throws {
+        let current = owner()
+        let leaving = accountsURL.appendingPathComponent(Self.accountFolderName(current?.userID ?? "unclaimed-\(UUID().uuidString)"), isDirectory: true)
+        var parked = leaving.appendingPathComponent("Library", isDirectory: true)
+        try fileManager.createDirectory(at: leaving, withIntermediateDirectories: true)
+        if fileManager.fileExists(atPath: parked.path) {
+            // Never written over: an older copy for the same account stays beside this one.
+            parked = leaving.appendingPathComponent("Library \(Date.now.formatted(Self.versionStamp))", isDirectory: true)
+        }
+        if fileManager.fileExists(atPath: rootURL.path) {
+            try fileManager.moveItem(at: rootURL, to: parked)
+        } else {
+            try fileManager.createDirectory(at: parked, withIntermediateDirectories: true)
+        }
+        for file in carrying where fileManager.fileExists(atPath: file.path) {
+            try fileManager.moveItem(at: file, to: parked.appendingPathComponent("carried-\(file.lastPathComponent)"))
+        }
+        logger.notice("Set the library of \(current?.userID ?? "no account", privacy: .private) aside at \(parked.lastPathComponent, privacy: .public)")
+
+        let kept = accountsURL.appendingPathComponent(Self.accountFolderName(account.userID), isDirectory: true).appendingPathComponent("Library", isDirectory: true)
+        if fileManager.fileExists(atPath: kept.path) {
+            try fileManager.moveItem(at: kept, to: rootURL)
+            for file in carrying {
+                let saved = rootURL.appendingPathComponent("carried-\(file.lastPathComponent)")
+                guard fileManager.fileExists(atPath: saved.path) else { continue }
+                try fileManager.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+                try fileManager.moveItem(at: saved, to: file)
+            }
+            logger.notice("Opened the library kept on this iPad for \(account.userID, privacy: .private)")
+        } else {
+            logger.notice("No library kept here for \(account.userID, privacy: .private); starting an empty one for sync to fill")
+        }
+        forgetFolders()
+        primaryLibraryReads = true
+        try setOwner(account)
+    }
+
+    // MARK: Recently deleted
+
+    private var trashURL: URL { rootURL.appendingPathComponent("Recently Deleted", isDirectory: true) }
+
+    // The notebook's folder and what it was, set aside under "Recently Deleted" until `purgeTrash` clears it.
+    func moveToTrash(_ notebook: Notebook, deletedAt: Date = .now) throws {
+        let source = rootURL.appendingPathComponent("Notebooks", isDirectory: true).appendingPathComponent(notebook.id.uuidString, isDirectory: true)
+        var entry = trashURL.appendingPathComponent(notebook.id.uuidString, isDirectory: true)
+        // Deleted, brought back by sync and deleted again: the earlier copy stays beside this one.
+        if fileManager.fileExists(atPath: entry.path) {
+            entry = trashURL.appendingPathComponent("\(notebook.id.uuidString) \(deletedAt.formatted(Self.versionStamp))", isDirectory: true)
+        }
+        try fileManager.createDirectory(at: entry, withIntermediateDirectories: true)
+        if fileManager.fileExists(atPath: source.path) {
+            try fileManager.moveItem(at: source, to: entry.appendingPathComponent("Notebook", isDirectory: true))
+        }
+        try encoder.encode(DeletedNotebook(notebook: notebook, deletedAt: deletedAt, entry: entry.lastPathComponent))
+            .write(to: entry.appendingPathComponent("deleted.json"), options: .atomic)
+        knownDirectories = knownDirectories.filter { !$0.path.hasPrefix(source.path) }
+        newestVersionDates = newestVersionDates.filter { !$0.key.path.hasPrefix(source.path) }
+        logger.info("Moved notebook \(notebook.id.uuidString, privacy: .public) to Recently Deleted as \(entry.lastPathComponent, privacy: .public)")
+    }
+
+    // Newest first. An entry that doesn't read is left on disk and skipped.
+    func trash() -> [DeletedNotebook] {
+        guard let names = try? fileManager.contentsOfDirectory(atPath: trashURL.path) else { return [] }
+        var found: [DeletedNotebook] = []
+        for name in names {
+            let url = trashURL.appendingPathComponent(name, isDirectory: true).appendingPathComponent("deleted.json")
+            do {
+                var deleted = try decoder.decode(DeletedNotebook.self, from: Data(contentsOf: url))
+                deleted.entry = name
+                found.append(deleted)
+            } catch {
+                logger.error("Recently Deleted entry \(name, privacy: .public) doesn't read: \(String(reflecting: error), privacy: .public)")
+            }
+        }
+        return found.sorted { $0.deletedAt > $1.deletedAt }
+    }
+
+    // Puts the notebook's files back. Files sync wrote for it since are kept over the deleted copy's.
+    func restoreFromTrash(_ deleted: DeletedNotebook) throws -> Notebook {
+        let entry = trashURL.appendingPathComponent(deleted.entry, isDirectory: true)
+        let saved = entry.appendingPathComponent("Notebook", isDirectory: true)
+        let target = rootURL.appendingPathComponent("Notebooks", isDirectory: true).appendingPathComponent(deleted.notebook.id.uuidString, isDirectory: true)
+        if fileManager.fileExists(atPath: saved.path) {
+            if fileManager.fileExists(atPath: target.path) {
+                let kept = try mergeMissing(from: saved, into: target)
+                logger.notice("Notebook \(deleted.notebook.id.uuidString, privacy: .public) had files written since it was deleted; \(kept) of the deleted copy's were kept beside them")
+            } else {
+                try fileManager.createDirectory(at: target.deletingLastPathComponent(), withIntermediateDirectories: true)
+                try fileManager.moveItem(at: saved, to: target)
+            }
+        }
+        try fileManager.removeItem(at: entry)
+        forgetFolders()
+        logger.info("Restored notebook \(deleted.notebook.id.uuidString, privacy: .public) from Recently Deleted")
+        return deleted.notebook
+    }
+
+    private func mergeMissing(from source: URL, into target: URL) throws -> Int {
+        var moved = 0
+        try fileManager.createDirectory(at: target, withIntermediateDirectories: true)
+        for name in try fileManager.contentsOfDirectory(atPath: source.path) {
+            let from = source.appendingPathComponent(name), to = target.appendingPathComponent(name)
+            var isDirectory: ObjCBool = false
+            if fileManager.fileExists(atPath: to.path, isDirectory: &isDirectory) {
+                if isDirectory.boolValue { moved += try mergeMissing(from: from, into: to) }
+            } else {
+                try fileManager.moveItem(at: from, to: to)
+                moved += 1
+            }
+        }
+        return moved
+    }
+
+    // Removes entries deleted before `cutoff`; returns how many went.
+    @discardableResult
+    func purgeTrash(deletedBefore cutoff: Date) -> Int {
+        var removed = 0
+        for deleted in trash() where deleted.deletedAt < cutoff {
+            do {
+                try fileManager.removeItem(at: trashURL.appendingPathComponent(deleted.entry, isDirectory: true))
+                removed += 1
+                logger.info("Cleared notebook \(deleted.notebook.id.uuidString, privacy: .public) from Recently Deleted (deleted \(deleted.deletedAt.formatted(.iso8601), privacy: .public))")
+            } catch {
+                logger.error("Couldn't clear Recently Deleted entry \(deleted.entry, privacy: .public): \(String(reflecting: error), privacy: .public)")
+            }
+        }
+        return removed
     }
 
     private func prepareRoot() throws {
@@ -268,18 +489,16 @@ actor NoteRepository {
         return snapshot
     }
 
+    // Where a notebook's files are, without making the folder: sync asks about notebooks deleted here too.
+    func notebookFilesURL(id: UUID) -> URL {
+        rootURL.appendingPathComponent("Notebooks", isDirectory: true).appendingPathComponent(id.uuidString, isDirectory: true)
+    }
+
     private func notebookDirectory(id: UUID) throws -> URL {
         try prepareRoot()
         let directory = rootURL.appendingPathComponent("Notebooks", isDirectory: true)
             .appendingPathComponent(id.uuidString, isDirectory: true)
         try ensureDirectory(directory)
         return directory
-    }
-
-    private func firstPagePreviewURL(notebookID: UUID) throws -> URL {
-        let directory = try notebookDirectory(id: notebookID)
-            .appendingPathComponent("Previews", isDirectory: true)
-        try ensureDirectory(directory)
-        return directory.appendingPathComponent("first-page.png")
     }
 }

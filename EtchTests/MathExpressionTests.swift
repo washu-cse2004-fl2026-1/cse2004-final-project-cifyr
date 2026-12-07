@@ -30,6 +30,8 @@ struct MathExpressionTests {
         ("-x^2", "(-(x ^ 2))"), ("2^3^2", "(2 ^ (3 ^ 2))"), ("2x(x+1)", "((2 * x) * (x + 1))"),
         ("1/2x", "((1 / 2) * x)"), ("2sin(x)", "(2 * sin(x))"), ("sin^2(x)", "(sin(x) ^ 2)"), ("3!^2", "((3!) ^ 2)"),
         ("a-b-c", "((a - b) - c)"), ("-2x", "((-2) * x)"), ("x^-2", "(x ^ (-2))"),
+        ("2|x|", "(2 * abs(x))"), ("x|x|/2", "((x * abs(x)) / 2)"), ("|x||y|", "(abs(x) * abs(y))"),
+        ("|x-|y||", "abs((x - abs(y)))"), ("|(2|x|)|", "abs((2 * abs(x)))"), ("2ln|x|", "(2 * ln(abs(x)))"),
     ])
     func treeShowsPrecedence(text: String, tree: String) throws {
         #expect(try MathExpression(text).description == tree, "\(text)")
@@ -81,6 +83,7 @@ struct MathExpressionTests {
         ("(x+1]", .mismatchedParenthesis("\"(\" at 0 closed by \"]\"", at: 4)),
         ("sin(x", .mismatchedParenthesis("\"(\" is never closed", at: 3)),
         ("|x", .mismatchedParenthesis("\"|\" is never closed", at: 0)),
+        ("|x|y|", .unexpectedEnd),
         ("", .empty), ("   ", .empty),
         ("sin x", .functionNeedsParentheses("sin", at: 0)),
         ("sqrt", .functionNeedsParentheses("sqrt", at: 0)),

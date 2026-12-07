@@ -1,0 +1,30 @@
+{
+  "name": "etch-web",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "start": "vite",
+    "build": "vite build",
+    "preview": "vite preview",
+    "test": "NODE_OPTIONS=--no-experimental-webstorage vitest run",
+    "lint": "oxlint",
+    "build:pages": "VITE_BASE=${VITE_BASE:-/cse2004-final-project-cifyr/} vite build"
+  },
+  "dependencies": {
+    "pdfjs-dist": "^6.5.438",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1"
+  },
+  "devDependencies": {
+    "@testing-library/dom": "^10.4.2",
+    "@testing-library/react": "^16.3.3",
+    "@testing-library/user-event": "^14.6.13",
+    "@vitejs/plugin-react": "^6.1.2",
+    "jsdom": "^27.4.0",
+    "oxlint": "^1.88.0",
+    "vite": "^8.3.4",
+    "vitest": "4.1.10"
+  }
+}

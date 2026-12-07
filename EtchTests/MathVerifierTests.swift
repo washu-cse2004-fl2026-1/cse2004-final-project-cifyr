@@ -49,16 +49,6 @@ private func isVerified(_ verdict: MathVerifier.Verdict) -> Bool {
     return false
 }
 
-private func isRejected(_ verdict: MathVerifier.Verdict) -> Bool {
-    if case .rejected = verdict { return true }
-    return false
-}
-
-private func isUnverifiable(_ verdict: MathVerifier.Verdict) -> Bool {
-    if case .unverifiable = verdict { return true }
-    return false
-}
-
 private func reason(_ verdict: MathVerifier.Verdict) -> String {
     switch verdict {
     case .verified: ""
@@ -110,7 +100,7 @@ struct MathVerifierArithmeticTests {
     @Test(arguments: [
         ("12*(3+4)", "84"), ("2^10", "1024"), ("1/3", "1/3"), ("1/3", "0.3333"), ("1/3", "0.333"),
         ("sqrt(2)", "1.41421356"), ("0.1+0.2-0.3", "0"), ("10/3*3", "10"), ("123456*654321", "80779853376"),
-        ("-2^2", "-4"), ("5!", "120"), ("1e-20 * 3", "3e-20"),
+        ("-2^2", "-4"), ("5!", "120"), ("1e-20 * 3", "3e-20"), ("6.63e-34 * 3e8 / 5e-7", "3.978e-19"), ("sin(pi)", "0"),
     ])
     func correctValuesVerify(expression: String, value: String) {
         let verdict = MathVerifier.verify(reading(.arithmetic, expression: expression, values: [value]))
@@ -120,6 +110,8 @@ struct MathVerifierArithmeticTests {
     @Test(arguments: [
         ("12*(3+4)", "83"), ("1/3", "0.3334"), ("1/3", "0.33"), ("2^10", "1023.9"),
         ("123456*654321", "80779853377"), ("(-2)^2", "-4"), ("sqrt(2)", "1.4142135"),
+        // Values under 1e-12 all used to agree with each other and with 0.
+        ("6.63e-34 * 3e8 / 5e-7", "4.2e-19"), ("6.63e-34 * 3e8 / 5e-7", "0"), ("1e-13", "0"),
     ])
     func subtlyWrongValuesAreRejected(expression: String, value: String) {
         let verdict = MathVerifier.verify(reading(.arithmetic, expression: expression, values: [value]))
@@ -169,6 +161,15 @@ struct MathVerifierArithmeticTests {
 
     @Test func moreThanOneValueIsRejected() {
         #expect(isRejected(MathVerifier.verify(reading(.arithmetic, expression: "2+2", values: ["4", "5"]))))
+    }
+}
+
+extension MathVerifierArithmeticTests {
+    // Found in review: the "%" was dropped before the number was checked, so 0.25 shown as "0.25%" verified.
+    @Test func aPercentMustBeWorkedOutAsOne() {
+        #expect(isRejected(MathVerifier.verify(reading(.evaluate, expression: "3/12", display: ["0.25%"], values: ["0.25"]))))
+        #expect(isVerified(MathVerifier.verify(reading(.evaluate, expression: "3/12*100", display: ["25%"], values: ["25"]))))
+        #expect(isVerified(MathVerifier.verify(reading(.evaluate, expression: "(150 - 120)/120 * 100", display: ["25%"], values: ["25"]))))
     }
 }
 
@@ -248,6 +249,16 @@ struct MathVerifierSolveTests {
         #expect(reason(verdict).contains("missed"))
     }
 
+    // Found in review: the scan stopped at ±100 and only saw sign changes, so these verified with a root missing.
+    @Test func farAndTouchingRootsAreFound() {
+        #expect(isRejected(solve("abs(x-150)", "100", ["50"])))
+        #expect(isVerified(solve("abs(x-150)", "100", ["50", "250"])))
+        #expect(isRejected(solve("ln(x)^2", "25", ["e^(-5)"])))
+        #expect(isVerified(solve("ln(x)^2", "25", ["e^(-5)", "e^5"])))
+        #expect(isRejected(solve("sin(x)", "1", ["pi/2"])))
+        #expect(isVerified(solve("(x-3)^2 * e^x", "0", ["3"])), "a touching root that is the only one")
+    }
+
     @Test func noSolutionForANonPolynomialCantBeConfirmed() {
         #expect(isUnverifiable(solve("e^x", "-1", [])))
     }
@@ -312,6 +323,27 @@ struct MathVerifierCalculusTests {
     func subtlyWrongDerivativesAreRejected(expression: String, answer: String) {
         let verdict = derivative(expression, answer)
         #expect(isRejected(verdict), "d/dx \(expression) = \(answer): \(verdict)")
+    }
+
+    // Found in review: a peak narrower than the first panels sat between every node, so the integral came out 0, the
+    // device wrote 0 over the reader's sqrt(pi), and 0 verified.
+    @Test(arguments: [("e^(-(x-30)^2)", "-inf", "inf"), ("e^(-(x-300)^2)", "0", "10000"), ("e^(-(x-50)^2)", "0", "inf")])
+    func aNarrowPeakIsntMissed(expression: String, lower: String, upper: String) {
+        #expect(isVerified(integral(expression, lower, upper, "sqrt(pi)")), "\(expression) on [\(lower), \(upper)]")
+        #expect(!isVerified(integral(expression, lower, upper, "0")))
+        let device = reading(.definiteIntegral, variable: "x", expression: expression, lower: lower, upper: upper,
+                             values: ["0"]).recomputingOnDevice()
+        #expect(device.answer?.values.first.flatMap { Double($0) }.map { abs($0 - Double.pi.squareRoot()) < 1e-5 } == true,
+                "the device works it out as \(device.answer?.values ?? [])")
+    }
+
+    // Found in review: (-8)^(1/3) evaluates to NaN, which the device wrote as a verified "undefined" over the reader's -2.
+    @Test(arguments: [("(-8)^(1/3)", "-2"), ("(-27)^(2/3)", "9")])
+    func aRootOfANegativeIsntProvedUndefined(expression: String, value: String) {
+        let read = reading(.evaluate, expression: expression, values: [value])
+        #expect(read.recomputingOnDevice().answer?.values == [value])
+        #expect(!isVerified(MathVerifier.verify(reading(.evaluate, expression: expression, values: []))))
+        #expect(isUnverifiable(MathVerifier.verify(read.recomputingOnDevice())))
     }
 
     @Test func derivativeDefinedNowhereIsUnverifiable() {
@@ -486,7 +518,9 @@ struct DecimalLiteralTests {
         #expect(DecimalLiteral("2.5")?.isApproximation == false)
         #expect(DecimalLiteral("12.35")?.isApproximation == true)
         #expect(DecimalLiteral("1234")?.isApproximation == false, "an integer is exact")
-        #expect(DecimalLiteral("1e5") == nil)
+        #expect(DecimalLiteral("1e5")?.exponent == 5 && DecimalLiteral("1e5")?.isApproximation == false, "one figure claims to be exact")
+        #expect(DecimalLiteral("6.022×10^23")?.isApproximation == true)
+        #expect(DecimalLiteral("1.6 x 10^(-19)")?.exponent == -19)
         #expect(DecimalLiteral("sqrt(2)") == nil)
         #expect(DecimalLiteral("3.") == nil)
     }
@@ -728,3 +762,26 @@ struct MathVerifierDisplayTests {
     }
 
 }
+
+// Gemini wrote "diff(y, x) = 2*y" for dy/dx = 2y on 2026-11-20; the device read no derivative in it.
+struct DifferentialEquationSyntaxTests {
+    @Test func theCalculatorsDerivativeIsYPrime() {
+        #expect(MathVerifier.derivativeNames("diff(y, x) - 2*y") == "y_1 - 2*y")
+        #expect(MathVerifier.derivativeNames("diff(diff(y, x), x) + y") == "y_2 + y")
+        #expect(MathVerifier.derivativeNames("diff(y, x, 2) + y") == "y_2 + y")
+        #expect(MathVerifier.derivativeNames("diff(y) = y") == "y_1 = y")
+        #expect(MathVerifier.derivativeNames("diff(sin(x), x)") == "diff(sin(x), x)", "only y's derivative")
+    }
+
+    @Test func anODEWrittenWithDiffIsChecked() {
+        let reading = MathReading(readable: true, kind: .differentialEquation, latex: "dy/dx = 2y", variable: "x", expression: nil,
+                                  equation: MathReading.Equation(left: "diff(y, x)", right: "2*y"), lower: nil, upper: nil,
+                                  matrixOperation: nil, matrices: nil,
+                                  answer: MathReading.Answer(displayLines: ["y = C*e^(2x)"], values: [], expression: "C*e^(2*x)", matrix: nil))
+        guard case .verified = MathVerifier.verify(reading) else {
+            Issue.record("not verified: \(MathVerifier.verify(reading))")
+            return
+        }
+    }
+}
+

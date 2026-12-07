@@ -1,5 +1,3 @@
-import CoreGraphics
-import Foundation
 import PencilKit
 import UIKit
 
@@ -233,8 +231,19 @@ enum InkGestureSynthesizer {
         )
     }
 
-    static func bounds(of strokes: [PKStroke]) -> CGRect {
-        strokes.reduce(CGRect.null) { $0.union($1.renderBounds) }
+    // Ink Etch wrote (answers, dictation, guides) rather than the writer: every point upright with no azimuth, and time
+    // exactly proportional to distance. A finger stroke is upright too but never moves at one speed throughout.
+    static func isSynthesized(_ stroke: PKStroke) -> Bool {
+        let points = Array(stroke.path)
+        guard points.count >= 2, let last = points.last, last.timeOffset > 0 else { return false }
+        // PencilKit stores the angles a little rounded: an azimuth of 0 reads back as about -5e-5.
+        guard points.allSatisfy({ abs($0.azimuth) < 1e-3 && abs($0.altitude - .pi / 2) < 1e-3 }) else { return false }
+        var travelled: [CGFloat] = [0]
+        for (a, b) in zip(points, points.dropFirst()) { travelled.append(travelled.last! + a.location.distance(to: b.location)) }
+        guard let total = travelled.last, total > 0 else { return false }
+        return zip(points, travelled).allSatisfy { point, distance in
+            abs(point.timeOffset - last.timeOffset * TimeInterval(distance / total)) <= 1e-3 * last.timeOffset + 1e-4
+        }
     }
 
     private static func timedStroke(_ points: [CGPoint], startOffset: TimeInterval, pointsPerSecond: CGFloat) -> TimedStroke {
@@ -366,6 +375,11 @@ enum InkGestureSynthesizer {
         ",": Glyph(advance: 0.3, strokes: [sharp([p(0.12, 0.1), p(0.13, 0.02), p(0.02, -0.25)])]),
         "'": Glyph(advance: 0.25, strokes: [[p(0.14, 1.5), p(0.06, 1.1)]]),
         "!": Glyph(advance: 0.3, strokes: [[p(0.1, 1.45), p(0.1, 0.4)], dotStroke(0.1, 0.03)]),
+        // Answers in percent and degrees ("37.5%", "30°") were written with a gap where these go.
+        "%": Glyph(advance: 1.0, strokes: [arc(0.22, 1.18, 0.17, 0.24, 90, 450), [p(0.9, 1.45), p(0.1, -0.05)], arc(0.78, 0.25, 0.17, 0.24, 90, 450)]),
+        "°": Glyph(advance: 0.45, strokes: [arc(0.2, 1.3, 0.16, 0.16, 90, 450)]),
+        // After an AI answer the device couldn't vouch for.
+        "?": Glyph(advance: 0.65, strokes: [arc(0.3, 1.2, 0.27, 0.25, 160, -60) + [p(0.3, 0.75), p(0.3, 0.45)], dotStroke(0.3, 0.03)]),
         "<": Glyph(advance: 0.75, strokes: [sharp([p(0.6, 0.9), p(0.05, 0.5), p(0.6, 0.1)])]),
         ">": Glyph(advance: 0.75, strokes: [sharp([p(0.05, 0.9), p(0.6, 0.5), p(0.05, 0.1)])]),
         "√": Glyph(advance: 1.3, strokes: [sharp([p(0, 0.5), p(0.14, 0.6), p(0.36, -0.1), p(0.64, 1.3), p(1.3, 1.3)])]),

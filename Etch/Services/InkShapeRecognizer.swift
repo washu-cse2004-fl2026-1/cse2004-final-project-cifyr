@@ -1,86 +1,6 @@
 import CoreGraphics
 import Foundation
 
-enum InkShape: Equatable, Sendable {
-    case line(CGPoint, CGPoint)
-    case polyline([CGPoint])
-    case polygon([CGPoint])
-    case ellipse(center: CGPoint, radiusX: CGFloat, radiusY: CGFloat, rotation: CGFloat)
-
-    var name: String {
-        switch self {
-        case .line: "line"
-        case .polyline: "angle"
-        case .polygon(let corners): corners.count == 3 ? "triangle" : corners.count == 4 ? "rectangle" : "shape"
-        case .ellipse(_, let rx, let ry, _): abs(rx - ry) < 0.5 ? "circle" : "oval"
-        }
-    }
-
-    var isClosed: Bool {
-        switch self {
-        case .polygon, .ellipse: true
-        case .line, .polyline: false
-        }
-    }
-
-    var center: CGPoint {
-        switch self {
-        case .line(let a, let b): CGPoint(x: (a.x + b.x) / 2, y: (a.y + b.y) / 2)
-        case .polyline(let points), .polygon(let points): CGPoint(x: points.bounds.midX, y: points.bounds.midY)
-        case .ellipse(let center, _, _, _): center
-        }
-    }
-
-    // Scaled by `scale` and turned by `angle` about `pivot`.
-    func scaled(_ scale: CGFloat, turnedBy angle: CGFloat, about pivot: CGPoint) -> InkShape {
-        let move = { (point: CGPoint) -> CGPoint in
-            let dx = (point.x - pivot.x) * scale, dy = (point.y - pivot.y) * scale
-            return CGPoint(x: pivot.x + dx * cos(angle) - dy * sin(angle), y: pivot.y + dx * sin(angle) + dy * cos(angle))
-        }
-        switch self {
-        case .line(let a, let b): return .line(move(a), move(b))
-        case .polyline(let points): return .polyline(points.map(move))
-        case .polygon(let corners): return .polygon(corners.map(move))
-        case .ellipse(let center, let rx, let ry, let rotation):
-            return .ellipse(center: move(center), radiusX: rx * scale, radiusY: ry * scale, rotation: rotation + angle)
-        }
-    }
-
-    // Dense points along the clean shape; corners are repeated so the stroke spline keeps them sharp.
-    func outline(spacing: CGFloat = 3) -> [CGPoint] {
-        switch self {
-        case .line(let a, let b):
-            return Self.densify([a, b], spacing: spacing)
-        case .polyline(let points):
-            return Self.densify(points, spacing: spacing)
-        case .polygon(let corners):
-            return Self.densify(corners + [corners[0]], spacing: spacing)
-        case .ellipse(let center, let rx, let ry, let rotation):
-            let count = max(36, Int(2 * .pi * max(rx, ry) / spacing))
-            return (0...count).map { index in
-                let angle = -CGFloat.pi / 2 + 2 * .pi * CGFloat(index) / CGFloat(count)
-                let x = cos(angle) * rx, y = sin(angle) * ry
-                return CGPoint(x: center.x + x * cos(rotation) - y * sin(rotation), y: center.y + x * sin(rotation) + y * cos(rotation))
-            }
-        }
-    }
-
-    private static func densify(_ corners: [CGPoint], spacing: CGFloat) -> [CGPoint] {
-        var points: [CGPoint] = []
-        for (a, b) in zip(corners, corners.dropFirst()) {
-            let steps = max(1, Int(a.distance(to: b) / spacing))
-            points.append(a)
-            points.append(a)
-            for step in 1..<steps {
-                let t = CGFloat(step) / CGFloat(steps)
-                points.append(CGPoint(x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t))
-            }
-        }
-        if let last = corners.last { points.append(last); points.append(last) }
-        return points
-    }
-}
-
 // Turns a held, roughly drawn stroke into a clean line, angle, triangle, rectangle, or ellipse,
 // and spots scratch-outs drawn over existing ink.
 enum InkShapeRecognizer {
@@ -91,7 +11,7 @@ enum InkShapeRecognizer {
         let bounds = points.bounds
         let size = max(bounds.width, bounds.height)
         guard size >= minimumSize else { return nil }
-        let length = pathLength(points)
+        let length = points.pathLength
         let chord = first.distance(to: last)
 
         if chord >= minimumSize, length <= chord * 1.2,
@@ -100,32 +20,380 @@ enum InkShapeRecognizer {
         }
 
         let isClosed = chord <= max(16, (bounds.width + bounds.height) * 0.18)
-        guard isClosed else {
-            let corners = simplify(points, tolerance: size * 0.08)
-            guard corners.count >= 3, corners.count <= 4 else { return nil }
-            return .polyline(corners)
-        }
+        guard isClosed else { return openShape(points, size: size) }
         guard min(bounds.width, bounds.height) >= minimumSize * 0.5 else { return nil }
 
-        let center = CGPoint(x: bounds.midX, y: bounds.midY)
-        let rx = bounds.width / 2
-        let ry = bounds.height / 2
-        let spread = radialSpread(points, in: bounds)
+        // Judged against the ellipse the stroke leans along too, so a tilted oval isn't mistaken for a corner shape.
+        let fit = fittedEllipse(points)
+        let spread = min(radialSpread(points, in: bounds), fit.spread)
 
         let corners = closedCorners(points, tolerance: size * 0.1)
         if spread > 0.075, corners.count == 3 {
-            return .polygon(corners)
+            return .polygon(cleanTriangle(corners))
         }
         if spread > 0.075, corners.count == 4 {
-            return .polygon(squared(corners, bounds: bounds))
+            return .polygon(cleanQuadrilateral(corners, bounds: bounds))
         }
         guard spread <= 0.12 else { return nil }
+        let tilt = abs(fit.rotation.truncatingRemainder(dividingBy: .pi / 2))
+        let level = min(tilt, .pi / 2 - tilt) <= Self.levelTolerance
+        // Nearly level or upright (or round, where a tilt means nothing) settles on the axes, sized by its box.
+        let round = fit.radiusX / max(fit.radiusY, 1) < 1.18 && fit.radiusY / max(fit.radiusX, 1) < 1.18
+        let (center, rx, ry, rotation) = level || round
+            ? (CGPoint(x: bounds.midX, y: bounds.midY), bounds.width / 2, bounds.height / 2, CGFloat(0))
+            : (fit.center, fit.radiusX, fit.radiusY, fit.rotation)
         let aspect = rx / ry
         if aspect > 0.85, aspect < 1.18 {
             let radius = (rx + ry) / 2
             return .ellipse(center: center, radiusX: radius, radiusY: radius, rotation: 0)
         }
-        return .ellipse(center: center, radiusX: rx, radiusY: ry, rotation: 0)
+        return .ellipse(center: center, radiusX: rx, radiusY: ry, rotation: rotation)
+    }
+
+    // A tilt this close to level or upright was meant to be level or upright.
+    static let levelTolerance: CGFloat = .pi / 22
+    // Sides or angles this close to equal, or to a right angle, were meant that way.
+    static let rightAngleTolerance: CGFloat = .pi / 22
+    static let equalSideTolerance: CGFloat = 0.08
+
+    // An open stroke: a round arch (an arc); with corners an arrow (a shaft with a head drawn on in the same stroke) or a
+    // polyline; bending without corners, a smooth curve.
+    private static func openShape(_ points: [CGPoint], size: CGFloat) -> InkShape? {
+        if let arc = roundArc(points) { return arc }
+        let corners = simplify(points, tolerance: size * 0.07)
+        if let arrow = arrow(corners) { return arrow }
+        // More bends than this is writing or a scribble, not a figure.
+        guard corners.count >= 3, corners.count <= 5 else { return nil }
+        // Asked for on the iPad: held curves came out as straight pieces joined at points.
+        if !hasCorner(points, size: size), let curve = smoothCurve(points, size: size) { return curve }
+        return .polyline(cleanPolyline(corners))
+    }
+
+    // Whether the stroke turns sharply anywhere: at least 25 degrees within 7% of its size either side of a point, and
+    // that at least three quarters of the turn within three times that reach. A curve keeps turning past the short reach;
+    // a corner's legs run on straight. In the iPad's gesture trace, the angles Etch placed scored 0.83 or more (or turned
+    // under 25 degrees: bowed lines) and the polylines it made of held curves 0.44 to 0.70.
+    static func hasCorner(_ points: [CGPoint], size: CGFloat) -> Bool {
+        let even = densified(points).resampled(count: 97)
+        let step = even.pathLength / CGFloat(even.count - 1)
+        guard step > 0 else { return false }
+        let near = max(1, Int((size * 0.07 / step).rounded()))
+        guard even.count > 2 * near else { return false }
+        func turn(_ a: Int, _ b: Int, _ c: Int) -> CGFloat {
+            let change = atan2(even[c].y - even[b].y, even[c].x - even[b].x) - atan2(even[b].y - even[a].y, even[b].x - even[a].x)
+            return abs(atan2(sin(change), cos(change))) * 180 / .pi
+        }
+        return (near..<(even.count - near)).contains { index in
+            let short = turn(index - near, index, index + near)
+            guard short >= 25 else { return false }
+            let far = min(3 * near, index, even.count - 1 - index)
+            return short >= turn(index - far, index, index + far) * 0.75
+        }
+    }
+
+    // The curve through as few of the stroke's points as keep it within 3% of the stroke's size (1.5 points at least) of
+    // every point: its ends and middle, then wherever the stroke strays farthest from the curve so far, up to seven.
+    static func smoothCurve(_ points: [CGPoint], size: CGFloat) -> InkShape? {
+        let joined = densified(points)
+        let path = joined.count > 160 ? joined.resampled(count: 160) : joined
+        guard path.count >= 3 else { return nil }
+        let tolerance = max(1.5, size * 0.03)
+        let total = path.pathLength
+        var travelled: CGFloat = 0
+        let middle = path.indices.dropFirst().first { index in
+            travelled += path[index - 1].distance(to: path[index])
+            return travelled >= total / 2
+        } ?? path.count / 2
+        var picked = [0, min(max(middle, 1), path.count - 2), path.count - 1]
+        while true {
+            let knots = picked.map { path[$0] }
+            let curve = InkShape.curvePoints(knots, perSpan: 16)
+            let strays = path.map { point in zip(curve, curve.dropFirst()).map { point.distance(toSegment: $0, $1) }.min() ?? 0 }
+            guard let worst = strays.indices.max(by: { strays[$0] < strays[$1] }), strays[worst] > tolerance, picked.count < 7,
+                  // A knot right beside another adds a wiggle, not a better fit.
+                  picked.allSatisfy({ path[$0].distance(to: path[worst]) >= InkShape.curveKnotGap }) else {
+                return .curve(knots)
+            }
+            picked = (picked + [worst]).sorted()
+        }
+    }
+
+    // The stroke with no two points more than `spacing` apart: sparse samples are joined by a smooth curve, as the Pencil
+    // drew between them, so the bend at a sample isn't read as a corner.
+    static func densified(_ points: [CGPoint], spacing: CGFloat = 3) -> [CGPoint] {
+        var distinct: [CGPoint] = []
+        for point in points where distinct.last.map({ $0.distance(to: point) >= 0.01 }) ?? true { distinct.append(point) }
+        guard distinct.count >= 3, let first = distinct.first, let last = distinct.last else { return distinct }
+        let padded = [CGPoint(x: 2 * first.x - distinct[1].x, y: 2 * first.y - distinct[1].y)] + distinct
+            + [CGPoint(x: 2 * last.x - distinct[distinct.count - 2].x, y: 2 * last.y - distinct[distinct.count - 2].y)]
+        var result = [first]
+        for span in 0..<(distinct.count - 1) {
+            let steps = max(1, Int((distinct[span].distance(to: distinct[span + 1]) / spacing).rounded(.up)))
+            for step in 1..<steps {
+                result.append(InkShape.catmullRom(padded[span], padded[span + 1], padded[span + 2], padded[span + 3], at: CGFloat(step) / CGFloat(steps)))
+            }
+            result.append(distinct[span + 1])
+        }
+        return result
+    }
+
+    // Asked for on the iPad: "∩" as well as "⊓". A stroke that stays close to half an ellipse standing on the line
+    // between its ends, going round it once from end to end, is a round arch. A square-cornered arch strays far from
+    // that half ellipse at its corners (41% of its size), so it stays a polyline, and so does a pointed "Λ".
+    static func roundArc(_ points: [CGPoint]) -> InkShape? {
+        guard points.count >= 6, let first = points.first, let last = points.last,
+              let frame = InkShape.archFrame(start: first, end: last) else { return nil }
+        let even = points.resampled(count: 48)
+        // The top is where the stroke stands farthest from the line between its ends.
+        let heights = even.map { ($0.x - frame.middle.x) * frame.normal.x + ($0.y - frame.middle.y) * frame.normal.y }
+        guard let highest = heights.indices.max(by: { abs(heights[$0]) < abs(heights[$1]) }) else { return nil }
+        let rise = heights[highest]
+        guard abs(rise) >= frame.half * 0.25, abs(rise) <= frame.half * 5,
+              let shape = InkShape.arch(from: first, toward: even[highest], to: last),
+              case .arc(let start, let top, let end) = shape else { return nil }
+        var strays: [CGFloat] = []
+        var reached: CGFloat = -1
+        var lean: CGFloat = 0, weight: CGFloat = 0
+        for point in even {
+            guard let local = InkShape.archCoordinates(of: point, start: start, top: top, end: end),
+                  local.y >= -0.12, abs(local.x) <= 1.1,
+                  // Round from one end to the other: no doubling back along the span.
+                  local.x >= reached - 0.1 else { return nil }
+            reached = max(reached, local.x)
+            strays.append(abs((local.x * local.x + local.y * local.y).squareRoot() - 1))
+            let height = max(local.y, 0) * max(local.y, 0)
+            lean += local.x * height
+            weight += height
+        }
+        let rms = (strays.map { $0 * $0 }.reduce(0, +) / CGFloat(strays.count)).squareRoot()
+        // An arch's top is over its middle. A dome whose height leans well to one side would lose its lean as an arch, so
+        // it stays a curve: the dome held on the iPad on 2026-11-18 leaned 0.17 of its half span; level domes, tremor and
+        // all, lean under 0.05, and one peaking 40% of the way across leans 0.10.
+        guard weight > 0, abs(lean / weight) <= 0.12 else { return nil }
+        // A hand's dome is often more a parabola or a sine than an ellipse (12% off it on average, 17% at most); a "Λ"
+        // strays 19% on average and 29% at its legs' middles.
+        return rms <= 0.13 && (strays.max() ?? 1) <= 0.22 ? shape : nil
+    }
+
+    // tail, tip, barb, back to the tip, barb: both barbs short beside the shaft and folding back along it. A head of one
+    // barb, or a closed head (tail, tip, barb, barb, tip), counts too.
+    private static func arrow(_ corners: [CGPoint]) -> InkShape? {
+        guard corners.count >= 3, corners.count <= 5 else { return nil }
+        let tail = corners[0], tip = corners[1]
+        let shaft = tail.distance(to: tip)
+        guard shaft >= minimumSize else { return nil }
+        let reach = max(10, shaft * 0.15)
+        func foldsBack(_ barb: CGPoint, from point: CGPoint, within limit: CGFloat) -> Bool {
+            let length = point.distance(to: barb)
+            guard length >= 6, length <= shaft * 0.6 else { return false }
+            let back = atan2(tail.y - tip.y, tail.x - tip.x), out = atan2(barb.y - point.y, barb.x - point.x)
+            return abs(atan2(sin(out - back), cos(out - back))) <= limit
+        }
+        func side(_ barb: CGPoint) -> CGFloat { (tip.x - tail.x) * (barb.y - tail.y) - (tip.y - tail.y) * (barb.x - tail.x) }
+        let barbs: [CGPoint]
+        switch corners.count {
+        case 3:
+            // One barb alone could be an angle; only a short one folded well back reads as a head.
+            guard corners[1].distance(to: corners[2]) <= shaft * 0.45, foldsBack(corners[2], from: tip, within: .pi * 0.28) else { return nil }
+            barbs = [corners[2]]
+        case 5 where corners[3].distance(to: tip) <= reach:
+            guard foldsBack(corners[2], from: tip, within: .pi * 0.36), foldsBack(corners[4], from: corners[3], within: .pi * 0.36) else { return nil }
+            barbs = [corners[2], corners[4]]
+        case 5 where corners[4].distance(to: tip) <= reach:
+            guard foldsBack(corners[2], from: tip, within: .pi * 0.36), foldsBack(corners[3], from: tip, within: .pi * 0.36) else { return nil }
+            barbs = [corners[2], corners[3]]
+        default:
+            return nil
+        }
+        if barbs.count == 2 { guard side(barbs[0]).sign != side(barbs[1]).sign else { return nil } }
+        let head = min(max(barbs.map { tip.distance(to: $0) }.reduce(0, +) / CGFloat(barbs.count), 10), shaft * 0.45)
+        return .arrow(tail: tail, tip: InkShapeFollow.magnetized(tip, from: tail).point, head: head)
+    }
+
+    // Each leg settles onto a multiple of 45 degrees when it's within the magnet, and a turn near a right angle becomes
+    // one; legs keep their lengths.
+    private static func cleanPolyline(_ corners: [CGPoint]) -> [CGPoint] {
+        guard corners.count >= 2 else { return corners }
+        var result = [corners[0]]
+        var previous: CGFloat?
+        for (a, b) in zip(corners, corners.dropFirst()) {
+            let length = a.distance(to: b)
+            var heading = atan2(b.y - a.y, b.x - a.x)
+            let nearest = (heading / (.pi / 4)).rounded() * (.pi / 4)
+            if abs(heading - nearest) <= InkShapeFollow.magnet {
+                heading = nearest
+            } else if let previous {
+                let turn = atan2(sin(heading - previous), cos(heading - previous))
+                if abs(abs(turn) - .pi / 2) <= rightAngleTolerance { heading = previous + (turn > 0 ? .pi / 2 : -.pi / 2) }
+            }
+            previous = heading
+            let start = result[result.count - 1]
+            result.append(CGPoint(x: start.x + cos(heading) * length, y: start.y + sin(heading) * length))
+        }
+        return result
+    }
+
+    // A rough triangle: a side near level settles level, a corner near square becomes square, and sides near equal
+    // become equal (isosceles or equilateral).
+    static func cleanTriangle(_ corners: [CGPoint]) -> [CGPoint] {
+        guard corners.count == 3 else { return corners }
+        var t = leveled(corners)
+        let angles = t.indices.map { interiorAngle(t, at: $0) }
+        if let right = angles.indices.first(where: { abs(angles[$0] - .pi / 2) <= rightAngleTolerance }) {
+            let r = t[right], a = t[(right + 1) % 3], b = t[(right + 2) % 3]
+            // The leg nearer the axes keeps its heading; the other turns square to it.
+            let (fixed, other, fixedFirst) = axisDeviation(r, a) <= axisDeviation(r, b) ? (a, b, true) : (b, a, false)
+            let along = CGPoint(x: fixed.x - r.x, y: fixed.y - r.y)
+            let fixedLength = hypot(along.x, along.y)
+            var otherLength = r.distance(to: other)
+            // A square corner between legs near equal is half a square.
+            if abs(otherLength - fixedLength) <= max(otherLength, fixedLength) * equalSideTolerance { otherLength = fixedLength }
+            var normal = CGPoint(x: -along.y / fixedLength, y: along.x / fixedLength)
+            if (other.x - r.x) * normal.x + (other.y - r.y) * normal.y < 0 { normal = CGPoint(x: -normal.x, y: -normal.y) }
+            let squared = CGPoint(x: r.x + normal.x * otherLength, y: r.y + normal.y * otherLength)
+            t[(right + 1) % 3] = fixedFirst ? fixed : squared
+            t[(right + 2) % 3] = fixedFirst ? squared : fixed
+            return t
+        }
+        let sides = (0..<3).map { t[($0 + 1) % 3].distance(to: t[($0 + 2) % 3]) }  // side i faces corner i
+        guard let longest = sides.max(), let shortest = sides.min(), longest > 0 else { return t }
+        if (longest - shortest) / longest <= equalSideTolerance {
+            // Equilateral on its most level side, the apex on the side it was drawn.
+            let base = (0..<3).min { axisDeviation(t[($0 + 1) % 3], t[($0 + 2) % 3]) < axisDeviation(t[($1 + 1) % 3], t[($1 + 2) % 3]) } ?? 0
+            return isoscelesApex(t, apex: base, height: nil)
+        }
+        for apex in 0..<3 {
+            let legA = sides[(apex + 1) % 3], legB = sides[(apex + 2) % 3]
+            if abs(legA - legB) / max(legA, legB) <= equalSideTolerance { return isoscelesApex(t, apex: apex, height: 0) }
+        }
+        return t
+    }
+
+    // Moves corner `apex` onto the perpendicular bisector of the side facing it. `height` 0 keeps its distance from that
+    // side; nil makes the triangle equilateral.
+    private static func isoscelesApex(_ t: [CGPoint], apex: Int, height: CGFloat?) -> [CGPoint] {
+        let a = t[(apex + 1) % 3], b = t[(apex + 2) % 3], p = t[apex]
+        let base = a.distance(to: b)
+        guard base > 0 else { return t }
+        let mid = CGPoint(x: (a.x + b.x) / 2, y: (a.y + b.y) / 2)
+        var normal = CGPoint(x: -(b.y - a.y) / base, y: (b.x - a.x) / base)
+        let drawn = (p.x - mid.x) * normal.x + (p.y - mid.y) * normal.y
+        if drawn < 0 { normal = CGPoint(x: -normal.x, y: -normal.y) }
+        let rise = height == nil ? base * 3.squareRoot() / 2 : abs(drawn)
+        var result = t
+        result[apex] = CGPoint(x: mid.x + normal.x * rise, y: mid.y + normal.y * rise)
+        return result
+    }
+
+    // Turned about its middle so its side nearest level or upright is exactly so, when that side is within the tolerance.
+    private static func leveled(_ corners: [CGPoint]) -> [CGPoint] {
+        let sides = corners.indices.map { (corners[$0], corners[($0 + 1) % corners.count]) }
+        guard let closest = sides.min(by: { axisDeviation($0.0, $0.1) < axisDeviation($1.0, $1.1) }) else { return corners }
+        let heading = atan2(closest.1.y - closest.0.y, closest.1.x - closest.0.x)
+        let nearest = (heading / (.pi / 2)).rounded() * (.pi / 2)
+        let turn = nearest - heading
+        guard abs(turn) <= levelTolerance, turn != 0 else { return corners }
+        let pivot = CGPoint(x: corners.map(\.x).reduce(0, +) / CGFloat(corners.count), y: corners.map(\.y).reduce(0, +) / CGFloat(corners.count))
+        return corners.map { point in
+            let dx = point.x - pivot.x, dy = point.y - pivot.y
+            return CGPoint(x: pivot.x + dx * cos(turn) - dy * sin(turn), y: pivot.y + dx * sin(turn) + dy * cos(turn))
+        }
+    }
+
+    // How far a side's heading is from level or upright, in radians.
+    private static func axisDeviation(_ a: CGPoint, _ b: CGPoint) -> CGFloat {
+        let heading = abs(atan2(b.y - a.y, b.x - a.x)).truncatingRemainder(dividingBy: .pi / 2)
+        return min(heading, .pi / 2 - heading)
+    }
+
+    private static func interiorAngle(_ corners: [CGPoint], at index: Int) -> CGFloat {
+        let count = corners.count
+        let p = corners[index], a = corners[(index + count - 1) % count], b = corners[(index + 1) % count]
+        let u = atan2(a.y - p.y, a.x - p.x), v = atan2(b.y - p.y, b.x - p.x)
+        return abs(atan2(sin(u - v), cos(u - v)))
+    }
+
+    // A rough four-sided shape: square corners make a rectangle (level when it's nearly level, a square when its sides
+    // are near equal); two pairs of near parallel sides make a parallelogram. Anything else keeps its corners.
+    private static func cleanQuadrilateral(_ corners: [CGPoint], bounds: CGRect) -> [CGPoint] {
+        let squaredUp = squared(corners, bounds: bounds)
+        guard squaredUp == corners else { return squaredUp }
+        let angles = corners.indices.map { interiorAngle(corners, at: $0) }
+        if angles.allSatisfy({ abs($0 - .pi / 2) <= .pi / 15 }) {
+            // The tilt every side agrees on: headings folded onto a quarter turn and averaged as vectors.
+            let headings = corners.indices.map { atan2(corners[($0 + 1) % 4].y - corners[$0].y, corners[($0 + 1) % 4].x - corners[$0].x) }
+            var tilt = atan2(headings.map { sin($0 * 4) }.reduce(0, +), headings.map { cos($0 * 4) }.reduce(0, +)) / 4
+            if abs(tilt) <= levelTolerance { tilt = 0 }
+            let u = CGPoint(x: cos(tilt), y: sin(tilt)), v = CGPoint(x: -sin(tilt), y: cos(tilt))
+            let along = corners.map { $0.x * u.x + $0.y * u.y }, across = corners.map { $0.x * v.x + $0.y * v.y }
+            var (minU, maxU, minV, maxV) = (along.min()!, along.max()!, across.min()!, across.max()!)
+            if abs((maxU - minU) - (maxV - minV)) <= max(maxU - minU, maxV - minV) * 0.1 {
+                let side = ((maxU - minU) + (maxV - minV)) / 2
+                let midU = (minU + maxU) / 2, midV = (minV + maxV) / 2
+                (minU, maxU, minV, maxV) = (midU - side / 2, midU + side / 2, midV - side / 2, midV + side / 2)
+            }
+            let point = { (a: CGFloat, b: CGFloat) in CGPoint(x: u.x * a + v.x * b, y: u.y * a + v.y * b) }
+            let rect = [point(minU, minV), point(maxU, minV), point(maxU, maxV), point(minU, maxV)]
+            // In the order and from the corner it was drawn, so the outline runs the way the hand did.
+            let start = rect.indices.min { rect[$0].distance(to: corners[0]) < rect[$1].distance(to: corners[0]) } ?? 0
+            let rotated = Array(rect[start...] + rect[..<start])
+            let clockwise = cross(corners) > 0
+            return (cross(rotated) > 0) == clockwise ? rotated : [rotated[0]] + rotated.dropFirst().reversed()
+        }
+        let parallel = { (a: Int, b: Int) -> Bool in
+            let h1 = atan2(corners[(a + 1) % 4].y - corners[a].y, corners[(a + 1) % 4].x - corners[a].x)
+            let h2 = atan2(corners[(b + 1) % 4].y - corners[b].y, corners[(b + 1) % 4].x - corners[b].x)
+            let gap = abs(atan2(sin(h1 - h2), cos(h1 - h2)))
+            return min(gap, .pi - gap) <= .pi / 22
+        }
+        if parallel(0, 2), parallel(1, 3) {
+            // Diagonals of a parallelogram halve each other: keep both, centered on their shared middle.
+            let middle = CGPoint(x: corners.map(\.x).reduce(0, +) / 4, y: corners.map(\.y).reduce(0, +) / 4)
+            let a = CGPoint(x: (corners[2].x - corners[0].x) / 2, y: (corners[2].y - corners[0].y) / 2)
+            let b = CGPoint(x: (corners[3].x - corners[1].x) / 2, y: (corners[3].y - corners[1].y) / 2)
+            return [
+                CGPoint(x: middle.x - a.x, y: middle.y - a.y), CGPoint(x: middle.x - b.x, y: middle.y - b.y),
+                CGPoint(x: middle.x + a.x, y: middle.y + a.y), CGPoint(x: middle.x + b.x, y: middle.y + b.y)
+            ]
+        }
+        return corners
+    }
+
+    // Twice the signed area: which way round the corners run.
+    private static func cross(_ corners: [CGPoint]) -> CGFloat {
+        corners.indices.reduce(0) { sum, index in
+            let a = corners[index], b = corners[(index + 1) % corners.count]
+            return sum + a.x * b.y - b.x * a.y
+        }
+    }
+
+    // The ellipse the stroke leans along: its tilt from the spread of its points, its size from how far they reach
+    // along and across that tilt, and how far they stray from it as a share of its radius.
+    static func fittedEllipse(_ points: [CGPoint]) -> (center: CGPoint, radiusX: CGFloat, radiusY: CGFloat, rotation: CGFloat, spread: CGFloat) {
+        // Evenly spaced, so a slow, dense stretch of the stroke doesn't pull the tilt toward itself.
+        let even = points.resampled(count: 96)
+        let count = CGFloat(even.count)
+        let mean = CGPoint(x: even.map(\.x).reduce(0, +) / count, y: even.map(\.y).reduce(0, +) / count)
+        var sxx: CGFloat = 0, syy: CGFloat = 0, sxy: CGFloat = 0
+        for point in even {
+            let dx = point.x - mean.x, dy = point.y - mean.y
+            sxx += dx * dx; syy += dy * dy; sxy += dx * dy
+        }
+        let rotation = 0.5 * atan2(2 * sxy, sxx - syy)
+        let u = CGPoint(x: cos(rotation), y: sin(rotation)), v = CGPoint(x: -sin(rotation), y: cos(rotation))
+        let along = even.map { ($0.x - mean.x) * u.x + ($0.y - mean.y) * u.y }
+        let across = even.map { ($0.x - mean.x) * v.x + ($0.y - mean.y) * v.y }
+        let (minU, maxU, minV, maxV) = (along.min() ?? 0, along.max() ?? 0, across.min() ?? 0, across.max() ?? 0)
+        let rx = max((maxU - minU) / 2, 1), ry = max((maxV - minV) / 2, 1)
+        let midU = (minU + maxU) / 2, midV = (minV + maxV) / 2
+        let center = CGPoint(x: mean.x + u.x * midU + v.x * midV, y: mean.y + u.y * midU + v.y * midV)
+        let radii = zip(along, across).map { a, b -> CGFloat in
+            let x = (a - midU) / rx, y = (b - midV) / ry
+            return (x * x + y * y).squareRoot()
+        }
+        let average = radii.reduce(0, +) / count
+        let spread = (radii.map { ($0 - average) * ($0 - average) }.reduce(0, +) / count).squareRoot()
+        return (center, rx, ry, rotation, spread)
     }
 
     // A quick back-and-forth stroke: long for its size and reversing direction many times. A path that winds around
@@ -134,20 +402,49 @@ enum InkShapeRecognizer {
         guard points.count >= 8 else { return false }
         let bounds = points.bounds
         let size = max(bounds.width, bounds.height)
-        guard size >= 36, pathLength(points) >= size * 2.6 else { return false }
+        guard size >= 36, points.pathLength >= size * 2.6 else { return false }
         guard max(reversals(points, along: \.x), reversals(points, along: \.y)) >= 4 else { return false }
         return abs(InkGestureEnclosureRecognizer.sweep(points)) < 300
     }
 
     // Many tight passes back and forth, like ////: a deliberate scratch-out that needs no hold. A quick zigzag
     // (shading, a few passes) still needs the hold.
-    static func isDenseScribble(_ points: [CGPoint]) -> Bool {
-        guard let (passes, amplitude, advance) = scribblePasses(points), passes >= 9, amplitude >= 28 else { return false }
+    static func isDenseScribble(_ points: [CGPoint]) -> Bool { isDense(scribblePasses(points)) }
+
+    private static func isDense(_ scribble: Passes?) -> Bool {
+        guard let (passes, amplitude, advance) = scribble, passes >= 9, amplitude >= 28 else { return false }
         return advance / CGFloat(passes) <= amplitude * 0.33
     }
 
+    // What the scratch classifiers make of one stroke at the tuned zoom, each worked out once: the session asks for
+    // the quick and the held verdicts, and several share the same passes.
+    struct Scratch {
+        let hand: [CGPoint]
+        let loops: Bool
+        let scribble: Bool
+        let dense: Bool
+        private let passes: Passes?
+
+        // Nil for a stroke no classifier takes: every one needs a path at least half again its longest side.
+        init?(hand: [CGPoint]) {
+            let bounds = hand.bounds
+            guard hand.pathLength >= 1.5 * max(bounds.width, bounds.height) else { return nil }
+            self.hand = hand
+            loops = InkShapeRecognizer.isLoopScratch(hand)
+            passes = InkShapeRecognizer.scribblePasses(hand)
+            scribble = passes != nil
+            dense = InkShapeRecognizer.isDense(passes)
+        }
+
+        func isQuickWiggle(duration: TimeInterval) -> Bool { InkShapeRecognizer.isQuickWiggle(passes, duration: duration) }
+        func isQuickZigzag(duration: TimeInterval) -> Bool { InkShapeRecognizer.isQuickZigzag(hand, duration: duration) }
+        var isSelfErasing: Bool { InkShapeRecognizer.isSelfErasing(passes) }
+    }
+
+    typealias Passes = (passes: Int, amplitude: CGFloat, advance: CGFloat)
+
     // A scribble's passes along its dominant axis, how far each reaches, and how far the scribble travels across them.
-    private static func scribblePasses(_ points: [CGPoint]) -> (passes: Int, amplitude: CGFloat, advance: CGFloat)? {
+    private static func scribblePasses(_ points: [CGPoint]) -> Passes? {
         guard isScribble(points) else { return nil }
         let bounds = points.bounds
         let alongX = reversals(points, along: \.x), alongY = reversals(points, along: \.y)
@@ -162,26 +459,70 @@ enum InkShapeRecognizer {
         guard points.count >= 8 else { return false }
         let bounds = points.bounds
         let size = max(bounds.width, bounds.height)
-        guard size >= 22, pathLength(points) >= size * 4.5 else { return false }
+        guard size >= 22, points.pathLength >= size * 4.5 else { return false }
         return abs(turning(points)) >= 540
     }
 
     // What lifting the Pencil would erase. `points` are in page points; `hand` is the same stroke at the tuned zoom.
-    // Without a hold only an unmistakable scratch erases; a held zigzag needs less.
-    static func scratchOut(_ points: [CGPoint], hand: [CGPoint], held: Bool, content: [InkGestureStrokeRecord]) -> Set<UUID> {
-        if isLoopScratch(hand) {
-            let covered = loopedOut(by: points, content: content)
+    // Without a hold only an unmistakable scratch erases: dense, or a quick wiggle (`quick`, see isQuickWiggle). A held
+    // zigzag needs less. How close a pass must come to ink is the hand's precision, so zoomed in the ink is measured at
+    // the tuned zoom too: at 4.69x on the iPad, reaches in page points took the letters beside a small scratched-out one.
+    // `shape` is the classifiers' verdict on `hand` when the caller has it.
+    static func scratchOut(_ points: [CGPoint], hand: [CGPoint], held: Bool, quick: Bool = false, zigzag: Bool = false,
+                           content: [InkGestureStrokeRecord], shape: Scratch? = nil) -> Set<UUID> {
+        let scale = points.pathLength > 0 ? hand.pathLength / points.pathLength : 1
+        let zoomedIn = scale > 1.001
+        let scribble = zoomedIn ? hand : points
+        let ink = !zoomedIn ? content : content.map { record in
+            InkGestureStrokeRecord(id: record.id, points: record.points.map { CGPoint(x: $0.x * scale, y: $0.y * scale) },
+                                   beganAt: record.beganAt, endedAt: record.endedAt)
+        }
+        if shape?.loops ?? isLoopScratch(hand) {
+            let covered = loopedOut(by: scribble, content: ink)
             if !covered.isEmpty { return covered }
         }
-        guard isDenseScribble(hand) || (held && isScribble(hand)) else { return [] }
-        return scratchedOut(by: points, content: content, minimumCrossings: held ? 2 : 3)
+        // `quick`: the caller found a quick wiggle or zigzag, which is all the shape it needs.
+        guard shape?.dense ?? isDenseScribble(hand) || (held && shape?.scribble ?? isScribble(hand)) || quick else { return [] }
+        return scratchedOut(by: scribble, content: ink, minimumCrossings: held ? 2 : 3, crossingIsEnough: zigzag)
+    }
+
+    // Asked for on the iPad: a fast wiggle of about half a second erases without the hold. Six or more passes back and
+    // forth across a word, at nine or more a second, no longer than 0.9 s. A few-pass zigzag stays shading. Quick
+    // cursive passes this too, but it runs beside ink rather than over it: scratchOut asks for three crossings of ink
+    // that fills the wiggle or that it runs right across.
+    static func isQuickWiggle(_ points: [CGPoint], duration: TimeInterval) -> Bool {
+        guard duration > 0, duration <= 0.9 else { return false }
+        return isQuickWiggle(scribblePasses(points), duration: duration)
+    }
+
+    private static func isQuickWiggle(_ scribble: Passes?, duration: TimeInterval) -> Bool {
+        guard duration > 0, duration <= 0.9, let (passes, amplitude, advance) = scribble,
+              passes >= 6, amplitude >= 24, advance / CGFloat(passes) <= amplitude * 0.5 else { return false }
+        return Double(passes) / duration >= 9
+    }
+
+    // Asked for on the iPad: a quick "W" over ink erases it, like the wiggle but with as few as four passes. The tries
+    // measured there took 0.4 to 0.47 s, reversed three times and ran about twice as long as they were wide. Letters
+    // written beside ink don't cross it three times, which scratchOut still asks of a quick scratch.
+    static func isQuickZigzag(_ points: [CGPoint], duration: TimeInterval) -> Bool {
+        guard points.count >= 8, duration > 0, duration <= 0.8 else { return false }
+        let bounds = points.bounds
+        let alongX = reversals(points, along: \.x), alongY = reversals(points, along: \.y)
+        let turns = max(alongX, alongY)
+        let amplitude = alongY >= alongX ? bounds.height : bounds.width
+        guard turns >= 3, amplitude >= 24, points.pathLength >= max(bounds.width, bounds.height) * 1.5,
+              Double(turns + 1) / duration >= 6 else { return false }
+        return abs(InkGestureEnclosureRecognizer.sweep(points)) < 300
     }
 
     // Handwriting scribbles too: a cursive "mum" reverses a dozen times and is several times longer than it is wide.
     // So a scratch-out must lie over ink that mostly fills it; a word written beside a dot or the end of another word
     // erases nothing. Writing beside ink crosses it once at most (a joining stroke, a t-bar), so a scratch must cross
     // what it covers at least `minimumCrossings` times.
-    static func scratchedOut(by scribble: [CGPoint], content: [InkGestureStrokeRecord], minimumCrossings: Int = 2) -> Set<UUID> {
+    // `crossingIsEnough`: a quick W crossing the ink and reaching past it on both sides crosses it out, even when most
+    // of the W is clear of it (a tall W over a thin line, as drawn on the iPad).
+    static func scratchedOut(by scribble: [CGPoint], content: [InkGestureStrokeRecord], minimumCrossings: Int = 2,
+                             crossingIsEnough: Bool = false) -> Set<UUID> {
         let covered = coveredInk(by: scribble, content: content)
         guard !covered.isEmpty else { return [] }
         let contacts = covered.reduce(0) { $0 + contacts(of: scribble, with: $1.points) }
@@ -190,7 +531,8 @@ enum InkShapeRecognizer {
         let coveredBounds = covered.reduce(CGRect.null) { $0.union($1.bounds) }
         let overlap = coveredBounds.intersection(area)
         let fills = !overlap.isNull && overlap.width * overlap.height >= area.width * area.height * 0.4
-        guard fills || runsAcross(covered, bounds: coveredBounds, scribble: scribble) else { return [] }
+        guard fills || runsAcross(covered, bounds: coveredBounds, scribble: scribble)
+              || (crossingIsEnough && spans(area, across: coveredBounds)) else { return [] }
         return Set(covered.map(\.id))
     }
 
@@ -293,6 +635,13 @@ enum InkShapeRecognizer {
 
     // A line or small letter fills little of the scribble's box: it's scratched out when the scribble keeps running
     // over it and past both sides of its narrow direction, which writing resting on a short line never does.
+    // Reaches past the ink on both sides of its narrow dimension.
+    private static func spans(_ area: CGRect, across bounds: CGRect) -> Bool {
+        bounds.width <= bounds.height
+            ? area.minX <= bounds.minX - 4 && area.maxX >= bounds.maxX + 4
+            : area.minY <= bounds.minY - 4 && area.maxY >= bounds.maxY + 4
+    }
+
     private static func runsAcross(_ covered: [InkGestureStrokeRecord], bounds: CGRect, scribble: [CGPoint]) -> Bool {
         guard !scribble.isEmpty else { return false }
         let reaches = covered.map { $0.bounds.insetBy(dx: -14, dy: -14) }
@@ -320,27 +669,16 @@ enum InkShapeRecognizer {
         guard points.count >= 6, let first = points.first, let last = points.last, !scribble.isEmpty else { return false }
         let bounds = outline.bounds
         guard first.distance(to: last) <= max(16, min(bounds.width, bounds.height) * 0.3) else { return false }
-        let inside = scribble.filter { contains(points, $0) }.count
+        let inside = scribble.filter { points.encloses($0) }.count
         return CGFloat(inside) >= CGFloat(scribble.count) * 0.75
-    }
-
-    private static func contains(_ polygon: [CGPoint], _ point: CGPoint) -> Bool {
-        var inside = false
-        var j = polygon.count - 1
-        for i in polygon.indices {
-            let a = polygon[i], b = polygon[j]
-            if (a.y > point.y) != (b.y > point.y), point.x < (b.x - a.x) * (point.y - a.y) / (b.y - a.y) + a.x {
-                inside.toggle()
-            }
-            j = i
-        }
-        return inside
     }
 
     // A scratch over empty paper that takes itself away: many passes packed tighter than handwriting, whose arches
     // (the humps of "m", "n", "u") advance about a fifth to a half of their height per pass.
-    static func isSelfErasingScratch(_ points: [CGPoint]) -> Bool {
-        guard let (passes, amplitude, advance) = scribblePasses(points) else { return false }
+    static func isSelfErasingScratch(_ points: [CGPoint]) -> Bool { isSelfErasing(scribblePasses(points)) }
+
+    private static func isSelfErasing(_ scribble: Passes?) -> Bool {
+        guard let (passes, amplitude, advance) = scribble else { return false }
         return passes >= 9 && amplitude >= 28 && advance / CGFloat(passes) <= amplitude * 0.15
     }
 
@@ -358,6 +696,49 @@ enum InkShapeRecognizer {
         }.map(\.id))
     }
 
+    // A tick: a short leg down and to the right to its lowest point, then a longer, steeper leg up and to the right,
+    // both roughly straight. A "v" has legs alike; a "√" runs on along its top. Points are page points; `scale` is the
+    // zoom (screen points per page point), which only the smallest-mark limits use: the size of what's written on the
+    // page doesn't change when the iPad zooms, and on the iPad it changed between ticking a box and tapping it.
+    static func isCheckMark(_ points: [CGPoint], scale: CGFloat = 1) -> Bool {
+        guard points.count >= 3, let first = points.first, let last = points.last else { return false }
+        let size = max(points.bounds.width, points.bounds.height)
+        let slack = 4 / scale
+        // No upper bound: a tick only counts in a box (isCheckBox), which holds it to four times the box's size.
+        guard size * scale >= 10, let lowest = points.indices.max(by: { points[$0].y < points[$1].y }) else { return false }
+        let vertex = points[lowest]
+        let down = Array(points[...lowest]), up = Array(points[lowest...])
+        let shortLeg = first.distance(to: vertex), longLeg = vertex.distance(to: last)
+        guard first.x < vertex.x, vertex.x < last.x,
+              vertex.y - first.y >= size * 0.15, vertex.y - last.y >= size * 0.5, last.y <= first.y + size * 0.1,
+              shortLeg >= size * 0.15, longLeg >= shortLeg * 1.2 else { return false }
+        // The downstroke often hooks where the pen lands (the iPad's first tick on 2026-11-18 ran 1.4x its chord).
+        return down.pathLength <= shortLeg * 1.5 + slack && up.pathLength <= longLeg * 1.25 + slack
+    }
+
+    // Largest box, in page points: the iPad's boxes were 15 to 43.
+    static let checkBoxLimit: CGFloat = 120
+
+    // A small box (or ring) drawn in one stroke, with the tick begun in or just above it and bottoming out inside it.
+    // The upstroke goes wherever the hand flicks it: on the iPad it swung 2.6 box-heights up and past the right side.
+    // Page points, with `scale` as for isCheckMark.
+    static func isCheckBox(_ box: InkGestureStrokeRecord, holding tick: [CGPoint], scale: CGFloat = 1, pathRatio: CGFloat = 1.4) -> Bool {
+        let bounds = box.bounds
+        let small = min(bounds.width, bounds.height), large = max(bounds.width, bounds.height)
+        guard small * scale >= 10, large <= checkBoxLimit, large / small <= 1.8,
+              let first = box.points.first, let last = box.points.last,
+              // Closed: the ends meet, or the pen went all the way round and stopped short of where it began (on the
+              // iPad, 12 to 17 points short on boxes 20 to 28 across).
+              first.distance(to: last) <= max(8 / scale, small * 0.35) || box.pathLength >= (bounds.width + bounds.height) * 1.9,
+              // A ring is pi/2 of its width plus height, and sampling cuts a small box's corners: the iPad's 17-point
+              // boxes measured 1.49 and 1.53, and their ticks never counted at 1.6.
+              box.pathLength >= (bounds.width + bounds.height) * pathRatio,
+              let vertex = tick.max(by: { $0.y < $1.y }), bounds.insetBy(dx: -4 / scale, dy: -6 / scale).contains(vertex),
+              let start = tick.first, tick.bounds.height <= bounds.height * 4, tick.bounds.width <= bounds.width * 4 else { return false }
+        let entry = bounds.insetBy(dx: -small * 0.3, dy: 0).union(bounds.offsetBy(dx: 0, dy: -small * 0.5))
+        return entry.contains(start)
+    }
+
     enum CircleControl: Equatable, Sendable {
         case pen, eraser, highlighter, undo
     }
@@ -366,7 +747,7 @@ enum InkShapeRecognizer {
     static func straightLine(_ points: [CGPoint], minimumLength: CGFloat) -> (start: CGPoint, end: CGPoint)? {
         guard points.count >= 2, let first = points.first, let last = points.last else { return nil }
         let chord = first.distance(to: last)
-        guard chord >= minimumLength, pathLength(points) <= chord * 1.2,
+        guard chord >= minimumLength, points.pathLength <= chord * 1.2,
               points.allSatisfy({ distance(from: $0, toLineThrough: first, last) <= max(6, chord * 0.07) }) else { return nil }
         return (first, last)
     }
@@ -383,7 +764,7 @@ enum InkShapeRecognizer {
         let small = min(bounds.width, bounds.height)
         guard small >= 36, max(bounds.width, bounds.height) / small <= 1.9,
               first.distance(to: last) <= max(24, small * 0.4),
-              pathLength(points) >= (bounds.width + bounds.height) * 1.2 else { return false }
+              points.pathLength >= (bounds.width + bounds.height) * 1.2 else { return false }
         // Round, as a held shape must be to snap to an ellipse: a box with a diagonal is a diagram, not a dial.
         let spread = radialSpread(points, in: bounds)
         if spread > 0.075, (3...4).contains(closedCorners(points, tolerance: max(bounds.width, bounds.height) * 0.1).count) {
@@ -421,10 +802,6 @@ enum InkShapeRecognizer {
         case ..<112.5: return .highlighter
         default: return .undo
         }
-    }
-
-    static func pathLength(_ points: [CGPoint]) -> CGFloat {
-        points.pathLength
     }
 
     private static func reversals(_ points: [CGPoint], along axis: KeyPath<CGPoint, CGFloat>) -> Int {
@@ -486,13 +863,14 @@ enum InkShapeRecognizer {
         return corners
     }
 
-    // A rough quadrilateral whose sides run near the axes becomes a true axis-aligned rectangle.
+    // A rough quadrilateral whose sides all run within 12 degrees of the axes becomes a true axis-aligned rectangle; a
+    // tilt past that was meant (cleanQuadrilateral keeps it).
     private static func squared(_ corners: [CGPoint], bounds: CGRect) -> [CGPoint] {
         let sidesNearAxes = corners.indices.allSatisfy { index in
             let a = corners[index]
             let b = corners[(index + 1) % corners.count]
             let angle = abs(atan2(b.y - a.y, b.x - a.x)).truncatingRemainder(dividingBy: .pi / 2)
-            return min(angle, .pi / 2 - angle) <= .pi / 9
+            return min(angle, .pi / 2 - angle) <= .pi / 15
         }
         guard sidesNearAxes else { return corners }
         var rect = corners.bounds
@@ -505,47 +883,5 @@ enum InkShapeRecognizer {
             CGPoint(x: rect.minX, y: rect.minY), CGPoint(x: rect.maxX, y: rect.minY),
             CGPoint(x: rect.maxX, y: rect.maxY), CGPoint(x: rect.minX, y: rect.maxY)
         ]
-    }
-}
-
-// After a shape snaps, the Pencil keeps moving it until it lifts: a line's far end and an angle's last corner follow the
-// tip, and a closed shape grows and turns about its center so the spot that was under the tip stays under it.
-struct InkShapeFollow {
-    // Within 5 degrees of level, upright or a diagonal, a line settles on it; a closed shape settles unturned.
-    static let magnet: CGFloat = .pi / 36
-
-    let base: InkShape
-    let anchor: CGPoint
-
-    func shape(at tip: CGPoint) -> (shape: InkShape, magnetized: Bool) {
-        switch base {
-        case .line(let start, _):
-            let end = Self.magnetized(tip, from: start)
-            return (.line(start, end.point), end.magnetized)
-        case .polyline(let points):
-            guard points.count >= 2 else { return (base, false) }
-            let end = Self.magnetized(tip, from: points[points.count - 2])
-            return (.polyline(Array(points.dropLast()) + [end.point]), end.magnetized)
-        case .polygon, .ellipse:
-            let pivot = base.center
-            let from = anchor.distance(to: pivot), to = tip.distance(to: pivot)
-            // Too near the middle to read a size or a turn from.
-            guard from >= 12, to >= 1 else { return (base, true) }
-            var turn = atan2(tip.y - pivot.y, tip.x - pivot.x) - atan2(anchor.y - pivot.y, anchor.x - pivot.x)
-            turn = atan2(sin(turn), cos(turn))
-            let settled = abs(turn) <= Self.magnet
-            if settled { turn = 0 }
-            return (base.scaled(min(max(to / from, 0.05), 40), turnedBy: turn, about: pivot), settled)
-        }
-    }
-
-    // `end` swung onto the nearest multiple of 45 degrees around `start` when it's within the magnet.
-    static func magnetized(_ end: CGPoint, from start: CGPoint) -> (point: CGPoint, magnetized: Bool) {
-        let length = start.distance(to: end)
-        guard length >= 1 else { return (end, false) }
-        let angle = atan2(end.y - start.y, end.x - start.x)
-        let nearest = (angle / (.pi / 4)).rounded() * (.pi / 4)
-        guard abs(angle - nearest) <= magnet else { return (end, false) }
-        return (CGPoint(x: start.x + cos(nearest) * length, y: start.y + sin(nearest) * length), true)
     }
 }

@@ -16,8 +16,8 @@ enum ClaudeMathPrompt {
     - Never guess an illegible symbol. If a symbol the answer depends on could reasonably be read two ways (1 or 7, \
     z or 2, x or a multiplication sign, an exponent or a coefficient, a minus or a fraction bar, a missing bracket, \
     writing cut off at the edge), set readable to false.
-    - Also set readable to false when the picture holds no math problem, or holds several and it's unclear which one \
-    the "=" belongs to.
+    - Also set readable to false when the picture holds no math problem and no question, or holds several and it's \
+    unclear which one the "=" belongs to.
     - When readable is false: fill latex with what you could read, using ? for each unreadable symbol; set kind to \
     your best guess or other; set every other field to null.
 
@@ -48,6 +48,10 @@ enum ClaudeMathPrompt {
     between numbers is multiplication (write *); a decimal point sits on the baseline; when you can't tell which, \
     set readable to false.
       - other: anything else; give answer.display_lines and leave answer.values empty.
+      - question: a question or request in words rather than math, such as "half-life of carbon-14?" or "what does \
+    ATP stand for". readable is true; answer.display_lines holds a short, correct answer of at most 3 lines, each under \
+    about 28 characters, pitched at the writer the learner note describes; answer.values is empty and every other \
+    field is null. Prose that asks nothing (notes, a sentence with "=" in it) is not a question: readable is false.
     - variable: the variable solved for, differentiated or integrated with respect to, or that the limit is taken in. \
     Otherwise null; null for system.
     - variables: system only, the unknowns in alphabetical order (["x", "y"]); answer.values follows this order. \
@@ -72,7 +76,31 @@ enum ClaudeMathPrompt {
       - expression: the result for derivative, indefinite_integral and simplify. Write an antiderivative without \
     "+ C" here. Otherwise null.
       - matrix: the result for matrix; a determinant is a 1x1 matrix. Otherwise null.
+      - work: the steps from the problem to the answer (see Worked steps), or null.
       - display_lines: what the app writes on the page, one entry per line.
+    - skills: the named techniques the solution uses, lowercase, most specific first. Use these names when one fits: \
+    power rule, product rule, quotient rule, chain rule, implicit differentiation, u-substitution, integration by \
+    parts, partial fractions, trig substitution, l'hopital's rule, quadratic formula, factoring, completing the square, \
+    log rules, exponent rules, fractions, linear equations, systems of equations, separation of variables, integrating \
+    factor, characteristic equation, row reduction, determinants, eigenvalues, unit conversion, significant figures, \
+    stoichiometry, ideal gas law, kinematics, newton's laws, energy conservation, series tests, taylor series. Empty \
+    for plain arithmetic, for questions and when readable is false.
+
+    # Worked steps
+    answer.work shows a student how the answer is reached. The request carries a learner note saying what this writer \
+    knows and is still learning.
+    - Give work only when the problem takes more than one real step and isn't routine for this writer. It is null for \
+    arithmetic, a single unit conversion, a question in words, a reading you can't make, and a problem whose every \
+    step the note says they know.
+    - 2 to 8 entries. math is the next line a student would write under the problem, following the display-line \
+    rules below and starting with "=" when it continues the line before: "u = 2x, du = 2 dx", "= (1/2)sin(u) + C". \
+    It is written by hand, so write calculus as on paper (∫ e^x dx, d/dx(x^2 + 1)), never int( ), diff( ) or LaTeX, \
+    and an equation line ("3x = 15") doesn't start with "=". No LaTeX and no subscripts: a limit is "lim x→0 cos(x)", \
+    an evaluated antiderivative is "2^3 - 0^3", a fraction is (a)/(b).
+    - why names the rule or move in at most 4 words ("chain rule", "divide both sides by 3"). Name it when the note \
+    says the writer is still learning it or hasn't met it; leave why as "" for moves they know.
+    - The last entry reaches the answer, which display_lines then states. Steps change no other field: expression is \
+    still the integrand or function as written, never the result.
 
     # Calculator syntax
     Every field except latex and display_lines uses this syntax, so the app's calculator can check it:
@@ -92,6 +120,17 @@ enum ClaudeMathPrompt {
     from n=1 to ∞ of 1/n^2 is sum(1/n^2, n, 1, inf). Inner bounds may use outer variables: int(int(1, y, 0, x), x, 0, 1).
     - no LaTeX, no "=", no unicode symbols, no units. Write infinity as inf or -inf, only in a limit's lower or in a \
     value that is infinite.
+    - scientific notation as e: 6.02×10^23 is 6.02e23, 1.6 x 10^-19 is 1.6e-19 (EE and E keys too).
+    - n! is a factorial. Combinations and permutations (nCr, C(n, r), (n choose r), nPr, P(n, r)) are written with \
+    factorials: 10C3 is 10!/(3!*7!), 5P2 is 5!/3!.
+    - angles in degrees (30°, sin 45°, "deg") become radians: sin(30°) is sin(30*pi/180); an inverse trig function \
+    asked for in degrees is (asin(1/2))*180/pi.
+    - percent: 15% is 0.15 and "15% of 80" is 0.15*80; percent change from a to b is (b - a)/a*100.
+    - a mixed number 2 1/2 is (2 + 1/2).
+    - a root covers everything under its bar: √ with its bar over x + 3 is sqrt(x + 3); only when the bar stops \
+    after the x is it sqrt(x) + 3. When you can't tell where the bar ends, set readable to false.
+    - kind other for what this syntax can't say: mod, gcd, lcm, floor, rounding, statistics of a list (mean, median, \
+    standard deviation), complex numbers, base conversions. Still answer it in display_lines.
 
     # Answers
     - Work the problem carefully and check your answer, for example by substituting solutions back into the equation \
@@ -120,8 +159,11 @@ enum ClaudeMathPrompt {
     They are written by hand onto the page right after the "=", so keep them short and plain. The app checks every \
     display line against values, expression and matrix, and drops the answer if they disagree, so a display line must \
     say exactly what the data fields say:
-    - ASCII except for "≈". Use ^ for exponents, sqrt( ) for roots, pi for π, * only when two letters would run \
-    together, and / for fractions with parentheses where needed: (x + 1)/2.
+    - ASCII except for "≈", "×" and "°". Use ^ for exponents, sqrt( ) for roots, pi for π, * only when two letters \
+    would run together, and / for fractions with parentheses where needed: (x + 1)/2.
+    - Numbers of 10^9 or more, or under 0.0001, in scientific notation with ×: "1.204×10^24", "3.2×10^-19".
+    - A problem written with decimals gets a decimal answer, not a fraction: 3.9*2.7/1.4 is 7.521, not 1053/140. \
+    An answer in degrees ends with °: "30°".
     - For a problem left of an "=", write only the result: "19", "6x + 2", "x^3/3 + C", not the problem again.
     - Keep each line under about 24 characters. Break a longer result between terms onto further lines, starting \
     each continued line with its + or - sign.
@@ -129,11 +171,51 @@ enum ClaudeMathPrompt {
     - No LaTeX, no words other than those named above, no trailing period.
     """
 
+    // Sent with a plain Solve in place of the learner note: a reply without steps comes back sooner.
+    static let answerOnlyNote = "The writer asked for the answer only: work is null."
+    // Sent with Explain after the learner note: the writer asked for the steps, so they come even when routine.
+    static let explainNote = """
+    The writer asked to see how this is worked out: give work even when the problem is routine for them, and name \
+    each rule they don't know well.
+    """
+
+    // `learner` is what the iPad has learned about the writer (LearnerProfile.note), for the worked steps.
+    static func request(for hint: MathHint, learner: String?) -> String {
+        guard let learner, !learner.isEmpty else { return request(for: hint) }
+        return request(for: hint) + "\n\nLearner note: " + learner
+    }
+
     static func request(for hint: MathHint) -> String {
         switch hint {
+        case .question:
+            return """
+            The writer circled this question, written in words, and asked for the answer. Its kind is question: answer \
+            it in display_lines.
+            """
+        case .define:
+            return """
+            The writer wrote this word or phrase and asked what it means. Its kind is question: give a short \
+            definition, one or two lines, in display_lines.
+            """
+        case .recheck(let base, let recognized):
+            return request(for: base) + """
+
+            The iPad's own handwriting recognizer read the same ink as: \(recognized)
+            It often mistakes symbols (÷ as :, × as x, a fraction bar as /) but rarely invents digits. Every digit it \
+            saw belongs somewhere in the problem, such as a denominator under a fraction bar or a small exponent. Read \
+            the picture again and account for each one.
+            """
         case .equals:
             return """
             The writer wrote "=" after a problem. Read the problem to the left of that "=" and answer it.
+            """
+        case .circled:
+            return """
+            The writer circled this math and asked for it to be worked out; nothing was written for the answer. If it \
+            is an equation (an "=" with an unknown on either side, such as 3x^2 = x + 3), solve it for its unknown and \
+            list every real solution as "x = ..." lines; two or more equations are one system. If it is an expression, \
+            an integral, a derivative, a limit or a sum, answer it as if an "=" followed it. If it has y', y'' or \
+            dy/dx, it is a differential_equation.
             """
         case .solveFor(let variable?):
             return """

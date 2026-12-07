@@ -1,5 +1,3 @@
-import CoreGraphics
-import Foundation
 import OSLog
 import PencilKit
 
@@ -24,13 +22,13 @@ enum MathAnswerWriter {
         return strokes
     }
 
-    // The ink's extent in page points when the first baseline starts at `origin`, padded for pen width.
     // The same pen paths strokes(lines:...) writes, for previewing the answer before it becomes ink.
     static func paths(lines: [String], origin: CGPoint, xHeight: CGFloat, hand: HandwritingHand? = nil) -> [[CGPoint]] {
         let (marks, style, seed) = plan(lines: lines, xHeight: xHeight, hand: hand)
         return InkGestureSynthesizer.paths(for: marks, origin: origin, style: style, seed: seed)
     }
 
+    // The ink's extent in page points when the first baseline starts at `origin`, padded for pen width.
     static func frame(lines: [String], origin: CGPoint, xHeight: CGFloat, hand: HandwritingHand? = nil) -> CGRect {
         let (marks, style, seed) = plan(lines: lines, xHeight: xHeight, hand: hand)
         let points = InkGestureSynthesizer.paths(for: marks, origin: origin, style: style, seed: seed).flatMap { $0 }
@@ -85,7 +83,7 @@ enum MathAnswerWriter {
             let box: Box
             switch block {
             case .text(let line): box = layout(parse(line), size: 1, style: style, picker: picker)
-            case .matrix(let rows): box = matrix(rows, style: style, picker: picker)
+            case .matrix(let rows, let mark): box = matrix(rows, mark: mark, style: style, picker: picker)
             }
             let top = max(box.top, 1.4)
             let bottom = min(box.bottom, 0)
@@ -101,20 +99,25 @@ enum MathAnswerWriter {
 
     private enum Block {
         case text(String)
-        case matrix([[String]])
+        // `mark` follows the closing bracket on the last row: the solver's unsure "?".
+        case matrix([[String]], mark: String?)
     }
 
     private static func blocks(_ lines: [String]) -> [Block] {
         var result: [Block] = []
         for line in lines {
-            guard let cells = matrixRow(line) else {
+            // "[3 4] ?" is a matrix's last row marked unsure, not a line of text after a one-row matrix.
+            let suffix = " " + MathSolver.unsureMark
+            let marked = line.hasSuffix(suffix) && matrixRow(String(line.dropLast(suffix.count))) != nil
+            guard let cells = matrixRow(marked ? String(line.dropLast(suffix.count)) : line) else {
                 result.append(.text(line))
                 continue
             }
-            if case .matrix(let rows) = result.last {
-                result[result.count - 1] = .matrix(rows + [cells])
+            let mark = marked ? MathSolver.unsureMark : nil
+            if case .matrix(let rows, nil) = result.last {
+                result[result.count - 1] = .matrix(rows + [cells], mark: mark)
             } else {
-                result.append(.matrix([cells]))
+                result.append(.matrix([cells], mark: mark))
             }
         }
         return result
@@ -131,7 +134,7 @@ enum MathAnswerWriter {
         return cells.isEmpty ? nil : cells
     }
 
-    private static func matrix(_ rows: [[String]], style: InkGestureSynthesizer.Style, picker: HandwritingGlyphPicker) -> Box {
+    private static func matrix(_ rows: [[String]], mark: String?, style: InkGestureSynthesizer.Style, picker: HandwritingGlyphPicker) -> Box {
         let cells = rows.map { $0.map { layout(parse($0), size: 1, style: style, picker: picker) } }
         let columns = cells.map(\.count).max() ?? 0
         let widths = (0..<columns).map { column in cells.compactMap { $0.indices.contains(column) ? $0[column].width : nil }.max() ?? 0 }
@@ -179,6 +182,10 @@ enum MathAnswerWriter {
         box.top = max(box.top, top)
         box.bottom = bottom
         box.width = right + bracketWidth
+        if let mark {
+            box.place(layout(parse(mark), size: 1, style: style, picker: picker), x: box.width + picker.wordSpace, raise: baseline,
+                      moveSlant: true)
+        }
         return box
     }
 

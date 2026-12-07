@@ -15,8 +15,7 @@ struct DeviceStrokeReplayTests {
     private static let tripleTapEnds: Set<Int> = [7, 37, 63]
 
     @Test func realCircledWordsBecomeCommandsAndOnlyTripleTapsToggle() async throws {
-        let url = try #require(Bundle(for: FixtureBundleMarker.self).url(forResource: "ipad-air-attempts", withExtension: "drawing"))
-        let strokes = try PKDrawing(data: Data(contentsOf: url)).strokes.sorted { $0.path.creationDate < $1.path.creationDate }
+        let strokes = try Fixture.strokes("ipad-air-attempts")
         #expect(strokes.count == 109)
 
         let harness = GestureHarness()
@@ -41,5 +40,3 @@ struct DeviceStrokeReplayTests {
         #expect(toggles == Self.tripleTapEnds, "toggled at \(toggles.sorted()); pairs were \(Self.doubleTapEnds.sorted())")
     }
 }
-
-private final class FixtureBundleMarker {}

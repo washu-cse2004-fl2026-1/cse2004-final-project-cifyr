@@ -1,4 +1,3 @@
-import Foundation
 import Testing
 import UIKit
 @testable import Etch
@@ -135,7 +134,7 @@ struct ClaudeMathReaderTests {
         #expect(captured.request.value(forHTTPHeaderField: "x-api-key") == Self.key)
         #expect(captured.request.value(forHTTPHeaderField: "anthropic-version") == "2026-10-21")
         #expect(captured.request.value(forHTTPHeaderField: "anthropic-beta") == "server-side-fallback-2026-07-01")
-        #expect(captured.request.timeoutInterval == 60)
+        #expect(captured.request.timeoutInterval == 100)
 
         let body = try Self.capturedJSON()
         let raw = String(decoding: captured.body, as: UTF8.self)
@@ -204,7 +203,7 @@ struct ClaudeMathReaderTests {
         #expect(optional == 0)
         #expect(unions <= 16, "the API caps union-typed parameters at 16")
         let properties = try #require(schema["properties"] as? [String: Any])
-        #expect(Set(properties.keys) == ["readable", "kind", "latex", "variable", "variables", "expression", "equation", "equations", "lower", "upper", "matrix_operation", "matrices", "answer"])
+        #expect(Set(properties.keys) == ["readable", "kind", "latex", "variable", "variables", "expression", "equation", "equations", "lower", "upper", "matrix_operation", "matrices", "answer", "skills"])
         let kinds = try #require((properties["kind"] as? [String: Any])?["enum"] as? [String])
         #expect(Set(kinds) == Set(MathReading.Kind.allCases.map(\.rawValue)))
     }

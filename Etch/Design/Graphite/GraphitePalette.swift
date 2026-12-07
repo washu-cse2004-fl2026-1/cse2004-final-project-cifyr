@@ -1,7 +1,5 @@
-import CoreGraphics
 import OSLog
 import SwiftUI
-import UIKit
 
 let graphiteLogger = Logger(subsystem: "com.cadenwarren.etch", category: "graphite")
 
@@ -19,20 +17,14 @@ enum GraphitePalette {
     /// Blue Col-Erase pencil: circling the active row, the chosen option.
     static let pencilBlue = Color(graphiteHex: 0x3E5F8C)
     static let pencilRed = Color(graphiteHex: 0x9A4431)
-    /// Half-erased words; draw at `eraserGhostOpacity`.
+    /// Half-erased words.
     static let eraserGhost = Color(graphiteHex: 0x5F6266)
-    static let eraserGhostOpacity: Double = 0.09
     /// Wash over the page while the switcher is open.
     static let wash = Color(red: 240 / 255, green: 242 / 255, blue: 243 / 255).opacity(0.52)
     static let tape = Color(graphiteHex: 0xD9D4C4)
     static let tapeOpacity: Double = 0.55
     /// Underside of the sheet's folded corner.
     static let fold = Color(graphiteHex: 0xE6E8EA)
-    /// Underside of the dog-ear fold.
-    static let dogEarFold = Color(graphiteHex: 0xE3E5E6)
-    /// Printed PDF text and small printed labels.
-    static let printed = Color(graphiteHex: 0x4D5258)
-    static let printedLabel = Color(graphiteHex: 0x6E737A)
 }
 
 extension Color {

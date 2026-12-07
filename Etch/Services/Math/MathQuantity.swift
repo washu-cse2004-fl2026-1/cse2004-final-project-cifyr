@@ -1,5 +1,4 @@
 import Foundation
-import OSLog
 
 // Physics and chemistry with units: "(8.99e9 N*m^2/C^2)(2e-6 C)(3e-6 C)/(0.05 m)^2" evaluates to 21.6 N. Each unit or
 // constant becomes a number in SI with its dimension (powers of kg, m, s, A, K, mol), and every sum must add like with
@@ -55,8 +54,6 @@ enum QuantityError: Error, Equatable, CustomStringConvertible {
 }
 
 enum MathQuantity {
-    private static let logger = Logger(subsystem: "com.cadenwarren.etch", category: "math-quantity")
-
     private static let kg = Quantity.Dimension(kg: 1), m = Quantity.Dimension(m: 1), s = Quantity.Dimension(s: 1)
     private static let amp = Quantity.Dimension(A: 1), kelvin = Quantity.Dimension(K: 1), mole = Quantity.Dimension(mol: 1)
     private static let newton = Quantity.Dimension(kg: 1, m: 1, s: -2)
@@ -131,6 +128,15 @@ enum MathQuantity {
         out = out.replacingOccurrences(of: #"(\d)\s*[×x*·]\s*10\s*\^\s*\(?\s*([+\-−]?\d+)\)?"#, with: "$1e$2",
                                        options: .regularExpression)
         out = out.replacingOccurrences(of: "e−", with: "e-")
+        // A unit sticks to its number before "/" does: "12 V/4 ohm" is 12 V over 4 ohm, as written on paper (Gemini
+        // dropped the brackets on 2026-11-20 and the device read V/4*ohm). "9.8 m/s^2" divides by a unit, not a number.
+        while let range = out.range(of: #"/\s*(\d[\d.]*(?:e[+-]?\d+)?)\s*\*?\s*([A-Za-z][A-Za-z_]*)(\s*\^\s*-?\d+)?(?![A-Za-z0-9_(])"#,
+                                    options: .regularExpression) {
+            let divisor = String(out[range].dropFirst()).trimmingCharacters(in: .whitespaces)
+            let unit = divisor.drop { !$0.isLetter }.prefix { $0.isLetter || $0 == "_" }
+            guard table[String(unit)] != nil else { break }
+            out.replaceSubrange(range, with: "/(\(divisor))")
+        }
         while let range = out.range(of: #"molar_mass\(\s*([A-Za-z0-9()\[\]·.]+)\s*\)"#, options: .regularExpression) {
             let call = String(out[range])
             let formula = String(call.dropFirst("molar_mass(".count).dropLast()).trimmingCharacters(in: .whitespaces)
@@ -287,7 +293,7 @@ enum MathQuantity {
         text = text.replacingOccurrences(of: #"\\[,;: !]|~"#, with: " ", options: .regularExpression)
         text = text.replacingOccurrences(of: #"_\{?(\d+)\}?"#, with: "$1", options: .regularExpression)
         text = text.replacingOccurrences(of: #"\s+"#, with: " ", options: .regularExpression).trimmingCharacters(in: .whitespaces)
-        while text.hasSuffix("=") { text = String(text.dropLast()).trimmingCharacters(in: .whitespaces) }
+        text = text.droppingTrailingEquals
         let number = #"(\d*\.?\d+(?:[eE][+\-−]?\d+)?)"#, formula = #"([A-Z][A-Za-z0-9()]*)"#
         func match(_ pattern: String) -> [String]? {
             guard let regex = try? NSRegularExpression(pattern: "^" + pattern + "$", options: .caseInsensitive),

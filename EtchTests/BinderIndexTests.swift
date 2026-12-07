@@ -19,9 +19,12 @@ struct BinderIndexTests {
         rows.map { row in
             switch row {
             case .quickNotes(let notebook), .notebook(let notebook): notebook.name
+            case .current(let notebook): "current \(notebook.name)"
             case .folder(_, let title, let count): "\(title) (\(count))"
             case .newNotebook: "+"
             case .newNamed(let name): "+\(name)"
+            case .recentlyDeleted(let count): "deleted (\(count))"
+            case .deleted(let deleted): "deleted \(deleted.notebook.name)"
             }
         }
     }
@@ -42,7 +45,7 @@ struct BinderIndexTests {
         let groups = BinderIndex.groups(for: library, current: bank.id, place: .front, query: "")
 
         #expect(groups.map(\.title) == [nil, "Recent", "Sections"])
-        #expect(names(groups[0].rows) == ["Quick Notes"])
+        #expect(names(groups[0].rows) == ["Quick Notes", "current Question Bank"], "the open notebook sits under Quick Notes")
         #expect(names(groups[1].rows) == ["Least Squares", "Exam", "Old quiz", "Older quiz", "Oldest quiz"],
                 "five most recent, without the open notebook or Quick Notes")
         #expect(names(groups[2].rows) == ["MEC (1)", "MTX (2)", "Loose sheets (5)", "+"])
@@ -104,17 +107,111 @@ struct BinderIndexTests {
         let quick = notebook("Quick Notes", quick: true)
         let groups = BinderIndex.groups(for: LibrarySnapshot(folders: [], notebooks: [quick]), current: quick.id, place: .front, query: "")
         #expect(groups.map(\.title) == [nil, "Sections"])
+        #expect(groups[0].rows == [.quickNotes(quick)], "no current-book row until a book has been opened")
         #expect(groups[1].rows == [.newNotebook(folderID: nil)])
+    }
+
+    // Only the front carries it: inside a section or a search the open notebook is listed where it lives.
+    @Test func currentBookRowIsOnlyOnTheFront() {
+        let mtx = folder("MTX")
+        let quick = notebook("Quick Notes", quick: true)
+        let open = notebook("Ortho", folder: mtx.id, opened: 10)
+        let library = LibrarySnapshot(folders: [mtx], notebooks: [quick, open])
+
+        let front = BinderIndex.groups(for: library, current: open.id, place: .front, query: "")
+        #expect(front[0].rows == [.quickNotes(quick), .current(open)])
+        #expect(!front.dropFirst().flatMap(\.rows).contains(.notebook(open)), "not repeated under Recent")
+        let section = BinderIndex.groups(for: library, current: open.id, place: .folder(mtx.id), query: "")
+        #expect(!section.flatMap(\.rows).contains(.current(open)))
+        let found = BinderIndex.groups(for: library, current: open.id, place: .front, query: "ortho")
+        #expect(found.flatMap(\.rows) == [.notebook(open)])
+        #expect(BinderIndex.groups(for: library, current: UUID(), place: .front, query: "")[0].rows == [.quickNotes(quick)],
+                "a notebook id that's gone shows no row")
+    }
+
+    @Test func fromQuickNotesTheCurrentBookIsTheLastBookOpened() {
+        let quick = notebook("Quick Notes", opened: 100, quick: true)
+        let textbook = notebook("Calculus Textbook", opened: 90)
+        let older = notebook("Lab", opened: 50)
+        let library = LibrarySnapshot(folders: [], notebooks: [quick, older, textbook])
+
+        let front = BinderIndex.groups(for: library, current: quick.id, place: .front, query: "")
+        #expect(names(front[0].rows) == ["Quick Notes", "current Calculus Textbook"])
+        #expect(names(front[1].rows) == ["Lab"], "not repeated under Recent")
     }
 }
 
+// The switcher keeps its last groups; they must be exactly what BinderIndex would work out, and never stale.
 @MainActor
-struct PagePositionMarkTests {
+struct BinderIndexCacheTests {
+    private let base = Date(timeIntervalSince1970: 1_800_000_000)
+
+    private func library() -> LibrarySnapshot {
+        var library = LibrarySnapshot()
+        let school = NotebookFolder(id: UUID(), name: "School", parentID: nil, createdAt: base)
+        library.folders = [school] + ["MTX", "Biology", "Chem Lab", "Spanish"].enumerated().map { index, name in
+            NotebookFolder(id: UUID(), name: name, parentID: index.isMultiple(of: 2) ? school.id : nil, createdAt: base)
+        }
+        let names = ["Question Bank", "[Lecture] Ortho/Least Squares", "Exam 2", "Lab report", "Café notes", "Reading log"]
+        library.notebooks = [Notebook.make(name: "Quick Notes", isQuickNote: true, now: base)] + (0..<40).map { index in
+            var notebook = Notebook.make(name: "\(names[index % names.count]) \(index)",
+                                         folderID: index % 5 == 0 ? nil : library.folders[index % library.folders.count].id,
+                                         now: base.addingTimeInterval(Double(index) * 60))
+            notebook.lastOpenedAt = index % 3 == 0 ? base.addingTimeInterval(Double(index) * 90) : nil
+            return notebook
+        }
+        return library
+    }
+
+    @Test func cachedGroupsMatchTheIndexForEveryPlaceAndQuery() {
+        let library = library()
+        let cache = BinderIndexCache()
+        let places: [BinderIndex.Place] = [.front, .folder(nil)] + library.folders.map { .folder($0.id) }
+        let queries = ["", "  ", "q", "qb", "exam", "mtx ortho", "leastsq", "cafe", "CAFÉ", "school lab", "zzz", " lab ", "!!"]
+        for current in [nil, library.notebooks[7].id] {
+            for place in places {
+                for query in queries {
+                    let expected = BinderIndex.groups(for: library, current: current, place: place, query: query)
+                    #expect(cache.groups(for: library, current: current, place: place, query: query) == expected,
+                            "\(String(describing: place)) \"\(query)\"")
+                    #expect(cache.groups(for: library, current: current, place: place, query: query) == expected, "asked again")
+                }
+            }
+        }
+    }
+
+    @Test func anUnchangedRequestIsReusedAndAnyChangeIsWorkedOutAgain() {
+        var library = library()
+        let cache = BinderIndexCache()
+        _ = cache.groups(for: library, current: nil, place: .front, query: "")
+        _ = cache.groups(for: library, current: nil, place: .front, query: "")
+        #expect(cache.computeCount == 1, "a re-render with nothing changed reuses the groups")
+
+        _ = cache.groups(for: library, current: nil, place: .front, query: "e")
+        _ = cache.groups(for: library, current: nil, place: .front, query: "ex")
+        #expect(cache.computeCount == 3, "each keystroke is a new search")
+
+        library.notebooks[3].name = "Renamed exam"
+        let renamed = cache.groups(for: library, current: nil, place: .front, query: "ex")
+        #expect(cache.computeCount == 4)
+        #expect(renamed == BinderIndex.groups(for: library, current: nil, place: .front, query: "ex"), "a library change is never served stale")
+
+        library.folders[1].name = "Zebra"
+        let paths = cache.sortedFolders(in: library).map(\.path)
+        #expect(paths == library.folders.map { library.folderPath($0.id) }
+            .sorted { $0.localizedStandardCompare($1) == .orderedAscending })
+        #expect(paths.contains("School / Zebra") || paths.contains("Zebra"))
+    }
+}
+
+// The page counter is gone from the screen; where you are is still told to VoiceOver (and read by UI tests).
+@MainActor
+struct PagePositionValueTests {
     @Test func countsFromOneAndFallsBackToTheFirstPage() {
         let pages = [UUID(), UUID(), UUID()]
-        #expect(PagePositionMark.position(of: pages[2], in: pages) == 3)
-        #expect(PagePositionMark.position(of: nil, in: pages) == 1)
-        #expect(PagePositionMark.position(of: UUID(), in: pages) == 1, "a page that's gone reads as the first")
+        #expect(WorkspaceAccessibilityValue.value(activePageID: pages[2], pageIDs: pages, strokeCount: nil) == "Page 3 of 3")
+        #expect(WorkspaceAccessibilityValue.value(activePageID: UUID(), pageIDs: pages, strokeCount: nil) == "Page 1 of 3",
+                "a page that's gone reads as the first")
     }
 }
 

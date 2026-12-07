@@ -1,11 +1,11 @@
 import OSLog
 import SwiftUI
-import UIKit
 
 struct InkGestureOverlay: View {
     @ObservedObject var session: InkGestureSession
     @ObservedObject var viewport: NotebookCanvasViewport
     @ObservedObject var dragState: SelectionDragState
+    @ObservedObject var shapeEdit: ShapeEditState
     let canvasController: NotebookCanvasController
     let showsDiagnostics: Bool
     @AppStorage(WritingHand.storageKey) private var writingHand = ""
@@ -14,18 +14,36 @@ struct InkGestureOverlay: View {
     var activePageID: () -> UUID? = { nil }
     var paper: (UUID) -> PaperStyle? = { _ in nil }
     var showsNewPage = true
-    var onMore: () -> Void = {}
-    var onGuide: () -> Void = {}
     var onCapture: (InkGestureSelection) -> Void = { _ in }
     var onShare: (InkGestureSelection) -> Void = { _ in }
     // Copies a picture of a selection with no ink in it, which the session can't copy as ink.
     var onCopyPicture: (InkGestureSelection) -> Void = { _ in }
+    // Set on the iPhone: a selected typed block can be edited.
+    var onEditTyped: ((InkGestureSession.TypedBlock) -> Void)?
     // The island is docked on the left or right edge, so the menu it opens stands upright beside it.
     var islandIsVertical = true
 
     var body: some View {
         let _ = viewport.revision
         ZStack {
+            if let dictation = session.dictation {
+                let size = dictation.cursor.xHeight * canvasController.zoomScale
+                if !dictation.ghost.isEmpty {
+                    GhostAnswer(paths: canvasController.viewPaths(for: dictation.ghost, on: dictation.pageID), lineWidth: max(1.6, size * 0.16))
+                        .allowsHitTesting(false)
+                }
+                // The breathing dot sits where the next word will be written: after what's heard, or at the cursor.
+                let next = dictation.ghost.last?.last.map { CGPoint(x: $0.x + dictation.cursor.xHeight * 0.8, y: dictation.cursor.baseline - dictation.cursor.xHeight * 0.5) }
+                    ?? CGPoint(x: dictation.cursor.x + (dictation.cursor.atLineStart ? 0 : dictation.cursor.xHeight * 0.8),
+                               y: dictation.cursor.baseline - dictation.cursor.xHeight * 0.5)
+                if let point = canvasController.viewPaths(for: [[next]], on: dictation.pageID).first?.first {
+                    ListeningDot(center: point, diameter: max(7, size * 0.5))
+                        .allowsHitTesting(false)
+                        .accessibilityElement(children: .ignore)
+                        .accessibilityIdentifier("dictation-listening")
+                        .accessibilityLabel("Listening. Tap the page to stop.")
+                }
+            }
             if let proposal = session.proposal,
                let rect = canvasController.viewRect(for: proposal.proposal.bounds, on: proposal.pageID) {
                 let tint = glowColor(proposal.proposal.glow)
@@ -61,7 +79,17 @@ struct InkGestureOverlay: View {
 
                 // Every dashed line says what a tap will do; looped plain ink shows its selection and buttons instead.
                 // Finger only: the label sits over the line above, and the Pencil writing there must reach the page.
-                if !proposal.isReading || proposal.mathStage == .working, session.pendingSelection == nil {
+                if proposal.mathStage == .offered {
+                    // "Tap to solve" after a written "=", once the "=" is tapped: sliding up onto Explain asks for the
+                    // steps too. Until then only the marked "=" shows.
+                    if proposal.showsMathAsk {
+                        AskScrap(label: proposal.label, tint: tint, identifier: "ink-proposal",
+                                 onTap: { Task { await session.confirmProposal() } },
+                                 onExplain: { Task { await session.confirmProposal(explains: true) } })
+                            .graphiteSketchIn(from: .leading, seed: "proposal")
+                            .position(x: clampedX(rect.midX), y: max(92, rect.minY - 25))
+                    }
+                } else if !proposal.isReading || proposal.mathStage == .working, session.pendingSelection == nil || !proposal.proposal.kind.isSelection {
                     Button {
                         Task { await session.confirmProposal() }
                     } label: {
@@ -74,6 +102,7 @@ struct InkGestureOverlay: View {
                     .accessibilityIdentifier("ink-proposal")
                     .accessibilityValue(proposal.label)
                     .tappedByFingerOrPencil { Task { await session.confirmProposal() } }
+                    .graphiteSketchIn(from: .leading, seed: "proposal")
                     .position(x: clampedX(rect.midX), y: max(92, rect.minY - 25))
                 }
             }
@@ -100,11 +129,24 @@ struct InkGestureOverlay: View {
                     .accessibilityIdentifier("ink-selection")
                     .accessibilityLabel("Selected ink, drag to move, pinch to resize or turn")
 
-                // While the loop is still being read it may turn out to be a command, so the buttons wait for that.
-                if !dragging, session.proposal?.isReading != true {
-                    let fillable = session.fillableSelection
-                    SelectionActionPalette(
-                        isArea: session.selection?.isArea == true,
+                if !dragging, shapeEdit.preview == nil, session.showsSelectionBar {
+                    let bar = session.selectionBar
+                    let fillable = bar.fillable
+                    let style = bar.style
+                    let isArea = session.selection?.isArea == true
+                    let typed = onEditTyped == nil ? nil : bar.typed
+                    let width = SelectionActionBar.width(isArea: isArea, restyles: style != nil, fillable: fillable != nil, edits: typed != nil)
+                    let position = palettePosition(for: frame, width: width)
+                    // Circled math waits here to be asked, so circling it never runs it and the ink can still be dragged.
+                    if let ask = session.selectionAsk {
+                        AskScrap(label: ask == .solve ? "Tap to solve" : ask == .define ? "Tap to define" : "Tap to answer", tint: GraphitePalette.pencilBlue, identifier: "selection-ask",
+                                 onTap: { session.askSelection() },
+                                 onExplain: ask == .solve ? { session.askSelection(explains: true) } : nil)
+                            .graphiteSketchIn(from: .leading, seed: "selection-ask")
+                            .position(x: clampedX(frame.midX), y: askY(frame: frame, barY: position.y))
+                    }
+                    SelectionActionBar(
+                        isArea: isArea,
                         onCopy: {
                             act {
                                 if let adopted = session.selection, adopted.strokeIDs.isEmpty {
@@ -114,23 +156,33 @@ struct InkGestureOverlay: View {
                                 }
                             }
                         },
-                        onDuplicate: { act(session.duplicateSelection) },
                         onDelete: { act(session.deleteSelection) },
-                        onCapture: {
+                        onFan: { action in
                             act {
-                                if let adopted = session.selection { onCapture(adopted) }
+                                switch action {
+                                case .duplicate: session.duplicateSelection()
+                                case .picture: if let adopted = session.selection { onCapture(adopted) }
+                                case .share: if let adopted = session.selection { onShare(adopted) }
+                                case .copyInk: session.copySelection()
+                                case .copyImage: if let adopted = session.selection { onCopyPicture(adopted) }
+                                }
                             }
                         },
-                        onShare: {
-                            act {
-                                if let adopted = session.selection { onShare(adopted) }
-                            }
-                        },
-                        fill: fillable.map { target in (target.ink, { ink in act { session.fillSelection(with: ink) } }) }
+                        ink: style.map { style in (style.ink, { ink in act { session.recolorSelection(to: ink) } }) },
+                        weight: EtchDevice.isPhone ? nil : style.map { _ in { step in act { session.reweightSelection(by: step) } } },
+                        fill: fillable.map { target in (target.ink, { ink in act { session.fillSelection(with: ink) } }) },
+                        // Room above for the fan's captions, or it opens below.
+                        fansDown: position.y - SelectionActionBar.height / 2 < 150,
+                        copyChoices: session.selection?.strokeIDs.isEmpty == false,
+                        onEdit: typed.flatMap { block in onEditTyped.map { edit in { edit(block) } } }
                     )
-                    .position(palettePosition(for: frame, fillable: fillable != nil))
+                    .graphiteSketchIn(from: .top, seed: "selection-palette")
+                    .position(position)
                 }
             }
+
+            ShapeHandles(session: session, shapeEdit: shapeEdit, dragging: dragState.transform != nil, canvasController: canvasController,
+                         revision: viewport.revision)
 
             if let menu = session.menu, let pageID = menu.pageID ?? activePageID() {
                 let currentPaper = activePageID().flatMap(paper)
@@ -139,39 +191,24 @@ struct InkGestureOverlay: View {
                 // Upright, the pens column sits against the island; otherwise mirrored for left-handed writers, so
                 // pen, marker and eraser sit next to the right-side rail.
                 let mirrored = upright ? anchor.midX > canvasController.viewportSize.width / 2 : writingHand == WritingHand.left.rawValue
+                let position = menu.beside ? menuBeside(anchor) : menuPosition(anchor: anchor)
                 InkMenuView(
                     tools: session.tools,
                     currentPaper: currentPaper,
                     showsNewPage: showsNewPage,
                     onAction: { session.performMenuAction($0, pageID: pageID) },
-                    onMore: {
-                        session.closeMenu()
-                        onMore()
-                    },
-                    onGuide: {
-                        session.closeMenu()
-                        onGuide()
-                    },
-                    vertical: upright
+                    vertical: upright,
+                    limit: menuLimit(anchor: anchor, beside: menu.beside),
+                    opensUp: position.y > canvasController.viewportSize.height / 2
                 )
                 .onGeometryChange(for: CGSize.self) { $0.size } action: { menuSize = $0 }
                 .environment(\.layoutDirection, mirrored ? .rightToLeft : .leftToRight)
-                .position(menu.beside ? menuBeside(anchor) : menuPosition(anchor: anchor))
-                .transition(.opacity.combined(with: .scale(scale: 0.96, anchor: .top)))
+                .position(position)
+                .transition(.graphiteSketch(from: .top, seed: "ink-menu"))
             }
 
-            if showsDiagnostics, let note = session.lastRejection {
-                Text(note)
-                    .font(.caption.monospaced())
-                    .foregroundStyle(EtchTheme.ink)
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 6)
-                    .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 8))
-                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomLeading)
-                    .padding(.horizontal, 20)
-                    .padding(.bottom, 32)
-                    .allowsHitTesting(false)
-                    .accessibilityIdentifier("gesture-diagnostics-note")
+            if showsDiagnostics {
+                GestureRejectionNote(state: session.rejection)
             }
         }
     }
@@ -208,16 +245,27 @@ struct InkGestureOverlay: View {
 
     // Above the selection; below when there's no room. Always fully on screen and
     // off the tool rail.
-    private func palettePosition(for frame: CGRect, fillable: Bool) -> CGPoint {
+    private func palettePosition(for frame: CGRect, width: CGFloat) -> CGPoint {
         let viewport = canvasController.viewportSize
-        let half = SelectionActionPalette.width(fillable: fillable) / 2
-        let railInset: CGFloat = 82
+        let half = width / 2
+        // The iPhone's island is narrower room on a narrower screen.
+        let railInset: CGFloat = EtchDevice.isPhone ? 80 : 82
         let minX = (writingHand == WritingHand.left.rawValue ? 16 : railInset) + half
         let maxX = viewport.width - (writingHand == WritingHand.left.rawValue ? railInset : 16) - half
         let x = min(max(frame.midX, minX), max(minX, maxX))
+        let top: CGFloat = EtchDevice.isPhone ? 96 : 72
+        let bottom: CGFloat = 40
         let above = frame.minY - 58
-        let y = above - SelectionActionPalette.height / 2 >= 72 ? above : min(frame.maxY + 58, viewport.height - 40)
+        let y = above - SelectionActionBar.height / 2 >= top ? above : min(frame.maxY + 58, viewport.height - bottom)
         return CGPoint(x: x, y: y)
+    }
+
+    // On the side of the selection away from its bar: under it, or over it when the bar went below.
+    private func askY(frame: CGRect, barY: CGFloat) -> CGFloat {
+        let bottom: CGFloat = EtchDevice.isPhone ? 150 : 40
+        let below = frame.maxY + 26
+        if barY < frame.minY, below <= canvasController.viewportSize.height - bottom { return below }
+        return max(EtchDevice.isPhone ? 96 : 72, frame.minY - 26)
     }
 
     // Next to the island, toward the middle of the screen, level with the button that opened it; below or above it
@@ -237,6 +285,33 @@ struct InkGestureOverlay: View {
         let x = onLeft ? anchor.maxX + 17 + size.width / 2 : anchor.minX - 17 - size.width / 2
         let y = min(max(anchor.midY, 90 + size.height / 2), max(90 + size.height / 2, viewport.height - size.height / 2 - 24))
         return CGPoint(x: x, y: y)
+    }
+
+    // The room menuBeside and menuPosition can place the menu in without it leaving the screen or covering the rail.
+    private func menuLimit(anchor: CGRect, beside: Bool) -> CGSize {
+        var limit = Self.menuLimit(anchor: anchor, beside: beside, islandIsVertical: islandIsVertical,
+                                   viewport: canvasController.viewportSize)
+        #if DEBUG
+        // UI tests shrink the room to see the menu scroll on a screen where it would otherwise fit.
+        let testHeight = UserDefaults.standard.double(forKey: "EtchInkMenuMaxHeight")
+        if testHeight > 0 { limit.height = min(limit.height, testHeight) }
+        #endif
+        return limit
+    }
+
+    static func menuLimit(anchor: CGRect, beside: Bool, islandIsVertical: Bool, viewport: CGSize) -> CGSize {
+        // The same margins the placements keep: 90 pt under the title, 24 above the bottom, 16 from a side, 82 off the
+        // rail, and the 17 pt gap beside or above the island.
+        let fullHeight = viewport.height - 90 - 24
+        guard beside else { return CGSize(width: max(0, viewport.width - 16 - 82), height: max(0, fullHeight)) }
+        if islandIsVertical {
+            let onLeft = anchor.midX < viewport.width / 2
+            let width = onLeft ? viewport.width - anchor.maxX - 17 - 16 : anchor.minX - 17 - 16
+            return CGSize(width: max(0, width), height: max(0, fullHeight))
+        }
+        let nearTop = anchor.midY < viewport.height / 2
+        let height = nearTop ? viewport.height - anchor.maxY - 17 - 24 : anchor.minY - 17 - 24
+        return CGSize(width: max(0, viewport.width - 32), height: max(0, height))
     }
 
     private func menuPosition(anchor: CGRect) -> CGPoint {
@@ -266,6 +341,47 @@ struct InkGestureOverlay: View {
     }
 }
 
+// Small rings on a clean shape's ends and corners while the Pencil can drag them, and the shape as a drag would leave
+// it, drawn in its own ink while the stroke itself is off the page.
+private struct ShapeHandles: View {
+    @ObservedObject var session: InkGestureSession
+    @ObservedObject var shapeEdit: ShapeEditState
+    let dragging: Bool
+    let canvasController: NotebookCanvasController
+    // Changes as the page scrolls or zooms, so the handles are placed again.
+    let revision: UInt64
+
+    var body: some View {
+        if let preview = shapeEdit.preview {
+            let zoom = canvasController.zoomScale
+            Path(MarchingInk.path(canvasController.viewPaths(for: [preview.shape.outline()], on: preview.pageID)))
+                .stroke(Color(uiColor: preview.color), style: StrokeStyle(lineWidth: max(1, preview.width * zoom), lineCap: .round, lineJoin: .round))
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
+            rings(preview.shape.handles, on: preview.pageID, active: preview.handle)
+        } else if !dragging, let target = session.editableShape {
+            rings(target.shape.handles, on: target.pageID, active: nil)
+        }
+    }
+
+    private func rings(_ handles: [CGPoint], on pageID: UUID, active: Int?) -> some View {
+        let points = canvasController.viewPaths(for: [handles], on: pageID).first ?? []
+        return ZStack {
+            ForEach(points.indices, id: \.self) { index in
+                Circle()
+                    .fill(index == active ? GraphitePalette.pencilBlue : GraphitePalette.sheet)
+                    .overlay { Circle().stroke(GraphitePalette.pencilBlue, lineWidth: 1.6) }
+                    .frame(width: 11, height: 11)
+                    .position(points[index])
+                    .accessibilityElement(children: .ignore)
+                    .accessibilityLabel("Shape handle \(index + 1), drag with the Pencil")
+                    .accessibilityIdentifier("shape-handle-\(index)")
+            }
+        }
+        .allowsHitTesting(false)
+    }
+}
+
 // What a tap on the dashed loop will do, lettered on a torn-off scrap of the same paper.
 private struct ProposalScrap: View {
     let label: String
@@ -292,16 +408,92 @@ private struct ProposalScrap: View {
     }
 }
 
-private extension InkGestureProposalKind {
+extension InkGestureProposalKind {
     var isSelection: Bool {
         if case .selection = self { return true }
         return false
     }
 }
 
-// Dashes that travel along the marks at the width they were drawn: the ink is waiting for a finger tap, not yet acted on.
-// A shape layer whose dash phase Core Animation moves on the render server, so the dashes cost the main thread nothing
-// per frame, even while the next word is written.
+// A scrap that asks: a tap acts, and pressing and sliding up raises "Explain" over it to let go on.
+private struct AskScrap: View {
+    let label: String
+    let tint: Color
+    let identifier: String
+    let onTap: () -> Void
+    var onExplain: (() -> Void)?
+    // How far the finger has risen since it started sliding, in view points; nil when it isn't sliding.
+    @State private var rise: CGFloat?
+    @State private var start: CGPoint = .zero
+
+    // A finger's width up: far enough that a wobbly tap never picks it.
+    static let explainRise: CGFloat = 30
+
+    // Sliding up onto Explain was found by no one in simulated first use (2026-11-23), so the steps also wait on a
+    // scrap of their own beside the ask; the slide stays as the quick way.
+    var body: some View {
+        HStack(spacing: 8) {
+            ask
+            if let onExplain {
+                ProposalScrap(label: "steps", tint: GraphitePalette.graphiteSoft)
+                    .padding(.vertical, 6)
+                    .contentShape(Rectangle())
+                    .opacity(rise == nil ? 1 : 0)
+                    .tappedByFingerOrPencil { onExplain() }
+                    .accessibilityElement(children: .ignore)
+                    .accessibilityAddTraits(.isButton)
+                    .accessibilityLabel("Show steps")
+                    .accessibilityIdentifier("\(identifier)-steps")
+            }
+        }
+    }
+
+    private var ask: some View {
+        let picked = (rise ?? 0) >= Self.explainRise
+        return ProposalScrap(label: label, tint: tint)
+            // Looks 32 pt tall, takes a 44 pt tap.
+            .padding(.vertical, 6)
+            .contentShape(Rectangle())
+            .opacity(picked ? 0.45 : 1)
+            .overlay(alignment: .top) {
+                if rise != nil, onExplain != nil {
+                    ProposalScrap(label: "Explain", tint: picked ? tint : GraphitePalette.graphiteSoft)
+                        .scaleEffect(picked ? 1.08 : 1)
+                        .offset(y: -42)
+                        .allowsHitTesting(false)
+                        .transition(.graphiteSketch(from: .bottom, seed: "explain"))
+                        .accessibilityHidden(true)
+                }
+            }
+            .animation(.easeOut(duration: 0.12), value: picked)
+            .tappedOrSlid(onTap, slide: PressSlide(
+                began: { point in
+                    guard onExplain != nil else { return }
+                    start = point
+                    rise = 0
+                },
+                moved: { point in
+                    guard let was = rise else { return }
+                    let now = start.y - point.y
+                    if (was >= Self.explainRise) != (now >= Self.explainRise) { UISelectionFeedbackGenerator().selectionChanged() }
+                    rise = now
+                },
+                ended: { point in
+                    let chose = point != nil && (rise ?? 0) >= Self.explainRise
+                    rise = nil
+                    if chose { onExplain?() }
+                }
+            ))
+            .accessibilityElement(children: .ignore)
+            .accessibilityAddTraits(.isButton)
+            .accessibilityLabel(label)
+            .accessibilityValue(label)
+            .accessibilityIdentifier(identifier)
+            .accessibilityAction { onTap() }
+            .accessibilityAction(named: "Explain") { onExplain?() }
+    }
+}
+
 // The answer to an "=", shown in light graphite where it will be written until a tap makes it ink.
 private struct GhostAnswer: View {
     let paths: [[CGPoint]]
@@ -311,6 +503,24 @@ private struct GhostAnswer: View {
         Path(MarchingInk.path(paths))
             .stroke(GraphitePalette.graphite.opacity(0.34), style: StrokeStyle(lineWidth: lineWidth, lineCap: .round, lineJoin: .round))
             .accessibilityHidden(true)
+    }
+}
+
+// One graphite dot breathing where dictated words will be written, while the iPad is listening.
+private struct ListeningDot: View {
+    let center: CGPoint
+    let diameter: CGFloat
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        TimelineView(.animation(minimumInterval: 1 / 20, paused: reduceMotion)) { context in
+            let wave = reduceMotion ? 0.5 : (sin(context.date.timeIntervalSinceReferenceDate * 2.4) + 1) / 2
+            Circle()
+                .fill(GraphitePalette.pencilBlue.opacity(0.35 + 0.45 * wave))
+                .frame(width: diameter * (0.85 + 0.3 * wave), height: diameter * (0.85 + 0.3 * wave))
+                .position(center)
+        }
+        .accessibilityHidden(true)
     }
 }
 
@@ -337,6 +547,9 @@ private struct WorkingDots: View {
     }
 }
 
+// Dashes that travel along the marks at the width they were drawn: the ink is waiting for a finger tap, not yet acted on.
+// A shape layer whose dash phase Core Animation moves on the render server, so the dashes cost the main thread nothing
+// per frame, even while the next word is written.
 private struct MarchingInk: UIViewRepresentable {
     let paths: [[CGPoint]]
     let tint: Color
@@ -369,36 +582,25 @@ private struct MarchingInk: UIViewRepresentable {
     static func dash(forLineWidth lineWidth: CGFloat) -> CGFloat { max(7, lineWidth * 3) }
 }
 
-// Drawn as blue pencil: the dashes, a lighter second pass a hair off them, and paper specks showing through, all
-// marching together on the render server.
+// Drawn as blue pencil: the dashes and a lighter second pass a hair off them, marching together on the render server.
 final class MarchingInkView: UIView {
     override class var layerClass: AnyClass { CAShapeLayer.self }
     private var shape: CAShapeLayer { layer as! CAShapeLayer }
     // The lighter pass a hand leaves going over a line twice.
     private let secondPass = CAShapeLayer()
-    // Paper-coloured specks, masked to the dashes, so the line has graphite's tooth instead of a flat vector edge.
-    private let grain = CALayer()
-    private let grainMask = CAShapeLayer()
     private var animatedDash: CGFloat?
     private static let secondPassOffset = CGAffineTransform(translationX: 0.7, y: 0.55)
-    private static let logger = Logger(subsystem: "com.cadenwarren.etch", category: "proposal")
 
     override init(frame: CGRect) {
         super.init(frame: frame)
         backgroundColor = .clear
-        for layer in [shape, secondPass, grainMask] {
+        for layer in [shape, secondPass] {
             layer.fillColor = nil
             layer.lineCap = .round
             layer.lineJoin = .round
         }
         secondPass.opacity = 0.42
-        grainMask.strokeColor = UIColor.black.cgColor
-        grain.backgroundColor = Self.speckle?.cgColor
-        grain.mask = grainMask
         shape.addSublayer(secondPass)
-        // Left off: on a dash only a couple of points wide, paper specks cost more contrast than they add tooth.
-        grain.isHidden = true
-        shape.addSublayer(grain)
     }
 
     @available(*, unavailable)
@@ -409,8 +611,6 @@ final class MarchingInkView: UIView {
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         secondPass.frame = bounds
-        grain.frame = bounds
-        grainMask.frame = grain.bounds
         CATransaction.commit()
     }
 
@@ -426,25 +626,22 @@ final class MarchingInkView: UIView {
         secondPass.path = path.copy(using: &offset)
         secondPass.strokeColor = shape.strokeColor
         secondPass.lineWidth = lineWidth * 0.6
-        grainMask.path = path
-        grainMask.lineWidth = lineWidth
         let pattern = [NSNumber(value: Double(dash)), NSNumber(value: Double(dash * 0.8))]
         if shape.lineDashPattern != pattern {
             shape.lineDashPattern = pattern
             // The second pass starts each dash a little late and stops a little short, like a quick retrace.
             secondPass.lineDashPattern = [NSNumber(value: Double(dash * 0.7)), NSNumber(value: Double(dash * 1.1))]
             secondPass.lineDashPhase = -dash * 0.15
-            grainMask.lineDashPattern = pattern
         }
         CATransaction.commit()
         guard moves else {
-            for layer in [shape, secondPass, grainMask] { layer.removeAnimation(forKey: "march") }
+            for layer in [shape, secondPass] { layer.removeAnimation(forKey: "march") }
             animatedDash = nil
             return
         }
         // The same travel as before: two dash periods every 0.8 s.
         guard animatedDash != dash || shape.animation(forKey: "march") == nil else { return }
-        for layer in [shape, secondPass, grainMask] {
+        for layer in [shape, secondPass] {
             let march = CABasicAnimation(keyPath: "lineDashPhase")
             march.fromValue = layer.lineDashPhase
             march.toValue = layer.lineDashPhase - dash * 1.8 * 2
@@ -455,29 +652,6 @@ final class MarchingInkView: UIView {
         }
         animatedDash = dash
     }
-
-    // Paper showing through where the graphite tile is thin: its alpha inverted and pushed toward the specks.
-    private static let speckle: UIColor? = {
-        guard let tile = GraphiteTexture.tile(for: .pencilBlue) else {
-            logger.error("No graphite tile for the proposal dashes; they draw as flat colour")
-            return nil
-        }
-        let size = CGSize(width: CGFloat(tile.width) / GraphiteTexture.scale, height: CGFloat(tile.height) / GraphiteTexture.scale)
-        let format = UIGraphicsImageRendererFormat()
-        format.scale = GraphiteTexture.scale
-        let image = UIGraphicsImageRenderer(size: size, format: format).image { context in
-            let cg = context.cgContext
-            UIColor(GraphitePalette.paper).setFill()
-            cg.fill(CGRect(origin: .zero, size: size))
-            // Keeps the paper only where the tile is thin: destination-out by the tile, then fade the rest.
-            cg.translateBy(x: 0, y: size.height)
-            cg.scaleBy(x: 1, y: -1)
-            cg.setBlendMode(.destinationOut)
-            cg.draw(tile, in: CGRect(origin: .zero, size: size))
-        }
-        logger.debug("Built the proposal dash speckle tile at \(size.width) pt")
-        return UIColor(patternImage: image)
-    }()
 }
 
 enum InkMotion {
@@ -487,4 +661,25 @@ enum InkMotion {
     #else
     static let isStill = false
     #endif
+}
+
+// The diagnostics line naming why the last loop wasn't taken; it alone re-renders when a new one comes.
+private struct GestureRejectionNote: View {
+    @ObservedObject var state: GestureRejectionState
+
+    var body: some View {
+        if let note = state.message {
+            Text(note)
+                .font(.caption.monospaced())
+                .foregroundStyle(EtchTheme.ink)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 6)
+                .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 8))
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomLeading)
+                .padding(.horizontal, 20)
+                .padding(.bottom, 32)
+                .allowsHitTesting(false)
+                .accessibilityIdentifier("gesture-diagnostics-note")
+        }
+    }
 }
