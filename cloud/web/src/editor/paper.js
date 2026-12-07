@@ -174,7 +174,9 @@ async function loadPDFJS() {
 // takes ownership of what it's given.
 export async function pdfPageSizes(bytes) {
   const pdfjs = await loadPDFJS();
-  const doc = await pdfjs.getDocument({ data: bytes.slice() }).promise;
+  // This pdf.js lets go of a document through its loading task; the document itself has no destroy().
+  const task = pdfjs.getDocument({ data: bytes.slice() });
+  const doc = await task.promise;
   try {
     const sizes = [];
     for (let i = 1; i <= doc.numPages; i++) {
@@ -185,7 +187,7 @@ export async function pdfPageSizes(bytes) {
     }
     return sizes;
   } finally {
-    await doc.destroy();
+    await task.destroy();
   }
 }
 

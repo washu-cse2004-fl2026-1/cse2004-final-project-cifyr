@@ -9,7 +9,9 @@ import {
   classifyPath,
   encodeNotebookDocument,
   makeNotebookDocument,
-  makePage,
+  nextPageOrder,
+  pdfPages,
+  withAppendedPages,
   mergeNotebookDocuments,
   parseFolder,
   parseNotebookDocument,
@@ -236,13 +238,31 @@ export class LibrarySync extends Store {
     console.info("importing a PDF", { notebookID, filename, pages: sizes.length, bytes: bytes.length, folderID: folderID ?? null });
     await this.api.writeFile(ownScope, paths.asset(notebookID, filename), bytes, null, { contentType: "application/pdf" });
     const now = new Date();
-    const pages = sizes.map((size, order) => ({ ...makePage(order, { size, now }), backgroundAsset: { kind: "pdf", filename, pageIndex: order } }));
+    const pages = pdfPages(filename, sizes, { now });
     const imported = { ...doc, notebook: { ...doc.notebook, kind: "pdf", pages, sourcePDFFile: filename, lastOpenedAt: isoDate(now) } };
     const path = paths.notebook(notebookID);
     const result = await this.api.writeFile(ownScope, path, encodeNotebookDocument(imported), null);
     this.docs.set(`own|${path}`, { etag: result.etag, value: imported });
     this.rebuildOwn([{ path, etag: result.etag, size: result.size, modified: result.modified, conflicts: false, writer: "web" }]);
     return imported;
+  }
+
+  // A PDF's pages after the last page of one of your notebooks that isn't open (AppStore.finishPendingImport
+  // appendingTo); the open one appends through its NotebookSession. The PDF goes up before the pages that show it.
+  async appendPDF(notebookID, bytes, { sizes }) {
+    if (!sizes?.length) throw new Error("That PDF has no pages");
+    const path = paths.notebook(notebookID);
+    const stored = this.docs.get(`own|${path}`);
+    if (!stored) throw new Error(`No notebook ${notebookID} in this library to add pages to`);
+    const filename = `${newID()}.pdf`;
+    console.info("adding a PDF's pages to a notebook", { notebookID, filename, pages: sizes.length, bytes: bytes.length });
+    await this.api.writeFile(ownScope, paths.asset(notebookID, filename), bytes, null, { contentType: "application/pdf" });
+    const now = new Date();
+    const next = withAppendedPages(stored.value, pdfPages(filename, sizes, { firstOrder: nextPageOrder(stored.value), now }), now);
+    const result = await this.api.writeFile(ownScope, path, encodeNotebookDocument(next), stored.etag);
+    this.docs.set(`own|${path}`, { etag: result.etag, value: next });
+    this.rebuildOwn([{ path, etag: result.etag, size: result.size, modified: result.modified, conflicts: false, writer: "web" }]);
+    return next;
   }
 
   // A new section, written the way the iPad writes folders/<id>.json.
@@ -732,6 +752,22 @@ export class NotebookSession extends Store {
     if (!saved) return null;
     console.info("added a page", { notebookID: this.notebookID, pageID: page.id });
     return page;
+  }
+
+  // A PDF's pages after this notebook's last page; the PDF goes up first so no device sees pages without it.
+  async appendPDF(bytes, { sizes }) {
+    if (this.readOnly) throw new Error("This notebook is view-only");
+    if (!sizes?.length) throw new Error("That PDF has no pages");
+    const filename = `${newID()}.pdf`;
+    console.info("adding a PDF's pages to the open notebook", { notebookID: this.notebookID, filename, pages: sizes.length, bytes: bytes.length });
+    await this.api.writeFile(this.scope, paths.asset(this.notebookID, filename), bytes, null, { contentType: "application/pdf" });
+    const now = new Date();
+    const doc = this.state.doc;
+    const pages = pdfPages(filename, sizes, { firstOrder: nextPageOrder(doc), now });
+    for (const page of pages) this.page(page.id).status = "ready";
+    const saved = await this.writeDoc(withAppendedPages(doc, pages, now), "add a PDF's pages");
+    if (!saved) throw new Error("The new pages couldn't be saved");
+    return pages;
   }
 
   // Changes one page's entry in notebook.json (its paper, say), moving updatedAt so the iPad's merge takes it.

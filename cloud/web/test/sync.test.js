@@ -270,4 +270,31 @@ describe("importing a PDF on the web", () => {
     await expect(library.importPDF(new Uint8Array(4), { name: "Empty", sizes: [] })).rejects.toThrow("no pages");
     expect(server.requests.filter((r) => r.method === "PUT")).toEqual([]);
   });
+
+  it("adds a PDF's pages after the last page of a notebook that isn't open, the PDF first", async () => {
+    const server = fakeServer();
+    const api = createApi({ baseURL: "https://etch.test", getToken: () => "session-token", fetch: server.fetch });
+    const lab = makeNotebookDocument("Lab");
+    server.write(paths.notebook(lab.notebook.id), encodeNotebookDocument(lab));
+    const library = new LibrarySync({ api, email: "me@example.com" });
+    await library.load();
+    const next = await library.appendPDF(lab.notebook.id, new TextEncoder().encode("%PDF"), { sizes: [{ width: 612, height: 792 }] });
+    const puts = server.requests.filter((r) => r.method === "PUT").map((r) => r.path);
+    expect(puts[0]).toMatch(/assets\/.+\.pdf$/);
+    expect(puts[1]).toMatch(/notebook\.json$/);
+    expect(next.notebook.pages.map((p) => [p.order, p.backgroundAsset?.pageIndex ?? null])).toEqual([[0, null], [1, 0]]);
+    expect(parseNotebookDocument(JSON.parse(server.files.get(paths.notebook(lab.notebook.id)).body)).notebook.pages).toHaveLength(2);
+  });
+
+  it("adds a PDF's pages to the open notebook through its session, where they show at once", async () => {
+    const server = fakeServer();
+    const api = createApi({ baseURL: "https://etch.test", getToken: () => "session-token", fetch: server.fetch });
+    const doc = makeNotebookDocument("Open one");
+    const written = server.write(paths.notebook(doc.notebook.id), encodeNotebookDocument(doc));
+    const session = new NotebookSession({ api, scope: ownScope, notebookID: doc.notebook.id, doc, docETag: written.etag, listing: [] });
+    const pages = await session.appendPDF(new TextEncoder().encode("%PDF"), { sizes: [{ width: 612, height: 792 }, { width: 792, height: 612 }] });
+    expect(pages).toHaveLength(2);
+    expect(session.getSnapshot().pages.map((p) => p.size)).toEqual([doc.notebook.pages[0].size, { width: 612, height: 792 }, { width: 792, height: 612 }]);
+    expect(server.requests.filter((r) => r.method === "PUT").map((r) => r.path.split("/").at(-2))).toEqual(["assets", doc.notebook.id]);
+  });
 });
