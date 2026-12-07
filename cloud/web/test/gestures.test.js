@@ -289,6 +289,37 @@ describe("the gesture session", () => {
   });
 });
 
+describe("typed text", () => {
+  const style = { ink: "pen", color: [0.2, 0.2, 0.2, 1], width: 2.8 };
+
+  it("writes typed words in pencil, centered in view, as one undo step that's picked up", () => {
+    const word = writing(200, 300, 120);
+    const nb = notebookWith([word]);
+    const { gestures, statuses } = sessionFor(nb);
+    const area = { minX: 0, minY: 0, maxX: 800, maxY: 600 };
+    const written = gestures.writeTyped("P", "  hello there  ", { area, zoom: 1, style });
+    expect(written.strokes.length).toBeGreaterThan(5);
+    expect(nb.page.strokes).toHaveLength(1 + written.strokes.length);
+    expect(nb.steps).toEqual(["Type"]);
+    const selection = gestures.getSnapshot().selection;
+    expect(selection.ids).toEqual(new Set(written.strokes.map((s) => s.id)));
+    expect(Math.abs((selection.bounds.minX + selection.bounds.maxX) / 2 - 400)).toBeLessThan(2);
+    expect(Math.abs((selection.bounds.minY + selection.bounds.maxY) / 2 - 300)).toBeLessThan(2);
+    expect(statuses).toEqual(["Drag it where you want it"]);
+  });
+
+  it("writes nothing for blank text or a page that's still opening", () => {
+    const nb = notebookWith([]);
+    const { gestures, statuses } = sessionFor(nb);
+    const area = { minX: 0, minY: 0, maxX: 800, maxY: 600 };
+    expect(gestures.writeTyped("P", "   ", { area, style })).toBeNull();
+    nb.editable = () => false;
+    expect(gestures.writeTyped("P", "hi", { area, style })).toBeNull();
+    expect(nb.steps).toEqual([]);
+    expect(statuses).toEqual(["This page is still opening"]);
+  });
+});
+
 describe("taps after a line, held shapes and mouse clicks", () => {
   it("lets a tap near a line written last open the menu, but only right after it and only near it", () => {
     const word = writing(200, 300, 120);
