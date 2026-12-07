@@ -3,12 +3,13 @@
 // write was replaced. Both classes are plain stores (subscribe/getSnapshot) for React's useSyncExternalStore.
 
 import { ownScope } from "./api.js";
-import { inkPage, parseInk, serializeInk } from "./ink.js";
+import { inkPage, newID, parseInk, serializeInk } from "./ink.js";
 import {
   buildLibrary,
   classifyPath,
   encodeNotebookDocument,
   makeNotebookDocument,
+  makePage,
   mergeNotebookDocuments,
   parseFolder,
   parseNotebookDocument,
@@ -223,6 +224,25 @@ export class LibrarySync extends Store {
     const library = buildLibrary({ files, docs: new Map([...this.docs].filter(([k]) => k.startsWith("own|")).map(([k, v]) => [k.slice(4), v.value])) });
     this.set({ folders: library.folders, notebooks: library.notebooks, pageFiles: library.pageFiles });
     return doc;
+  }
+
+  // A PDF as a new notebook, one page per PDF page (AppStore.importPDF): the file goes up first as the notebook's asset,
+  // then notebook.json, so no device ever sees pages whose PDF isn't there yet. `sizes` are each page's size in points.
+  async importPDF(bytes, { name, folderID, sizes }) {
+    if (!sizes?.length) throw new Error("That PDF has no pages");
+    const doc = makeNotebookDocument(name.trim() || "Imported PDF", { folderID });
+    const notebookID = doc.notebook.id;
+    const filename = `${newID()}.pdf`;
+    console.info("importing a PDF", { notebookID, filename, pages: sizes.length, bytes: bytes.length, folderID: folderID ?? null });
+    await this.api.writeFile(ownScope, paths.asset(notebookID, filename), bytes, null, { contentType: "application/pdf" });
+    const now = new Date();
+    const pages = sizes.map((size, order) => ({ ...makePage(order, { size, now }), backgroundAsset: { kind: "pdf", filename, pageIndex: order } }));
+    const imported = { ...doc, notebook: { ...doc.notebook, kind: "pdf", pages, sourcePDFFile: filename, lastOpenedAt: isoDate(now) } };
+    const path = paths.notebook(notebookID);
+    const result = await this.api.writeFile(ownScope, path, encodeNotebookDocument(imported), null);
+    this.docs.set(`own|${path}`, { etag: result.etag, value: imported });
+    this.rebuildOwn([{ path, etag: result.etag, size: result.size, modified: result.modified, conflicts: false, writer: "web" }]);
+    return imported;
   }
 
   // A new section, written the way the iPad writes folders/<id>.json.

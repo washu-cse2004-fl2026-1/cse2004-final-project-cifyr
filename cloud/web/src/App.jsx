@@ -3,6 +3,7 @@ import { createApi, ownScope } from "./api.js";
 import { config } from "./config.js";
 import { graphite } from "./graphite/palette.js";
 import { toothedBackground } from "./graphite/texture.js";
+import { pdfPageSizes } from "./editor/paper.js";
 import { InkblotController, snapshotEditor } from "./graphite/inkblot.js";
 import { parseRoute, routeHash, routeKey as keyOf } from "./routes.js";
 import Editor from "./components/Editor.jsx";
@@ -308,8 +309,22 @@ function SignedIn({ api, account, onSignOut, beforeSignOutRef, liveSocket }) {
     },
     updateNotebook: (n, patch) => library.updateNotebook(n.id, patch).catch((err) => console.error("couldn't change a notebook", { id: n.id, patch, err })),
     updateFolder: (f, patch) => library.updateFolder(f.id, patch).catch((err) => console.error("couldn't change a section", { id: f.id, patch, err })),
+    // A picked PDF becomes a notebook, one page per PDF page, and opens. Throws with the reason, for the index to say.
+    importPDF: async (file, { folderID = null } = {}) => {
+      const bytes = new Uint8Array(await file.arrayBuffer());
+      const sizes = await pdfPageSizes(bytes).catch((err) => {
+        throw new Error(`${file.name} couldn't be read as a PDF`, { cause: err });
+      });
+      const doc = await library.importPDF(bytes, { name: file.name.replace(/\.pdf$/i, ""), folderID, sizes });
+      switchTo({ scope: ownScope, notebookID: doc.notebook.id.toUpperCase() });
+    },
+    sharing: {
+      members: (notebookID) => api.members(notebookID),
+      share: (notebookID, spec) => api.share(notebookID, spec),
+      unshare: (notebookID, email) => api.unshare(notebookID, email),
+    },
     };
-  }, [library, go, inkblot]);
+  }, [library, go, inkblot, api]);
 
   if (state.status === "error" && !open) return <Unreadable error={state.error} onRetry={() => library.load().catch(() => {})} />;
 
@@ -361,6 +376,8 @@ function OpenNotebook({ open, found, index, account, actions, inkblot, onSignOut
       onCreateFolder={actions.createFolder}
       onUpdateNotebook={actions.updateNotebook}
       onUpdateFolder={actions.updateFolder}
+      onImportPDF={actions.importPDF}
+      sharing={actions.sharing}
       onSignOut={onSignOut}
       inkblot={inkblot}
     />

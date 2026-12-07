@@ -350,6 +350,25 @@ button { font: inherit; color: inherit; }
 .index-footer-rule { position: absolute !important; left: 0; right: 0; top: -8px; height: 6px; }
 .footer-button { display: flex; align-items: center; gap: 6px; padding: 0 6px; min-height: 44px; border: 0; background: none; cursor: pointer; font: 16px var(--hand); color: var(--graphite-soft); white-space: nowrap; }
 .footer-button .g-icon { margin: 2px; }
+.index-heading-action { flex: none; border: 0; background: none; padding: 0 2px; min-height: 32px; font: 15px var(--hand); color: var(--graphite-soft); cursor: pointer; }
+.index-heading-action:hover { color: var(--graphite); }
+.share-anchor { position: relative; display: inline-flex; }
+.share-menu { position: absolute; left: -6px; bottom: 50px; z-index: 10; width: 250px; padding: 6px 0; display: flex; flex-direction: column; }
+.share-menu-title { padding: 6px 12px 2px; font: 13px var(--system); color: var(--faint); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.share-menu-item { display: flex; align-items: center; gap: 10px; min-height: 44px; padding: 0 12px; border: 0; background: none; text-align: left; font: 17px var(--hand); color: var(--graphite); cursor: pointer; }
+.share-menu-item:hover:not(:disabled) { background: var(--wash); }
+.share-menu-item:disabled { color: var(--faint); cursor: progress; }
+.share-menu-rule { height: 6px; margin: 0 12px; }
+.share-roles { display: flex; gap: 6px; }
+.share-role { flex: 1; min-height: 36px; border: 1px solid var(--line); border-radius: 10px; background: none; font: 15px var(--system); color: var(--graphite-soft); cursor: pointer; }
+.share-role.is-chosen { border-color: var(--graphite); color: var(--graphite); background: var(--wash); }
+.share-members { list-style: none; margin: 4px 0 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
+.share-member { display: flex; align-items: center; gap: 8px; font: 15px var(--system); color: var(--graphite); }
+.share-member-email { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.share-problem { margin: 0; font: 13px var(--system); color: #9c3731; }
+.help-list { margin: 0; display: flex; flex-direction: column; gap: 12px; }
+.help-item dt { font: 600 15px var(--system); color: var(--graphite); }
+.help-item dd { margin: 2px 0 0; font: 15px var(--system); color: var(--muted); }
 .footer-space { flex: 1; }
 .footer-hint { font: 16px var(--hand); color: var(--faint); white-space: nowrap; overflow: hidden; min-width: 0; flex: 0 1 auto; }
 

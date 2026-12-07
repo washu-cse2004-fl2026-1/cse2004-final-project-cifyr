@@ -215,6 +215,16 @@ describe("the binder index", () => {
     expect(g[3].rows.map((r) => r.title ?? r.kind)).toEqual(["ACCT", "MTX", "Loose sheets", "newNotebook"]);
   });
 
+  it("keeps the book being worked in under Quick Notes, and from Quick Notes the last book opened", () => {
+    const open = groups(library, { current: "C" });
+    expect(open[0].rows.map((r) => r.kind)).toEqual(["quickNotes", "current"]);
+    expect(open[0].rows[1].notebook.id).toBe("C");
+    const fromQuickNotes = groups(library, { current: "Q" });
+    expect(fromQuickNotes[0].rows.map((r) => r.notebook.id)).toEqual(["Q", "B"]);
+    expect(fromQuickNotes[1].rows.map((r) => r.notebook.id), "not repeated under Recent").toEqual(["A", "C"]);
+    expect(groups(library, { current: "gone" })[0].rows.map((r) => r.kind)).toEqual(["quickNotes"]);
+  });
+
   it("lists a section's subfolders, notebooks and a new-notebook row", () => {
     const g = groups(library, { place: { kind: "folder", folderID: "F1" } });
     expect(g[0].title).toBe("In this section");

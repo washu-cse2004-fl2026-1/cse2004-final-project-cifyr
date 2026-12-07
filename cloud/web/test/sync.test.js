@@ -241,3 +241,33 @@ describe("the library", () => {
     expect(library.getSnapshot().notebooks.map((n) => n.notebook.name)).toEqual(["Lab notes"]);
   });
 });
+
+describe("importing a PDF on the web", () => {
+  it("puts the PDF up first, then a notebook with one page per PDF page pointing at it", async () => {
+    const server = fakeServer();
+    const api = createApi({ baseURL: "https://etch.test", getToken: () => "session-token", fetch: server.fetch });
+    const library = new LibrarySync({ api, email: "me@example.com" });
+    await library.load();
+    const bytes = new TextEncoder().encode("%PDF-1.4 fake");
+    const doc = await library.importPDF(bytes, { name: "Problem Set 5", folderID: null, sizes: [{ width: 612, height: 792 }, { width: 792, height: 612 }] });
+    const puts = server.requests.filter((r) => r.method === "PUT");
+    expect(puts.map((r) => r.path.split("/").slice(-2, -1)[0])).toEqual(["assets", doc.notebook.id]);
+    expect(puts[0].headers["content-type"]).toBe("application/pdf");
+    const filename = doc.notebook.sourcePDFFile;
+    expect(filename).toMatch(/\.pdf$/);
+    expect(doc.notebook.kind).toBe("pdf");
+    expect(doc.notebook.pages.map((p) => [p.backgroundAsset, p.size])).toEqual([
+      [{ kind: "pdf", filename, pageIndex: 0 }, { width: 612, height: 792 }],
+      [{ kind: "pdf", filename, pageIndex: 1 }, { width: 792, height: 612 }],
+    ]);
+    expect(library.getSnapshot().notebooks.map((n) => n.notebook.name)).toContain("Problem Set 5");
+  });
+
+  it("refuses a PDF with no pages without writing anything", async () => {
+    const server = fakeServer();
+    const api = createApi({ baseURL: "https://etch.test", getToken: () => "session-token", fetch: server.fetch });
+    const library = new LibrarySync({ api, email: "me@example.com" });
+    await expect(library.importPDF(new Uint8Array(4), { name: "Empty", sizes: [] })).rejects.toThrow("no pages");
+    expect(server.requests.filter((r) => r.method === "PUT")).toEqual([]);
+  });
+});
