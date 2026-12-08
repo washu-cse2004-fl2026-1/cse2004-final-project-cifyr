@@ -480,6 +480,8 @@ button { font: inherit; color: inherit; }
 .signin-lede { margin: 0; font: 19px var(--hand); color: var(--graphite-soft); line-height: 1.35; }
 .signin .quiet { margin: 0; font: 16px var(--hand); color: var(--faint); }
 .google-button { min-height: 44px; }
+.signin-demo { position: relative; align-self: stretch; display: flex; flex-direction: column; gap: 8px; align-items: flex-start; padding-top: 16px; }
+.signin-demo-rule { position: absolute !important; left: 0; right: 0; top: 0; height: 6px; }
 .setup-note { font: 14px var(--system); color: var(--graphite); }
 .setup-note h2 { font: 600 16px var(--system); margin: 0 0 6px; }
 .error-note { margin: 0; font: 15px var(--system); color: var(--pencil-red); }

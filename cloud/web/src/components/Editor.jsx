@@ -28,6 +28,7 @@ import GestureLayer from "./GestureLayer.jsx";
 import { GestureSession, gestureScale, selectionFrame } from "../gestures/session.js";
 import { boundsOf, followShape, isScribble, isWritingSized, snapShape } from "../gestures/recognize.js";
 import { closePDFs } from "../editor/paper.js";
+import { lookUp, questionIn } from "../editor/lookup.js";
 
 const phoneWidth = 600;
 const eraserRadius = 6;
@@ -158,6 +159,12 @@ export default function Editor({
   const [menu, setMenu] = useState(null);
   const [fan, setFan] = useState(null);
   const [typing, setTyping] = useState(false);
+  // A lookup answered after this editor closed writes nowhere.
+  const mounted = useRef(true);
+  useEffect(() => {
+    mounted.current = true;
+    return () => { mounted.current = false; };
+  }, []);
   const [phoneText, setPhoneText] = useState("");
   const toolButtonRef = useRef(null);
 
@@ -263,11 +270,28 @@ export default function Editor({
       showStatus("Scroll a page into view to write on it");
       return;
     }
-    const written = gestures.writeTyped(currentPage.id, phoneText, { area, zoom: v.zoom, style: strokeStyle({ ...tools, tool: "pen" }) });
-    if (written) {
-      setPhoneText("");
-      setTyping(false);
-    }
+    const style = strokeStyle({ ...tools, tool: "pen" });
+    const written = gestures.writeTyped(currentPage.id, phoneText, { area, zoom: v.zoom, style });
+    if (!written) return;
+    setPhoneText("");
+    setTyping(false);
+    const term = questionIn(phoneText);
+    if (!term) return;
+    // A question is answered under itself, running on down the page past the part on screen.
+    const pageID = currentPage.id;
+    showStatus(`Looking up ${term} on Wikipedia`);
+    lookUp(term)
+      .then(({ title, answer }) => {
+        if (!mounted.current) return;
+        const below = { ...area, minY: written.bounds.maxY, maxY: canvasMode ? written.bounds.maxY + 4000 : frame.height };
+        if (gestures.writeTyped(pageID, `${answer} (Wikipedia)`, { area: below, zoom: v.zoom, style, fromTop: true })) {
+          showStatus(`From Wikipedia: ${title}`);
+        }
+      })
+      .catch((err) => {
+        console.error("the typed question went unanswered", { term, err });
+        if (mounted.current) showStatus(err.message);
+      });
   }, [frames, currentPage, size.width, size.height, canvasMode, gestures, phoneText, tools, showStatus]);
 
   const menuAction = useCallback(async (action) => {

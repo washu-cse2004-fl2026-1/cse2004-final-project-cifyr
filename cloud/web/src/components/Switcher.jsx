@@ -395,6 +395,17 @@ function NewNotebook({ library, folderID, initialName, onCreate, onCancel }) {
 }
 
 function Settings({ account, onSignOut, onCancel }) {
+  if (account?.demo) {
+    return (
+      <Sheet title="Settings" onCancel={onCancel}>
+        <div className="sheet-label">demo
+          <p className="settings-account">These notebooks are kept in this browser only.</p>
+          <button type="button" className="primary-button" onClick={onSignOut} data-testid="settings-leave-demo">Sign in with Google</button>
+        </div>
+        <p className="settings-note">Signing in opens your own notebooks, synced with Etch on the iPad. The demo&rsquo;s stay here for next time.</p>
+      </Sheet>
+    );
+  }
   return (
     <Sheet title="Settings" onCancel={onCancel}>
       <div className="sheet-label">sync account

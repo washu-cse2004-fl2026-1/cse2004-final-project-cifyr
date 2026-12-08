@@ -24,7 +24,7 @@ export function PhoneComposer({ text, onChange, onWrite, onCancel }) {
       <button type="button" className="phone-composer-cancel" aria-label="Cancel" onClick={onCancel} data-testid="phone-type-cancel">
         <svg viewBox="0 0 24 24" width="17" height="17" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18" stroke="currentColor" strokeWidth="2" strokeLinecap="round" /></svg>
       </button>
-      <textarea ref={ref} rows={1} className="phone-composer-field" placeholder="Type to write it on the page" value={text} onChange={(e) => onChange(e.target.value)} onKeyDown={keyDown} data-testid="phone-type-field" />
+      <textarea ref={ref} rows={1} className="phone-composer-field" placeholder="Type to write it, or ask: define osmosis" value={text} onChange={(e) => onChange(e.target.value)} onKeyDown={keyDown} data-testid="phone-type-field" />
       <button type="button" className={`phone-write ${canWrite ? "is-ready" : ""}`} disabled={!canWrite} onClick={onWrite} data-testid="phone-type-write">Write</button>
     </Floating>
   );

@@ -6,7 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createApi, ownScope } from "../src/api.js";
 import App from "../src/App.jsx";
 import Editor from "../src/components/Editor.jsx";
-import { inkPage, makeStroke } from "../src/ink.js";
+import { inkPage, makeStroke, strokeBounds } from "../src/ink.js";
 import { encodeNotebookDocument, makeNotebookDocument, paths } from "../src/library.js";
 import { storageKey } from "../src/session.js";
 import { NotebookSession } from "../src/sync.js";
@@ -390,6 +390,33 @@ describe("typing on a desktop", () => {
     expect(screen.queryByTestId("phone-type-field")).toBeNull();
     expect(session.undoName).toBe("Type");
     await waitFor(() => expect(screen.getByTestId("selection-bar")).toBeTruthy());
+  });
+
+  it("answers a typed question from Wikipedia, under the question", async () => {
+    const asked = [];
+    vi.stubGlobal("fetch", (url) => {
+      asked.push(url);
+      return Promise.resolve(new Response(JSON.stringify({ type: "standard", title: "Osmosis", extract: "Osmosis is the movement of water." })));
+    });
+    try {
+      const { session, pageID } = await openNotebook();
+      fireEvent.click(screen.getByTestId("phone-type"));
+      fireEvent.change(await screen.findByTestId("phone-type-field"), { target: { value: "define osmosis" } });
+      fireEvent.keyDown(screen.getByTestId("phone-type-field"), { key: "Enter" });
+      const question = await waitFor(() => {
+        const now = strokesOf(session, pageID);
+        expect(now.length).toBeGreaterThan(8);
+        return now;
+      });
+      await waitFor(() => expect(strokesOf(session, pageID).length).toBeGreaterThan(question.length + 30));
+      expect(asked).toEqual(["https://en.wikipedia.org/api/rest_v1/page/summary/osmosis?redirect=true"]);
+      const lowest = (strokes) => Math.max(...strokes.map((s) => strokeBounds(s).y + strokeBounds(s).height));
+      const answer = strokesOf(session, pageID).slice(question.length);
+      expect(Math.min(...answer.map((s) => strokeBounds(s).y))).toBeGreaterThan(lowest(question));
+      expect(await screen.findByText("From Wikipedia: Osmosis")).toBeTruthy();
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 
   it("closes on Escape without writing, and Shift-Return doesn't write", async () => {

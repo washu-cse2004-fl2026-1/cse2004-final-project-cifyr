@@ -10,6 +10,7 @@ import Editor from "./components/Editor.jsx";
 import SignIn from "./components/SignIn.jsx";
 import { findTarget, launchTarget, markOpened, quickNotesName, switcherLibrary } from "./launch.js";
 import { loadSession, needsRenewal, saveSession } from "./session.js";
+import { createDemoApi, demoAccount, demoMode } from "./demo/demoApi.js";
 import { LibrarySync, NotebookSession } from "./sync.js";
 import { LiveRoom, LiveWriting, liveURL, roomOwner } from "./live.js";
 
@@ -30,8 +31,9 @@ function useHashRoute() {
   return [hash, go];
 }
 
-export default function App({ apiFactory = createApi, settings = config, liveSocket = globalThis.WebSocket }) {
+export default function App({ apiFactory = createApi, settings = config, liveSocket = globalThis.WebSocket, demoFactory = createDemoApi }) {
   const [session, setSession] = useState(() => loadSession());
+  const [demo, setDemo] = useState(() => demoMode.read());
   const [signInError, setSignInError] = useState(null);
   const [signingIn, setSigningIn] = useState(false);
 
@@ -50,6 +52,9 @@ export default function App({ apiFactory = createApi, settings = config, liveSoc
     } finally {
       saveSession(null);
       setSession(null);
+      demoMode.write(false);
+      setDemo(false);
+      history.replaceState(null, "", location.pathname + location.search);
       signingOut.current = false;
     }
     if (reason?.message) setSignInError(`You were signed out: ${reason.message}`);
@@ -90,8 +95,20 @@ export default function App({ apiFactory = createApi, settings = config, liveSoc
       .catch((err) => console.error("session renewal failed; the current one still works", { err }));
   }, [api, session]);
 
+  // Made only once the demo is opened, so a signed-in visit never touches the demo's storage.
+  const demoApi = useMemo(() => (demo && !session ? demoFactory() : null), [demo, session, demoFactory]);
+  const startDemo = useCallback(() => {
+    console.info("opening the demo");
+    history.replaceState(null, "", "#/");
+    demoMode.write(true);
+    setDemo(true);
+  }, []);
+
+  if (!session && demoApi) {
+    return <SignedIn key="demo" api={demoApi} account={demoAccount} onSignOut={() => signOut()} beforeSignOutRef={beforeSignOutRef} liveSocket={liveSocket} />;
+  }
   if (!session) {
-    return <SignIn clientID={settings.googleClientID} onCredential={onCredential} busy={signingIn} error={signInError} />;
+    return <SignIn clientID={settings.googleClientID} onCredential={onCredential} onDemo={startDemo} busy={signingIn} error={signInError} />;
   }
   return <SignedIn key={session.userID} api={api} account={session} onSignOut={() => signOut()} beforeSignOutRef={beforeSignOutRef} liveSocket={liveSocket} />;
 }
@@ -192,32 +209,32 @@ function SignedIn({ api, account, onSignOut, beforeSignOutRef, liveSocket }) {
       listing: library.listing(target.scope),
       readOnly,
     });
-    // Every own notebook has a live room too, so this account's iPad, phone and browser write together.
+    // Every own notebook has a live room too, so this account's iPad, phone and browser write together. The demo
+    // has no account to join one with.
     const owner = roomOwner(target.scope, account.userID);
-    const room = new LiveRoom({
-      url: liveURL(api.baseURL, owner, target.notebookID),
-      getToken: () => loadSession()?.token,
-      WebSocket: liveSocket,
-      probe: () => (target.scope.kind === "shared" ? api.listFiles(target.scope) : api.version()),
-    });
-    const live = new LiveWriting({
-      room,
+    const live = account.demo ? null : new LiveWriting({
+      room: new LiveRoom({
+        url: liveURL(api.baseURL, owner, target.notebookID),
+        getToken: () => loadSession()?.token,
+        WebSocket: liveSocket,
+        probe: () => (target.scope.kind === "shared" ? api.listFiles(target.scope) : api.version()),
+      }),
       session,
       onSaved: () => (library.getSnapshot().status === "ready" ? library.poll() : null),
     });
-    console.info("opened a notebook", { notebookID: target.notebookID, scope: target.scope.kind, readOnly, liveOwner: owner });
+    console.info("opened a notebook", { notebookID: target.notebookID, scope: target.scope.kind, readOnly, liveOwner: live ? owner : null });
     markOpened(key);
-    openRef.current?.live.stop();
+    openRef.current?.live?.stop();
     openRef.current?.session.close();
     openRef.current = { key, session, live, readOnly, sharedBy, target };
-    live.start();
+    live?.start();
     setOpen(openRef.current);
-  }, [hash, state, library, api, account.userID, liveSocket]);
+  }, [hash, state, library, api, account.userID, account.demo, liveSocket]);
 
   useEffect(() => () => {
     const closing = openRef.current;
     openRef.current = null;
-    closing?.live.stop();
+    closing?.live?.stop();
     closing?.session.close();
   }, []);
 
@@ -322,13 +339,13 @@ function SignedIn({ api, account, onSignOut, beforeSignOutRef, liveSocket }) {
       await library.appendPDF(notebookID, bytes, { sizes });
       switchTo({ scope: ownScope, notebookID: notebookID.toUpperCase() });
     },
-    sharing: {
+    sharing: account.demo ? null : {
       members: (notebookID) => api.members(notebookID),
       share: (notebookID, spec) => api.share(notebookID, spec),
       unshare: (notebookID, email) => api.unshare(notebookID, email),
     },
     };
-  }, [library, go, inkblot, api]);
+  }, [library, go, inkblot, api, account.demo]);
 
   if (state.status === "error" && !open) return <Unreadable error={state.error} onRetry={() => library.load().catch(() => {})} />;
 
