@@ -23,7 +23,7 @@ function loadGoogleIdentity() {
   return gisLoading;
 }
 
-export default function SignIn({ clientID, onCredential, busy = false, error = null }) {
+export default function SignIn({ clientID, onCredential, onDemo = null, busy = false, error = null }) {
   const buttonRef = useRef(null);
   const [loadError, setLoadError] = useState(null);
 
@@ -80,6 +80,13 @@ export default function SignIn({ clientID, onCredential, busy = false, error = n
             </p>
           )}
           <p className="quiet">Signs in with the same Google account as Etch on your iPad.</p>
+          {onDemo && (
+            <div className="signin-demo">
+              <SketchLine className="signin-demo-rule" from={[0, 0.5]} to={[1, 0.5]} seed="signin-demo-rule" lineWidth={0.8} ink="faint" roughness={0.3} />
+              <button type="button" className="bordered-button" onClick={onDemo} data-testid="signin-demo">Try it without signing in</button>
+              <p className="quiet">No account. What you write stays in this browser.</p>
+            </div>
+          )}
           <p className="signin-links">
             <a href={`${import.meta.env.BASE_URL ?? "/"}privacy.html`}>privacy</a>
             <span aria-hidden="true"> · </span>
