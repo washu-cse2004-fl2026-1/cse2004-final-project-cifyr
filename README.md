@@ -29,16 +29,17 @@ The same notebooks open on an iPad, an iPhone and in a browser. Edits travel str
 The web app needs nothing installed. A mouse, trackpad, touchscreen or stylus all work.
 
 1. Open **[washu-cse2004-fl2026-1.github.io/cse2004-final-project-cifyr](https://washu-cse2004-fl2026-1.github.io/cse2004-final-project-cifyr/)** in Chrome, Safari or Edge.
-2. Sign in with Google. Your notebooks are kept under that account, so the same sign-in on another device shows the same pages.
-3. You land in **Quick Notes**. Write something: the left mouse button (or a pen) draws.
+2. Tap **Try it without signing in**. No account and no email: the demo's notebooks stay in your browser. (Signing in with Google instead keeps them in sync with the iPad.)
+3. You land in **Quick Notes**, on a page that lists what to try. Write something: the left mouse button (or a pen) draws.
 4. Draw a loose loop around what you wrote. A dashed outline appears; drag it to move the ink, or tap it for its buttons.
 5. Scribble back and forth over a word to erase it.
 6. Draw a rough rectangle and keep still for a moment. It snaps into a clean shape.
 7. Lift the folded corner in the top-right (the **dog-ear**) for the index: make a notebook, open a section, search.
-8. Undo with `Cmd/Ctrl-Z`, or a quick two-finger tap on a touchscreen.
+8. Tap **Aa** and type `define photosynthesis`. The question is written on the page, and the answer from Wikipedia is written under it in the same hand.
+9. Undo with `Cmd/Ctrl-Z`, or a quick two-finger tap on a touchscreen.
 
 <p align="center">
-  <img src="docs/readme/web.png" alt="The web app's sign-in card: a torn sheet of paper taped to a grey desk, with Sign in with Google" width="86%">
+  <img src="docs/readme/web.png" alt="The web demo: Quick Notes with the welcome page in handwriting, and define photosynthesis answered from Wikipedia under it" width="86%">
 </p>
 
 ## What you can write
@@ -57,7 +58,7 @@ Nothing turns into a command until you tap it, so writing a word never does anyt
 | **Loop a word to use it** | Write `pages`, `image`, `help`, `blue`, `8pt`, `rename Biology` ... loop it, tap the outline. | iPad, iPhone |
 | **Write `=` to solve** | Write `12+7=`, tap the `=`, then *Tap to solve*. Tap again and the answer is written in your own hand. | iPad, iPhone |
 | **Slide up for Explain** | On *Tap to solve*, slide up onto *Explain* for the answer with its steps. | iPad, iPhone |
-| **Ask a question** | Write `what is ATP?` or `define osmosis`, loop it, tap. | iPad, iPhone |
+| **Ask a question** | Write `what is ATP?` or `define osmosis`, loop it, tap. On the web, type it after **Aa**; the answer comes from Wikipedia. | yes (typed) |
 | **Eraser and back** | Tap the Pencil tip three times on one spot for the eraser, twice for the pen. | iPad |
 
 Math covers arithmetic through calculus, series, matrices, systems and differential equations. A model reads the handwriting, and the app then checks every answer on the device before offering it (`MathVerifier`). If it can't confirm an answer, it shows nothing rather than a wrong one.
@@ -101,7 +102,7 @@ About 45,000 lines of Swift, 10,000 of JavaScript and 1,400 of TypeScript, with 
 cd cloud/web
 npm install
 npm run dev        # http://localhost:5173, against the deployed sync server
-npm test           # 220 tests (vitest + jsdom)
+npm test           # 273 tests (vitest + jsdom)
 ```
 
 **Sync server** (Cloudflare Wrangler):
@@ -149,7 +150,7 @@ tools/logs/        reads the app's own event logs and notes left by underlining
 
 ## Privacy
 
-Notebooks are kept on the device and on Etch's sync server (Cloudflare), under the Google account you sign in with; only you and the people you share a notebook with can open it. A picture of handwritten math goes to a math model only when you tap *Tap to solve* or ask a question. The iPad and iPhone app, while signed in, also uploads a diagnostic log of gestures and timings to the same server so bugs can be traced; the web app sends none. See the [privacy page](cloud/web/public/privacy.html).
+Notebooks are kept on the device and on Etch's sync server (Cloudflare), under the Google account you sign in with; only you and the people you share a notebook with can open it. A picture of handwritten math goes to a math model only when you tap *Tap to solve* or ask a question. The iPad and iPhone app, while signed in, also uploads a diagnostic log of gestures and timings to the same server so bugs can be traced; the web app sends none. On the web, a question typed after **Aa** goes to Wikipedia for its answer. See the [privacy page](cloud/web/public/privacy.html).
 
 ## Credits
 

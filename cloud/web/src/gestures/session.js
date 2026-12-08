@@ -546,7 +546,8 @@ export class GestureSession extends Store {
 
   // Typed text written on the page in pencil (InkGestureSession+Phone layTyped/placeTyped): wrapped to the part of the
   // page in view, centered there, one undo step, and picked up so it can be dragged straight away.
-  writeTyped(pageID, text, { area, zoom = 1, style }) {
+  // `fromTop` writes from the area's top edge instead of centering, for words that follow others.
+  writeTyped(pageID, text, { area, zoom = 1, style, fromTop = false }) {
     const words = (text ?? "").trim();
     if (!words || !pageID || !area) return null;
     if (!this.notebook.editable(pageID)) {
@@ -567,15 +568,16 @@ export class GestureSession extends Store {
     }
     const block = boundsOf(paths.flat());
     const dx = (area.minX + area.maxX) / 2 - (block.minX + block.width / 2);
-    const dy = Math.max(0, (area.minY + area.maxY) / 2 - (block.minY + block.height / 2));
+    const dy = fromTop ? 0 : Math.max(0, (area.minY + area.maxY) / 2 - (block.minY + block.height / 2));
     const moved = paths.map((path) => path.map((q) => ({ x: q.x + dx, y: q.y + dy })));
     const strokes = timedPoints(moved, { width: style.width }).map((points) =>
       makeStroke({ ink: style.ink, color: style.color, points, seed: Math.floor(Math.random() * 2 ** 32) }));
     this.notebook.applyEdit(pageID, [...this.strokes(pageID), ...strokes], "Type");
-    this.set({ selection: { pageID, ids: new Set(strokes.map((x) => x.id)), bounds: shift(block, dx, dy), outline: [], pending: false } });
+    const bounds = shift(block, dx, dy);
+    this.set({ selection: { pageID, ids: new Set(strokes.map((x) => x.id)), bounds, outline: [], pending: false } });
     console.info("wrote typed text", { pageID, characters: words.length, strokes: strokes.length, xHeight, lines: laid.lines, leftOver: laid.leftOver.length });
     this.showStatus(laid.leftOver ? "Some words didn't fit here" : "Drag it where you want it");
-    return { strokes, leftOver: laid.leftOver };
+    return { strokes, leftOver: laid.leftOver, bounds };
   }
 }
 
